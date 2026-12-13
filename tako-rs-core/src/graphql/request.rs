@@ -52,7 +52,7 @@ pub struct GraphQLOptions {
 
 impl Responder for GraphQLError {
   fn into_response(self) -> Response {
-    match self {
+    crate::responder::FrameworkGenerated::mark(match self {
       GraphQLError::BodyRead(e) => {
         (StatusCode::BAD_REQUEST, format!("Failed to read body: {e}")).into_response()
       }
@@ -69,7 +69,7 @@ impl Responder for GraphQLError {
         format!("Unsupported GraphQL content-type: {ct}"),
       )
         .into_response(),
-    }
+    })
   }
 }
 

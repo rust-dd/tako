@@ -1,6 +1,7 @@
 use std::future::Future;
 use std::time::Duration;
 
+use super::handle::ServerError;
 use super::handle::ServerHandle;
 
 /// ALPN list of the TCP TLS spawn methods, matching `server_tls{,_compio}::run`.
@@ -37,12 +38,9 @@ pub(crate) fn make_handle(
   )
 }
 
-pub(crate) fn failed_handle(
-  error: tako_rs_core::types::BoxError,
-  drain_timeout: Duration,
-) -> ServerHandle {
+pub(crate) fn failed_handle(error: ServerError, drain_timeout: Duration) -> ServerHandle {
   let (handle, _) = make_handle(drain_timeout, None);
-  *handle.result.lock().unwrap() = Some(Err(error.into()));
+  *handle.result.lock().unwrap() = Some(Err(error));
   handle.done.cancel();
   handle
 }

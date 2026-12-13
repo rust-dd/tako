@@ -98,7 +98,7 @@ impl Responder for JwtError {
       JwtError::TokenExpired => (StatusCode::UNAUTHORIZED, "JWT token has expired"),
       JwtError::TokenNotYetValid => (StatusCode::UNAUTHORIZED, "JWT token is not yet valid"),
     };
-    (status, message).into_response()
+    tako_rs_core::responder::FrameworkGenerated::mark((status, message).into_response())
   }
 }
 

@@ -124,7 +124,7 @@ fn inode(path: &Path) -> u64 {
   std::fs::symlink_metadata(path).unwrap().ino()
 }
 
-fn error_kind(error: &tako_rs_core::types::BoxError) -> std::io::ErrorKind {
+fn error_kind(error: &tako_rs_server::ServerError) -> std::io::ErrorKind {
   error.downcast_ref::<std::io::Error>().unwrap().kind()
 }
 

@@ -81,7 +81,7 @@ pub enum RangeError {
 
 impl Responder for RangeError {
   fn into_response(self) -> crate::types::Response {
-    match self {
+    crate::responder::FrameworkGenerated::mark(match self {
       RangeError::InvalidFormat => (
         StatusCode::RANGE_NOT_SATISFIABLE,
         "Invalid Range format. Expected: bytes=start-end[,start-end...]",
@@ -92,7 +92,7 @@ impl Responder for RangeError {
         "Failed to parse numeric values from Range",
       )
         .into_response(),
-    }
+    })
   }
 }
 

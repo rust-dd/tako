@@ -40,7 +40,9 @@ and SSE. Only the raw QUIC session helper behind `webtransport` is Tokio-only. S
 
 Use `Server::builder()` on Tokio or `CompioServer::builder()` on Compio.
 The `try_spawn_*` methods validate configuration before returning a handle;
-`handle.result().await` reports asynchronous startup and serving errors.
+`handle.result().await` reports asynchronous startup and serving errors. Both
+return `ServerError`, which implements `std::error::Error`, so `?` converts it
+into `anyhow`, `eyre`, or your own error type.
 `shutdown(timeout).await` stops acceptance and bounds the drain. Raw socket
 and per-thread servers keep their own helper functions.
 

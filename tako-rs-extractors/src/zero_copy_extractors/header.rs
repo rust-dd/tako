@@ -37,11 +37,13 @@ pub struct MissingHeader(pub &'static str);
 
 impl Responder for MissingHeader {
   fn into_response(self) -> tako_rs_core::types::Response {
-    (
-      StatusCode::BAD_REQUEST,
-      format!("missing required header: {}", self.0),
+    tako_rs_core::responder::FrameworkGenerated::mark(
+      (
+        StatusCode::BAD_REQUEST,
+        format!("missing required header: {}", self.0),
+      )
+        .into_response(),
     )
-      .into_response()
   }
 }
 

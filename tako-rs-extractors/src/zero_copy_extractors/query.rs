@@ -43,13 +43,13 @@ pub enum QueryBorrowedError {
 
 impl Responder for QueryBorrowedError {
   fn into_response(self) -> tako_rs_core::types::Response {
-    match self {
+    tako_rs_core::responder::FrameworkGenerated::mark(match self {
       Self::DeserializationError(e) => (
         StatusCode::BAD_REQUEST,
         format!("failed to deserialize query: {e}"),
       )
         .into_response(),
-    }
+    })
   }
 }
 

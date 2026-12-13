@@ -50,7 +50,7 @@ impl std::error::Error for TypedParamsError {}
 
 impl Responder for TypedParamsError {
   fn into_response(self) -> Response {
-    match self {
+    crate::responder::FrameworkGenerated::mark(match self {
       Self::Missing => (
         StatusCode::INTERNAL_SERVER_ERROR,
         "Path parameters not found in request extensions",
@@ -59,7 +59,7 @@ impl Responder for TypedParamsError {
       Self::MissingField(_) | Self::Parse(_, _) => {
         (StatusCode::BAD_REQUEST, self.to_string()).into_response()
       }
-    }
+    })
   }
 }
 

@@ -119,9 +119,11 @@ async fn hello_world() -> impl Responder {
 ```
 
 Blanket `Responder` impls cover `&str`, `String`, `Bytes` / `Vec<u8>`,
-`Json<T>`, `(StatusCode, T)`, `(StatusCode, HeaderMap, T)`, `StatusCode` alone,
-and `Result<T, E>` where both arms are responders — the preferred shape for
-fallible handlers.
+`Json<T>`, `(StatusCode, T)`, `StatusCode` alone, headers in front of any
+responder — `(HeaderMap, T)` or `([(HeaderName, HeaderValue); N], T)`, each
+optionally after a `StatusCode` — and `Result<T, E>` where both arms are
+responders, the preferred shape for fallible handlers. Headers given this way
+replace those the inner responder set under the same name.
 
 ## 8. Response
 

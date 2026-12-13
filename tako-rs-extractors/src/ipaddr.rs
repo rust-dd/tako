@@ -102,13 +102,13 @@ pub enum IpAddrError {
 
 impl Responder for IpAddrError {
   fn into_response(self) -> tako_rs_core::types::Response {
-    match self {
+    tako_rs_core::responder::FrameworkGenerated::mark(match self {
       IpAddrError::NoIpFound => (
         StatusCode::BAD_REQUEST,
         "No valid IP address found in request headers",
       )
         .into_response(),
-    }
+    })
   }
 }
 

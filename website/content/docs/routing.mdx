@@ -189,20 +189,30 @@ no canonical sibling to redirect to.
 ## Fallback and error handlers
 
 ```rust
+use tako::extractors::json::Json;
+use tako::responder::{FrameworkGenerated, Responder};
+
 router.fallback(|_req: tako::types::Request| async {
   (http::StatusCode::NOT_FOUND, "not found")
 });
 
-router.client_error_handler(|err| async move {
-  (http::StatusCode::BAD_REQUEST, format!("{err}"))
+router.client_error_handler(|response| {
+  if !FrameworkGenerated::is_marked(&response) {
+    return response;
+  }
+  let status = response.status();
+  (status, Json(serde_json::json!({ "error": status.as_u16() }))).into_response()
 });
 
 router.use_problem_json();   // map all errors through RFC 7807 Problem+JSON
 ```
 
-`fallback` runs when no route matches at all. `error_handler` /
-`client_error_handler` shape how extractor / handler errors hit the
-wire. `use_problem_json()` is a convenience preset.
+`fallback` runs when no route matches at all. `error_handler` (5xx) and
+`client_error_handler` (4xx) rewrite every error response, the handler's own
+included. Responses tako builds itself — the router's 404, 405, 505 and timeout
+answers and the rejections of built-in extractors — carry the
+`FrameworkGenerated` extension, so a hook can leave handler-built errors alone.
+`use_problem_json()` is a convenience preset.
 
 ## What changed since 1.x
 

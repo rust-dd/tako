@@ -129,6 +129,6 @@ impl crate::responder::Responder for MatchedPathMissing {
       "matched path is unavailable on this request",
     ));
     *res.status_mut() = http::StatusCode::INTERNAL_SERVER_ERROR;
-    res
+    crate::responder::FrameworkGenerated::mark(res)
   }
 }

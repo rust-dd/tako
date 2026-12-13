@@ -3,6 +3,7 @@ use std::path::PathBuf;
 
 use tako_rs_core::router::Router;
 
+use super::handle::ServerError;
 use super::handle::ServerHandle;
 use super::spawn::make_handle;
 use super::spawn::spawn_done_compio;
@@ -105,7 +106,7 @@ impl CompioServer {
     &self,
     listener: compio::net::TcpListener,
     router: Router,
-  ) -> Result<ServerHandle, tako_rs_core::types::BoxError> {
+  ) -> Result<ServerHandle, ServerError> {
     self.config.validate()?;
 
     #[cfg(feature = "plugins")]
@@ -138,7 +139,7 @@ impl CompioServer {
     &self,
     listener: compio::net::TcpListener,
     router: Router,
-  ) -> Result<ServerHandle, tako_rs_core::types::BoxError> {
+  ) -> Result<ServerHandle, ServerError> {
     self.config.validate()?;
 
     #[cfg(feature = "plugins")]
@@ -169,7 +170,7 @@ impl CompioServer {
     &self,
     listener: compio::net::TcpListener,
     router: Router,
-  ) -> Result<ServerHandle, tako_rs_core::types::BoxError> {
+  ) -> Result<ServerHandle, ServerError> {
     self.config.validate()?;
 
     #[cfg(feature = "plugins")]
@@ -212,7 +213,7 @@ impl CompioServer {
     &self,
     path: impl Into<PathBuf>,
     router: Router,
-  ) -> Result<ServerHandle, tako_rs_core::types::BoxError> {
+  ) -> Result<ServerHandle, ServerError> {
     self.config.validate()?;
 
     #[cfg(feature = "plugins")]
@@ -247,7 +248,7 @@ impl CompioServer {
     &self,
     listener: compio::net::TcpListener,
     router: Router,
-  ) -> Result<ServerHandle, tako_rs_core::types::BoxError> {
+  ) -> Result<ServerHandle, ServerError> {
     self.config.validate()?;
 
     let tls = self
@@ -286,7 +287,7 @@ impl CompioServer {
     &self,
     addr: impl Into<String>,
     router: Router,
-  ) -> Result<ServerHandle, tako_rs_core::types::BoxError> {
+  ) -> Result<ServerHandle, ServerError> {
     self.config.validate()?;
 
     let tls = self

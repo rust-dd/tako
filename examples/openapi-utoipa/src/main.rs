@@ -234,13 +234,6 @@ async fn health() -> impl Responder {
         version = "1.0.0",
         description = "A sample API demonstrating Tako's utoipa integration"
     ),
-    paths(
-        list_users,
-        get_user,
-        create_user,
-        delete_user,
-        health
-    ),
     components(
         schemas(User, UserList, CreateUserRequest, HealthResponse, ErrorResponse, ListQuery)
     ),
@@ -260,16 +253,20 @@ async fn main() -> Result<()> {
 
   let mut router = Router::new();
 
-  // API routes
-  router.route(Method::GET, "/health", health);
-  router.route(Method::GET, "/users", list_users);
-  router.route(Method::GET, "/users/{id}", get_user);
-  router.route(Method::POST, "/users", create_user);
-  router.route(Method::DELETE, "/users/{id}", delete_user);
+  // Each handler is routed under the method and path of its `#[utoipa::path]`.
+  let mut spec = ApiDoc::openapi();
+  spec.merge(tako::openapi::utoipa::routes!(
+    &mut router,
+    health,
+    list_users,
+    get_user,
+    create_user,
+    delete_user
+  ));
 
-  // OpenAPI spec endpoint
-  router.route(Method::GET, "/openapi.json", |_: Request| async {
-    OpenApiJson(ApiDoc::openapi())
+  router.route(Method::GET, "/openapi.json", move |_: Request| {
+    let spec = spec.clone();
+    async move { OpenApiJson(spec) }
   });
 
   // Swagger UI

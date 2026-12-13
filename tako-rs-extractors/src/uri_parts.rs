@@ -103,11 +103,13 @@ pub struct HostMissing;
 
 impl Responder for HostMissing {
   fn into_response(self) -> tako_rs_core::types::Response {
-    (
-      StatusCode::BAD_REQUEST,
-      "request has no valid, unambiguous host",
+    tako_rs_core::responder::FrameworkGenerated::mark(
+      (
+        StatusCode::BAD_REQUEST,
+        "request has no valid, unambiguous host",
+      )
+        .into_response(),
     )
-      .into_response()
   }
 }
 

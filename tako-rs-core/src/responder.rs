@@ -154,13 +154,45 @@ impl Responder for serde_json::Value {
   }
 }
 
-impl Responder for (StatusCode, HeaderMap, TakoBody) {
+/// Headers replace any the inner responder set under the same name.
+impl<R: Responder> Responder for (HeaderMap, R) {
   fn into_response(self) -> Response {
-    let (status, headers, body) = self;
-    let mut res = Response::new(body);
-    *res.status_mut() = status;
-    *res.headers_mut() = headers;
-    res
+    let mut response = self.1.into_response();
+    if response.headers().is_empty() {
+      crate::recycle::recycle_headers(std::mem::replace(response.headers_mut(), self.0));
+    } else {
+      response.headers_mut().extend(self.0);
+    }
+    response
+  }
+}
+
+/// Headers replace any the inner responder set under the same name; repeated names append.
+impl<R: Responder, const N: usize> Responder for ([(HeaderName, HeaderValue); N], R) {
+  fn into_response(self) -> Response {
+    let mut response = self.1.into_response();
+    let headers = response.headers_mut();
+    for (name, _) in &self.0 {
+      headers.remove(name);
+    }
+    for (name, value) in self.0 {
+      headers.append(name, value);
+    }
+    response
+  }
+}
+
+impl<R: Responder> Responder for (StatusCode, HeaderMap, R) {
+  fn into_response(self) -> Response {
+    let (status, headers, inner) = self;
+    (status, (headers, inner)).into_response()
+  }
+}
+
+impl<R: Responder, const N: usize> Responder for (StatusCode, [(HeaderName, HeaderValue); N], R) {
+  fn into_response(self) -> Response {
+    let (status, headers, inner) = self;
+    (status, (headers, inner)).into_response()
   }
 }
 
@@ -177,6 +209,24 @@ impl Responder for StatusCode {
     let mut res = new_response(TakoBody::empty());
     *res.status_mut() = self;
     res
+  }
+}
+
+/// Response extension on responses tako builds itself rather than a handler or middleware:
+/// router 404, 405, 505 and timeout answers, and built-in extractor rejections.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct FrameworkGenerated;
+
+impl FrameworkGenerated {
+  /// Adds the marker to `response`.
+  pub fn mark(mut response: Response) -> Response {
+    response.extensions_mut().insert(Self);
+    response
+  }
+
+  /// Whether `response` carries the marker.
+  pub fn is_marked(response: &Response) -> bool {
+    response.extensions().get::<Self>().is_some()
   }
 }
 

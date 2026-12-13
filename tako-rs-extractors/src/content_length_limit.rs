@@ -29,7 +29,7 @@ where
   E: Responder,
 {
   fn into_response(self) -> tako_rs_core::types::Response {
-    match self {
+    let response = match self {
       Self::TooLarge { declared, limit } => (
         StatusCode::PAYLOAD_TOO_LARGE,
         format!("payload too large: declared {declared} bytes, limit {limit} bytes"),
@@ -38,8 +38,9 @@ where
       Self::Malformed => {
         (StatusCode::BAD_REQUEST, "malformed Content-Length header").into_response()
       }
-      Self::Inner(e) => e.into_response(),
-    }
+      Self::Inner(e) => return e.into_response(),
+    };
+    tako_rs_core::responder::FrameworkGenerated::mark(response)
   }
 }
 

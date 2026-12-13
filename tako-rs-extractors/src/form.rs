@@ -94,7 +94,7 @@ impl Responder for FormError {
   /// assert_eq!(response.status(), StatusCode::BAD_REQUEST);
   /// ```
   fn into_response(self) -> tako_rs_core::types::Response {
-    match self {
+    tako_rs_core::responder::FrameworkGenerated::mark(match self {
       FormError::InvalidContentType => (
         StatusCode::BAD_REQUEST,
         "Invalid content type; expected application/x-www-form-urlencoded",
@@ -113,13 +113,13 @@ impl Responder for FormError {
         format!("Failed to deserialize form data: {err}"),
       )
         .into_response(),
-    }
+    })
   }
 }
 
 impl<'a, T> FromRequest<'a> for Form<T>
 where
-  T: DeserializeOwned + Send + 'static,
+  T: DeserializeOwned + Send + 'a,
 {
   type Error = FormError;
   const ENTRIES: Entries = Entries::BODY_LIMIT;

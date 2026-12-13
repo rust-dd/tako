@@ -30,7 +30,7 @@ pub enum TypedHeaderRejection {
 
 impl Responder for TypedHeaderRejection {
   fn into_response(self) -> tako_rs_core::types::Response {
-    match self {
+    tako_rs_core::responder::FrameworkGenerated::mark(match self {
       TypedHeaderRejection::Missing(name) => (
         StatusCode::BAD_REQUEST,
         format!("missing required header: {name}"),
@@ -41,7 +41,7 @@ impl Responder for TypedHeaderRejection {
         format!("invalid header `{name}`: {error}"),
       )
         .into_response(),
-    }
+    })
   }
 }
 

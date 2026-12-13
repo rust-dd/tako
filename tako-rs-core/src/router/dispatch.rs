@@ -25,7 +25,7 @@ use crate::types::Response;
 pub(crate) fn empty_status_response(status: StatusCode) -> Response {
   let mut resp = crate::responder::new_response(TakoBody::empty());
   *resp.status_mut() = status;
-  resp
+  crate::responder::FrameworkGenerated::mark(resp)
 }
 
 impl Router {

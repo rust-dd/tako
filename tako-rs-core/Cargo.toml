@@ -49,6 +49,7 @@ sha1 = { workspace = true, optional = true }
 sha2 = { workspace = true, optional = true }
 smallvec = { workspace = true }
 sonic-rs = { workspace = true, optional = true }
+tako-rs-macros = { workspace = true, optional = true }
 thread_local = { workspace = true }
 tokio = { workspace = true }
 tracing = { workspace = true }
@@ -85,7 +86,7 @@ http3 = ["tako-rs/http3", "dep:rustls"]
 webtransport = ["tako-rs/webtransport", "http3"]
 ahash = ["tako-rs/ahash", "dep:ahash"]
 tako-tracing = ["tako-rs/tako-tracing", "dep:tracing-subscriber"]
-utoipa = ["tako-rs/utoipa", "dep:utoipa"]
+utoipa = ["tako-rs/utoipa", "dep:utoipa", "dep:tako-rs-macros"]
 utoipa-yaml = ["tako-rs/utoipa-yaml", "utoipa", "utoipa/yaml"]
 vespera = ["tako-rs/vespera", "dep:vespera_core"]
 zero-copy-extractors = ["tako-rs/zero-copy-extractors"]

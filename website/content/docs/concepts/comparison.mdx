@@ -49,7 +49,7 @@ Versions compared: Tako 2.4, Axum 0.8, and Actix Web 4.
 | Thread-per-core server | `per-thread` feature | Not built in | Worker-per-core by design |
 | Middleware model | Tako middleware and plugins; no Tower compatibility | Tower layers and `middleware::from_fn` | Actix `Transform` and `middleware::from_fn` |
 | Auth, sessions, CSRF, rate limiting, idempotency | Bundled, feature-gated | Separate crates such as `tower-http`, `tower-sessions`, `tower_governor` | Separate crates such as `actix-session`, `actix-identity`, `actix-governor` |
-| OpenAPI | `utoipa` and `vespera` integrations | Community crates (`utoipa-axum`, `aide`) | Community crates (`utoipa-actix-web`, `apistos`) |
+| OpenAPI | `utoipa` (`routes!` registers and documents a handler in one step) and `vespera` integrations | Community crates (`utoipa-axum`, `aide`) | Community crates (`utoipa-actix-web`, `apistos`) |
 | GraphQL | `async-graphql` integration | `async-graphql-axum` | `async-graphql-actix-web` |
 | Metrics | Prometheus and OpenTelemetry plugins | Community crates | Community crates |
 | First release | 2025 | 2021 | 2017 |

@@ -83,7 +83,7 @@ impl Responder for BearerAuthError {
       ),
       BearerAuthError::EmptyToken => (StatusCode::UNAUTHORIZED, "Bearer token is empty"),
     };
-    (status, message).into_response()
+    tako_rs_core::responder::FrameworkGenerated::mark((status, message).into_response())
   }
 }
 

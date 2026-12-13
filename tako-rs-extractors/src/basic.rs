@@ -82,7 +82,7 @@ impl Responder for BasicAuthError {
         "Invalid credentials format in Basic auth",
       ),
     };
-    (status, message).into_response()
+    tako_rs_core::responder::FrameworkGenerated::mark((status, message).into_response())
   }
 }
 

@@ -3,6 +3,7 @@ use std::path::PathBuf;
 use std::pin::Pin;
 
 use super::Server;
+use crate::ServerError;
 use crate::ServerHandle;
 use crate::builder::spawn::failed_handle;
 use crate::builder::spawn::make_handle;
@@ -40,7 +41,7 @@ impl Server {
     &self,
     path: impl Into<PathBuf>,
     handler: F,
-  ) -> Result<ServerHandle, tako_rs_core::types::BoxError>
+  ) -> Result<ServerHandle, ServerError>
   where
     F: Fn(
         tokio::net::UnixStream,

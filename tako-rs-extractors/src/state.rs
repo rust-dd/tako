@@ -41,11 +41,13 @@ pub struct MissingState;
 
 impl Responder for MissingState {
   fn into_response(self) -> tako_rs_core::types::Response {
-    (
-      http::StatusCode::INTERNAL_SERVER_ERROR,
-      "missing application state",
+    tako_rs_core::responder::FrameworkGenerated::mark(
+      (
+        http::StatusCode::INTERNAL_SERVER_ERROR,
+        "missing application state",
+      )
+        .into_response(),
     )
-      .into_response()
   }
 }
 

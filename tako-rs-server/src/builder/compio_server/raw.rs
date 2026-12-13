@@ -7,6 +7,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 use super::CompioServer;
+use crate::ServerError;
 use crate::ServerHandle;
 use crate::builder::spawn::failed_handle;
 use crate::builder::spawn::make_handle;
@@ -31,7 +32,7 @@ impl CompioServer {
     &self,
     addr: impl Into<String>,
     handler: F,
-  ) -> Result<ServerHandle, tako_rs_core::types::BoxError>
+  ) -> Result<ServerHandle, ServerError>
   where
     F: Fn(compio::net::TcpStream, SocketAddr) -> Pin<Box<dyn Future<Output = std::io::Result<()>>>>
       + Send
@@ -71,7 +72,7 @@ impl CompioServer {
     &self,
     addr: impl Into<String>,
     handler: F,
-  ) -> Result<ServerHandle, tako_rs_core::types::BoxError>
+  ) -> Result<ServerHandle, ServerError>
   where
     F: Fn(Vec<u8>, SocketAddr, Arc<compio::net::UdpSocket>) -> Pin<Box<dyn Future<Output = ()>>>
       + Send
@@ -124,7 +125,7 @@ impl CompioServer {
     &self,
     path: impl Into<PathBuf>,
     handler: F,
-  ) -> Result<ServerHandle, tako_rs_core::types::BoxError>
+  ) -> Result<ServerHandle, ServerError>
   where
     F: Fn(
         compio::net::UnixStream,

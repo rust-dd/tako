@@ -36,7 +36,7 @@ pub enum AcceptLanguageError {
 
 impl Responder for AcceptLanguageError {
   fn into_response(self) -> tako_rs_core::types::Response {
-    match self {
+    tako_rs_core::responder::FrameworkGenerated::mark(match self {
       AcceptLanguageError::MissingHeader => {
         (StatusCode::BAD_REQUEST, "Missing Accept-Language header").into_response()
       }
@@ -48,7 +48,7 @@ impl Responder for AcceptLanguageError {
         format!("Failed to parse Accept-Language header: {err}"),
       )
         .into_response(),
-    }
+    })
   }
 }
 

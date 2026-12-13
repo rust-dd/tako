@@ -114,7 +114,7 @@ impl std::error::Error for JsonError {}
 
 impl Responder for JsonError {
   fn into_response(self) -> crate::types::Response {
-    match self {
+    crate::responder::FrameworkGenerated::mark(match self {
       JsonError::InvalidContentType => (
         StatusCode::BAD_REQUEST,
         "Invalid content type; expected application/json",
@@ -128,13 +128,13 @@ impl Responder for JsonError {
         format!("Failed to deserialize JSON: {err}"),
       )
         .into_response(),
-    }
+    })
   }
 }
 
 impl<'a, T> FromRequest<'a> for Json<T>
 where
-  T: DeserializeOwned + Send + 'static,
+  T: DeserializeOwned + Send + 'a,
 {
   type Error = JsonError;
   const ENTRIES: Entries = Entries::BODY_LIMIT.union(Entries::SIMD_JSON);

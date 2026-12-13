@@ -48,11 +48,13 @@ pub struct ConnectInfoMissing;
 
 impl Responder for ConnectInfoMissing {
   fn into_response(self) -> tako_rs_core::types::Response {
-    (
-      StatusCode::INTERNAL_SERVER_ERROR,
-      "connection info unavailable for this request",
+    tako_rs_core::responder::FrameworkGenerated::mark(
+      (
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "connection info unavailable for this request",
+      )
+        .into_response(),
     )
-      .into_response()
   }
 }
 

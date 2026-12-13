@@ -69,7 +69,7 @@ impl std::error::Error for BodyReadError {}
 
 impl Responder for BodyReadError {
   fn into_response(self) -> Response {
-    (self.status(), self.to_string()).into_response()
+    crate::responder::FrameworkGenerated::mark((self.status(), self.to_string()).into_response())
   }
 }
 

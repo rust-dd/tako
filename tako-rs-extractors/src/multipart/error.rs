@@ -19,7 +19,7 @@ pub enum MultipartError {
 
 impl Responder for MultipartError {
   fn into_response(self) -> tako_rs_core::types::Response {
-    match self {
+    tako_rs_core::responder::FrameworkGenerated::mark(match self {
       MultipartError::MissingContentType => {
         (StatusCode::BAD_REQUEST, "Missing Content-Type header").into_response()
       }
@@ -48,7 +48,7 @@ impl Responder for MultipartError {
         format!("part content-type not allowed: {ct}"),
       )
         .into_response(),
-    }
+    })
   }
 }
 
@@ -114,7 +114,7 @@ impl TypedMultipartError {
 
 impl Responder for TypedMultipartError {
   fn into_response(self) -> tako_rs_core::types::Response {
-    match self {
+    tako_rs_core::responder::FrameworkGenerated::mark(match self {
       TypedMultipartError::MissingContentType => {
         (StatusCode::BAD_REQUEST, "Missing Content-Type header").into_response()
       }
@@ -153,6 +153,6 @@ impl Responder for TypedMultipartError {
         "too many multipart parts in request",
       )
         .into_response(),
-    }
+    })
   }
 }

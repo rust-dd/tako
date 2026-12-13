@@ -1208,6 +1208,7 @@ dependencies = [
  "serde",
  "serde_json",
  "smallvec",
+ "tako-rs-macros",
  "thread_local",
  "tokio",
  "tracing",

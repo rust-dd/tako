@@ -116,7 +116,9 @@ forms, multipart, JWT claims, and protobuf.
 ## Responses and errors
 
 Return `impl Responder` where Axum returns `impl IntoResponse`. Strings, JSON,
-status codes, and `(StatusCode, R)` tuples all implement it. A handler can return
+status codes, and `(StatusCode, R)` tuples all implement it, and so do headers in
+front of a responder, as in `([(SET_COOKIE, value)], Json(me))` with a runtime
+`HeaderValue`. A handler can return
 `Result<T, E>` when both `T` and `E` implement `Responder`, so a custom error type
 implements `Responder` the way it would implement `IntoResponse` in Axum. See
 [Building a REST API](/docs/tutorials/rest-api) for a full error type.

@@ -52,7 +52,7 @@ pub enum ProtobufError {
 
 impl Responder for ProtobufError {
   fn into_response(self) -> tako_rs_core::types::Response {
-    match self {
+    tako_rs_core::responder::FrameworkGenerated::mark(match self {
       ProtobufError::InvalidContentType => (
         StatusCode::BAD_REQUEST,
         "Invalid content type; expected application/x-protobuf or application/protobuf",
@@ -66,7 +66,7 @@ impl Responder for ProtobufError {
         format!("Failed to decode protobuf: {err}"),
       )
         .into_response(),
-    }
+    })
   }
 }
 
@@ -100,7 +100,7 @@ fn is_protobuf_content_type(headers: &http::HeaderMap) -> bool {
 
 impl<'a, T> FromRequest<'a> for Protobuf<T>
 where
-  T: Message + Default + Send + 'static,
+  T: Message + Default + Send + 'a,
 {
   type Error = ProtobufError;
   const ENTRIES: Entries = Entries::BODY_LIMIT;

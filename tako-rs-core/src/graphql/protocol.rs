@@ -19,11 +19,13 @@ pub struct GraphQLProtocolRejection;
 
 impl Responder for GraphQLProtocolRejection {
   fn into_response(self) -> Response {
-    (
-      StatusCode::BAD_REQUEST,
-      "Missing or invalid Sec-WebSocket-Protocol",
+    crate::responder::FrameworkGenerated::mark(
+      (
+        StatusCode::BAD_REQUEST,
+        "Missing or invalid Sec-WebSocket-Protocol",
+      )
+        .into_response(),
     )
-      .into_response()
   }
 }
 

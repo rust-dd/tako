@@ -77,7 +77,7 @@ impl std::error::Error for QueryError {}
 
 impl Responder for QueryError {
   fn into_response(self) -> tako_rs_core::types::Response {
-    match self {
+    tako_rs_core::responder::FrameworkGenerated::mark(match self {
       QueryError::MissingQueryString => (
         StatusCode::BAD_REQUEST,
         "No query string found in request URI",
@@ -88,7 +88,7 @@ impl Responder for QueryError {
         format!("Failed to deserialize query parameters: {err}"),
       )
         .into_response(),
-    }
+    })
   }
 }
 

@@ -43,11 +43,13 @@ impl Responder for MissingExtension {
   fn into_response(self) -> tako_rs_core::types::Response {
     // The full path would leak crate structure to clients.
     let short = self.short_name();
-    (
-      StatusCode::INTERNAL_SERVER_ERROR,
-      format!("missing extension: {short}"),
+    tako_rs_core::responder::FrameworkGenerated::mark(
+      (
+        StatusCode::INTERNAL_SERVER_ERROR,
+        format!("missing extension: {short}"),
+      )
+        .into_response(),
     )
-      .into_response()
   }
 }
 

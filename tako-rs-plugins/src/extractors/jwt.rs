@@ -17,11 +17,13 @@ pub struct UnverifiedClaims;
 
 impl Responder for UnverifiedClaims {
   fn into_response(self) -> tako_rs_core::types::Response {
-    (
-      StatusCode::UNAUTHORIZED,
-      "request was not authenticated by JwtAuth middleware",
+    tako_rs_core::responder::FrameworkGenerated::mark(
+      (
+        StatusCode::UNAUTHORIZED,
+        "request was not authenticated by JwtAuth middleware",
+      )
+        .into_response(),
     )
-      .into_response()
   }
 }
 

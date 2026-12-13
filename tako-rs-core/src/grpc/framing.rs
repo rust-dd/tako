@@ -82,7 +82,7 @@ impl From<GrpcError> for GrpcStatus {
 impl Responder for GrpcError {
   fn into_response(self) -> Response {
     let (code, message) = self.status_parts();
-    build_grpc_error_response(code, message)
+    crate::responder::FrameworkGenerated::mark(build_grpc_error_response(code, message))
   }
 }
 

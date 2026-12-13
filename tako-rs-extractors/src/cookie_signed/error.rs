@@ -10,12 +10,12 @@ pub enum CookieSignedError {
 
 impl Responder for CookieSignedError {
   fn into_response(self) -> tako_rs_core::types::Response {
-    match self {
+    tako_rs_core::responder::FrameworkGenerated::mark(match self {
       CookieSignedError::MissingKey => (
         StatusCode::INTERNAL_SERVER_ERROR,
         "Signed cookie master key not found in request extensions",
       )
         .into_response(),
-    }
+    })
   }
 }

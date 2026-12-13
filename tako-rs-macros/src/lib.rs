@@ -2,6 +2,7 @@
 
 mod expand;
 mod parse;
+mod utoipa_routes;
 
 use proc_macro::TokenStream;
 use syn::ItemFn;
@@ -82,4 +83,17 @@ pub fn head(attr: TokenStream, item: TokenStream) -> TokenStream {
 #[proc_macro_attribute]
 pub fn options(attr: TokenStream, item: TokenStream) -> TokenStream {
   shortcut("OPTIONS", attr, item)
+}
+
+/// Registers `#[utoipa::path]` handlers under their documented methods and path, and returns
+/// an `OpenApi` holding their operations and schemas; use it as `tako::openapi::utoipa::routes!`.
+///
+/// ```ignore
+/// let api = tako::openapi::utoipa::routes!(&mut router, list, create, get);
+/// let mut spec = ApiDoc::openapi();
+/// spec.merge(api);
+/// ```
+#[proc_macro]
+pub fn utoipa_routes(input: TokenStream) -> TokenStream {
+  utoipa_routes::expand(parse_macro_input!(input as utoipa_routes::RoutesInput)).into()
 }

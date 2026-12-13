@@ -157,3 +157,50 @@ pub trait FromRequestParts<'a>: Sized {
     parts: &'a mut Parts,
   ) -> impl core::future::Future<Output = core::result::Result<Self, Self::Error>> + Send + 'a;
 }
+
+/// Opts a [`FromRequestParts`] extractor into [`FromRequest`], so it can also be a handler's
+/// last argument.
+///
+/// ```rust
+/// use http::request::Parts;
+/// use tako::extractors::{FromRequestParts, FromRequestViaParts};
+///
+/// struct Admin;
+///
+/// impl<'a> FromRequestParts<'a> for Admin {
+///     type Error = http::StatusCode;
+///
+///     async fn from_request_parts(parts: &'a mut Parts) -> Result<Self, Self::Error> {
+///         parts.headers.contains_key("x-admin").then_some(Admin).ok_or(http::StatusCode::FORBIDDEN)
+///     }
+/// }
+///
+/// impl FromRequestViaParts for Admin {}
+///
+/// async fn me(_admin: Admin) -> &'static str {
+///     "admin"
+/// }
+///
+/// tako::router::Router::new().get("/me", me);
+/// ```
+pub trait FromRequestViaParts {}
+
+impl<'a, T, E> FromRequest<'a> for T
+where
+  T: for<'p> FromRequestParts<'p, Error = E> + FromRequestViaParts + Send + 'a,
+  E: crate::responder::Responder + Send + 'a,
+{
+  type Error = E;
+  const ENTRIES: Entries = <T as FromRequestParts<'static>>::ENTRIES;
+
+  fn from_request(
+    req: &'a mut crate::types::Request,
+  ) -> impl core::future::Future<Output = core::result::Result<Self, Self::Error>> + Send + 'a {
+    async move {
+      let (mut parts, body) = std::mem::take(req).into_parts();
+      let result = T::from_request_parts(&mut parts).await;
+      *req = crate::types::Request::from_parts(parts, body);
+      result
+    }
+  }
+}

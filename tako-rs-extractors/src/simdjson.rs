@@ -90,7 +90,7 @@ pub enum SimdJsonError {
 
 impl Responder for SimdJsonError {
   fn into_response(self) -> Response {
-    match self {
+    tako_rs_core::responder::FrameworkGenerated::mark(match self {
       SimdJsonError::InvalidContentType => (
         StatusCode::BAD_REQUEST,
         "Invalid content type; expected JSON",
@@ -104,14 +104,14 @@ impl Responder for SimdJsonError {
         format!("Failed to deserialize JSON: {err}"),
       )
         .into_response(),
-    }
+    })
   }
 }
 
 #[cfg(feature = "simd-json-impl")]
 impl<'a, T> FromRequest<'a> for SimdJson<T>
 where
-  T: DeserializeOwned + Send + 'static,
+  T: DeserializeOwned + Send + 'a,
 {
   type Error = SimdJsonError;
   const ENTRIES: Entries = Entries::BODY_LIMIT;
@@ -195,7 +195,7 @@ pub struct SonicJson<T>(pub T);
 #[cfg(feature = "simd-sonic")]
 impl<'a, T> FromRequest<'a> for SonicJson<T>
 where
-  T: DeserializeOwned + Send + 'static,
+  T: DeserializeOwned + Send + 'a,
 {
   type Error = SimdJsonError;
   const ENTRIES: Entries = Entries::BODY_LIMIT;

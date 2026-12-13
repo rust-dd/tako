@@ -62,7 +62,7 @@ fi
 # Verified against `tako-*/Cargo.toml` `tako-*.workspace = true` entries.
 PUBLISH_ORDER=(
   "tako-rs-macros"     # no internal deps
-  "tako-rs-core"       # no internal deps
+  "tako-rs-core"       # tako-rs-macros
   "tako-rs-extractors" # tako-rs-core
   "tako-rs-server"     # tako-rs-core
   "tako-rs-server-pt"  # tako-rs-core

@@ -5032,6 +5032,7 @@ dependencies = [
  "smallvec",
  "sonic-rs",
  "tako-rs",
+ "tako-rs-macros",
  "thread_local",
  "tokio",
  "tracing",

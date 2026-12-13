@@ -7,6 +7,13 @@ use std::time::Duration;
 #[derive(Debug, Clone)]
 pub struct ServerError(pub(crate) Arc<dyn std::error::Error + Send + Sync>);
 
+impl ServerError {
+  /// Returns the underlying error if it is an `E`.
+  pub fn downcast_ref<E: std::error::Error + 'static>(&self) -> Option<&E> {
+    self.0.downcast_ref()
+  }
+}
+
 impl std::fmt::Display for ServerError {
   fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
     self.0.fmt(f)
@@ -22,6 +29,36 @@ impl std::error::Error for ServerError {
 impl From<tako_rs_core::types::BoxError> for ServerError {
   fn from(error: tako_rs_core::types::BoxError) -> Self {
     Self(Arc::from(error))
+  }
+}
+
+impl From<std::io::Error> for ServerError {
+  fn from(error: std::io::Error) -> Self {
+    Self(Arc::new(error))
+  }
+}
+
+impl From<crate::config::ServerConfigError> for ServerError {
+  fn from(error: crate::config::ServerConfigError) -> Self {
+    Self(Arc::new(error))
+  }
+}
+
+impl From<anyhow::Error> for ServerError {
+  fn from(error: anyhow::Error) -> Self {
+    Self(Arc::from(tako_rs_core::types::BoxError::from(error)))
+  }
+}
+
+impl From<String> for ServerError {
+  fn from(message: String) -> Self {
+    Self(Arc::from(tako_rs_core::types::BoxError::from(message)))
+  }
+}
+
+impl From<&'static str> for ServerError {
+  fn from(message: &'static str) -> Self {
+    Self(Arc::from(tako_rs_core::types::BoxError::from(message)))
   }
 }
 

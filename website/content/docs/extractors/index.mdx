@@ -156,46 +156,37 @@ complete list.
 
 The last handler argument must implement `FromRequest`; earlier ones must
 implement `FromRequestParts`. An extractor that only reads headers, the URI, or
-extensions implements both, so it fits any position. Set `ENTRIES` to the
-framework entries it reads; this one reads none:
+extensions implements `FromRequestParts` and adds an empty `FromRequestViaParts`
+impl, which derives `FromRequest` from it so the extractor fits any position.
+Set `ENTRIES` to the framework entries it reads; this one reads none:
 
 ```rust
 use http::request::Parts;
 use tako::StatusCode;
 use tako::extractors::Entries;
-use tako::extractors::FromRequest;
 use tako::extractors::FromRequestParts;
-use tako::header::HeaderMap;
-use tako::types::Request;
+use tako::extractors::FromRequestViaParts;
 
 struct RequestId(String);
-
-fn request_id(headers: &HeaderMap) -> Result<RequestId, StatusCode> {
-  headers
-    .get("x-request-id")
-    .and_then(|value| value.to_str().ok())
-    .map(|id| RequestId(id.to_owned()))
-    .ok_or(StatusCode::BAD_REQUEST)
-}
 
 impl<'a> FromRequestParts<'a> for RequestId {
   type Error = StatusCode;
   const ENTRIES: Entries = Entries::NONE;
 
   async fn from_request_parts(parts: &'a mut Parts) -> Result<Self, Self::Error> {
-    request_id(&parts.headers)
+    parts
+      .headers
+      .get("x-request-id")
+      .and_then(|value| value.to_str().ok())
+      .map(|id| RequestId(id.to_owned()))
+      .ok_or(StatusCode::BAD_REQUEST)
   }
 }
 
-impl<'a> FromRequest<'a> for RequestId {
-  type Error = StatusCode;
-  const ENTRIES: Entries = Entries::NONE;
-
-  async fn from_request(req: &'a mut Request) -> Result<Self, Self::Error> {
-    request_id(req.headers())
-  }
-}
+impl FromRequestViaParts for RequestId {}
 ```
+
+A type that also implements `FromRequest` by hand skips `FromRequestViaParts`.
 
 The router can attach these entries to a request's extensions:
 

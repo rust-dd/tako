@@ -71,13 +71,13 @@ pub enum CookiePrivateError {
 
 impl Responder for CookiePrivateError {
   fn into_response(self) -> tako_rs_core::types::Response {
-    match self {
+    tako_rs_core::responder::FrameworkGenerated::mark(match self {
       CookiePrivateError::MissingKey => (
         StatusCode::INTERNAL_SERVER_ERROR,
         "Private cookie master key not found in request extensions",
       )
         .into_response(),
-    }
+    })
   }
 }
 

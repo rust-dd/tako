@@ -19,7 +19,7 @@ pub enum FormBorrowedError {
 
 impl Responder for FormBorrowedError {
   fn into_response(self) -> tako_rs_core::types::Response {
-    match self {
+    tako_rs_core::responder::FrameworkGenerated::mark(match self {
       Self::InvalidContentType => (
         StatusCode::BAD_REQUEST,
         "invalid content type; expected application/x-www-form-urlencoded",
@@ -33,7 +33,7 @@ impl Responder for FormBorrowedError {
         format!("failed to deserialize form: {e}"),
       )
         .into_response(),
-    }
+    })
   }
 }
 

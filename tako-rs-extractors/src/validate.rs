@@ -87,11 +87,12 @@ impl<E: Responder> Responder for ValidatedError<E> {
           "status": 422_u16,
           "detail": detail,
         });
-        http::Response::builder()
+        let response = http::Response::builder()
           .status(StatusCode::UNPROCESSABLE_ENTITY)
           .header(CONTENT_TYPE, "application/problem+json")
           .body(tako_rs_core::body::TakoBody::from(body.to_string()))
-          .expect("valid problem+json response")
+          .expect("valid problem+json response");
+        tako_rs_core::responder::FrameworkGenerated::mark(response)
       }
     }
   }

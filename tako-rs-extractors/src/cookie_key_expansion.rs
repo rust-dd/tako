@@ -82,7 +82,7 @@ pub enum CookieKeyExpansionError {
 
 impl Responder for CookieKeyExpansionError {
   fn into_response(self) -> tako_rs_core::types::Response {
-    match self {
+    tako_rs_core::responder::FrameworkGenerated::mark(match self {
       CookieKeyExpansionError::MissingConfig => (
         StatusCode::INTERNAL_SERVER_ERROR,
         "Key expansion configuration not found in request extensions",
@@ -93,7 +93,7 @@ impl Responder for CookieKeyExpansionError {
         format!("Key derivation failed: {err}"),
       )
         .into_response(),
-    }
+    })
   }
 }
 

@@ -32,7 +32,7 @@ impl std::error::Error for ParamsError {}
 impl Responder for ParamsError {
   /// `MissingPathParams` answers 500 with a generic body that keeps routing details private.
   fn into_response(self) -> crate::types::Response {
-    match self {
+    crate::responder::FrameworkGenerated::mark(match self {
       ParamsError::MissingPathParams => {
         (StatusCode::INTERNAL_SERVER_ERROR, "Internal routing error").into_response()
       }
@@ -41,7 +41,7 @@ impl Responder for ParamsError {
         format!("Failed to deserialize path parameters: {err}"),
       )
         .into_response(),
-    }
+    })
   }
 }
 

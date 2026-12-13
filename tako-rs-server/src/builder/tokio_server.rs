@@ -8,6 +8,7 @@ use std::sync::Arc;
 use tako_rs_core::router::Router;
 use tokio::net::TcpListener;
 
+use super::handle::ServerError;
 use super::handle::ServerHandle;
 use super::spawn::make_handle;
 use super::spawn::spawn_done;
@@ -107,7 +108,7 @@ impl Server {
     &self,
     listener: TcpListener,
     router: Router,
-  ) -> Result<ServerHandle, tako_rs_core::types::BoxError> {
+  ) -> Result<ServerHandle, ServerError> {
     self.config.validate()?;
 
     #[cfg(feature = "plugins")]
@@ -140,7 +141,7 @@ impl Server {
     &self,
     listener: TcpListener,
     router: Router,
-  ) -> Result<ServerHandle, tako_rs_core::types::BoxError> {
+  ) -> Result<ServerHandle, ServerError> {
     self.config.validate()?;
 
     #[cfg(feature = "plugins")]
@@ -167,7 +168,7 @@ impl Server {
     &self,
     listener: TcpListener,
     router: Router,
-  ) -> Result<ServerHandle, tako_rs_core::types::BoxError> {
+  ) -> Result<ServerHandle, ServerError> {
     self.config.validate()?;
 
     let tls = self
@@ -206,7 +207,7 @@ impl Server {
     &self,
     addr: impl Into<String>,
     router: Router,
-  ) -> Result<ServerHandle, tako_rs_core::types::BoxError> {
+  ) -> Result<ServerHandle, ServerError> {
     self.config.validate()?;
 
     let tls = self
@@ -257,7 +258,7 @@ impl Server {
     &self,
     path: impl Into<PathBuf>,
     router: Router,
-  ) -> Result<ServerHandle, tako_rs_core::types::BoxError> {
+  ) -> Result<ServerHandle, ServerError> {
     self.config.validate()?;
 
     let path = path.into();
@@ -289,7 +290,7 @@ impl Server {
     cid: u32,
     port: u32,
     router: Router,
-  ) -> Result<ServerHandle, tako_rs_core::types::BoxError> {
+  ) -> Result<ServerHandle, ServerError> {
     self.config.validate()?;
 
     #[cfg(feature = "plugins")]
@@ -326,7 +327,7 @@ impl Server {
     &self,
     listener: TcpListener,
     router: Router,
-  ) -> Result<ServerHandle, tako_rs_core::types::BoxError> {
+  ) -> Result<ServerHandle, ServerError> {
     self.config.validate()?;
 
     #[cfg(feature = "plugins")]
@@ -366,7 +367,7 @@ impl Server {
     &self,
     addr: impl Into<String>,
     handler: F,
-  ) -> Result<ServerHandle, tako_rs_core::types::BoxError>
+  ) -> Result<ServerHandle, ServerError>
   where
     F: Fn(
         tokio::net::TcpStream,
@@ -415,7 +416,7 @@ impl Server {
     &self,
     addr: impl Into<String>,
     handler: F,
-  ) -> Result<ServerHandle, tako_rs_core::types::BoxError>
+  ) -> Result<ServerHandle, ServerError>
   where
     F: Fn(
         Vec<u8>,
