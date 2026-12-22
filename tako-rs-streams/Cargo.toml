@@ -31,6 +31,7 @@ quinn = { workspace = true, optional = true }
 quinn-proto = { workspace = true, optional = true }
 quinn-udp = { workspace = true, optional = true }
 rustls = { workspace = true, optional = true }
+scc = { workspace = true }
 send_wrapper = { workspace = true, optional = true }
 tako-rs-core = { workspace = true }
 tokio = { workspace = true }

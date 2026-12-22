@@ -28,7 +28,7 @@ pub(crate) async fn run_with_rustls_config(
     #[cfg(feature = "http3-qlog")]
     None,
   )?;
-  run_endpoint(endpoint, router, signal, config).await
+  run_endpoint(endpoint, Arc::new(router), signal, config).await
 }
 
 pub(crate) fn bind_endpoint(
@@ -71,7 +71,7 @@ pub(crate) fn bind_endpoint(
 
 pub(crate) async fn run_endpoint(
   bound: BoundEndpoint<quinn::Endpoint>,
-  router: Router,
+  router: Arc<Router>,
   signal: Option<impl Future<Output = ()> + Send + 'static>,
   config: ServerConfig,
 ) -> Result<(), BoxError> {
@@ -81,7 +81,6 @@ pub(crate) async fn run_endpoint(
     endpoint,
     connections,
   } = bound;
-  let router = Arc::new(router);
 
   #[cfg(feature = "plugins")]
   router.setup_plugins_once()?;

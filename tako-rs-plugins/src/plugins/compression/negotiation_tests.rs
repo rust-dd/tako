@@ -10,13 +10,14 @@ fn negotiation_preserves_preferences_exclusions_and_parameters() {
     ("gzip", Some(Encoding::Gzip)),
     ("GZip", Some(Encoding::Gzip)),
     (" gzip ; Q=0.5 ", Some(Encoding::Gzip)),
-    ("deflate, gzip, br", Some(Encoding::Brotli)),
-    ("gzip;q=1, br;q=0.1", Some(Encoding::Brotli)),
+    ("deflate, gzip, br", Some(Encoding::Gzip)),
+    ("gzip;q=1, br;q=0.1", Some(Encoding::Gzip)),
+    ("br;q=1, gzip;q=0.5", Some(Encoding::Brotli)),
     ("br;q=0, gzip;q=0.5", Some(Encoding::Gzip)),
     ("gzip;q=0, br;q=0, *;q=1", Some(Encoding::Deflate)),
     ("gzip, *;q=0", Some(Encoding::Gzip)),
     ("gzip;q=0, *;q=0", None),
-    ("unknown;q=1, *;q=0.5", Some(Encoding::Brotli)),
+    ("unknown;q=1, *;q=0.5", Some(Encoding::Gzip)),
     (", , ;q=1, gzip", Some(Encoding::Gzip)),
     ("gzip;extension=value;q=0.5", Some(Encoding::Gzip)),
     ("gzip;q=invalid", None),
@@ -26,7 +27,7 @@ fn negotiation_preserves_preferences_exclusions_and_parameters() {
     ("gzip;q=0, GZIP;q=1", None),
     ("gzip;q=invalid, GZIP;q=1", Some(Encoding::Gzip)),
     ("*;q=0, *;q=1", None),
-    ("*;q=invalid, *;q=1", Some(Encoding::Brotli)),
+    ("*;q=invalid, *;q=1", Some(Encoding::Gzip)),
   ] {
     assert_eq!(choose_encoding(header, &enabled), expected, "{header}");
   }

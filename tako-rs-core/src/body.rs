@@ -45,11 +45,13 @@ use http_body_util::StreamBody;
 use crate::types::BoxBody;
 use crate::types::BoxError;
 
-/// `Full`, `Empty` and hyper's `Incoming` are stored unboxed; any other body is boxed.
+/// `Full`, `Empty`, hyper's `Incoming` and data followed by trailers are stored unboxed; any
+/// other body is boxed.
 enum BodyInner {
   Full(Full<Bytes>),
   Empty(Empty<Bytes>),
   Incoming(hyper::body::Incoming),
+  Trailed(Option<Bytes>, Option<http::HeaderMap>),
   Boxed(BoxBody),
 }
 
@@ -88,6 +90,14 @@ impl TakoBody {
   /// Whether the body is buffered and cannot contain trailers.
   pub(crate) fn is_buffered(&self) -> bool {
     matches!(self.0, BodyInner::Full(_) | BodyInner::Empty(_))
+  }
+
+  /// The trailers of a [`with_trailers`](Self::with_trailers) body not yet sent.
+  pub(crate) fn trailers_mut(&mut self) -> Option<&mut http::HeaderMap> {
+    match &mut self.0 {
+      BodyInner::Trailed(_, trailers) => trailers.as_mut(),
+      _ => None,
+    }
   }
 
   /// Returns bytes only for an already buffered body, without polling a stream.
@@ -152,6 +162,13 @@ impl TakoBody {
   {
     let body = StreamBody::new(stream.map_err(Into::into)).boxed_unsync();
     Self(BodyInner::Boxed(body))
+  }
+
+  /// One data frame followed by trailers, **without heap-boxing**. Its length stays unknown so
+  /// HTTP/1.1 sends it chunked, the only framing that carries trailers.
+  #[must_use]
+  pub fn with_trailers(data: Bytes, trailers: http::HeaderMap) -> Self {
+    Self(BodyInner::Trailed(Some(data), Some(trailers)))
   }
 
   /// Creates an empty body with no content **without heap-boxing**.
@@ -227,6 +244,13 @@ impl Body for TakoBody {
       BodyInner::Full(body) => map_infallible_frame(Pin::new(body).poll_frame(cx)),
       BodyInner::Empty(body) => map_infallible_frame(Pin::new(body).poll_frame(cx)),
       BodyInner::Incoming(body) => map_hyper_frame(Pin::new(body).poll_frame(cx)),
+      BodyInner::Trailed(data, trailers) => Poll::Ready(
+        data
+          .take()
+          .map(Frame::data)
+          .or_else(|| trailers.take().map(Frame::trailers))
+          .map(Ok),
+      ),
       BodyInner::Boxed(body) => Pin::new(body).poll_frame(cx),
     }
   }
@@ -237,6 +261,11 @@ impl Body for TakoBody {
       BodyInner::Full(body) => body.size_hint(),
       BodyInner::Empty(body) => body.size_hint(),
       BodyInner::Incoming(body) => body.size_hint(),
+      BodyInner::Trailed(data, _) => {
+        let mut hint = SizeHint::new();
+        hint.set_lower(data.as_ref().map_or(0, |data| data.len() as u64));
+        hint
+      }
       BodyInner::Boxed(body) => body.size_hint(),
     }
   }
@@ -247,6 +276,7 @@ impl Body for TakoBody {
       BodyInner::Full(body) => body.is_end_stream(),
       BodyInner::Empty(body) => body.is_end_stream(),
       BodyInner::Incoming(body) => body.is_end_stream(),
+      BodyInner::Trailed(data, trailers) => data.is_none() && trailers.is_none(),
       BodyInner::Boxed(body) => body.is_end_stream(),
     }
   }

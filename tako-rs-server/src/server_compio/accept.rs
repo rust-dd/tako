@@ -102,6 +102,7 @@ where
   let mut accept_backoff = config.accept_backoff;
 
   let cancel = CancellationToken::new();
+  let stopping = Arc::new(tako_rs_core::server_support::ShutdownSignal::default());
   let mut signal = std::pin::pin!(signal);
 
   loop {
@@ -141,7 +142,10 @@ where
           peer,
           router.clone(),
           protocol,
-          settings.clone().with_upgrades(upgrades.registry()),
+          settings
+            .clone()
+            .with_upgrades(upgrades.registry())
+            .with_stopping(Arc::clone(&stopping)),
           cancel.clone(),
           permit,
         )));
@@ -155,6 +159,7 @@ where
   }
 
   cancel.cancel();
+  stopping.trigger();
   upgrades.trigger();
   if compio::time::timeout(drain_timeout, async {
     while connections.next().await.is_some() {}

@@ -17,9 +17,10 @@ use rustls::ServerConfig as RustlsServerConfig;
 use tako_rs_core::conn_info::ConnInfo;
 use tako_rs_core::conn_info::TlsInfo;
 use tako_rs_core::router::Router;
+use tako_rs_core::server_support::Graceful;
 use tako_rs_core::server_support::Leased;
+use tako_rs_core::server_support::ShutdownSignal;
 use tako_rs_core::server_support::UpgradeSupervisor;
-use tako_rs_core::server_support::drive_connection;
 use tako_rs_core::server_support::http_service_with_upgrades;
 #[cfg(feature = "signals")]
 use tako_rs_core::signals::transport as signal_tx;
@@ -92,6 +93,8 @@ pub(crate) async fn run_supervised(
   let mut accept_backoff = config.accept_backoff;
 
   let cancel = CancellationToken::new();
+
+  let stopping = Arc::new(ShutdownSignal::default());
   let signal = signal.map(|s| Box::pin(s));
   let mut signal_fused = std::pin::pin!(async {
     if let Some(s) = signal {
@@ -143,6 +146,8 @@ pub(crate) async fn run_supervised(
         let router = router.clone();
 
         let conn_cancel = cancel.clone();
+
+        let stopping = Arc::clone(&stopping);
         let registry = upgrades.registry();
 
         connections.push(compio::runtime::spawn(async move {
@@ -207,11 +212,11 @@ pub(crate) async fn run_supervised(
 
           #[cfg(feature = "http2")]
           if proto.as_deref() == Some(b"h2") {
-            if let Err(e) = drive_connection(
+            if let Err(e) = Graceful::new(
               h2.builder()
                 .serve_connection(io, ServiceSendWrapper::new(svc)),
-              conn_cancel.cancelled(),
               http2::Connection::graceful_shutdown,
+              Arc::clone(&stopping),
             )
             .await
             {
@@ -229,10 +234,10 @@ pub(crate) async fn run_supervised(
           h1.timer(cyper_core::CompioTimer)
             .header_read_timeout(header_read_timeout);
 
-          if let Err(e) = drive_connection(
+          if let Err(e) = Graceful::new(
             h1.serve_connection(io, svc).with_upgrades(),
-            conn_cancel.cancelled(),
             hyper::server::conn::http1::UpgradeableConnection::graceful_shutdown,
+            Arc::clone(&stopping),
           )
           .await
           {
@@ -257,6 +262,7 @@ pub(crate) async fn run_supervised(
   }
 
   cancel.cancel();
+  stopping.trigger();
   upgrades.trigger();
   if compio::time::timeout(drain_timeout, async {
     while connections.next().await.is_some() {}

@@ -11,9 +11,10 @@ use tako_rs_core::conn_info::ConnInfo;
 use tako_rs_core::conn_info::TlsInfo;
 use tako_rs_core::router::Router;
 use tako_rs_core::server_support::ConnectionTimer;
+use tako_rs_core::server_support::Graceful;
 use tako_rs_core::server_support::Leased;
+use tako_rs_core::server_support::ShutdownSignal;
 use tako_rs_core::server_support::UpgradeSupervisor;
-use tako_rs_core::server_support::drive_connection;
 use tako_rs_core::server_support::http_service_with_upgrades;
 #[cfg(feature = "signals")]
 use tako_rs_core::signals::transport as signal_tx;
@@ -85,6 +86,8 @@ pub(crate) async fn run_supervised(
   let settings = H2Settings::from(&config);
 
   let cancel = tokio_util::sync::CancellationToken::new();
+  // Connections watch this flag instead of the token, whose waiter list is one lock for all.
+  let stopping = Arc::new(ShutdownSignal::default());
   let mut signal_tasks = JoinSet::new();
   if let Some(s) = signal {
     let cancel_for_signal = cancel.clone();
@@ -126,6 +129,7 @@ pub(crate) async fn run_supervised(
         let registry = upgrades.registry();
 
         let conn_cancel = cancel.clone();
+        let stopping = Arc::clone(&stopping);
         join_set.spawn(async move {
 
           let handshake = tokio::select! {
@@ -193,7 +197,7 @@ pub(crate) async fn run_supervised(
             h2.timer(hyper_util::rt::TokioTimer::new());
             settings.apply(&mut h2);
 
-            if let Err(e) = drive_connection(h2.serve_connection(io, svc), conn_cancel.cancelled(), hyper::server::conn::http2::Connection::graceful_shutdown).await {
+            if let Err(e) = Graceful::new(h2.serve_connection(io, svc), http2::Connection::graceful_shutdown, stopping).await {
               tracing::debug!("HTTP/2 error: {e}");
             }
 
@@ -207,7 +211,7 @@ pub(crate) async fn run_supervised(
           h1.timer(ConnectionTimer::new());
           h1.header_read_timeout(header_read_timeout);
 
-          if let Err(e) = drive_connection(h1.serve_connection(io, svc).with_upgrades(), conn_cancel.cancelled(), hyper::server::conn::http1::UpgradeableConnection::graceful_shutdown).await {
+          if let Err(e) = Graceful::new(h1.serve_connection(io, svc).with_upgrades(), http1::UpgradeableConnection::graceful_shutdown, stopping).await {
             if e.is_incomplete_message() {
               tracing::debug!("TLS HTTP/1.1 client disconnected mid-message: {e}");
             } else {
@@ -227,6 +231,7 @@ pub(crate) async fn run_supervised(
     }
   }
 
+  stopping.trigger();
   upgrades.trigger();
   let drain = tokio::time::timeout(drain_timeout, async {
     while join_set.join_next().await.is_some() {}

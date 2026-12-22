@@ -78,11 +78,7 @@ where
 
 pub(super) fn buffered(body: Bytes, trailers: Option<HeaderMap>) -> TakoBody {
   match trailers {
-    // HTTP/1 needs unknown length to select chunked framing and carry trailers.
-    Some(trailers) => TakoBody::from_try_stream(futures_util::stream::iter([
-      Ok::<_, BoxError>(Frame::data(body)),
-      Ok(Frame::trailers(trailers)),
-    ])),
+    Some(trailers) => TakoBody::with_trailers(body, trailers),
     None => TakoBody::from(body),
   }
 }

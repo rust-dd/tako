@@ -101,7 +101,10 @@ router.plugin(compression);
 ```
 
 Per-algorithm levels are set with `gzip_level`, `brotli_level`,
-`deflate_level`, and `zstd_level`. `content_types(policy)` controls which MIME
+`deflate_level`, and `zstd_level`; gzip defaults to 1, Brotli to 3, DEFLATE to 5
+and zstd to 3. The highest `Accept-Encoding` q-value wins; equal ones prefer
+gzip, then Brotli, DEFLATE and zstd, since gzip is the cheapest to produce per
+request. Precompressed `.br` sidecars served by `ServeDir` are not affected. `content_types(policy)` controls which MIME
 types are compressed, and `protect_sensitive(true)` skips compression on
 responses that could be vulnerable to compression side-channels.
 

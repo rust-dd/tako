@@ -10,15 +10,13 @@ mod shutdown;
 mod timer;
 mod upgrades;
 
-use std::future::Future;
-use std::pin::Pin;
 use std::sync::Arc;
 
 pub use conn::ConnActivity;
 pub use conn::ConnCtx;
 pub use conn::tcp_service;
 pub use driver::ConnDriver;
-use futures_util::future::Either;
+pub use driver::Graceful;
 pub use headers::sanitize_response;
 pub use http::dispatch_with_info;
 pub use http::http_service;
@@ -39,24 +37,6 @@ use crate::router::Router;
 #[must_use]
 pub fn connection_router(router: &Arc<Router>) -> Arc<Arc<Router>> {
   Arc::new(Arc::clone(router))
-}
-
-/// Drives a connection, notifying it once when shutdown starts.
-pub async fn drive_connection<C, S, G>(connection: C, shutdown: S, graceful: G) -> C::Output
-where
-  C: Future,
-  S: Future<Output = ()>,
-  G: FnOnce(Pin<&mut C>),
-{
-  let mut connection = std::pin::pin!(connection);
-  let shutdown = std::pin::pin!(shutdown);
-  match futures_util::future::select(connection.as_mut(), shutdown).await {
-    Either::Left((result, _)) => result,
-    Either::Right(_) => {
-      graceful(connection.as_mut());
-      connection.await
-    }
-  }
 }
 
 /// Waits for Ctrl+C or, on Unix, SIGTERM, using a dedicated signal driver

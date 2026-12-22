@@ -4,15 +4,10 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
-use hyper::server::conn::http1;
 use tako_rs_core::router::Router;
-use tako_rs_core::server_support::ConnCtx;
-use tako_rs_core::server_support::ConnDriver;
-use tako_rs_core::server_support::Http1Io;
 use tako_rs_core::server_support::Leased;
 use tako_rs_core::server_support::ShutdownSignal;
 use tako_rs_core::server_support::UpgradeSupervisor;
-use tako_rs_core::server_support::tcp_service;
 use tokio::net::TcpListener;
 use tokio::net::TcpStream;
 use tokio::runtime::Builder;
@@ -25,7 +20,9 @@ use crate::balance::Handoff;
 use crate::balance::LiveConnection;
 use crate::balance::WorkerBalance;
 use crate::config::PerThreadConfig;
+use crate::conn::Conn;
 use crate::listener::bind_reuseport;
+use crate::protocol::Protocol;
 use crate::shutdown::PerThreadShutdown;
 
 pub(crate) fn worker_main(
@@ -35,7 +32,9 @@ pub(crate) fn worker_main(
   cfg: PerThreadConfig,
   shutdown: PerThreadShutdown,
   balance: Option<WorkerBalance>,
+  protocol: Protocol,
 ) -> Result<(), PerThreadError> {
+  let protocol = Rc::new(protocol.for_worker());
   #[cfg(feature = "affinity")]
   if cfg.pin_to_core {
     if let Some(ids) = core_affinity::get_core_ids() {
@@ -180,37 +179,17 @@ pub(crate) fn worker_main(
       } else {
         None
       };
-      let ctx = Rc::new(ConnCtx::new(Arc::clone(&router), peer).with_upgrades(upgrades.registry()));
-      let io = Http1Io::new(
-        hyper_util::rt::TokioIo::new(Leased::new(stream, (live, permit))),
-        Arc::clone(&ctx.activity),
-      );
-      let stopping = Arc::clone(&stopping);
-      let header_read_timeout = cfg.header_read_timeout;
-
-      connection_handles.spawn_local(async move {
-        let mut http = http1::Builder::new();
-        http.keep_alive(true);
-        http.pipeline_flush(true);
-        let conn = http
-          .serve_connection(io, tcp_service(Rc::clone(&ctx)))
-          .with_upgrades();
-        let driven = ConnDriver::new(
-          conn,
-          http1::UpgradeableConnection::graceful_shutdown,
-          stopping,
-          ctx,
-          header_read_timeout,
-        );
-        match driven.await {
-          Some(Err(err)) if err.is_incomplete_message() => {
-            tracing::debug!("worker {worker_id}: client disconnected mid-message: {err}");
-          }
-          Some(Err(err)) => tracing::error!("worker {worker_id}: connection error: {err}"),
-          Some(Ok(())) => {}
-          None => tracing::debug!("worker {worker_id}: closed {peer} at the header deadline"),
-        }
-      });
+      let conn = Conn {
+        io: Leased::new(stream, (live, permit)),
+        peer,
+        router: Arc::clone(&router),
+        upgrades: upgrades.registry(),
+        stopping: Arc::clone(&stopping),
+        header_read_timeout: cfg.header_read_timeout,
+        worker_id,
+      };
+      let protocol = Rc::clone(&protocol);
+      connection_handles.spawn_local(async move { protocol.serve(conn).await });
 
       while connection_handles.try_join_next().is_some() {}
     }

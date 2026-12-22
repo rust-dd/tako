@@ -5,6 +5,10 @@ updates:
     schedule:
       interval: weekly
       day: sunday
+    ignore:
+      # 0.4.21 costs about 20% more CPU per HTTP/2 request on the multi-thread runtime.
+      - dependency-name: h2
+        versions: ["0.4.21"]
     groups:
       cargo-semver-compatible:
         update-types: [minor, patch]

@@ -230,7 +230,48 @@ impl Server {
     );
     spawn_done(
       &handle,
-      crate::server_h3::run::run_endpoint(endpoint, router, Some(signal), self.config.clone()),
+      crate::server_h3::run::run_endpoint(
+        endpoint,
+        std::sync::Arc::new(router),
+        Some(signal),
+        self.config.clone(),
+      ),
+    );
+    Ok(handle)
+  }
+
+  /// [`Self::try_spawn_h3`] on `workers` threads, each with its own `SO_REUSEPORT` socket, QUIC
+  /// endpoint and current-thread runtime. A client whose address changes mid-connection may
+  /// reach another worker, so QUIC connection migration is not supported.
+  #[cfg(feature = "http3")]
+  pub fn try_spawn_h3_per_thread(
+    &self,
+    addr: impl Into<String>,
+    router: Router,
+    workers: usize,
+  ) -> Result<ServerHandle, ServerError> {
+    self.config.validate()?;
+
+    let tls = self
+      .tls
+      .as_ref()
+      .ok_or("TLS certificate configuration is required")?;
+    let tls = build_rustls_server_config(tls, vec![b"h3".to_vec()])?;
+    #[cfg(feature = "plugins")]
+    router.setup_plugins_once()?;
+    let sockets = crate::server_h3::per_thread::bind_sockets(&addr.into(), workers)?;
+    let (handle, signal) = make_handle(self.config.drain_timeout, Some(sockets[0].local_addr()?));
+    spawn_done(
+      &handle,
+      crate::server_h3::per_thread::run(
+        sockets,
+        router,
+        tls,
+        signal,
+        self.config.clone(),
+        #[cfg(feature = "http3-qlog")]
+        self.h3_qlog_dir.clone(),
+      ),
     );
     Ok(handle)
   }

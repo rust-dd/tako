@@ -110,6 +110,17 @@ and a `PerThreadShutdown` for explicit control. Enabling
 `per-thread-compio` also selects Compio for all shared runtime-dependent code.
 These entry points live in `tako-rs-server-pt`.
 
+On Tokio the same workers also speak HTTP/2 and TLS:
+`serve_per_thread_h2c(addr, router, config)` (feature `http2`) serves HTTP/2
+with prior knowledge, and `serve_per_thread_tls(addr, router, tls, config)`
+(feature `tls`) serves HTTP/1.1 with WebSocket upgrades, or HTTP/2 when the
+`rustls::ServerConfig` offers `h2` through ALPN; build it with
+`tako::build_rustls_server_config`. Both have `spawn_*_supervised` variants.
+A connection and its HTTP/2 streams stay on the worker that accepted it, which
+avoids the cross-thread wake-ups of the multi-thread `Server` and is several
+times faster under load. For HTTP/3 on per-thread workers, see
+[HTTP/3](/docs/transports/http3#per-thread-workers).
+
 ## Related
 
 - [Installation](/docs/getting-started/installation) — selecting the runtime in

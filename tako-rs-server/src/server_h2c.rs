@@ -8,7 +8,8 @@ use hyper_util::rt::TokioExecutor;
 use hyper_util::rt::TokioIo;
 use tako_rs_core::conn_info::ConnInfo;
 use tako_rs_core::router::Router;
-use tako_rs_core::server_support::drive_connection;
+use tako_rs_core::server_support::Graceful;
+use tako_rs_core::server_support::ShutdownSignal;
 use tako_rs_core::server_support::http_service;
 #[cfg(feature = "signals")]
 use tako_rs_core::signals::transport as signal_tx;
@@ -49,6 +50,8 @@ pub(crate) async fn run(
   let settings = H2Settings::from(&config);
 
   let cancel = tokio_util::sync::CancellationToken::new();
+  // Connections watch this flag instead of the token, whose waiter list is one lock for all.
+  let stopping = Arc::new(ShutdownSignal::default());
   let mut signal_tasks = JoinSet::new();
   let cancel_for_signal = cancel.clone();
   signal_tasks.spawn(async move {
@@ -86,7 +89,7 @@ pub(crate) async fn run(
         let io = TokioIo::new(stream);
 
         let router = router.clone();
-        let conn_cancel = cancel.clone();
+        let stopping = Arc::clone(&stopping);
         join_set.spawn(async move {
           let svc = http_service(router, ConnInfo::h2c(addr));
 
@@ -94,7 +97,7 @@ pub(crate) async fn run(
           h2.timer(hyper_util::rt::TokioTimer::new());
           settings.apply(&mut h2);
 
-          if let Err(err) = drive_connection(h2.serve_connection(io, svc), conn_cancel.cancelled(), hyper::server::conn::http2::Connection::graceful_shutdown).await {
+          if let Err(err) = Graceful::new(h2.serve_connection(io, svc), http2::Connection::graceful_shutdown, stopping).await {
             tracing::warn!("h2c connection error: {err}");
           }
 
@@ -109,6 +112,7 @@ pub(crate) async fn run(
     }
   }
 
+  stopping.trigger();
   let drain = tokio::time::timeout(drain_timeout, async {
     while join_set.join_next().await.is_some() {}
   });

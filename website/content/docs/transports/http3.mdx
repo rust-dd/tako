@@ -117,6 +117,16 @@ Without a `TlsCert`, `spawn_h3` reports the error through `result()` and
 `TlsCert` variant (PEM paths, DER, `Resolver`, mTLS) flows through the same
 rustls-config helper as HTTPS.
 
+## Per-thread workers
+
+`try_spawn_h3_per_thread(addr, router, workers)` runs one QUIC endpoint per
+worker thread, each on its own `SO_REUSEPORT` UDP socket and current-thread
+runtime, so a connection and its requests never leave the thread that received
+its first packet. It returns the same `ServerHandle` as `try_spawn_h3`. The
+kernel picks a socket from the client's address and port, so a client whose
+address changes mid-connection may reach a worker that does not know the
+connection: QUIC connection migration is not supported in this mode.
+
 ## Tuning QUIC
 
 HTTP/3 knobs live on `ServerConfig` alongside the HTTP/1 and HTTP/2 settings and

@@ -29,9 +29,10 @@ pub(crate) fn worker_main_compio(
   use cyper_core::HyperStream;
   use futures_util::FutureExt;
   use futures_util::StreamExt;
+  use tako_rs_core::server_support::Graceful;
   use tako_rs_core::server_support::Leased;
+  use tako_rs_core::server_support::ShutdownSignal;
   use tako_rs_core::server_support::UpgradeSupervisor;
-  use tako_rs_core::server_support::drive_connection;
   use tako_rs_core::server_support::http_service_with_upgrades;
 
   #[cfg(feature = "affinity")]
@@ -106,9 +107,9 @@ pub(crate) fn worker_main_compio(
     )
     .await;
 
-    // Connections poll this token on every wake-up; a per-worker child keeps that
-    // lock on this thread instead of on the token every worker shares.
+    // The accept loop polls this per-worker child token; connections watch a flag instead.
     let cancel = shutdown.inner.child_token();
+    let stopping = Arc::new(ShutdownSignal::default());
     let mut backoff = compio_accept_backoff();
     let mut connections = futures_util::stream::FuturesUnordered::new();
     let upgrades = UpgradeSupervisor::default();
@@ -161,7 +162,7 @@ pub(crate) fn worker_main_compio(
         ConnInfo::tcp(peer),
         upgrades.registry(),
       );
-      let conn_cancel = cancel.clone();
+      let stopping = Arc::clone(&stopping);
 
       connections.push(compio::runtime::spawn(async move {
         let mut http = http1::Builder::new();
@@ -169,10 +170,10 @@ pub(crate) fn worker_main_compio(
         http
           .timer(cyper_core::CompioTimer)
           .header_read_timeout(cfg.header_read_timeout);
-        if let Err(err) = drive_connection(
+        if let Err(err) = Graceful::new(
           http.serve_connection(io, service).with_upgrades(),
-          conn_cancel.cancelled(),
           hyper::server::conn::http1::UpgradeableConnection::graceful_shutdown,
+          stopping,
         )
         .await
         {
@@ -186,6 +187,7 @@ pub(crate) fn worker_main_compio(
       while connections.next().now_or_never().flatten().is_some() {}
     }
 
+    stopping.trigger();
     upgrades.trigger();
     if compio::time::timeout(cfg.drain_timeout, async {
       while connections.next().await.is_some() {}
