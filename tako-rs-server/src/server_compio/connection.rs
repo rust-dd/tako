@@ -20,9 +20,10 @@ use tako_rs_core::conn_info::ConnInfo;
 #[cfg(unix)]
 use tako_rs_core::conn_info::UnixPeerAddr;
 use tako_rs_core::router::Router;
+use tako_rs_core::server_support::Graceful;
 use tako_rs_core::server_support::Leased;
+use tako_rs_core::server_support::ShutdownSignal;
 use tako_rs_core::server_support::UpgradeRegistry;
-use tako_rs_core::server_support::drive_connection;
 use tako_rs_core::server_support::sanitize_response;
 #[cfg(feature = "signals")]
 use tako_rs_core::signals::transport as signal_tx;
@@ -126,6 +127,7 @@ impl Peer {
 #[derive(Clone)]
 pub(crate) struct ConnectionSettings {
   upgrades: Option<UpgradeRegistry>,
+  stopping: Arc<ShutdownSignal>,
   keep_alive: bool,
   header_read_timeout: Option<Duration>,
   #[cfg(feature = "http2")]
@@ -138,6 +140,7 @@ impl From<&ServerConfig> for ConnectionSettings {
   fn from(config: &ServerConfig) -> Self {
     Self {
       upgrades: None,
+      stopping: Arc::default(),
       keep_alive: config.keep_alive,
       header_read_timeout: config.header_read_timeout,
       #[cfg(feature = "http2")]
@@ -153,6 +156,12 @@ impl ConnectionSettings {
     self.upgrades = Some(upgrades);
     self
   }
+
+  /// The flag that starts a graceful shutdown of every connection served with these settings.
+  pub(crate) fn with_stopping(mut self, stopping: Arc<ShutdownSignal>) -> Self {
+    self.stopping = stopping;
+    self
+  }
 }
 
 pub(crate) async fn serve_connection<S>(
@@ -161,7 +170,7 @@ pub(crate) async fn serve_connection<S>(
   router: Arc<Router>,
   protocol: Protocol,
   settings: ConnectionSettings,
-  cancel: CancellationToken,
+  #[cfg_attr(not(feature = "proxy-protocol"), allow(unused_variables))] cancel: CancellationToken,
   permit: Option<OwnedSemaphorePermit>,
 ) where
   S: Splittable + AsyncRead + 'static,
@@ -186,6 +195,7 @@ pub(crate) async fn serve_connection<S>(
   }
 
   let wire = protocol.wire();
+  let stopping = Arc::clone(&settings.stopping);
   let io = Leased::new(HyperStream::new_plain(stream), permit);
   let svc = service_fn(move |mut req| {
     if let Some(upgrades) = &settings.upgrades {
@@ -214,10 +224,10 @@ pub(crate) async fn serve_connection<S>(
         .header_read_timeout(settings.header_read_timeout);
       let conn = http.serve_connection(io, svc).with_upgrades();
 
-      if let Err(err) = drive_connection(
+      if let Err(err) = Graceful::new(
         conn,
-        cancel.cancelled(),
         http1::UpgradeableConnection::graceful_shutdown,
+        stopping,
       )
       .await
       {
@@ -234,13 +244,7 @@ pub(crate) async fn serve_connection<S>(
         .h2
         .builder()
         .serve_connection(io, ServiceSendWrapper::new(svc));
-      if let Err(err) = drive_connection(
-        conn,
-        cancel.cancelled(),
-        http2::Connection::graceful_shutdown,
-      )
-      .await
-      {
+      if let Err(err) = Graceful::new(conn, http2::Connection::graceful_shutdown, stopping).await {
         tracing::warn!("h2c connection error: {err}");
       }
     }

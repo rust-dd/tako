@@ -87,14 +87,12 @@ where
 #[cfg(feature = "http2")]
 mod h2 {
   use std::future::Future;
-  use std::rc::Rc;
 
   use hyper::server::conn::http2;
   use hyper_util::rt::TokioIo;
   use hyper_util::rt::TokioTimer;
   use tako_rs_core::conn_info::ConnInfo;
-  use tako_rs_core::server_support::ConnCtx;
-  use tako_rs_core::server_support::ConnDriver;
+  use tako_rs_core::server_support::Graceful;
   use tako_rs_core::server_support::http_service;
   use tokio::io::AsyncRead;
   use tokio::io::AsyncWrite;
@@ -119,7 +117,6 @@ mod h2 {
   where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
   {
-    let ctx = Rc::new(ConnCtx::new(conn.router.clone(), conn.peer));
     let mut h2 = http2::Builder::new(LocalExec);
     // The multi-thread `Server`'s HTTP/2 defaults.
     h2.timer(TokioTimer::new())
@@ -128,14 +125,12 @@ mod h2 {
       .max_send_buf_size(1024 * 1024)
       .max_pending_accept_reset_streams(50);
     let connection = h2.serve_connection(TokioIo::new(conn.io), http_service(conn.router, info));
-    let driven = ConnDriver::new(
+    let driven = Graceful::new(
       connection,
       http2::Connection::graceful_shutdown,
       conn.stopping,
-      ctx,
-      None,
     );
-    if let Some(Err(err)) = driven.await {
+    if let Err(err) = driven.await {
       tracing::debug!("worker {}: HTTP/2 connection error: {err}", conn.worker_id);
     }
   }

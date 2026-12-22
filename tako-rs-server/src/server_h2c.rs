@@ -8,8 +8,7 @@ use hyper_util::rt::TokioExecutor;
 use hyper_util::rt::TokioIo;
 use tako_rs_core::conn_info::ConnInfo;
 use tako_rs_core::router::Router;
-use tako_rs_core::server_support::ConnCtx;
-use tako_rs_core::server_support::ConnDriver;
+use tako_rs_core::server_support::Graceful;
 use tako_rs_core::server_support::ShutdownSignal;
 use tako_rs_core::server_support::http_service;
 #[cfg(feature = "signals")]
@@ -92,15 +91,13 @@ pub(crate) async fn run(
         let router = router.clone();
         let stopping = Arc::clone(&stopping);
         join_set.spawn(async move {
-          let ctx = Arc::new(ConnCtx::new(Arc::clone(&router), addr));
           let svc = http_service(router, ConnInfo::h2c(addr));
 
           let mut h2 = http2::Builder::new(TokioExecutor::new());
           h2.timer(hyper_util::rt::TokioTimer::new());
           settings.apply(&mut h2);
 
-          let driven = ConnDriver::new(h2.serve_connection(io, svc), http2::Connection::graceful_shutdown, stopping, ctx, None);
-          if let Some(Err(err)) = driven.await {
+          if let Err(err) = Graceful::new(h2.serve_connection(io, svc), http2::Connection::graceful_shutdown, stopping).await {
             tracing::warn!("h2c connection error: {err}");
           }
 

@@ -12,10 +12,11 @@ use tako_rs_core::conn_info::PeerAddr;
 use tako_rs_core::conn_info::Transport;
 use tako_rs_core::router::Router;
 use tako_rs_core::server_support::ConnectionTimer;
+use tako_rs_core::server_support::Graceful;
 use tako_rs_core::server_support::Leased;
+use tako_rs_core::server_support::ShutdownSignal;
 use tako_rs_core::server_support::UpgradeSupervisor;
 use tako_rs_core::server_support::connection_router;
-use tako_rs_core::server_support::drive_connection;
 use tako_rs_core::types::BoxError;
 use tokio::sync::Semaphore;
 use tokio::task::JoinSet;
@@ -52,6 +53,7 @@ pub(crate) async fn run_listener(
   let header_read_timeout = config.header_read_timeout;
   let keep_alive = config.keep_alive;
   let cancel = tokio_util::sync::CancellationToken::new();
+  let stopping = Arc::new(ShutdownSignal::default());
   let mut signal_tasks = JoinSet::new();
   let cancel_for_signal = cancel.clone();
   signal_tasks.spawn(async move {
@@ -88,7 +90,8 @@ pub(crate) async fn run_listener(
         let io = hyper_util::rt::TokioIo::new(Leased::new(stream, permit));
         let router = connection_router(&router);
 
-        let conn_cancel = cancel.clone();
+
+        let stopping = Arc::clone(&stopping);
         let registry = upgrades.registry();
         join_set.spawn(async move {
           let peer_label = format!("vsock:{}:{}", peer.cid(), peer.port());
@@ -113,7 +116,7 @@ pub(crate) async fn run_listener(
           http.timer(ConnectionTimer::new());
           http.header_read_timeout(header_read_timeout);
 
-          if let Err(err) = drive_connection(http.serve_connection(io, svc).with_upgrades(), conn_cancel.cancelled(), hyper::server::conn::http1::UpgradeableConnection::graceful_shutdown).await {
+          if let Err(err) = Graceful::new(http.serve_connection(io, svc).with_upgrades(), hyper::server::conn::http1::UpgradeableConnection::graceful_shutdown, stopping).await {
             if err.is_incomplete_message() {
               tracing::debug!("vsock client disconnected mid-message: {err}");
             } else {
@@ -130,6 +133,7 @@ pub(crate) async fn run_listener(
     }
   }
 
+  stopping.trigger();
   upgrades.trigger();
   let drain = tokio::time::timeout(drain_timeout, async {
     while join_set.join_next().await.is_some() {}

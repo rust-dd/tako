@@ -9,10 +9,11 @@ use hyper::service::service_fn;
 use tako_rs_core::body::TakoBody;
 use tako_rs_core::router::Router;
 use tako_rs_core::server_support::ConnectionTimer;
+use tako_rs_core::server_support::Graceful;
 use tako_rs_core::server_support::Leased;
+use tako_rs_core::server_support::ShutdownSignal;
 use tako_rs_core::server_support::UpgradeSupervisor;
 use tako_rs_core::server_support::connection_router;
-use tako_rs_core::server_support::drive_connection;
 use tako_rs_core::types::BoxError;
 use tokio::task::JoinSet;
 
@@ -57,6 +58,7 @@ pub(crate) async fn run_proxy_http(
   let keep_alive = config.keep_alive;
   let proxy_read_timeout = config.proxy_read_timeout;
   let cancel = tokio_util::sync::CancellationToken::new();
+  let stopping = Arc::new(ShutdownSignal::default());
   let mut signal_tasks = JoinSet::new();
   let cancel_for_signal = cancel.clone();
   signal_tasks.spawn(async move {
@@ -94,6 +96,8 @@ pub(crate) async fn run_proxy_http(
         let router = connection_router(&router);
 
         let conn_cancel = cancel.clone();
+
+        let stopping = Arc::clone(&stopping);
         let registry = upgrades.registry();
         join_set.spawn(async move {
 
@@ -135,7 +139,7 @@ pub(crate) async fn run_proxy_http(
           http.header_read_timeout(header_read_timeout);
           let conn = http.serve_connection(io, svc).with_upgrades();
 
-          if let Err(err) = drive_connection(conn, conn_cancel.cancelled(), hyper::server::conn::http1::UpgradeableConnection::graceful_shutdown).await {
+          if let Err(err) = Graceful::new(conn, hyper::server::conn::http1::UpgradeableConnection::graceful_shutdown, stopping).await {
             if err.is_incomplete_message() {
               tracing::debug!("client disconnected mid-message on PROXY protocol connection: {err}");
             } else {
@@ -152,6 +156,7 @@ pub(crate) async fn run_proxy_http(
     }
   }
 
+  stopping.trigger();
   upgrades.trigger();
   let drain = tokio::time::timeout(drain_timeout, async {
     while join_set.join_next().await.is_some() {}

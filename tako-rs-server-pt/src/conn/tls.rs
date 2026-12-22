@@ -1,4 +1,3 @@
-use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -7,9 +6,8 @@ use hyper::server::conn::http1;
 use hyper_util::rt::TokioIo;
 use tako_rs_core::conn_info::ConnInfo;
 use tako_rs_core::conn_info::TlsInfo;
-use tako_rs_core::server_support::ConnCtx;
-use tako_rs_core::server_support::ConnDriver;
 use tako_rs_core::server_support::ConnectionTimer;
+use tako_rs_core::server_support::Graceful;
 use tako_rs_core::server_support::http_service_with_upgrades;
 use tokio::io::AsyncRead;
 use tokio::io::AsyncWrite;
@@ -68,7 +66,6 @@ where
     return;
   }
 
-  let ctx = Rc::new(ConnCtx::new(Arc::clone(&router), peer));
   let service = http_service_with_upgrades(router, ConnInfo::h1_tls(peer, tls), upgrades);
   let mut http = http1::Builder::new();
   http
@@ -79,19 +76,17 @@ where
   let connection = http
     .serve_connection(TokioIo::new(stream), service)
     .with_upgrades();
-  let driven = ConnDriver::new(
+  let driven = Graceful::new(
     connection,
     http1::UpgradeableConnection::graceful_shutdown,
     stopping,
-    ctx,
-    None,
   );
   match driven.await {
-    Some(Err(err)) if err.is_incomplete_message() => {
+    Err(err) if err.is_incomplete_message() => {
       tracing::debug!("worker {worker_id}: TLS client disconnected mid-message: {err}");
     }
-    Some(Err(err)) => tracing::error!("worker {worker_id}: TLS connection error: {err}"),
-    _ => {}
+    Err(err) => tracing::error!("worker {worker_id}: TLS connection error: {err}"),
+    Ok(()) => {}
   }
 }
 
