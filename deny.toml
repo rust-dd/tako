@@ -18,6 +18,7 @@ yanked = "deny"
 # once the upstream patch lands and `cargo update` picks it up.
 ignore = [
   { id = "RUSTSEC-2023-0071", reason = "rsa is used transitively for JWT signatures, not RSA decryption; upstream has no patched release" },
+  { id = "RUSTSEC-2026-0543", reason = "chrono is unmaintained, not vulnerable; it arrives via cron, whose error type is in the public queue-cron API, so the swap waits for 3.0" },
 ]
 
 [licenses]

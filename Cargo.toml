@@ -75,7 +75,7 @@ brotli = "8.0.1"
 bytes = "1.10.1"
 chrono = { version = "0.4" }
 compio = { version = "0.19.2", features = ["macros", "rustls", "time", "fs", "net"] }
-cookie = { version = "0.18.1", features = ["private", "signed"] }
+cookie = { version = "0.18.4", features = ["private", "signed"] }
 core_affinity = { version = "0.8" }
 crc32c = "0.6"
 criterion = { version = "0.8.2", features = ["html_reports"] }
