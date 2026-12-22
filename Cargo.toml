@@ -127,7 +127,7 @@ scc = "3.4.8"
 send_wrapper = { version = "0.6.0", features = ["futures"] }
 serde = { version = "1.0.219", features = ["derive"] }
 serde_bytes = "0.11.17"
-serde_html_form = "0.2.8"
+serde_html_form = "0.4.2"
 # The default parser rounds some fractions to a neighbouring double.
 serde_json = { version = "1.0.140", features = ["float_roundtrip"] }
 serde_urlencoded = "0.7"
