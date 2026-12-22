@@ -160,11 +160,19 @@ jobs:
       - run: cargo package --workspace --all-features --locked
 
   deny:
-    name: cargo-deny
+    name: cargo-deny (${{ matrix.checks }})
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        checks: [advisories, bans licenses sources]
+    # A newly published advisory must not turn main red; PRs still gate on it.
+    continue-on-error: ${{ matrix.checks == 'advisories' && github.event_name != 'pull_request' }}
     steps:
       - uses: actions/checkout@v4
       - uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          command: check ${{ matrix.checks }}
 
   examples:
     name: examples build

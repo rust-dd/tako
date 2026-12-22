@@ -139,19 +139,26 @@ fn cookie_responses_reject_invalid_names_values_and_injected_attributes() {
     assert!(!response.headers().contains_key(SET_COOKIE));
   }
 
-  for cookie in [
-    Cookie::build(("name", "value"))
-      .path("/; Domain=example.com")
-      .build(),
-    Cookie::build(("name", "value"))
-      .domain("example.com; Secure")
-      .build(),
+  // cookie >= 0.18.4 truncates Path and Domain at `;` on set, so the injection never reaches the header.
+  for (cookie, expected) in [
+    (
+      Cookie::build(("name", "value"))
+        .path("/; Domain=example.com")
+        .build(),
+      "name=value; Path=/",
+    ),
+    (
+      Cookie::build(("name", "value"))
+        .domain("example.com; Secure")
+        .build(),
+      "name=value; Domain=example.com",
+    ),
   ] {
     let mut jar = CookieJar::new();
     jar.add(cookie);
     let response = jar.into_response();
-    assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
-    assert!(!response.headers().contains_key(SET_COOKIE));
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers()[SET_COOKIE], expected);
   }
 }
 
