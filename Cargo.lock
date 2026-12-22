@@ -4958,7 +4958,7 @@ version = "2.7.2"
 dependencies = [
  "anyhow",
  "async-trait",
- "base64 0.22.1",
+ "base64 0.23.1",
  "bytes",
  "compio",
  "futures-util",
@@ -4992,7 +4992,7 @@ dependencies = [
  "arc-swap",
  "async-graphql",
  "async-trait",
- "base64 0.22.1",
+ "base64 0.23.1",
  "bytes",
  "chrono",
  "compio",
@@ -5038,7 +5038,7 @@ name = "tako-rs-extractors"
 version = "2.7.2"
 dependencies = [
  "anyhow",
- "base64 0.22.1",
+ "base64 0.23.1",
  "bytes",
  "compio",
  "cookie",
@@ -5084,7 +5084,7 @@ version = "2.7.2"
 dependencies = [
  "anyhow",
  "async-trait",
- "base64 0.22.1",
+ "base64 0.23.1",
  "brotli",
  "bytes",
  "compio",
