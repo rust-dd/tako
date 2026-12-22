@@ -1,15 +1,65 @@
+use std::cell::RefCell;
 use std::io::Write;
 
-use flate2::Compression as GzLevel;
-use flate2::write::GzEncoder;
-use flate2::write::ZlibEncoder;
+use flate2::Compress;
+use flate2::Compression;
+use flate2::FlushCompress;
+use flate2::Status;
 #[cfg(feature = "zstd")]
 use zstd::stream::encode_all as zstd_encode;
 
+/// Gzip member header: deflate, no flags, no mtime, unknown OS.
+const GZIP_HEADER: [u8; 10] = [0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 0xff];
+
+thread_local! {
+  // A deflate state is a few hundred KiB; resetting it beats zeroing a new one per response.
+  static RAW_DEFLATE: RefCell<Option<(u32, Compress)>> = const { RefCell::new(None) };
+  static ZLIB_DEFLATE: RefCell<Option<(u32, Compress)>> = const { RefCell::new(None) };
+}
+
 pub(crate) fn compress_gzip(data: &[u8], lvl: u32) -> std::io::Result<Vec<u8>> {
-  let mut enc = GzEncoder::new(Vec::with_capacity(data.len() / 2), GzLevel::new(lvl));
-  enc.write_all(data)?;
-  enc.finish()
+  let mut out = Vec::with_capacity(data.len() / 2 + GZIP_HEADER.len() + 8);
+  out.extend_from_slice(&GZIP_HEADER);
+  deflate_into(&RAW_DEFLATE, false, data, lvl, &mut out)?;
+  let mut crc = flate2::Crc::new();
+  crc.update(data);
+  out.extend_from_slice(&crc.sum().to_le_bytes());
+  // ISIZE is the input length modulo 2^32.
+  out.extend_from_slice(&(data.len() as u32).to_le_bytes());
+  Ok(out)
+}
+
+fn deflate_into(
+  cache: &'static std::thread::LocalKey<RefCell<Option<(u32, Compress)>>>,
+  zlib_header: bool,
+  data: &[u8],
+  lvl: u32,
+  out: &mut Vec<u8>,
+) -> std::io::Result<()> {
+  cache.with_borrow_mut(|slot| {
+    let compress = match slot {
+      Some((level, compress)) if *level == lvl => {
+        compress.reset();
+        compress
+      }
+      _ => {
+        &mut slot
+          .insert((lvl, Compress::new(Compression::new(lvl), zlib_header)))
+          .1
+      }
+    };
+    loop {
+      let consumed = usize::try_from(compress.total_in()).unwrap_or(data.len());
+      if out.capacity() == out.len() {
+        out.reserve(out.len().max(4096));
+      }
+      match compress.compress_vec(&data[consumed..], out, FlushCompress::Finish) {
+        Ok(Status::StreamEnd) => return Ok(()),
+        Ok(_) => {}
+        Err(error) => return Err(std::io::Error::other(error)),
+      }
+    }
+  })
 }
 
 pub(crate) fn compress_brotli(data: &[u8], lvl: u32) -> std::io::Result<Vec<u8>> {
@@ -37,12 +87,9 @@ fn brotli_window(len: usize) -> i32 {
 }
 
 pub(crate) fn compress_deflate(data: &[u8], lvl: u32) -> std::io::Result<Vec<u8>> {
-  let mut enc = ZlibEncoder::new(
-    Vec::with_capacity(data.len() / 2),
-    flate2::Compression::new(lvl),
-  );
-  enc.write_all(data)?;
-  enc.finish()
+  let mut out = Vec::with_capacity(data.len() / 2 + 8);
+  deflate_into(&ZLIB_DEFLATE, true, data, lvl, &mut out)?;
+  Ok(out)
 }
 
 #[cfg(feature = "zstd")]

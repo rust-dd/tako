@@ -3,8 +3,8 @@ use super::config::ContentTypePolicy;
 use super::encoding::Encoding;
 use super::plugin::CompressionPlugin;
 
-/// Defaults: Gzip and DEFLATE at level 5 and Brotli at quality 3, for buffered bodies of at
-/// least 1 KiB.
+/// Defaults: gzip at level 1, Brotli at quality 3 and DEFLATE at level 5, for buffered bodies of
+/// at least 1 KiB; gzip wins when the client weighs codings equally.
 ///
 /// # Examples
 ///
