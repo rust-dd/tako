@@ -92,9 +92,13 @@ async fn exchange(address: SocketAddr, certificate: CertificateDer<'static>, tls
   if tls {
     let mut roots = rustls::RootCertStore::empty();
     roots.add(certificate).unwrap();
-    let mut config = rustls::ClientConfig::builder()
-      .with_root_certificates(roots)
-      .with_no_client_auth();
+    let mut config = rustls::ClientConfig::builder_with_provider(
+      rustls::crypto::aws_lc_rs::default_provider().into(),
+    )
+    .with_safe_default_protocol_versions()
+    .unwrap()
+    .with_root_certificates(roots)
+    .with_no_client_auth();
     config.alpn_protocols = vec![b"h2".to_vec()];
     let connector = tokio_rustls::TlsConnector::from(Arc::new(config));
     let stream = connector

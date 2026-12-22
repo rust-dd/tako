@@ -157,9 +157,13 @@ async fn tls_upgrade_holds_its_connection_slot() {
     .spawn_tls(listener, router());
   let mut roots = rustls::RootCertStore::empty();
   roots.add(cert).unwrap();
-  let client = rustls::ClientConfig::builder()
-    .with_root_certificates(roots)
-    .with_no_client_auth();
+  let client = rustls::ClientConfig::builder_with_provider(
+    rustls::crypto::aws_lc_rs::default_provider().into(),
+  )
+  .with_safe_default_protocol_versions()
+  .unwrap()
+  .with_root_certificates(roots)
+  .with_no_client_auth();
   let connector = tokio_rustls::TlsConnector::from(Arc::new(client));
   assert_upgrade_holds_the_only_slot(move || {
     let connector = connector.clone();

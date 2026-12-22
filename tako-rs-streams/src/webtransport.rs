@@ -132,12 +132,18 @@ async fn run<F>(
 where
   F: Fn(RawQuicSession) -> Pin<Box<dyn Future<Output = ()> + Send>> + Send + Sync + 'static,
 {
-  let _ = rustls::crypto::ring::default_provider().install_default();
+  if rustls::crypto::CryptoProvider::get_default().is_none() {
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+  }
+  let provider = rustls::crypto::CryptoProvider::get_default()
+    .cloned()
+    .ok_or("no rustls CryptoProvider installed")?;
 
   let certs = tako_rs_core::tls::load_certs(cert_path)?;
   let key = tako_rs_core::tls::load_key(key_path)?;
 
-  let mut tls_config = rustls::ServerConfig::builder()
+  let mut tls_config = rustls::ServerConfig::builder_with_provider(provider)
+    .with_safe_default_protocol_versions()?
     .with_no_client_auth()
     .with_single_cert(certs, key)?;
 

@@ -148,9 +148,13 @@ fn upgraded_tls_connection_holds_its_slot_until_io_is_dropped() {
       .unwrap();
     let mut roots = rustls::RootCertStore::empty();
     roots.add(certificate).unwrap();
-    let tls = rustls::ClientConfig::builder()
-      .with_root_certificates(roots)
-      .with_no_client_auth();
+    let tls = rustls::ClientConfig::builder_with_provider(
+      rustls::crypto::aws_lc_rs::default_provider().into(),
+    )
+    .with_safe_default_protocol_versions()
+    .unwrap()
+    .with_root_certificates(roots)
+    .with_no_client_auth();
     let connector = tokio_rustls::TlsConnector::from(Arc::new(tls));
     check_client(
       move || {

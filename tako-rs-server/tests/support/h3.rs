@@ -19,9 +19,13 @@ impl Client {
   pub async fn new(address: SocketAddr, certificate: CertificateDer<'static>) -> Self {
     let mut roots = rustls::RootCertStore::empty();
     roots.add(certificate).unwrap();
-    let mut tls = rustls::ClientConfig::builder()
-      .with_root_certificates(roots)
-      .with_no_client_auth();
+    let mut tls = rustls::ClientConfig::builder_with_provider(
+      rustls::crypto::aws_lc_rs::default_provider().into(),
+    )
+    .with_safe_default_protocol_versions()
+    .unwrap()
+    .with_root_certificates(roots)
+    .with_no_client_auth();
     tls.alpn_protocols = vec![b"h3".to_vec()];
     let mut endpoint = quinn::Endpoint::client("127.0.0.1:0".parse().unwrap()).unwrap();
     endpoint.set_default_client_config(quinn::ClientConfig::new(Arc::new(

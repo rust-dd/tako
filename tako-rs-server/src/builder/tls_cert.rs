@@ -257,12 +257,17 @@ pub fn build_rustls_server_config(
 ) -> anyhow::Result<Arc<rustls::ServerConfig>> {
   use rustls::ServerConfig as RustlsServerConfig;
 
-  // With `http3`, quinn compiles rustls's ring provider next to the default
-  // aws-lc-rs one, and `ServerConfig::builder()` then refuses to choose.
+  // With `http3`, quinn compiles rustls's ring provider next to aws-lc-rs, so crate features
+  // cannot pick one; the process default wins and aws-lc-rs is installed when there is none.
   if rustls::crypto::CryptoProvider::get_default().is_none() {
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
   }
-  let builder = RustlsServerConfig::builder();
+  let provider = rustls::crypto::CryptoProvider::get_default()
+    .cloned()
+    .ok_or_else(|| anyhow::anyhow!("no rustls CryptoProvider installed"))?;
+  let builder = RustlsServerConfig::builder_with_provider(provider.clone())
+    .with_safe_default_protocol_versions()
+    .map_err(|e| anyhow::anyhow!("rustls protocol versions: {e}"))?;
 
   let client_auth = match cert {
     TlsCert::PemPaths { client_auth, .. }
@@ -272,16 +277,18 @@ pub fn build_rustls_server_config(
 
   let builder_with_auth = match client_auth {
     Some(ClientAuth::Optional(roots)) => {
-      let verifier = rustls::server::WebPkiClientVerifier::builder(roots)
-        .allow_unauthenticated()
-        .build()
-        .map_err(|e| anyhow::anyhow!("WebPkiClientVerifier build failed: {e}"))?;
+      let verifier =
+        rustls::server::WebPkiClientVerifier::builder_with_provider(roots, provider.clone())
+          .allow_unauthenticated()
+          .build()
+          .map_err(|e| anyhow::anyhow!("WebPkiClientVerifier build failed: {e}"))?;
       builder.with_client_cert_verifier(verifier)
     }
     Some(ClientAuth::Required(roots)) => {
-      let verifier = rustls::server::WebPkiClientVerifier::builder(roots)
-        .build()
-        .map_err(|e| anyhow::anyhow!("WebPkiClientVerifier build failed: {e}"))?;
+      let verifier =
+        rustls::server::WebPkiClientVerifier::builder_with_provider(roots, provider.clone())
+          .build()
+          .map_err(|e| anyhow::anyhow!("WebPkiClientVerifier build failed: {e}"))?;
       builder.with_client_cert_verifier(verifier)
     }
     None => builder.with_no_client_auth(),
