@@ -116,7 +116,7 @@ proc-macro2 = { version = "1" }
 prometheus = "0.14.0"
 prost = "0.14.1"
 prost-types = "0.14.1"
-quinn = "0.11.12"
+quinn = { version = "0.11.12", default-features = false, features = ["bloom", "runtime-tokio", "rustls-aws-lc-rs"] }
 # Enforce patched transitive versions for downstream HTTP/3 users too.
 quinn-proto = { version = "0.11.19", default-features = false }
 quinn-udp = { version = "0.5.16", default-features = false }

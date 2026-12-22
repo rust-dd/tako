@@ -187,14 +187,32 @@ where
   }
 }
 
+thread_local! {
+  // Recent body sizes on this thread, so serialization rarely regrows its buffer.
+  static JSON_SIZE_HINT: std::cell::Cell<usize> = const { std::cell::Cell::new(128) };
+}
+
+/// Grows to the largest recent body at once and shrinks by a sixteenth per smaller one.
+fn next_size_hint(hint: usize, len: usize) -> usize {
+  const MAX_HINT: usize = 1024 * 1024;
+  if len >= hint {
+    len.saturating_add(len / 8).min(MAX_HINT)
+  } else {
+    hint - (hint - len) / 16
+  }
+}
+
 impl<T> Responder for Json<T>
 where
   T: Serialize,
 {
   fn into_response(self) -> Response {
-    match serde_json::to_vec(&self.0) {
-      Ok(buf) => {
-        let mut res = Response::new(TakoBody::from(buf));
+    let hint = JSON_SIZE_HINT.get();
+    let mut buf = Vec::with_capacity(hint);
+    match serde_json::to_writer(&mut buf, &self.0) {
+      Ok(()) => {
+        JSON_SIZE_HINT.set(next_size_hint(hint, buf.len()));
+        let mut res = crate::responder::new_response(TakoBody::from(buf));
         res.headers_mut().insert(
           http::header::CONTENT_TYPE,
           HeaderValue::from_static(mime::APPLICATION_JSON.as_ref()),

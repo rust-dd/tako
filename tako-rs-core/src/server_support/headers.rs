@@ -1,6 +1,9 @@
 use http::HeaderMap;
 use http::header::CONNECTION;
 use http::header::HeaderName;
+use http::header::TE;
+use http::header::TRANSFER_ENCODING;
+use http::header::UPGRADE;
 use http_body::Frame;
 use http_body_util::BodyExt;
 
@@ -27,24 +30,37 @@ pub fn sanitize_response(mut response: Response) -> Response {
   response
 }
 
+const KEEP_ALIVE: HeaderName = HeaderName::from_static("keep-alive");
+const PROXY_CONNECTION: HeaderName = HeaderName::from_static("proxy-connection");
+
+fn is_hop_by_hop(name: &HeaderName) -> bool {
+  [CONNECTION, TRANSFER_ENCODING, UPGRADE, TE].contains(name)
+    || *name == KEEP_ALIVE
+    || *name == PROXY_CONNECTION
+}
+
 fn strip_connection_headers(headers: &mut HeaderMap) -> Vec<HeaderName> {
-  let nominated: Vec<_> = headers
+  // Almost no response carries one, so one scan spares the hashing of six removals.
+  if !headers.keys().any(is_hop_by_hop) {
+    return Vec::new();
+  }
+  let nominated = headers
     .get_all(CONNECTION)
     .iter()
     .filter_map(|value| value.to_str().ok())
     .flat_map(|value| value.split(','))
     .filter_map(|name| HeaderName::from_bytes(name.trim().as_bytes()).ok())
-    .collect();
+    .collect::<Vec<_>>();
   for name in &nominated {
     headers.remove(name);
   }
   for name in [
-    "connection",
-    "keep-alive",
-    "proxy-connection",
-    "transfer-encoding",
-    "upgrade",
-    "te",
+    CONNECTION,
+    KEEP_ALIVE,
+    PROXY_CONNECTION,
+    TRANSFER_ENCODING,
+    UPGRADE,
+    TE,
   ] {
     headers.remove(name);
   }

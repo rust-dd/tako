@@ -257,8 +257,7 @@ pub fn build_rustls_server_config(
 ) -> anyhow::Result<Arc<rustls::ServerConfig>> {
   use rustls::ServerConfig as RustlsServerConfig;
 
-  // With `http3`, quinn compiles rustls's ring provider next to aws-lc-rs, so crate features
-  // cannot pick one; the process default wins and aws-lc-rs is installed when there is none.
+  // A provider the application installed wins; otherwise aws-lc-rs becomes the process default.
   if rustls::crypto::CryptoProvider::get_default().is_none() {
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
   }
