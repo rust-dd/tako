@@ -146,16 +146,24 @@ pub(crate) struct FrameDecoder<T> {
   chunk: Bytes,
   buffer: BytesMut,
   done: bool,
+  /// Body bytes still allowed, `None` for no limit.
+  remaining: Option<usize>,
   message: PhantomData<fn() -> T>,
 }
 
 impl<T> FrameDecoder<T> {
   pub(crate) fn new(body: TakoBody) -> Self {
+    Self::with_limit(body, None)
+  }
+
+  /// Like [`new`](Self::new), failing with [`GrpcError::BodyTooLarge`] past `limit` body bytes.
+  pub(crate) fn with_limit(body: TakoBody, limit: Option<usize>) -> Self {
     Self {
       body,
       chunk: Bytes::new(),
       buffer: BytesMut::new(),
       done: false,
+      remaining: limit,
       message: PhantomData,
     }
   }
@@ -236,6 +244,12 @@ impl<T: Message + Default> Stream for FrameDecoder<T> {
       match Pin::new(&mut this.body).poll_frame(cx) {
         Poll::Ready(Some(Ok(frame))) => {
           if let Ok(data) = frame.into_data() {
+            if let Some(remaining) = &mut this.remaining {
+              let Some(left) = remaining.checked_sub(data.len()) else {
+                return this.finish(Some(Err(GrpcError::BodyTooLarge)));
+              };
+              *remaining = left;
+            }
             this.chunk = data;
           }
         }

@@ -13,6 +13,13 @@ use crate::types::Response;
 /// Removes hop-by-hop fields from an HTTP/2 or HTTP/3 response and its trailers.
 pub fn sanitize_response(mut response: Response) -> Response {
   let nominated = strip_connection_headers(response.headers_mut());
+  if let Some(trailers) = response.body_mut().trailers_mut() {
+    strip_connection_headers(trailers);
+    for name in &nominated {
+      trailers.remove(name);
+    }
+    return response;
+  }
   if !response.body().is_buffered() {
     let body = std::mem::take(response.body_mut());
     *response.body_mut() =

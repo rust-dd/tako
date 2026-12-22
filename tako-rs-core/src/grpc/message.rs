@@ -1,8 +1,5 @@
-use std::convert::Infallible;
-
 use bytes::Bytes;
 use futures_util::StreamExt;
-use http_body::Frame;
 use prost::Message;
 
 use super::GrpcError;
@@ -45,11 +42,7 @@ where
         .copied()
         .unwrap_or_default();
       let body = std::mem::take(req.body_mut());
-      let body = match limit.0 {
-        Some(limit) => TakoBody::new(http_body_util::Limited::new(body, limit)),
-        None => body,
-      };
-      let mut messages = FrameDecoder::<T>::new(body);
+      let mut messages = FrameDecoder::<T>::with_limit(body, limit.0);
       let message = messages.next().await.ok_or(GrpcError::InvalidFrame)??;
       match messages.next().await {
         None => Ok(GrpcRequest { message }),
@@ -114,13 +107,11 @@ impl<T: Message> Responder for GrpcResponse<T> {
 
     // `grpc-status` travels in trailers after the message; clients such as
     // grpc-go reject a stream that ends on DATA without them.
-    let frames = [
-      Frame::data(Bytes::from(grpc_encode(&message))),
-      Frame::trailers(GrpcStatus::ok().write_trailers()),
-    ];
-    let body =
-      TakoBody::from_try_stream(futures_util::stream::iter(frames.map(Ok::<_, Infallible>)));
-    let mut resp = Response::new(body);
+    let body = TakoBody::with_trailers(
+      Bytes::from(grpc_encode(&message)),
+      GrpcStatus::ok().write_trailers(),
+    );
+    let mut resp = crate::responder::new_response(body);
     resp.headers_mut().insert(
       http::header::CONTENT_TYPE,
       http::HeaderValue::from_static("application/grpc"),
