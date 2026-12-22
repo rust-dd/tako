@@ -64,7 +64,7 @@ impl Default for Config {
       min_size: 1024,
       blocking_threshold: 64 * 1024,
       gzip_level: 5,
-      brotli_level: 5,
+      brotli_level: 3,
       deflate_level: 5,
       #[cfg(feature = "zstd")]
       zstd_level: 3,

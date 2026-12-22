@@ -101,7 +101,8 @@ router.plugin(compression);
 ```
 
 Per-algorithm levels are set with `gzip_level`, `brotli_level`,
-`deflate_level`, and `zstd_level`. `content_types(policy)` controls which MIME
+`deflate_level`, and `zstd_level`; gzip and DEFLATE default to 5, Brotli to 3
+and zstd to 3. `content_types(policy)` controls which MIME
 types are compressed, and `protect_sensitive(true)` skips compression on
 responses that could be vulnerable to compression side-channels.
 
