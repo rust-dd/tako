@@ -5221,16 +5221,19 @@ dependencies = [
 name = "tako-rs-server-pt"
 version = "2.7.2"
 dependencies = [
+ "bytes",
  "compio",
  "core_affinity",
  "cyper-core",
  "futures-util",
  "hyper",
  "hyper-util",
+ "rustls",
  "socket2",
  "tako-rs",
  "tako-rs-core",
  "tokio",
+ "tokio-rustls",
  "tokio-util",
  "tracing",
 ]
@@ -5254,6 +5257,7 @@ dependencies = [
  "quinn-proto",
  "quinn-udp",
  "rustls",
+ "scc",
  "send_wrapper",
  "tako-rs",
  "tako-rs-core",

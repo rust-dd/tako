@@ -50,7 +50,7 @@ async fn post_startup_panic_clears_readiness_and_reports_before_peers_finish() {
       ..PerThreadConfig::default()
     },
     #[cfg(not(feature = "compio"))]
-    |id, _, router, _, shutdown, _| {
+    |id, _, router, _, shutdown, _, _| {
       post_startup_panic(id, router, shutdown);
       Ok(())
     },
@@ -59,6 +59,7 @@ async fn post_startup_panic_clears_readiness_and_reports_before_peers_finish() {
       post_startup_panic(id, router, shutdown);
       Ok(())
     },
+    crate::protocol::Protocol::Http1,
   )
   .unwrap();
   let handle = PerThreadHandle::new(workers, shutdown);
@@ -102,9 +103,10 @@ async fn startup_and_io_failures_reach_every_result_observer() {
         ..PerThreadConfig::default()
       },
       #[cfg(not(feature = "compio"))]
-      |id, _, router, _, _, _| injected_error(id, router),
+      |id, _, router, _, _, _, _| injected_error(id, router),
       #[cfg(feature = "compio")]
       |id, _, router, _, _| injected_error(id, router),
+      crate::protocol::Protocol::Http1,
     )
     .unwrap();
     let handle = PerThreadHandle::new(workers, shutdown);
@@ -139,9 +141,10 @@ async fn unexpected_return_is_a_terminal_failure() {
       ..PerThreadConfig::default()
     },
     #[cfg(not(feature = "compio"))]
-    |_, _, _, _, _, _| Ok(()),
+    |_, _, _, _, _, _, _| Ok(()),
     #[cfg(feature = "compio")]
     |_, _, _, _, _| Ok(()),
+    crate::protocol::Protocol::Http1,
   )
   .unwrap();
   let handle = PerThreadHandle::new(workers, shutdown);
@@ -164,9 +167,10 @@ fn serving_returns_worker_failure_without_waiting_for_an_os_signal() {
       ..PerThreadConfig::default()
     },
     #[cfg(not(feature = "compio"))]
-    |_, _, _, _, _, _| panic!("failed server worker"),
+    |_, _, _, _, _, _, _| panic!("failed server worker"),
     #[cfg(feature = "compio")]
     |_, _, _, _, _| panic!("failed server worker"),
+    crate::protocol::Protocol::Http1,
   )
   .unwrap();
   let (sent, received) = std::sync::mpsc::channel();
@@ -197,9 +201,10 @@ async fn one_failed_bind_does_not_stop_a_listening_worker() {
       ..PerThreadConfig::default()
     },
     #[cfg(not(feature = "compio"))]
-    |id, _, _, _, shutdown, _| bind_or_wait(id, shutdown),
+    |id, _, _, _, shutdown, _, _| bind_or_wait(id, shutdown),
     #[cfg(feature = "compio")]
     |id, _, _, _, shutdown| bind_or_wait(id, shutdown),
+    crate::protocol::Protocol::Http1,
   )
   .unwrap();
   let handle = PerThreadHandle::new(workers, shutdown);
@@ -244,7 +249,7 @@ async fn worker_panic_cancels_its_peers() {
       ..PerThreadConfig::default()
     },
     #[cfg(not(feature = "compio"))]
-    |id, _, _, _, shutdown, _| {
+    |id, _, _, _, shutdown, _, _| {
       panic_or_wait(id, shutdown);
       Ok(())
     },
@@ -253,6 +258,7 @@ async fn worker_panic_cancels_its_peers() {
       panic_or_wait(id, shutdown);
       Ok(())
     },
+    crate::protocol::Protocol::Http1,
   )
   .unwrap();
   let stopped = tokio::time::timeout(WORKER_TIMEOUT, shutdown.notified()).await;
@@ -285,9 +291,10 @@ async fn panic_before_bind_wakes_readiness_waiters() {
       ..PerThreadConfig::default()
     },
     #[cfg(not(feature = "compio"))]
-    |_, _, _, _, _, _| panic!("startup panic"),
+    |_, _, _, _, _, _, _| panic!("startup panic"),
     #[cfg(feature = "compio")]
     |_, _, _, _, _| panic!("startup panic"),
+    crate::protocol::Protocol::Http1,
   )
   .unwrap();
   let ready = tokio::time::timeout(WORKER_TIMEOUT, shutdown.wait_for_bind_outcome(1)).await;

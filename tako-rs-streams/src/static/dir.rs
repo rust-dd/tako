@@ -4,6 +4,11 @@ use std::sync::Arc;
 
 use http::HeaderValue;
 
+use super::cache::FileCache;
+
+/// Default bytes of small files kept in memory per [`ServeDir`].
+const DEFAULT_CACHE_CAPACITY: u64 = 64 * 1024 * 1024;
+
 /// Dotfiles are denied by default. Keep the tree read-only to untrusted processes: the canonical
 /// path check cannot stop a concurrent swap of a path component.
 #[derive(Clone)]
@@ -20,6 +25,15 @@ pub(crate) struct DirectoryConfig {
   pub(crate) precompressed: PrecompressedPolicy,
   pub(crate) allow_dotfiles: bool,
   pub(crate) cache_control: Option<HeaderValue>,
+  pub(crate) cache: Option<FileCache>,
+}
+
+/// Where a request path leads on disk.
+pub(crate) struct Resolved {
+  pub(crate) target: PathBuf,
+  /// Enabled `.br` and `.gz` sidecars that exist, in that order.
+  pub(crate) sidecars: [Option<PathBuf>; 2],
+  pub(crate) fallback: bool,
 }
 
 /// Precompressed sidecars to negotiate through `Accept-Encoding`.
@@ -55,6 +69,7 @@ impl PrecompressedPolicy {
 #[must_use]
 pub struct ServeDirBuilder {
   config: DirectoryConfig,
+  cache_capacity: u64,
 }
 
 impl ServeDirBuilder {
@@ -67,7 +82,9 @@ impl ServeDirBuilder {
         precompressed: PrecompressedPolicy::default(),
         allow_dotfiles: false,
         cache_control: None,
+        cache: None,
       },
+      cache_capacity: DEFAULT_CACHE_CAPACITY,
     }
   }
 
@@ -105,8 +122,15 @@ impl ServeDirBuilder {
     self
   }
 
-  /// Filesystem work happens per request, on a blocking thread.
-  pub fn build(self) -> ServeDir {
+  /// Bytes of files up to 1 MiB kept in memory, re-checked with one `stat` per request so a
+  /// replaced file is served at once. Defaults to 64 MiB; 0 reads every request from disk.
+  pub fn cache_capacity(mut self, bytes: u64) -> Self {
+    self.cache_capacity = bytes;
+    self
+  }
+
+  pub fn build(mut self) -> ServeDir {
+    self.config.cache = (self.cache_capacity > 0).then(|| FileCache::new(self.cache_capacity));
     ServeDir {
       config: Arc::new(self.config),
     }
@@ -120,6 +144,49 @@ impl ServeDir {
 }
 
 impl DirectoryConfig {
+  /// Blocking: canonicalizes and checks every candidate against the root.
+  pub(crate) fn resolve(&self, relative: &str) -> Option<Resolved> {
+    let base = self.base.canonicalize().ok()?;
+    let found = self
+      .within_base(&base.join(relative), &base)
+      .and_then(|path| {
+        if path.is_dir() {
+          self
+            .index_files
+            .iter()
+            .filter(|index| self.valid_relative(index))
+            .find_map(|index| {
+              let path = self.within_base(&path.join(index), &base)?;
+              path.is_file().then_some(path)
+            })
+        } else {
+          path.is_file().then_some(path)
+        }
+      });
+    let (target, fallback) = match found {
+      Some(target) => (target, false),
+      None => (self.fallback.clone().filter(|path| path.is_file())?, true),
+    };
+    let sidecar = |enabled: bool, extension: &str| {
+      if !enabled {
+        return None;
+      }
+      let mut sidecar = target.as_os_str().to_owned();
+      sidecar.push(extension);
+      let path = self.within_base(&PathBuf::from(sidecar), &base)?;
+      path.is_file().then_some(path)
+    };
+    let sidecars = [
+      sidecar(self.precompressed.brotli, ".br"),
+      sidecar(self.precompressed.gzip, ".gz"),
+    ];
+    Some(Resolved {
+      target,
+      sidecars,
+      fallback,
+    })
+  }
+
   pub(crate) fn valid_relative(&self, path: &str) -> bool {
     !path.contains(['\0', '\\'])
       && path.split('/').all(|segment| {

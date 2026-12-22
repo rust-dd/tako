@@ -16,15 +16,18 @@ name = "tako_rs_server_pt"
 path = "src/lib.rs"
 
 [dependencies]
+bytes = { workspace = true }
 compio = { workspace = true, optional = true }
 core_affinity = { workspace = true, optional = true }
 cyper-core = { workspace = true, optional = true }
 futures-util = { workspace = true }
 hyper = { workspace = true, features = ["http1", "server"] }
 hyper-util = { workspace = true }
+rustls = { workspace = true, optional = true }
 socket2 = { workspace = true, features = ["all"] }
 tako-rs-core = { workspace = true }
 tokio = { workspace = true }
+tokio-rustls = { workspace = true, optional = true }
 tokio-util = { workspace = true, features = ["rt"] }
 tracing = { workspace = true }
 
@@ -34,6 +37,8 @@ affinity = ["dep:core_affinity"]
 plugins = ["tako-rs/plugins", "tako-rs-core/plugins"]
 signals = ["tako-rs/signals", "tako-rs-core/signals"]
 compio = ["tako-rs/compio", "dep:compio", "dep:cyper-core", "tako-rs-core/compio"]
+http2 = ["hyper/http2", "hyper-util/http2", "tako-rs-core/http2"]
+tls = ["dep:rustls", "dep:tokio-rustls", "tako-rs-core/tls"]
 
 [lints]
 workspace = true

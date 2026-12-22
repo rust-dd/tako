@@ -1,6 +1,7 @@
 //! `ServeDir` for a directory tree, with index files, `.br`/`.gz` sidecars, an SPA fallback and
 //! traversal checks, and `ServeFile` for one file.
 
+mod cache;
 mod dir;
 mod file;
 mod serve;
