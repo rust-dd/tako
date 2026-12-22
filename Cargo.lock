@@ -2728,9 +2728,9 @@ dependencies = [
 
 [[package]]
 name = "jwt-simple"
-version = "0.13.2"
+version = "0.15.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "dfe0b6f4da7d4625a81dc8018fe520627f34711df9557cc9588dbe8af4a0a37e"
+checksum = "16f66c560ab0aca6510c246003ab23e56eb4f4583029c26374c4e043d08786ec"
 dependencies = [
  "anyhow",
  "binstring",
