@@ -149,7 +149,7 @@ tako-rs-server = { path = "tako-rs-server", version = "2.8.1" }
 tako-rs-server-pt = { path = "tako-rs-server-pt", version = "2.8.1" }
 tako-rs-streams = { path = "tako-rs-streams", version = "2.8.1" }
 thread_local = "1.1.10"
-tikv-jemallocator = "0.7.0"
+tikv-jemallocator = "0.8.0"
 tokio = { version = "1.53.3", features = ["fs", "io-util", "macros", "net", "rt", "rt-multi-thread", "signal", "sync", "time"] }
 tokio-rustls = "0.26.2"
 tokio-util = { version = "0.7.15", features = ["compat"] }
