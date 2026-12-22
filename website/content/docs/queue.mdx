@@ -39,7 +39,9 @@ Operational helpers:
 - `queue.spawn()` — start workers and retain a `QueueHandle` for shutdown and completion.
 - `queue.shutdown(timeout)` — stop workers while ignoring the shutdown result.
 - `tako::queue::cron::CronScheduler` (feature `queue-cron`) — wire
-  a crontab spec into a `QueueBackend`.
+  a crontab spec into a `QueueBackend`. Expressions start with seconds
+  (`sec min hour day-of-month month day-of-week [year]`), day-of-week 1 is
+  Sunday, and a restricted day-of-month and day-of-week must both match.
 
 ## Worker lifecycle
 
