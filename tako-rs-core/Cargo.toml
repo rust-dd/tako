@@ -23,15 +23,15 @@ async-graphql = { workspace = true, optional = true }
 async-trait = { workspace = true }
 base64 = { workspace = true, optional = true }
 bytes = { workspace = true }
-chrono = { workspace = true, optional = true }
 compio = { workspace = true, optional = true }
-cron = { workspace = true, optional = true }
+croner = { workspace = true, optional = true }
 envy = { workspace = true }
 futures-util = { workspace = true }
 http = { workspace = true }
 http-body = { workspace = true }
 http-body-util = { workspace = true }
 hyper = { workspace = true }
+jiff = { workspace = true, optional = true }
 linkme = { workspace = true }
 matchit = { workspace = true }
 mime = { workspace = true }
@@ -81,7 +81,7 @@ simd-sonic = ["tako-rs/simd-sonic", "dep:sonic-rs"]
 simd-json-impl = ["tako-rs/simd-json-impl"]
 tls = ["tako-rs/tls", "dep:rustls"]
 grpc = ["tako-rs/grpc", "protobuf", "dep:base64", "dep:prost-types"]
-queue-cron = ["tako-rs/queue-cron", "dep:cron", "dep:chrono"]
+queue-cron = ["tako-rs/queue-cron", "dep:croner", "dep:jiff"]
 http3 = ["tako-rs/http3", "dep:rustls"]
 webtransport = ["tako-rs/webtransport", "http3"]
 ahash = ["tako-rs/ahash", "dep:ahash"]
