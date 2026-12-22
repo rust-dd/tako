@@ -72,6 +72,10 @@ SIMD-accelerated parser for large payloads; the threshold is configurable
 per route via `Route::simd_json(SimdJsonMode)`. For an unconditional SIMD
 path, use [`SimdJson<T>`](#simdjsont) below.
 
+Every parser reads a fraction as the exact double it names. For `serde_json`,
+tako enables its `float_roundtrip` feature, which Cargo applies to the whole
+application.
+
 ## `Form<T>`
 
 Parses an `application/x-www-form-urlencoded` body via `serde_urlencoded`.
