@@ -19,10 +19,14 @@ async fn exercise_router_sharing() {
   let identity = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
   let certificate = identity.cert.der().clone();
   let key = rustls::pki_types::PrivatePkcs8KeyDer::from(identity.signing_key.serialize_der());
-  let mut tls = rustls::ServerConfig::builder()
-    .with_no_client_auth()
-    .with_single_cert(vec![certificate.clone()], key.into())
-    .unwrap();
+  let mut tls = rustls::ServerConfig::builder_with_provider(
+    rustls::crypto::aws_lc_rs::default_provider().into(),
+  )
+  .with_safe_default_protocol_versions()
+  .unwrap()
+  .with_no_client_auth()
+  .with_single_cert(vec![certificate.clone()], key.into())
+  .unwrap();
   tls.alpn_protocols = vec![b"h3".to_vec()];
   let server = crate::server_h3::run::bind_endpoint(
     "127.0.0.1:0",
@@ -68,9 +72,13 @@ async fn exercise_router_sharing() {
 
   let mut roots = rustls::RootCertStore::empty();
   roots.add(certificate).unwrap();
-  let mut tls = rustls::ClientConfig::builder()
-    .with_root_certificates(roots)
-    .with_no_client_auth();
+  let mut tls = rustls::ClientConfig::builder_with_provider(
+    rustls::crypto::aws_lc_rs::default_provider().into(),
+  )
+  .with_safe_default_protocol_versions()
+  .unwrap()
+  .with_root_certificates(roots)
+  .with_no_client_auth();
   tls.alpn_protocols = vec![b"h3".to_vec()];
   let quic = quinn::crypto::rustls::QuicClientConfig::try_from(tls).unwrap();
   let mut endpoint = quinn::Endpoint::client("127.0.0.1:0".parse().unwrap()).unwrap();

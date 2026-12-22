@@ -126,9 +126,13 @@ async fn send_request(
 ) {
   let mut roots = rustls::RootCertStore::empty();
   roots.add(certificate).unwrap();
-  let mut tls = rustls::ClientConfig::builder()
-    .with_root_certificates(roots)
-    .with_no_client_auth();
+  let mut tls = rustls::ClientConfig::builder_with_provider(
+    rustls::crypto::aws_lc_rs::default_provider().into(),
+  )
+  .with_safe_default_protocol_versions()
+  .unwrap()
+  .with_root_certificates(roots)
+  .with_no_client_auth();
   tls.alpn_protocols = vec![b"h3".to_vec()];
   let config = wtransport::ClientConfig::builder()
     .with_bind_default()
