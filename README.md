@@ -14,6 +14,7 @@
 - **Typed handlers** — ordinary async functions, typed request extractors, and flexible response types.
 - **Beyond HTTP** — add WebSockets, event streams, gRPC, or raw socket services as your application grows.
 - **Your choice of runtime** — Tokio or Compio; every transport runs on both.
+- **Thread-per-core when you need it** — the `per-thread` server runs HTTP/1.1, HTTP/2, TLS, and HTTP/3 with one current-thread runtime per core.
 - **Room to tune** — opt into SIMD JSON, zero-copy extractors, compression, or jemalloc when your workload calls for them.
 
 ## Quick start
@@ -24,7 +25,7 @@ Add these dependencies to your `Cargo.toml`:
 
 ```toml
 [dependencies]
-tako-rs = "2.7"
+tako-rs = "2.8"
 tokio = { version = "1", features = ["macros", "net", "rt-multi-thread"] }
 ```
 
@@ -81,8 +82,13 @@ For HTTP/3 and WebTransport diagnostics, enable `http3-qlog` and configure
 [qlog guide](https://tako.rust-dd.com/docs/transports/http3#quic-diagnostics-with-qlog)
 for per-connection trace files and output limits.
 
-Upgrading? 2.6 changes session stores, idempotency identity, request body limits,
-and queue lifecycle behavior. Follow the
+Upgrading to 2.8? Compression now prefers gzip at level 1, `ServeDir` keeps
+small files in memory, and `CronScheduler::new` returns `CronParseError`. The
+[2.8.0 release notes](https://github.com/rust-dd/tako/releases/tag/v2.8.0) list
+every change.
+
+From older releases: 2.6 changes session stores, idempotency identity, request
+body limits, and queue lifecycle behavior. Follow the
 [2.6 migration guide](https://tako.rust-dd.com/docs/reference/migration-2-6).
 The [2.5 migration guide](https://tako.rust-dd.com/docs/reference/migration-2-5)
 covers the WebSocket API, removed deprecated APIs, and raw multipart changes.
@@ -95,6 +101,8 @@ changes, and the [2.1 migration guide](https://tako.rust-dd.com/docs/reference/m
 the API changes and opt-in transport features from 2.0.
 
 ## Benchmarks
+
+### Hello world
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/rust-dd/tako/main/website/public/benchmarks/hello-world-dark.svg">
@@ -125,6 +133,24 @@ container (AMD EPYC 9655P), measured with tako-rs 2.4.0 in October 2026.
 Results move with hardware and configuration, so read the
 [methodology and reproduction steps](https://tako.rust-dd.com/docs/benchmarks)
 before drawing conclusions.
+
+### HTTP/2, gRPC, and static files
+
+| Profile | 2.7.1 · multi-thread `Server` | 2.8 · `per-thread` |
+| --- | ---: | ---: |
+| HTTP/2 cleartext | 270,000 | 1,260,000 |
+| HTTP/2 over TLS | 234,000 | 1,180,000 |
+| gRPC unary | 146,000 | 990,000 |
+| Static files over HTTP/2 | 9,100 | 200,000 |
+| Static files over TLS | 10,600 | 78,000 |
+
+Requests per second for the [HttpArena](https://http-arena.com/) profiles,
+measured with tako's HttpArena entries on 12 cores of a 24 vCPU Linux machine,
+with `h2load` and `wrk` on the other 12, in December 2026. In 2.8 the
+`per-thread` server keeps each HTTP/2 connection and its streams on one core,
+and `ServeDir` serves small files from memory. HttpArena compares frameworks
+across HTTP/1.1, HTTP/2, HTTP/3, gRPC, and WebSocket under one set of rules;
+its board has the official numbers.
 
 ## License
 
