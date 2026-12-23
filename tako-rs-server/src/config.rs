@@ -34,9 +34,7 @@ pub struct ServerConfig {
   pub h2_max_header_list_size: u32,
   /// HTTP/2 send-buffer cap per stream (bytes).
   pub h2_max_send_buf_size: usize,
-  /// HTTP/2 pending-accept `RST_STREAM` cap (CVE-2023-44487 mitigation).
-  pub h2_max_pending_accept_reset_streams: usize,
-  /// HTTP/2 keep-alive ping interval. `None` disables.
+  /// HTTP/2 keep-alive ping interval. `None` or zero disables.
   pub h2_keep_alive_interval: Option<Duration>,
   /// HTTP/3 cap on concurrent client-initiated bidirectional streams. Maps to
   /// `quinn::TransportConfig::max_concurrent_bidi_streams`.
@@ -80,7 +78,6 @@ impl Default for ServerConfig {
       h2_max_concurrent_streams: 100,
       h2_max_header_list_size: 16 * 1024,
       h2_max_send_buf_size: 1024 * 1024,
-      h2_max_pending_accept_reset_streams: 50,
       h2_keep_alive_interval: None,
       h3_max_concurrent_bidi_streams: 100,
       h3_max_concurrent_uni_streams: 8,

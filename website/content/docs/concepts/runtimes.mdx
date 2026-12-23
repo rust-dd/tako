@@ -88,9 +88,9 @@ API.
 
 ## Crossing the runtime boundary internally
 
-Where the framework itself must cross the boundary — for example, hyper's HTTP/2
-service running over Compio TLS — it uses `send_wrapper::SendWrapper` to satisfy
-hyper's `Send` bound at the type level. The wrapper panics on cross-thread
+Where the framework itself must cross the boundary — for example, an HTTP/3
+request body read on the Compio runtime — it uses `send_wrapper::SendWrapper` to
+satisfy the `Send` bound of `TakoBody` at the type level. The wrapper panics on cross-thread
 access, so a misuse becomes a loud panic rather than undefined behaviour. The
 soundness contract is per-runtime, not global: every wrapped future is
 constructed and polled on the same Compio runtime thread and never handed back

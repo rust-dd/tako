@@ -15,7 +15,7 @@ use tokio::sync::Semaphore;
 use tokio::task::JoinSet;
 
 use crate::ServerConfig;
-use crate::h2_settings::H2Settings;
+use crate::h2_settings::h2_options;
 
 pub(crate) async fn run(
   listener: TcpListener,
@@ -43,7 +43,7 @@ pub(crate) async fn run(
   let mut accept_backoff = config.accept_backoff;
   let max_conn_semaphore = config.max_connections.map(|n| Arc::new(Semaphore::new(n)));
   let drain_timeout = config.drain_timeout;
-  let options = H2Settings::from(&config).options();
+  let options = h2_options(&config);
 
   let cancel = tokio_util::sync::CancellationToken::new();
   // Connections watch this flag instead of the token, whose waiter list is one lock for all.

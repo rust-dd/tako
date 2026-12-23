@@ -1,4 +1,4 @@
-//! TLS HTTP server on compio; HTTP/2 over ALPN `h2` runs on the `send_wrapper` glue in `compio_h2`.
+//! TLS HTTP server on compio; connections that pick `h2` over ALPN run on tako's HTTP/2 engine.
 
 mod accept;
 mod serve;

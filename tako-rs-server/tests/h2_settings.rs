@@ -50,7 +50,6 @@ async fn exercise(tls: bool) {
     h2_max_concurrent_streams: 7,
     h2_max_header_list_size: 12_345,
     h2_max_send_buf_size: 16_384,
-    h2_max_pending_accept_reset_streams: 17,
     h2_keep_alive_interval: Some(Duration::from_millis(20)),
     drain_timeout: Duration::from_millis(100),
     ..ServerConfig::default()

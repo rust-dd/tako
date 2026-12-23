@@ -85,11 +85,39 @@ pub async fn serve_h2<S>(
 where
   S: AsyncRead + AsyncWrite + Unpin,
 {
+  serve_h2_with(io, router, info, options, stopping, tokio::time::sleep).await
+}
+
+/// [`serve_h2`] on another runtime: `sleep` is its timer, used between keep-alive PINGs.
+///
+/// # Errors
+///
+/// The socket's I/O error, if reading or writing failed.
+pub async fn serve_h2_with<S, T, Z>(
+  io: S,
+  router: &Arc<Router>,
+  info: ConnInfo,
+  options: H2Options,
+  stopping: Arc<ShutdownSignal>,
+  sleep: T,
+) -> io::Result<()>
+where
+  S: AsyncRead + AsyncWrite + Unpin,
+  T: Fn(Duration) -> Z + Unpin,
+  Z: Future<Output = ()>,
+{
   let router = connection_router(router);
-  let driver = Driver::new(io, options, move |req| {
+  let driver = Driver::new(io, options, sleep, move |req| {
     respond(Arc::clone(&router), req, &info)
   });
   Graceful::new(driver, Driver::graceful_shutdown, stopping).await
+}
+
+/// The keep-alive PING timer.
+struct KeepAlive<T, Z> {
+  interval: Duration,
+  sleep: T,
+  timer: Pin<Box<Z>>,
 }
 
 pin_project! {
@@ -111,7 +139,7 @@ impl<F: Future> Future for Tagged<F> {
   }
 }
 
-struct Driver<S, M, F> {
+struct Driver<S, M, F, T, Z> {
   io: S,
   engine: Connection,
   start: M,
@@ -129,16 +157,18 @@ struct Driver<S, M, F> {
   /// One `Date` per poll: reading the clock can be a syscall on virtual machines.
   date: Option<HeaderValue>,
   stream_buffer: usize,
-  keep_alive: Option<(Duration, Pin<Box<tokio::time::Sleep>>)>,
+  keep_alive: Option<KeepAlive<T, Z>>,
 }
 
-impl<S, M, F> Driver<S, M, F>
+impl<S, M, F, T, Z> Driver<S, M, F, T, Z>
 where
   S: AsyncRead + AsyncWrite + Unpin,
   M: FnMut(Request) -> F + Unpin,
   F: Future<Output = Response>,
+  T: Fn(Duration) -> Z + Unpin,
+  Z: Future<Output = ()>,
 {
-  fn new(io: S, options: H2Options, start: M) -> Self {
+  fn new(io: S, options: H2Options, sleep: T, start: M) -> Self {
     Self {
       io,
       engine: Connection::new(options.engine),
@@ -156,25 +186,25 @@ where
       flushed: true,
       date: None,
       stream_buffer: options.stream_buffer,
-      keep_alive: options
-        .keep_alive
-        .map(|interval| (interval, Box::pin(tokio::time::sleep(interval)))),
+      keep_alive: options.keep_alive.map(|interval| KeepAlive {
+        interval,
+        timer: Box::pin(sleep(interval)),
+        sleep,
+      }),
     }
   }
 
   fn poll_keep_alive(&mut self, cx: &mut Context<'_>) {
-    let Some((interval, timer)) = &mut self.keep_alive else {
+    let Some(keep_alive) = &mut self.keep_alive else {
       return;
     };
-    while timer.as_mut().poll(cx).is_ready() {
+    while keep_alive.timer.as_mut().poll(cx).is_ready() {
       if self.engine.ping_outstanding() {
         self.closing = true;
         return;
       }
       self.engine.ping();
-      timer
-        .as_mut()
-        .reset(tokio::time::Instant::now() + *interval);
+      keep_alive.timer = Box::pin((keep_alive.sleep)(keep_alive.interval));
     }
   }
 
@@ -415,11 +445,13 @@ where
   }
 }
 
-impl<S, M, F> Future for Driver<S, M, F>
+impl<S, M, F, T, Z> Future for Driver<S, M, F, T, Z>
 where
   S: AsyncRead + AsyncWrite + Unpin,
   M: FnMut(Request) -> F + Unpin,
   F: Future<Output = Response>,
+  T: Fn(Duration) -> Z + Unpin,
+  Z: Future<Output = ()>,
 {
   type Output = io::Result<()>;
 

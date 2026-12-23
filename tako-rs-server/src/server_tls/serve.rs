@@ -24,7 +24,7 @@ use tokio_rustls::rustls::ServerConfig as RustlsServerConfig;
 
 use crate::ServerConfig;
 #[cfg(feature = "http2")]
-use crate::h2_settings::H2Settings;
+use crate::h2_settings::h2_options;
 
 /// Serves TLS HTTP with a prebuilt rustls config; a given `signal` starts the drain.
 pub async fn run_with_config(
@@ -81,7 +81,7 @@ pub(crate) async fn run_supervised(
   let tls_handshake_timeout = config.tls_handshake_timeout;
   let keep_alive = config.keep_alive;
   #[cfg(feature = "http2")]
-  let h2_options = H2Settings::from(&config).options();
+  let h2_options = h2_options(&config);
 
   let cancel = tokio_util::sync::CancellationToken::new();
   // Connections watch this flag instead of the token, whose waiter list is one lock for all.
