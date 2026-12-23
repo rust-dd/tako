@@ -1,0 +1,403 @@
+//! HTTP/2 on tako's own engine: one task per connection, every stream polled inside it.
+
+use std::collections::HashMap;
+use std::collections::VecDeque;
+use std::future::Future;
+use std::io;
+use std::io::IoSlice;
+use std::pin::Pin;
+use std::sync::Arc;
+use std::task::Context;
+use std::task::Poll;
+use std::task::ready;
+
+use bytes::Buf;
+use bytes::Bytes;
+use futures_util::StreamExt;
+use futures_util::future::AbortHandle;
+use futures_util::future::Abortable;
+use futures_util::future::Aborted;
+use futures_util::stream::FuturesUnordered;
+use http::header::DATE;
+use http_body::Body;
+use pin_project_lite::pin_project;
+use tako_rs_core::body::BodySender;
+use tako_rs_core::body::TakoBody;
+use tako_rs_core::conn_info::ConnInfo;
+use tako_rs_core::server_support::Graceful;
+use tako_rs_core::server_support::connection_router;
+use tako_rs_core::server_support::http_date;
+use tako_rs_core::server_support::respond;
+use tako_rs_core::types::Request;
+use tako_rs_core::types::Response;
+use tako_rs_proto::h2::Reason;
+use tako_rs_proto::h2::conn::Config;
+use tako_rs_proto::h2::conn::Connection;
+use tako_rs_proto::h2::conn::Event;
+use tokio::io::AsyncRead;
+use tokio::io::AsyncWrite;
+
+use super::Conn;
+
+mod request;
+
+/// Response bytes a stream may have queued before its body is polled again.
+const STREAM_HIGH_WATER: usize = 64 << 10;
+/// Bytes waiting for the socket before the connection stops reading.
+const WRITE_HIGH_WATER: usize = 1 << 20;
+const MAX_IOV: usize = 64;
+
+pub(super) async fn serve<S>(conn: Conn<S>, info: ConnInfo)
+where
+  S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
+  let router = connection_router(&conn.router);
+  let driver = Driver::new(conn.io, move |req| respond(Arc::clone(&router), req, &info));
+  let driven = Graceful::new(driver, Driver::graceful_shutdown, conn.stopping);
+  if let Err(err) = driven.await {
+    tracing::debug!("worker {}: HTTP/2 connection error: {err}", conn.worker_id);
+  }
+}
+
+pin_project! {
+  /// A handler future that remembers its stream.
+  struct Tagged<F> {
+    id: u32,
+    #[pin]
+    future: Abortable<F>,
+  }
+}
+
+impl<F: Future> Future for Tagged<F> {
+  type Output = (u32, Result<F::Output, Aborted>);
+
+  fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+    let this = self.project();
+    let output = ready!(this.future.poll(cx));
+    Poll::Ready((*this.id, output))
+  }
+}
+
+struct Driver<S, M, F> {
+  io: S,
+  engine: Connection,
+  start: M,
+  events: Vec<Event>,
+  handlers: FuturesUnordered<Tagged<F>>,
+  aborts: HashMap<u32, AbortHandle>,
+  uploads: HashMap<u32, BodySender>,
+  bodies: Vec<(u32, TakoBody)>,
+  writing: VecDeque<Bytes>,
+  chunks: Vec<Bytes>,
+  backlog: usize,
+  read_closed: bool,
+  closing: bool,
+  flushed: bool,
+}
+
+impl<S, M, F> Driver<S, M, F>
+where
+  S: AsyncRead + AsyncWrite + Unpin,
+  M: FnMut(Request) -> F + Unpin,
+  F: Future<Output = Response>,
+{
+  fn new(io: S, start: M) -> Self {
+    Self {
+      io,
+      engine: Connection::new(Config::default()),
+      start,
+      events: Vec::new(),
+      handlers: FuturesUnordered::new(),
+      aborts: HashMap::new(),
+      uploads: HashMap::new(),
+      bodies: Vec::new(),
+      writing: VecDeque::new(),
+      chunks: Vec::new(),
+      backlog: 0,
+      read_closed: false,
+      closing: false,
+      flushed: true,
+    }
+  }
+
+  fn graceful_shutdown(self: Pin<&mut Self>) {
+    self.get_mut().engine.shutdown();
+  }
+
+  fn poll_read(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+    let input = self.engine.input();
+    if input.capacity() - input.len() < 4096 {
+      input.reserve(16 << 10);
+    }
+    if ready!(tokio_util::io::poll_read_buf(
+      Pin::new(&mut self.io),
+      cx,
+      input
+    ))?
+      == 0
+    {
+      self.read_closed = true;
+      self.uploads.clear();
+    }
+    Poll::Ready(Ok(()))
+  }
+
+  fn dispatch(&mut self) {
+    let mut events = std::mem::take(&mut self.events);
+    for event in events.drain(..) {
+      match event {
+        Event::Request {
+          stream_id,
+          head,
+          end_stream,
+        } => self.start_request(stream_id, head, end_stream),
+        Event::Data {
+          stream_id,
+          data,
+          end_stream,
+        } => match self.uploads.get(&stream_id) {
+          Some(sender) => {
+            sender.send(data);
+            if end_stream {
+              sender.finish(None);
+            }
+          }
+          None => self.engine.release(stream_id, data.len()),
+        },
+        Event::Trailers { stream_id, fields } => {
+          if let Some(sender) = self.uploads.get(&stream_id) {
+            sender.finish(Some(request::trailers(fields)));
+          }
+        }
+        Event::Reset { stream_id, .. } => {
+          if let Some(handle) = self.aborts.remove(&stream_id) {
+            handle.abort();
+          }
+          self.uploads.remove(&stream_id);
+          self.bodies.retain(|(id, _)| *id != stream_id);
+        }
+        Event::GoAway { .. } => {}
+      }
+    }
+    self.events = events;
+  }
+
+  fn start_request(
+    &mut self,
+    stream_id: u32,
+    head: tako_rs_proto::h2::conn::RequestHead,
+    end_stream: bool,
+  ) {
+    let body = if end_stream {
+      TakoBody::empty()
+    } else {
+      let (sender, body) = TakoBody::channel();
+      self.uploads.insert(stream_id, sender);
+      body
+    };
+    let Some(req) = request::build(head, body) else {
+      self.uploads.remove(&stream_id);
+      self.engine.reset(stream_id, Reason::PROTOCOL_ERROR);
+      return;
+    };
+    let (handle, registration) = AbortHandle::new_pair();
+    self.aborts.insert(stream_id, handle);
+    self.handlers.push(Tagged {
+      id: stream_id,
+      future: Abortable::new((self.start)(req), registration),
+    });
+  }
+
+  /// Returns consumed request bytes to flow control; once a handler is done, its unread body
+  /// is dropped and the peer told to stop sending.
+  fn release_uploads(&mut self, cx: &Context<'_>) {
+    let engine = &mut self.engine;
+    let aborts = &self.aborts;
+    self.uploads.retain(|&id, sender| {
+      let consumed = sender.take_consumed(cx.waker());
+      if consumed > 0 {
+        engine.release(id, consumed);
+      }
+      if aborts.contains_key(&id) {
+        return true;
+      }
+      engine.stop_receiving(id);
+      false
+    });
+  }
+
+  fn respond(&mut self, id: u32, response: Response) {
+    let (parts, body) = response.into_parts();
+    let end_stream = body.is_end_stream();
+    let date = (!parts.headers.contains_key(DATE)).then(http_date);
+    let date = date
+      .as_ref()
+      .map(|date| (&b"date"[..], date.as_bytes(), false));
+    let fields = parts.headers.iter().map(|(name, value)| {
+      (
+        name.as_str().as_bytes(),
+        value.as_bytes(),
+        value.is_sensitive(),
+      )
+    });
+    let sent = self.engine.send_headers(
+      id,
+      parts.status.as_u16(),
+      date.into_iter().chain(fields),
+      end_stream,
+    );
+    if sent.is_ok() && !end_stream {
+      self.bodies.push((id, body));
+    }
+  }
+
+  /// Polls response bodies whose streams have room, as far as each one is ready.
+  fn poll_bodies(&mut self, cx: &mut Context<'_>) -> bool {
+    let mut progress = false;
+    let engine = &mut self.engine;
+    self.bodies.retain_mut(|(id, body)| {
+      loop {
+        match engine.queued(*id) {
+          None => return false,
+          Some(queued) if queued >= STREAM_HIGH_WATER => return true,
+          Some(_) => {}
+        }
+        match Pin::new(&mut *body).poll_frame(cx) {
+          Poll::Ready(Some(Ok(frame))) => {
+            progress = true;
+            match frame.into_data() {
+              Ok(data) => {
+                let end_stream = body.is_end_stream();
+                if engine.send_data(*id, data, end_stream).is_err() || end_stream {
+                  return false;
+                }
+              }
+              Err(frame) => {
+                if let Ok(trailers) = frame.into_trailers() {
+                  let _ = engine.send_trailers(*id, request::trailer_fields(&trailers));
+                }
+                return false;
+              }
+            }
+          }
+          Poll::Ready(Some(Err(_))) => {
+            engine.reset(*id, Reason::INTERNAL_ERROR);
+            return false;
+          }
+          Poll::Ready(None) => {
+            let _ = engine.send_data(*id, Bytes::new(), true);
+            return false;
+          }
+          Poll::Pending => return true,
+        }
+      }
+    });
+    progress
+  }
+
+  /// Writes everything the engine produced; `Ok(true)` when some bytes went out.
+  fn poll_write(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<bool>> {
+    let output = self.engine.output();
+    if !output.is_empty() {
+      output.take(&mut self.chunks);
+      for chunk in self.chunks.drain(..) {
+        self.backlog += chunk.len();
+        self.writing.push_back(chunk);
+      }
+      self.flushed = false;
+    }
+    let mut wrote = false;
+    while !self.writing.is_empty() {
+      let mut slices = [IoSlice::new(&[]); MAX_IOV];
+      let count = self.writing.len().min(MAX_IOV);
+      for (slice, chunk) in slices.iter_mut().zip(&self.writing) {
+        *slice = IoSlice::new(chunk);
+      }
+      let written = match Pin::new(&mut self.io).poll_write_vectored(cx, &slices[..count]) {
+        Poll::Ready(result) => result?,
+        Poll::Pending if wrote => return Poll::Ready(Ok(true)),
+        Poll::Pending => return Poll::Pending,
+      };
+      if written == 0 {
+        return Poll::Ready(Err(io::ErrorKind::WriteZero.into()));
+      }
+      wrote = true;
+      self.backlog -= written;
+      let mut left = written;
+      while left > 0 {
+        let Some(front) = self.writing.front_mut() else {
+          break;
+        };
+        if front.len() <= left {
+          left -= front.len();
+          self.writing.pop_front();
+        } else {
+          front.advance(left);
+          left = 0;
+        }
+      }
+    }
+    if !self.flushed {
+      ready!(Pin::new(&mut self.io).poll_flush(cx))?;
+      self.flushed = true;
+    }
+    Poll::Ready(Ok(wrote))
+  }
+
+  fn finished(&self) -> bool {
+    if !self.writing.is_empty() || !self.flushed {
+      return false;
+    }
+    self.closing
+      || ((self.read_closed || self.engine.is_going_away())
+        && self.engine.active_streams() == 0
+        && self.handlers.is_empty()
+        && self.bodies.is_empty())
+  }
+}
+
+impl<S, M, F> Future for Driver<S, M, F>
+where
+  S: AsyncRead + AsyncWrite + Unpin,
+  M: FnMut(Request) -> F + Unpin,
+  F: Future<Output = Response>,
+{
+  type Output = io::Result<()>;
+
+  fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+    let this = self.get_mut();
+    loop {
+      let mut progress = false;
+      if !this.read_closed
+        && !this.closing
+        && this.backlog < WRITE_HIGH_WATER
+        && let Poll::Ready(result) = this.poll_read(cx)
+      {
+        result?;
+        progress = true;
+      }
+      if !this.closing && this.engine.process(&mut this.events).is_err() {
+        this.closing = true;
+      }
+      this.dispatch();
+      this.release_uploads(cx);
+      while let Poll::Ready(Some((id, result))) = this.handlers.poll_next_unpin(cx) {
+        progress = true;
+        this.aborts.remove(&id);
+        if let Ok(response) = result {
+          this.respond(id, response);
+        }
+      }
+      progress |= this.poll_bodies(cx);
+      if let Poll::Ready(result) = this.poll_write(cx) {
+        progress |= result?;
+      }
+      if this.finished() {
+        return Poll::Ready(Ok(()));
+      }
+      if !progress {
+        return Poll::Pending;
+      }
+    }
+  }
+}

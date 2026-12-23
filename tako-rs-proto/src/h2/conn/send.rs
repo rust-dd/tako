@@ -2,6 +2,7 @@ use bytes::Bytes;
 
 use super::Connection;
 use super::stream::Pending;
+use super::stream::Recv;
 use crate::h2::Reason;
 use crate::h2::frame;
 
@@ -176,13 +177,15 @@ impl Connection {
 
   /// Drops a stream once both sides are done; each clean finish earns back reset budget.
   pub(super) fn finish_if_done(&mut self, id: u32) {
-    if self
-      .streams
-      .get(&id)
-      .is_some_and(super::stream::Stream::is_done)
-    {
+    let Some(stream) = self.streams.get(&id) else {
+      return;
+    };
+    if stream.is_done() {
       self.streams.remove(&id);
       self.calm.resets = self.calm.resets.saturating_sub(1);
+    } else if stream.recv == Recv::Discarding && !stream.send_open && stream.pending.is_empty() {
+      self.streams.remove(&id);
+      self.send_reset(id, Reason::NO_ERROR);
     }
   }
 

@@ -1,0 +1,83 @@
+use bytes::BufMut;
+use bytes::Bytes;
+use bytes::BytesMut;
+use http::HeaderMap;
+use http::HeaderName;
+use http::HeaderValue;
+use http::Method;
+use http::Uri;
+use http::Version;
+use http::header::COOKIE;
+use http::uri::Authority;
+use http::uri::PathAndQuery;
+use http::uri::Scheme;
+use tako_rs_core::body::TakoBody;
+use tako_rs_core::types::Request;
+use tako_rs_proto::h2::conn::RequestHead;
+use tako_rs_proto::h2::hpack::Field;
+
+/// Builds the request the router sees; `None` when a value does not parse as HTTP.
+pub(super) fn build(head: RequestHead, body: TakoBody) -> Option<Request> {
+  let mut parts = http::uri::Parts::default();
+  if let Some(scheme) = &head.scheme {
+    parts.scheme = Some(Scheme::try_from(&scheme[..]).ok()?);
+  }
+  if let Some(authority) = head.authority {
+    parts.authority = Some(Authority::from_maybe_shared(authority).ok()?);
+  }
+  if let Some(path) = head.path {
+    parts.path_and_query = Some(PathAndQuery::from_maybe_shared(path).ok()?);
+  }
+  let mut request = Request::new(body);
+  *request.method_mut() = Method::from_bytes(&head.method).ok()?;
+  *request.uri_mut() = Uri::from_parts(parts).ok()?;
+  *request.version_mut() = Version::HTTP_2;
+  *request.headers_mut() = headers(head.fields)?;
+  Some(request)
+}
+
+/// Request trailers; fields that do not parse are dropped.
+pub(super) fn trailers(fields: Vec<Field>) -> HeaderMap {
+  headers(fields).unwrap_or_default()
+}
+
+/// Response trailers as the engine queues them.
+pub(super) fn trailer_fields(map: &HeaderMap) -> Vec<(Bytes, Bytes, bool)> {
+  map
+    .iter()
+    .map(|(name, value)| {
+      (
+        Bytes::copy_from_slice(name.as_str().as_bytes()),
+        Bytes::copy_from_slice(value.as_bytes()),
+        value.is_sensitive(),
+      )
+    })
+    .collect()
+}
+
+fn headers(fields: Vec<Field>) -> Option<HeaderMap> {
+  let mut map = HeaderMap::with_capacity(fields.len());
+  let mut cookie = None::<BytesMut>;
+  for field in fields {
+    let name = HeaderName::from_bytes(&field.name).ok()?;
+    if name == COOKIE {
+      // RFC 9113, section 8.2.3: cookie crumbs are joined back into one field.
+      let joined = cookie.get_or_insert_with(BytesMut::new);
+      if !joined.is_empty() {
+        joined.put_slice(b"; ");
+      }
+      joined.put_slice(&field.value);
+      continue;
+    }
+    let mut value = HeaderValue::from_maybe_shared(field.value).ok()?;
+    value.set_sensitive(field.sensitive);
+    map.append(name, value);
+  }
+  if let Some(cookie) = cookie {
+    map.insert(
+      COOKIE,
+      HeaderValue::from_maybe_shared(cookie.freeze()).ok()?,
+    );
+  }
+  Some(map)
+}

@@ -13,10 +13,18 @@ pub(crate) enum Pending {
   Trailers(Vec<(Bytes, Bytes, bool)>),
 }
 
+/// The request side of a stream.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Recv {
+  Open,
+  /// Still open, but the application no longer wants the body.
+  Discarding,
+  Closed,
+}
+
 #[derive(Debug)]
 pub(crate) struct Stream {
-  /// The peer may still send on it.
-  pub(crate) recv_open: bool,
+  pub(crate) recv: Recv,
   /// We may still queue frames on it.
   pub(crate) send_open: bool,
   pub(crate) recv_window: i64,
@@ -33,7 +41,7 @@ pub(crate) struct Stream {
 impl Stream {
   pub(crate) fn new(recv_window: u32, send_window: u32) -> Self {
     Self {
-      recv_open: true,
+      recv: Recv::Open,
       send_open: true,
       recv_window: i64::from(recv_window),
       send_window: i64::from(send_window),
@@ -48,7 +56,7 @@ impl Stream {
 
   /// Both directions are finished and nothing is left to write.
   pub(crate) fn is_done(&self) -> bool {
-    !self.recv_open && !self.send_open && self.pending.is_empty()
+    self.recv == Recv::Closed && !self.send_open && self.pending.is_empty()
   }
 }
 

@@ -23,6 +23,7 @@ pub use output::Output;
 pub use request::RequestHead;
 pub use send::StreamGone;
 use stream::RecentResets;
+use stream::Recv;
 use stream::Streams;
 
 /// Limits this side advertises and enforces.
@@ -240,7 +241,7 @@ impl Connection {
     self.unreleased = self.unreleased.saturating_add(len);
     let threshold = self.config.initial_window_size / 2;
     if let Some(stream) = self.streams.get_mut(&stream_id)
-      && stream.recv_open
+      && stream.recv == Recv::Open
     {
       stream.unreleased = stream.unreleased.saturating_add(len);
       if stream.unreleased >= threshold {
@@ -250,6 +251,23 @@ impl Connection {
       }
     }
     self.flush_connection_window();
+  }
+
+  /// The rest of this stream's request body is dropped; once the response is out, the peer is
+  /// told to stop sending with `RST_STREAM(NO_ERROR)`.
+  pub fn stop_receiving(&mut self, stream_id: u32) {
+    if let Some(stream) = self.streams.get_mut(&stream_id)
+      && stream.recv == Recv::Open
+    {
+      stream.recv = Recv::Discarding;
+      self.finish_if_done(stream_id);
+    }
+  }
+
+  /// A GOAWAY went out, by [`Self::shutdown`] or after a connection error.
+  #[must_use]
+  pub fn is_going_away(&self) -> bool {
+    self.going_away.is_some() || matches!(self.phase, Phase::Closed(_))
   }
 
   /// Starts a graceful shutdown: no new streams, the open ones finish.

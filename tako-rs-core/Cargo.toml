@@ -30,6 +30,7 @@ futures-util = { workspace = true }
 http = { workspace = true }
 http-body = { workspace = true }
 http-body-util = { workspace = true }
+httpdate = { workspace = true }
 hyper = { workspace = true }
 jiff = { workspace = true, optional = true }
 linkme = { workspace = true }

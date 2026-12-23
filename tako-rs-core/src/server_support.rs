@@ -1,6 +1,7 @@
 //! Shared lifecycle primitives for the server crates.
 
 mod conn;
+mod date;
 mod driver;
 mod headers;
 mod http;
@@ -15,12 +16,14 @@ use std::sync::Arc;
 pub use conn::ConnActivity;
 pub use conn::ConnCtx;
 pub use conn::tcp_service;
+pub use date::http_date;
 pub use driver::ConnDriver;
 pub use driver::Graceful;
 pub use headers::sanitize_response;
 pub use http::dispatch_with_info;
 pub use http::http_service;
 pub use http::http_service_with_upgrades;
+pub use http::respond;
 pub use http1_io::Http1Io;
 pub use lease::Leased;
 pub use shutdown::ShutdownSignal;

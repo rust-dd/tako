@@ -6,6 +6,7 @@ use super::Connection;
 use super::Event;
 use super::Phase;
 use super::request;
+use super::stream::Recv;
 use super::stream::Stream;
 use crate::h2::Reason;
 use crate::h2::frame;
@@ -90,7 +91,7 @@ impl Connection {
       }
       return Ok(());
     };
-    let error = if !stream.recv_open {
+    let error = if stream.recv == Recv::Closed {
       Some(Reason::STREAM_CLOSED)
     } else if flow > stream.recv_window {
       Some(Reason::FLOW_CONTROL_ERROR)
@@ -118,8 +119,14 @@ impl Connection {
         return Err(Reason::ENHANCE_YOUR_CALM);
       }
     }
+    let discarding = stream.recv == Recv::Discarding;
     if data.end_stream {
-      stream.recv_open = false;
+      stream.recv = Recv::Closed;
+    }
+    if discarding {
+      self.unreleased += data.flow_len;
+      self.finish_if_done(id);
+      return Ok(());
     }
     let padding = data.flow_len as usize - data.payload.len();
     if !data.payload.is_empty() || data.end_stream {
@@ -206,7 +213,7 @@ impl Connection {
       let complete = stream
         .expected_len
         .is_none_or(|expected| expected == stream.received);
-      let reason = if !stream.recv_open {
+      let reason = if stream.recv == Recv::Closed {
         Some(Reason::STREAM_CLOSED)
       } else if !end_stream || !complete || request::trailers(&fields).is_err() {
         Some(Reason::PROTOCOL_ERROR)
@@ -219,7 +226,12 @@ impl Connection {
         self.reset_stream(id, reason, events);
         return Ok(());
       }
-      stream.recv_open = false;
+      let discarding = stream.recv == Recv::Discarding;
+      stream.recv = Recv::Closed;
+      if discarding {
+        self.finish_if_done(id);
+        return Ok(());
+      }
       events.push(Event::Trailers {
         stream_id: id,
         fields,
@@ -255,7 +267,7 @@ impl Connection {
       self.remote.initial_window_size,
     );
     stream.expected_len = expected_len;
-    stream.recv_open = !end_stream;
+    stream.recv = if end_stream { Recv::Closed } else { Recv::Open };
     self.streams.insert(id, stream);
     events.push(Event::Request {
       stream_id: id,
