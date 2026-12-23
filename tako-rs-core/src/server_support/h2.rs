@@ -155,7 +155,8 @@ struct Driver<S, M, F, T, Z> {
   engine: Connection,
   start: M,
   events: Vec<Event>,
-  handlers: FuturesUnordered<Tagged<F>>,
+  /// Handlers that did not finish on their first poll.
+  handlers: FuturesUnordered<Tagged<Pin<Box<F>>>>,
   aborts: HashMap<u32, AbortHandle>,
   uploads: HashMap<u32, BodySender>,
   bodies: Vec<(u32, TakoBody)>,
@@ -270,7 +271,7 @@ where
     Poll::Ready(Ok(()))
   }
 
-  fn dispatch(&mut self) {
+  fn dispatch(&mut self, cx: &mut Context<'_>) {
     let mut events = std::mem::take(&mut self.events);
     for event in events.drain(..) {
       match event {
@@ -282,7 +283,7 @@ where
           if let Some(idle) = &mut self.idle {
             idle.busy = true;
           }
-          self.start_request(stream_id, head, end_stream);
+          self.start_request(stream_id, head, end_stream, cx);
         }
         Event::Data {
           stream_id,
@@ -315,11 +316,13 @@ where
     self.events = events;
   }
 
+  /// Most handlers finish on their first poll; only one that waits joins `handlers`.
   fn start_request(
     &mut self,
     stream_id: u32,
     head: tako_rs_proto::h2::conn::RequestHead,
     end_stream: bool,
+    cx: &mut Context<'_>,
   ) {
     let body = if end_stream {
       TakoBody::empty()
@@ -333,11 +336,16 @@ where
       self.engine.reset(stream_id, Reason::PROTOCOL_ERROR);
       return;
     };
+    let mut future = Box::pin((self.start)(req));
+    if let Poll::Ready(response) = future.as_mut().poll(cx) {
+      self.respond(stream_id, response);
+      return;
+    }
     let (handle, registration) = AbortHandle::new_pair();
     self.aborts.insert(stream_id, handle);
     self.handlers.push(Tagged {
       id: stream_id,
-      future: Abortable::new((self.start)(req), registration),
+      future: Abortable::new(future, registration),
     });
   }
 
@@ -517,7 +525,7 @@ where
       if !this.closing && this.engine.process(&mut this.events).is_err() {
         this.closing = true;
       }
-      this.dispatch();
+      this.dispatch(cx);
       this.release_uploads(cx);
       while let Poll::Ready(Some((id, result))) = this.handlers.poll_next_unpin(cx) {
         progress = true;
