@@ -38,7 +38,7 @@ impl WorkerProtocol {
       #[cfg(feature = "http2")]
       Self::H2c => {
         let info = tako_rs_core::conn_info::ConnInfo::h2c(conn.peer);
-        h2::serve(conn, info).await;
+        serve_h2(conn.io, &conn.router, info, conn.stopping, conn.worker_id).await;
       }
       #[cfg(feature = "tls")]
       Self::Tls(acceptor) => tls::serve(acceptor.clone(), conn).await,
@@ -84,8 +84,24 @@ where
   }
 }
 
+/// Serves an HTTP/2 connection on tako's engine.
 #[cfg(feature = "http2")]
-mod h2;
+async fn serve_h2<S>(
+  io: S,
+  router: &Arc<Router>,
+  info: tako_rs_core::conn_info::ConnInfo,
+  stopping: Arc<ShutdownSignal>,
+  worker_id: usize,
+) where
+  S: AsyncRead + AsyncWrite + Unpin,
+{
+  let options = tako_rs_core::server_support::H2Options::default();
+  if let Err(err) =
+    tako_rs_core::server_support::serve_h2(io, router, info, options, stopping).await
+  {
+    tracing::debug!("worker {worker_id}: HTTP/2 connection error: {err}");
+  }
+}
 
 #[cfg(feature = "tls")]
 mod tls;

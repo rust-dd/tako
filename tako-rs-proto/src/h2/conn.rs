@@ -130,6 +130,8 @@ pub struct Connection {
   /// Highest stream ID still served after our GOAWAY.
   going_away: Option<u32>,
   header_buf: BytesMut,
+  /// Payload of our PING still waiting for its ACK.
+  ping: Option<[u8; 8]>,
 }
 
 impl Connection {
@@ -159,6 +161,7 @@ impl Connection {
       calm: Calm::default(),
       going_away: None,
       header_buf: BytesMut::new(),
+      ping: None,
     };
     let local = Settings {
       header_table_size: config.header_table_size,
@@ -265,6 +268,23 @@ impl Connection {
       stream.recv = Recv::Discarding;
       self.finish_if_done(stream_id);
     }
+  }
+
+  /// Sends a keep-alive PING unless one is still unanswered; returns whether it went out.
+  pub fn ping(&mut self) -> bool {
+    if self.ping.is_some() || matches!(self.phase, Phase::Closed(_)) {
+      return false;
+    }
+    let payload = *b"tako-pin";
+    frame::ping(self.output.buf(), false, payload);
+    self.ping = Some(payload);
+    true
+  }
+
+  /// Our last PING has not been acknowledged yet.
+  #[must_use]
+  pub fn ping_outstanding(&self) -> bool {
+    self.ping.is_some()
   }
 
   /// A GOAWAY went out, by [`Self::shutdown`] or after a connection error.

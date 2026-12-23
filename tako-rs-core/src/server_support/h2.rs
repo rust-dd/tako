@@ -10,6 +10,7 @@ use std::sync::Arc;
 use std::task::Context;
 use std::task::Poll;
 use std::task::ready;
+use std::time::Duration;
 
 use bytes::Buf;
 use bytes::Bytes;
@@ -22,15 +23,6 @@ use http::HeaderValue;
 use http::header::DATE;
 use http_body::Body;
 use pin_project_lite::pin_project;
-use tako_rs_core::body::BodySender;
-use tako_rs_core::body::TakoBody;
-use tako_rs_core::conn_info::ConnInfo;
-use tako_rs_core::server_support::Graceful;
-use tako_rs_core::server_support::connection_router;
-use tako_rs_core::server_support::http_date;
-use tako_rs_core::server_support::respond;
-use tako_rs_core::types::Request;
-use tako_rs_core::types::Response;
 use tako_rs_proto::h2::Reason;
 use tako_rs_proto::h2::conn::Config;
 use tako_rs_proto::h2::conn::Connection;
@@ -38,28 +30,66 @@ use tako_rs_proto::h2::conn::Event;
 use tokio::io::AsyncRead;
 use tokio::io::AsyncWrite;
 
-use super::Conn;
+use super::Graceful;
+use super::ShutdownSignal;
+use super::connection_router;
+use super::http_date;
+use super::respond;
+use crate::body::BodySender;
+use crate::body::TakoBody;
+use crate::conn_info::ConnInfo;
+use crate::router::Router;
+use crate::types::Request;
+use crate::types::Response;
 
 mod request;
 
-/// Response bytes a stream may have queued before its body is polled again.
-const STREAM_HIGH_WATER: usize = 64 << 10;
 /// Bytes waiting for the socket before the connection stops reading.
 const WRITE_HIGH_WATER: usize = 1 << 20;
 const MAX_IOV: usize = 64;
 /// Loop turns per poll before yielding, so one busy connection cannot starve its worker.
 const POLL_BUDGET: usize = 32;
 
-pub(super) async fn serve<S>(conn: Conn<S>, info: ConnInfo)
-where
-  S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
-{
-  let router = connection_router(&conn.router);
-  let driver = Driver::new(conn.io, move |req| respond(Arc::clone(&router), req, &info));
-  let driven = Graceful::new(driver, Driver::graceful_shutdown, conn.stopping);
-  if let Err(err) = driven.await {
-    tracing::debug!("worker {}: HTTP/2 connection error: {err}", conn.worker_id);
+/// Limits for [`serve_h2`].
+#[derive(Debug, Clone, Copy)]
+pub struct H2Options {
+  pub engine: Config,
+  /// Response bytes a stream may have queued before its body is polled again.
+  pub stream_buffer: usize,
+  /// PING interval; a PING still unanswered at the next one closes the connection.
+  pub keep_alive: Option<Duration>,
+}
+
+impl Default for H2Options {
+  fn default() -> Self {
+    Self {
+      engine: Config::default(),
+      stream_buffer: 64 << 10,
+      keep_alive: None,
+    }
   }
+}
+
+/// Serves one HTTP/2 connection on tako's engine until it closes or `stopping` drains it.
+///
+/// # Errors
+///
+/// The socket's I/O error, if reading or writing failed.
+pub async fn serve_h2<S>(
+  io: S,
+  router: &Arc<Router>,
+  info: ConnInfo,
+  options: H2Options,
+  stopping: Arc<ShutdownSignal>,
+) -> io::Result<()>
+where
+  S: AsyncRead + AsyncWrite + Unpin,
+{
+  let router = connection_router(router);
+  let driver = Driver::new(io, options, move |req| {
+    respond(Arc::clone(&router), req, &info)
+  });
+  Graceful::new(driver, Driver::graceful_shutdown, stopping).await
 }
 
 pin_project! {
@@ -98,6 +128,8 @@ struct Driver<S, M, F> {
   flushed: bool,
   /// One `Date` per poll: reading the clock can be a syscall on virtual machines.
   date: Option<HeaderValue>,
+  stream_buffer: usize,
+  keep_alive: Option<(Duration, Pin<Box<tokio::time::Sleep>>)>,
 }
 
 impl<S, M, F> Driver<S, M, F>
@@ -106,10 +138,10 @@ where
   M: FnMut(Request) -> F + Unpin,
   F: Future<Output = Response>,
 {
-  fn new(io: S, start: M) -> Self {
+  fn new(io: S, options: H2Options, start: M) -> Self {
     Self {
       io,
-      engine: Connection::new(Config::default()),
+      engine: Connection::new(options.engine),
       start,
       events: Vec::new(),
       handlers: FuturesUnordered::new(),
@@ -123,6 +155,26 @@ where
       closing: false,
       flushed: true,
       date: None,
+      stream_buffer: options.stream_buffer,
+      keep_alive: options
+        .keep_alive
+        .map(|interval| (interval, Box::pin(tokio::time::sleep(interval)))),
+    }
+  }
+
+  fn poll_keep_alive(&mut self, cx: &mut Context<'_>) {
+    let Some((interval, timer)) = &mut self.keep_alive else {
+      return;
+    };
+    while timer.as_mut().poll(cx).is_ready() {
+      if self.engine.ping_outstanding() {
+        self.closing = true;
+        return;
+      }
+      self.engine.ping();
+      timer
+        .as_mut()
+        .reset(tokio::time::Instant::now() + *interval);
     }
   }
 
@@ -214,21 +266,20 @@ where
     });
   }
 
-  /// Returns consumed request bytes to flow control; once a handler is done, its unread body
-  /// is dropped and the peer told to stop sending.
+  /// Returns consumed request bytes to flow control. A body nobody holds any more, neither
+  /// the handler nor a response streaming from it, stops the rest of the upload.
   fn release_uploads(&mut self, cx: &Context<'_>) {
     let engine = &mut self.engine;
-    let aborts = &self.aborts;
     self.uploads.retain(|&id, sender| {
       let consumed = sender.take_consumed(cx.waker());
       if consumed > 0 {
         engine.release(id, consumed);
       }
-      if aborts.contains_key(&id) {
-        return true;
+      if sender.is_abandoned() {
+        engine.stop_receiving(id);
+        return false;
       }
-      engine.stop_receiving(id);
-      false
+      true
     });
   }
 
@@ -262,11 +313,12 @@ where
   fn poll_bodies(&mut self, cx: &mut Context<'_>) -> bool {
     let mut progress = false;
     let engine = &mut self.engine;
+    let stream_buffer = self.stream_buffer;
     self.bodies.retain_mut(|(id, body)| {
       loop {
         match engine.queued(*id) {
           None => return false,
-          Some(queued) if queued >= STREAM_HIGH_WATER => return true,
+          Some(queued) if queued >= stream_buffer => return true,
           Some(_) => {}
         }
         match Pin::new(&mut *body).poll_frame(cx) {
@@ -374,6 +426,7 @@ where
   fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
     let this = self.get_mut();
     this.date = None;
+    this.poll_keep_alive(cx);
     for _ in 0..POLL_BUDGET {
       let mut progress = false;
       if !this.read_closed

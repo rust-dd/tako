@@ -11,10 +11,11 @@ use http::header::COOKIE;
 use http::uri::Authority;
 use http::uri::PathAndQuery;
 use http::uri::Scheme;
-use tako_rs_core::body::TakoBody;
-use tako_rs_core::types::Request;
 use tako_rs_proto::h2::conn::RequestHead;
 use tako_rs_proto::h2::hpack::Field;
+
+use crate::body::TakoBody;
+use crate::types::Request;
 
 /// Builds the request the router sees; `None` when a value does not parse as HTTP.
 pub(super) fn build(head: RequestHead, body: TakoBody) -> Option<Request> {

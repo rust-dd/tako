@@ -43,7 +43,13 @@ impl Connection {
     match frame {
       Frame::Data(data) => self.on_data(data, events),
       Frame::Headers(headers) => self.on_headers(headers, events),
-      Frame::Priority { .. } | Frame::Unknown { .. } | Frame::Ping { ack: true, .. } => Ok(()),
+      Frame::Priority { .. } | Frame::Unknown { .. } => Ok(()),
+      Frame::Ping { ack: true, payload } => {
+        if self.ping == Some(payload) {
+          self.ping = None;
+        }
+        Ok(())
+      }
       Frame::RstStream { stream_id, reason } => self.on_rst(stream_id, reason, events),
       Frame::Settings(SettingsFrame::Ack) => Ok(()),
       Frame::Settings(SettingsFrame::Params(params)) => self.on_settings(&params),
