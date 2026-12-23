@@ -21,6 +21,7 @@ pub mod router;
 pub mod router_state;
 pub mod state;
 pub mod types;
+pub mod upgrade;
 
 mod recycle;
 

@@ -20,6 +20,7 @@ use tokio::io::AsyncWrite;
 use super::http_date;
 
 /// Bytes waiting for the socket before a connection stops reading.
+#[cfg(feature = "http2")]
 pub(crate) const WRITE_HIGH_WATER: usize = 1 << 20;
 /// Loop turns per poll before yielding, so one busy connection cannot starve its worker.
 pub(crate) const POLL_BUDGET: usize = 32;

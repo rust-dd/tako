@@ -3,6 +3,7 @@
 mod conn;
 mod date;
 mod driver;
+mod h1;
 #[cfg(feature = "http2")]
 mod h2;
 mod headers;
@@ -12,7 +13,6 @@ mod lease;
 mod shutdown;
 mod timer;
 mod upgrades;
-#[cfg(feature = "http2")]
 mod wire;
 
 use std::sync::Arc;
@@ -23,6 +23,9 @@ pub use conn::tcp_service;
 pub use date::http_date;
 pub use driver::ConnDriver;
 pub use driver::Graceful;
+pub use h1::H1Options;
+pub use h1::serve_h1;
+pub use h1::serve_h1_with;
 #[cfg(feature = "http2")]
 pub use h2::H2Options;
 #[cfg(feature = "http2")]

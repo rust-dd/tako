@@ -51,10 +51,10 @@ sha2 = { workspace = true, optional = true }
 smallvec = { workspace = true }
 sonic-rs = { workspace = true, optional = true }
 tako-rs-macros = { workspace = true, optional = true }
-tako-rs-proto = { workspace = true, optional = true }
+tako-rs-proto = { workspace = true }
 thread_local = { workspace = true }
 tokio = { workspace = true }
-tokio-util = { workspace = true, features = ["io"], optional = true }
+tokio-util = { workspace = true, features = ["io"] }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true, optional = true }
 url = { workspace = true, optional = true }
@@ -71,7 +71,7 @@ graphiql = ["tako-rs/graphiql", "dep:async-graphql", "async-graphql/graphiql"]
 default = []
 ws = ["tako-rs/ws", "dep:base64", "dep:sha1", "dep:url", "futures-util/sink", "hyper/http1", "hyper/server"]
 file-stream = ["tako-rs/file-stream"]
-http2 = ["tako-rs/http2", "dep:tako-rs-proto", "dep:tokio-util"]
+http2 = ["tako-rs/http2"]
 jemalloc = ["tako-rs/jemalloc"]
 multipart = ["tako-rs/multipart"]
 plugins = ["tako-rs/plugins"]

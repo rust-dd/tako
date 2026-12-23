@@ -9,6 +9,7 @@ pub use body::Decoded;
 pub use request::RequestHead;
 pub use request::parse_request;
 pub use response::chunk_head;
+pub use response::end_head;
 pub use response::field;
 pub use response::last_chunk;
 pub use response::status_line;

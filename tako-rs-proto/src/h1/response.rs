@@ -19,16 +19,17 @@ pub fn status_line(out: &mut BytesMut, version: Version, code: u16, reason: &str
   out.put_slice(b"\r\n");
 }
 
-/// Writes one `name: value\r\n` field line; call with an empty name to end the head.
+/// Writes one `name: value\r\n` field line.
 pub fn field(out: &mut BytesMut, name: &[u8], value: &[u8]) {
-  if name.is_empty() {
-    out.put_slice(b"\r\n");
-    return;
-  }
   out.reserve(name.len() + value.len() + 4);
   out.put_slice(name);
   out.put_slice(b": ");
   out.put_slice(value);
+  out.put_slice(b"\r\n");
+}
+
+/// Ends the head: the empty line before the body.
+pub fn end_head(out: &mut BytesMut) {
   out.put_slice(b"\r\n");
 }
 
