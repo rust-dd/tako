@@ -183,7 +183,11 @@ impl Connection {
     if stream.is_done() {
       self.streams.remove(&id);
       self.calm.resets = self.calm.resets.saturating_sub(1);
-    } else if stream.recv == Recv::Discarding && !stream.send_open && stream.pending.is_empty() {
+    } else if stream.recv == Recv::Discarding
+      && stream.recv_window <= 0
+      && !stream.send_open
+      && stream.pending.is_empty()
+    {
       self.streams.remove(&id);
       self.send_reset(id, Reason::NO_ERROR);
     }

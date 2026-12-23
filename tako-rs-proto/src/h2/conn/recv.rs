@@ -86,7 +86,7 @@ impl Connection {
       if id > self.last_stream_id {
         return Err(Reason::PROTOCOL_ERROR);
       }
-      if !self.recent_resets.contains(id) {
+      if self.peer_resets.contains(id) || !self.recent_resets.contains(id) {
         self.send_reset(id, Reason::STREAM_CLOSED);
       }
       return Ok(());
@@ -125,7 +125,12 @@ impl Connection {
     }
     if discarding {
       self.unreleased += data.flow_len;
-      self.finish_if_done(id);
+      if stream.recv != Recv::Closed && stream.recv_window <= 0 {
+        self.streams.remove(&id);
+        self.send_reset(id, Reason::NO_ERROR);
+      } else {
+        self.finish_if_done(id);
+      }
       return Ok(());
     }
     let padding = data.flow_len as usize - data.payload.len();
@@ -151,6 +156,8 @@ impl Connection {
     if !self.streams.contains_key(&id) {
       if id > self.last_stream_id {
         self.last_stream_id = id;
+      } else if self.peer_resets.contains(id) {
+        return Err(Reason::STREAM_CLOSED);
       } else if !self.recent_resets.contains(id) {
         return Err(Reason::PROTOCOL_ERROR);
       }
@@ -281,6 +288,7 @@ impl Connection {
     if id > self.last_stream_id {
       return Err(Reason::PROTOCOL_ERROR);
     }
+    self.peer_resets.insert(id);
     if let Some(stream) = self.streams.remove(&id) {
       if stream.send_open || !stream.pending.is_empty() {
         self.count_reset()?;

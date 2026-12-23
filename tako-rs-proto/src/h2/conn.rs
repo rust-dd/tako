@@ -119,6 +119,8 @@ pub struct Connection {
   streams: Streams,
   ready: VecDeque<u32>,
   recent_resets: RecentResets,
+  /// Streams the peer reset; anything it still sends on them is a `STREAM_CLOSED` error.
+  peer_resets: RecentResets,
   last_stream_id: u32,
   recv_window: i64,
   unreleased: u32,
@@ -148,6 +150,7 @@ impl Connection {
       streams: Streams::default(),
       ready: VecDeque::new(),
       recent_resets: RecentResets::default(),
+      peer_resets: RecentResets::default(),
       last_stream_id: 0,
       recv_window: 65_535,
       unreleased: 0,
@@ -253,8 +256,8 @@ impl Connection {
     self.flush_connection_window();
   }
 
-  /// The rest of this stream's request body is dropped; once the response is out, the peer is
-  /// told to stop sending with `RST_STREAM(NO_ERROR)`.
+  /// The rest of this stream's request body is read and dropped, still checked against its
+  /// `content-length`; once its window runs out the peer gets `RST_STREAM(NO_ERROR)`.
   pub fn stop_receiving(&mut self, stream_id: u32) {
     if let Some(stream) = self.streams.get_mut(&stream_id)
       && stream.recv == Recv::Open
