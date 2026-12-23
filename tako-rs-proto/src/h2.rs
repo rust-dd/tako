@@ -1,6 +1,7 @@
 //! HTTP/2 (RFC 9113).
 
 pub mod frame;
+pub mod hpack;
 mod reason;
 mod settings;
 
