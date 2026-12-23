@@ -18,6 +18,7 @@ use futures_util::future::AbortHandle;
 use futures_util::future::Abortable;
 use futures_util::future::Aborted;
 use futures_util::stream::FuturesUnordered;
+use http::HeaderValue;
 use http::header::DATE;
 use http_body::Body;
 use pin_project_lite::pin_project;
@@ -46,6 +47,8 @@ const STREAM_HIGH_WATER: usize = 64 << 10;
 /// Bytes waiting for the socket before the connection stops reading.
 const WRITE_HIGH_WATER: usize = 1 << 20;
 const MAX_IOV: usize = 64;
+/// Loop turns per poll before yielding, so one busy connection cannot starve its worker.
+const POLL_BUDGET: usize = 32;
 
 pub(super) async fn serve<S>(conn: Conn<S>, info: ConnInfo)
 where
@@ -93,6 +96,8 @@ struct Driver<S, M, F> {
   read_closed: bool,
   closing: bool,
   flushed: bool,
+  /// One `Date` per poll: reading the clock can be a syscall on virtual machines.
+  date: Option<HeaderValue>,
 }
 
 impl<S, M, F> Driver<S, M, F>
@@ -117,6 +122,7 @@ where
       read_closed: false,
       closing: false,
       flushed: true,
+      date: None,
     }
   }
 
@@ -229,7 +235,8 @@ where
   fn respond(&mut self, id: u32, response: Response) {
     let (parts, body) = response.into_parts();
     let end_stream = body.is_end_stream();
-    let date = (!parts.headers.contains_key(DATE)).then(http_date);
+    let date =
+      (!parts.headers.contains_key(DATE)).then(|| self.date.get_or_insert_with(http_date).clone());
     let date = date
       .as_ref()
       .map(|date| (&b"date"[..], date.as_bytes(), false));
@@ -366,7 +373,8 @@ where
 
   fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
     let this = self.get_mut();
-    loop {
+    this.date = None;
+    for _ in 0..POLL_BUDGET {
       let mut progress = false;
       if !this.read_closed
         && !this.closing
@@ -399,5 +407,7 @@ where
         return Poll::Pending;
       }
     }
+    cx.waker().wake_by_ref();
+    Poll::Pending
   }
 }

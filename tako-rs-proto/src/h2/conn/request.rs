@@ -27,7 +27,7 @@ const CONNECTION_SPECIFIC: [&[u8]; 5] = [
 ];
 
 pub(crate) fn request(
-  fields: Vec<Field>,
+  mut fields: Vec<Field>,
   extended_connect: bool,
 ) -> Result<(RequestHead, Option<u64>), Malformed> {
   let mut head = RequestHead {
@@ -36,32 +36,31 @@ pub(crate) fn request(
     authority: None,
     path: None,
     protocol: None,
-    fields: Vec::with_capacity(fields.len()),
+    fields: Vec::new(),
   };
   let mut method = None;
   let mut content_length = None;
-  let mut regular_seen = false;
-  for field in fields {
-    if field.name.first() == Some(&b':') {
-      if regular_seen {
-        return Err(Malformed);
-      }
-      check_value(&field.value)?;
-      let slot = match &field.name[..] {
-        b":method" => &mut method,
-        b":scheme" => &mut head.scheme,
-        b":authority" => &mut head.authority,
-        b":path" => &mut head.path,
-        b":protocol" => &mut head.protocol,
-        _ => return Err(Malformed),
-      };
-      if slot.replace(field.value).is_some() {
-        return Err(Malformed);
-      }
-      continue;
+  // Pseudo-header fields must come first (section 8.3), so they are a prefix of `fields`.
+  let pseudo = fields
+    .iter()
+    .take_while(|field| field.name.first() == Some(&b':'))
+    .count();
+  for field in &mut fields[..pseudo] {
+    check_value(&field.value)?;
+    let slot = match &field.name[..] {
+      b":method" => &mut method,
+      b":scheme" => &mut head.scheme,
+      b":authority" => &mut head.authority,
+      b":path" => &mut head.path,
+      b":protocol" => &mut head.protocol,
+      _ => return Err(Malformed),
+    };
+    if slot.replace(std::mem::take(&mut field.value)).is_some() {
+      return Err(Malformed);
     }
-    regular_seen = true;
-    check_regular(&field)?;
+  }
+  for field in &fields[pseudo..] {
+    check_regular(field)?;
     if &field.name[..] == b"content-length" {
       let value = parse_length(&field.value)?;
       if content_length
@@ -71,8 +70,9 @@ pub(crate) fn request(
         return Err(Malformed);
       }
     }
-    head.fields.push(field);
   }
+  fields.drain(..pseudo);
+  head.fields = fields;
   head.method = method.ok_or(Malformed)?;
   let connect = &head.method[..] == b"CONNECT";
   match (&head.protocol, connect) {
