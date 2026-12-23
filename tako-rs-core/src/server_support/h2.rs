@@ -58,6 +58,9 @@ pub struct H2Options {
   pub stream_buffer: usize,
   /// PING interval; a PING still unanswered at the next one closes the connection.
   pub keep_alive: Option<Duration>,
+  /// A connection without a stream for 1 to 1.5 times this long gets a GOAWAY and closes;
+  /// that includes one that never sends its preface.
+  pub idle_timeout: Option<Duration>,
 }
 
 impl Default for H2Options {
@@ -66,6 +69,7 @@ impl Default for H2Options {
       engine: Config::default(),
       stream_buffer: 64 << 10,
       keep_alive: None,
+      idle_timeout: None,
     }
   }
 }
@@ -113,11 +117,18 @@ where
   Graceful::new(driver, Driver::graceful_shutdown, stopping).await
 }
 
-/// The keep-alive PING timer.
-struct KeepAlive<T, Z> {
-  interval: Duration,
-  sleep: T,
+/// A repeating timer: `period` apart, on the runtime's sleep future.
+struct Tick<Z> {
+  period: Duration,
   timer: Pin<Box<Z>>,
+}
+
+/// The idle deadline, checked on a half-timeout tick.
+struct Idle<Z> {
+  tick: Tick<Z>,
+  /// A request arrived since the last tick.
+  busy: bool,
+  quiet_ticks: u8,
 }
 
 pin_project! {
@@ -157,7 +168,9 @@ struct Driver<S, M, F, T, Z> {
   /// One `Date` per poll: reading the clock can be a syscall on virtual machines.
   date: Option<HeaderValue>,
   stream_buffer: usize,
-  keep_alive: Option<KeepAlive<T, Z>>,
+  sleep: T,
+  keep_alive: Option<Tick<Z>>,
+  idle: Option<Idle<Z>>,
 }
 
 impl<S, M, F, T, Z> Driver<S, M, F, T, Z>
@@ -186,25 +199,52 @@ where
       flushed: true,
       date: None,
       stream_buffer: options.stream_buffer,
-      keep_alive: options.keep_alive.map(|interval| KeepAlive {
-        interval,
-        timer: Box::pin(sleep(interval)),
-        sleep,
+      keep_alive: options.keep_alive.map(|period| Tick {
+        period,
+        timer: Box::pin(sleep(period)),
       }),
+      idle: options.idle_timeout.map(|timeout| {
+        let period = timeout / 2;
+        Idle {
+          tick: Tick {
+            period,
+            timer: Box::pin(sleep(period)),
+          },
+          busy: false,
+          quiet_ticks: 0,
+        }
+      }),
+      sleep,
     }
   }
 
-  fn poll_keep_alive(&mut self, cx: &mut Context<'_>) {
-    let Some(keep_alive) = &mut self.keep_alive else {
-      return;
-    };
-    while keep_alive.timer.as_mut().poll(cx).is_ready() {
-      if self.engine.ping_outstanding() {
-        self.closing = true;
-        return;
+  fn poll_timers(&mut self, cx: &mut Context<'_>) {
+    if let Some(tick) = &mut self.keep_alive {
+      while tick.timer.as_mut().poll(cx).is_ready() {
+        if self.engine.ping_outstanding() {
+          self.closing = true;
+          return;
+        }
+        self.engine.ping();
+        tick.timer = Box::pin((self.sleep)(tick.period));
       }
-      self.engine.ping();
-      keep_alive.timer = Box::pin((keep_alive.sleep)(keep_alive.interval));
+    }
+    if let Some(idle) = &mut self.idle {
+      while idle.tick.timer.as_mut().poll(cx).is_ready() {
+        if idle.busy || self.engine.active_streams() > 0 || !self.handlers.is_empty() {
+          idle.quiet_ticks = 0;
+        } else {
+          idle.quiet_ticks += 1;
+        }
+        // Two quiet ticks in a row: idle for 1 to 1.5 times the timeout.
+        if idle.quiet_ticks >= 2 {
+          self.engine.shutdown();
+          self.closing = true;
+          return;
+        }
+        idle.busy = false;
+        idle.tick.timer = Box::pin((self.sleep)(idle.tick.period));
+      }
     }
   }
 
@@ -238,7 +278,12 @@ where
           stream_id,
           head,
           end_stream,
-        } => self.start_request(stream_id, head, end_stream),
+        } => {
+          if let Some(idle) = &mut self.idle {
+            idle.busy = true;
+          }
+          self.start_request(stream_id, head, end_stream);
+        }
         Event::Data {
           stream_id,
           data,
@@ -458,7 +503,7 @@ where
   fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
     let this = self.get_mut();
     this.date = None;
-    this.poll_keep_alive(cx);
+    this.poll_timers(cx);
     for _ in 0..POLL_BUDGET {
       let mut progress = false;
       if !this.read_closed

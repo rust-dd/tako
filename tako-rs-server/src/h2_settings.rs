@@ -11,5 +11,8 @@ pub(crate) fn h2_options(config: &ServerConfig) -> H2Options {
   options.keep_alive = config
     .h2_keep_alive_interval
     .filter(|interval| !interval.is_zero());
+  options.idle_timeout = config
+    .header_read_timeout
+    .filter(|timeout| !timeout.is_zero());
   options
 }

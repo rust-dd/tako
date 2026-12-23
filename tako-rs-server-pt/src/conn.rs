@@ -38,7 +38,15 @@ impl WorkerProtocol {
       #[cfg(feature = "http2")]
       Self::H2c => {
         let info = tako_rs_core::conn_info::ConnInfo::h2c(conn.peer);
-        serve_h2(conn.io, &conn.router, info, conn.stopping, conn.worker_id).await;
+        serve_h2(
+          conn.io,
+          &conn.router,
+          info,
+          conn.stopping,
+          conn.header_read_timeout,
+          conn.worker_id,
+        )
+        .await;
       }
       #[cfg(feature = "tls")]
       Self::Tls(acceptor) => tls::serve(acceptor.clone(), conn).await,
@@ -91,11 +99,15 @@ async fn serve_h2<S>(
   router: &Arc<Router>,
   info: tako_rs_core::conn_info::ConnInfo,
   stopping: Arc<ShutdownSignal>,
+  idle_timeout: Option<Duration>,
   worker_id: usize,
 ) where
   S: AsyncRead + AsyncWrite + Unpin,
 {
-  let options = tako_rs_core::server_support::H2Options::default();
+  let options = tako_rs_core::server_support::H2Options {
+    idle_timeout: idle_timeout.filter(|timeout| !timeout.is_zero()),
+    ..Default::default()
+  };
   if let Err(err) =
     tako_rs_core::server_support::serve_h2(io, router, info, options, stopping).await
   {

@@ -58,6 +58,7 @@ where
       &router,
       ConnInfo::h2_tls(peer, tls),
       stopping,
+      header_read_timeout,
       worker_id,
     )
     .await;
