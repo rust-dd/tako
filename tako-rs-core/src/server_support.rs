@@ -12,6 +12,8 @@ mod lease;
 mod shutdown;
 mod timer;
 mod upgrades;
+#[cfg(feature = "http2")]
+mod wire;
 
 use std::sync::Arc;
 
