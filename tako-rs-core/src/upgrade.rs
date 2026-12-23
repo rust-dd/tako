@@ -34,6 +34,11 @@ impl fmt::Display for UpgradeFailed {
 
 impl std::error::Error for UpgradeFailed {}
 
+/// Takes the upgrade handle out of a request; `None` when the request did not ask for one.
+pub fn on<B>(request: &mut http::Request<B>) -> Option<OnUpgrade> {
+  request.extensions_mut().remove::<OnUpgrade>()
+}
+
 pub(crate) fn pending() -> (oneshot::Sender<Upgraded>, OnUpgrade) {
   let (sender, receiver) = oneshot::channel();
   (sender, OnUpgrade(Arc::new(Mutex::new(receiver))))

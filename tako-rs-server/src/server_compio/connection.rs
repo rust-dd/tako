@@ -1,6 +1,5 @@
 //! Per-connection HTTP serving shared by every compio listener.
 
-use std::convert::Infallible;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
@@ -11,27 +10,26 @@ use compio::io::util::Splittable;
 use cyper_core::HyperStream;
 #[cfg(feature = "proxy-protocol")]
 use futures_util::future::Either;
-use hyper::server::conn::http1;
-use hyper::service::service_fn;
-use tako_rs_core::body::TakoBody;
 use tako_rs_core::conn_info::ConnInfo;
 #[cfg(unix)]
 use tako_rs_core::conn_info::UnixPeerAddr;
 use tako_rs_core::router::Router;
-use tako_rs_core::server_support::Graceful;
+use tako_rs_core::server_support::H1Options;
 use tako_rs_core::server_support::Leased;
 use tako_rs_core::server_support::ShutdownSignal;
 use tako_rs_core::server_support::UpgradeRegistry;
+use tako_rs_core::server_support::serve_h1_fn;
 #[cfg(feature = "http2")]
 use tako_rs_core::server_support::serve_h2_with;
 #[cfg(feature = "signals")]
 use tako_rs_core::signals::transport as signal_tx;
+use tako_rs_core::types::Request;
 use tokio::sync::OwnedSemaphorePermit;
-#[cfg(feature = "http2")]
 use tokio_util::compat::FuturesAsyncReadCompatExt;
 use tokio_util::sync::CancellationToken;
 
 use crate::ServerConfig;
+use crate::h1_settings::h1_options;
 #[cfg(feature = "http2")]
 use crate::h2_settings::h2_options;
 #[cfg(feature = "proxy-protocol")]
@@ -48,7 +46,7 @@ pub(crate) enum Protocol {
   ProxyHttp1,
 }
 
-/// The HTTP flavour hyper speaks once any preamble has been read.
+/// The HTTP flavour spoken once any preamble has been read.
 #[derive(Clone, Copy)]
 enum Wire {
   Http1,
@@ -133,10 +131,8 @@ impl Peer {
 /// Per-connection limits copied out of [`ServerConfig`] once per server.
 #[derive(Clone)]
 pub(crate) struct ConnectionSettings {
-  upgrades: Option<UpgradeRegistry>,
+  h1: H1Options,
   stopping: Arc<ShutdownSignal>,
-  keep_alive: bool,
-  header_read_timeout: Option<Duration>,
   #[cfg(feature = "http2")]
   h2: tako_rs_core::server_support::H2Options,
   #[cfg(feature = "proxy-protocol")]
@@ -146,10 +142,8 @@ pub(crate) struct ConnectionSettings {
 impl From<&ServerConfig> for ConnectionSettings {
   fn from(config: &ServerConfig) -> Self {
     Self {
-      upgrades: None,
+      h1: h1_options(config, None),
       stopping: Arc::default(),
-      keep_alive: config.keep_alive,
-      header_read_timeout: config.header_read_timeout,
       #[cfg(feature = "http2")]
       h2: h2_options(config),
       #[cfg(feature = "proxy-protocol")]
@@ -160,7 +154,7 @@ impl From<&ServerConfig> for ConnectionSettings {
 
 impl ConnectionSettings {
   pub(crate) fn with_upgrades(mut self, upgrades: UpgradeRegistry) -> Self {
-    self.upgrades = Some(upgrades);
+    self.h1.upgrades = Some(upgrades);
     self
   }
 
@@ -226,33 +220,14 @@ async fn serve_http1<S>(
   S::ReadHalf: AsyncRead + Unpin,
   S::WriteHalf: AsyncWrite + Unpin,
 {
-  let io = Leased::new(HyperStream::new_plain(stream), permit);
-  let svc = service_fn(move |mut req| {
-    if let Some(upgrades) = &settings.upgrades {
-      upgrades.attach(&mut req);
-    }
+  let io = Leased::new(HyperStream::new_plain(stream).compat(), permit);
+  let start = move |mut req: Request| {
     peer.annotate(&mut req);
-    let router = router.clone();
-    async move { Ok::<_, Infallible>(router.dispatch(req.map(TakoBody::new)).await) }
-  });
-  let mut http = http1::Builder::new();
-  http.keep_alive(settings.keep_alive);
-  http
-    .timer(cyper_core::CompioTimer)
-    .header_read_timeout(settings.header_read_timeout);
-  let conn = http.serve_connection(io, svc).with_upgrades();
-  if let Err(err) = Graceful::new(
-    conn,
-    http1::UpgradeableConnection::graceful_shutdown,
-    stopping,
-  )
-  .await
-  {
-    if err.is_incomplete_message() {
-      tracing::debug!("client disconnected mid-message: {err}");
-    } else {
-      tracing::error!("Error serving connection: {err}");
-    }
+    let router = Arc::clone(&router);
+    async move { router.dispatch(req).await }
+  };
+  if let Err(err) = serve_h1_fn(io, settings.h1, stopping, compio::time::sleep, start).await {
+    tracing::debug!("connection failed: {err}");
   }
 }
 

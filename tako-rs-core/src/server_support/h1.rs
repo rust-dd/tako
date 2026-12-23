@@ -89,17 +89,38 @@ pub async fn serve_h1<S>(
 where
   S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
-  let router = connection_router(router);
-  let start = move |req| respond(Arc::clone(&router), req, &info);
-  serve_h1_with(io, options, stopping, tokio::time::sleep, start).await
+  serve_h1_with(io, router, info, options, stopping, tokio::time::sleep).await
 }
 
-/// [`serve_h1`] on another runtime, whose timer is `sleep`, with `start` answering requests.
+/// [`serve_h1`] on another runtime: `sleep` is its timer.
 ///
 /// # Errors
 ///
 /// The socket's I/O error, if reading or writing failed.
-pub async fn serve_h1_with<S, M, F, T, Z>(
+pub async fn serve_h1_with<S, T, Z>(
+  io: S,
+  router: &Arc<Router>,
+  info: ConnInfo,
+  options: H1Options,
+  stopping: Arc<ShutdownSignal>,
+  sleep: T,
+) -> io::Result<()>
+where
+  S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+  T: Fn(Duration) -> Z + Unpin,
+  Z: Future<Output = ()>,
+{
+  let router = connection_router(router);
+  let start = move |req| respond(Arc::clone(&router), req, &info);
+  serve_h1_fn(io, options, stopping, sleep, start).await
+}
+
+/// [`serve_h1_with`] where `start` answers each request instead of a router.
+///
+/// # Errors
+///
+/// The socket's I/O error, if reading or writing failed.
+pub async fn serve_h1_fn<S, M, F, T, Z>(
   io: S,
   options: H1Options,
   stopping: Arc<ShutdownSignal>,
@@ -362,6 +383,10 @@ where
     {
       exchange.upgrading = true;
     } else {
+      // A 101 nobody takes the connection for cannot be followed by another request.
+      if parts.status == StatusCode::SWITCHING_PROTOCOLS {
+        exchange.meta.keep_alive = false;
+      }
       exchange.upgrade = None;
     }
     self.out.reserve(4096);

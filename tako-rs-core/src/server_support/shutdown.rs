@@ -53,11 +53,6 @@ impl ShutdownSignal {
     slots.free.push(slot);
   }
 
-  #[cfg(test)]
-  pub(super) fn registered(&self) -> usize {
-    self.lock().wakers.iter().flatten().count()
-  }
-
   fn lock(&self) -> MutexGuard<'_, Slots> {
     self.slots.lock().unwrap_or_else(PoisonError::into_inner)
   }

@@ -140,7 +140,8 @@ impl Semantics {
         expect_continue = value.trim_ascii().eq_ignore_ascii_case(b"100-continue");
       }
     }
-    if hosts > 1 || (hosts == 0 && version == Version::Http11) {
+    // A missing Host is tolerated as it was before; two of them make the authority ambiguous.
+    if hosts > 1 {
       return Err(Error::Malformed);
     }
     let framing = match (chunked, length) {
