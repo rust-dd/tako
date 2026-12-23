@@ -25,61 +25,63 @@ pub struct RequestHead {
   pub upgrade: bool,
 }
 
-/// Splits one request head off the front of `buf`; `Ok(None)` means more bytes are needed.
-///
-/// # Errors
-///
-/// A head that is malformed, too large, or asks for something section 6 forbids, such as
-/// both `Content-Length` and `Transfer-Encoding`.
-pub fn parse_request(buf: &mut BytesMut, limits: &Limits) -> Result<Option<RequestHead>, Error> {
-  let mut headers = [const { MaybeUninit::<httparse::Header<'_>>::uninit() }; MAX_HEADERS];
-  let mut request = httparse::Request::new(&mut []);
-  let parsed =
-    request.parse_with_uninit_headers(buf, &mut headers[..limits.max_headers.min(MAX_HEADERS)]);
-  let len = match parsed {
-    Ok(httparse::Status::Complete(len)) if len > limits.max_head_len => {
-      return Err(Error::TooLarge);
-    }
-    Ok(httparse::Status::Complete(len)) => len,
-    Ok(httparse::Status::Partial) if buf.len() > limits.max_head_len => {
-      return Err(Error::TooLarge);
-    }
-    Ok(httparse::Status::Partial) => return Ok(None),
-    Err(httparse::Error::TooManyHeaders) => return Err(Error::TooLarge),
-    Err(httparse::Error::Version) => return Err(Error::Version),
-    Err(_) => return Err(Error::Malformed),
-  };
-  let version = match request.version {
-    Some(0) => Version::Http10,
-    Some(1) => Version::Http11,
-    _ => return Err(Error::Version),
-  };
-  let base = buf.as_ptr() as usize;
-  let span = |part: &[u8]| (part.as_ptr() as usize - base, part.len());
-  let method = span(request.method.unwrap_or_default().as_bytes());
-  let target = span(request.path.unwrap_or_default().as_bytes());
-  let spans = request
-    .headers
-    .iter()
-    .map(|header| (span(header.name.as_bytes()), span(header.value)))
-    .collect::<Vec<_>>();
-  let head = buf.split_to(len).freeze();
-  let slice = |(start, len): (usize, usize)| head.slice(start..start + len);
-  let fields = spans
-    .into_iter()
-    .map(|(name, value)| (slice(name), slice(value)))
-    .collect::<Vec<_>>();
-  let semantics = Semantics::of(&fields, version)?;
-  Ok(Some(RequestHead {
-    method: slice(method),
-    target: slice(target),
-    version,
-    fields,
-    framing: semantics.framing,
-    keep_alive: semantics.keep_alive,
-    expect_continue: semantics.expect_continue,
-    upgrade: semantics.upgrade,
-  }))
+impl RequestHead {
+  /// Splits one request head off the front of `buf`; `Ok(None)` means more bytes are needed.
+  ///
+  /// # Errors
+  ///
+  /// A head that is malformed, too large, or asks for something section 6 forbids, such as
+  /// both `Content-Length` and `Transfer-Encoding`.
+  pub fn parse(buf: &mut BytesMut, limits: &Limits) -> Result<Option<Self>, Error> {
+    let mut headers = [const { MaybeUninit::<httparse::Header<'_>>::uninit() }; MAX_HEADERS];
+    let mut request = httparse::Request::new(&mut []);
+    let parsed =
+      request.parse_with_uninit_headers(buf, &mut headers[..limits.max_headers.min(MAX_HEADERS)]);
+    let len = match parsed {
+      Ok(httparse::Status::Complete(len)) if len > limits.max_head_len => {
+        return Err(Error::TooLarge);
+      }
+      Ok(httparse::Status::Complete(len)) => len,
+      Ok(httparse::Status::Partial) if buf.len() > limits.max_head_len => {
+        return Err(Error::TooLarge);
+      }
+      Ok(httparse::Status::Partial) => return Ok(None),
+      Err(httparse::Error::TooManyHeaders) => return Err(Error::TooLarge),
+      Err(httparse::Error::Version) => return Err(Error::Version),
+      Err(_) => return Err(Error::Malformed),
+    };
+    let version = match request.version {
+      Some(0) => Version::Http10,
+      Some(1) => Version::Http11,
+      _ => return Err(Error::Version),
+    };
+    let base = buf.as_ptr() as usize;
+    let span = |part: &[u8]| (part.as_ptr() as usize - base, part.len());
+    let method = span(request.method.unwrap_or_default().as_bytes());
+    let target = span(request.path.unwrap_or_default().as_bytes());
+    let spans = request
+      .headers
+      .iter()
+      .map(|header| (span(header.name.as_bytes()), span(header.value)))
+      .collect::<Vec<_>>();
+    let head = buf.split_to(len).freeze();
+    let slice = |(start, len): (usize, usize)| head.slice(start..start + len);
+    let fields = spans
+      .into_iter()
+      .map(|(name, value)| (slice(name), slice(value)))
+      .collect::<Vec<_>>();
+    let semantics = Semantics::of(&fields, version)?;
+    Ok(Some(Self {
+      method: slice(method),
+      target: slice(target),
+      version,
+      fields,
+      framing: semantics.framing,
+      keep_alive: semantics.keep_alive,
+      expect_continue: semantics.expect_continue,
+      upgrade: semantics.upgrade,
+    }))
+  }
 }
 
 struct Semantics {

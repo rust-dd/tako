@@ -71,13 +71,19 @@ impl Writer {
     cx: &mut Context<'_>,
   ) -> Poll<io::Result<bool>> {
     let mut wrote = false;
-    while !self.queue.is_empty() {
-      let mut slices = [IoSlice::new(&[]); MAX_IOV];
-      let count = self.queue.len().min(MAX_IOV);
-      for (slice, chunk) in slices.iter_mut().zip(&self.queue) {
-        *slice = IoSlice::new(chunk);
-      }
-      let written = match Pin::new(&mut *io).poll_write_vectored(cx, &slices[..count]) {
+    while let Some(front) = self.queue.front() {
+      // One buffer goes out with send(2): on Linux, writev(2) also passes through the VFS.
+      let result = if self.queue.len() == 1 {
+        Pin::new(&mut *io).poll_write(cx, front)
+      } else {
+        let mut slices = [IoSlice::new(&[]); MAX_IOV];
+        let count = self.queue.len().min(MAX_IOV);
+        for (slice, chunk) in slices.iter_mut().zip(&self.queue) {
+          *slice = IoSlice::new(chunk);
+        }
+        Pin::new(&mut *io).poll_write_vectored(cx, &slices[..count])
+      };
+      let written = match result {
         Poll::Ready(result) => result?,
         Poll::Pending if wrote => return Poll::Ready(Ok(true)),
         Poll::Pending => return Poll::Pending,

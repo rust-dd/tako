@@ -1,5 +1,3 @@
-use bytes::BufMut;
-use bytes::Bytes;
 use bytes::BytesMut;
 use http::HeaderMap;
 use http::HeaderValue;
@@ -8,23 +6,8 @@ use http::header::CONNECTION;
 use http::header::CONTENT_LENGTH;
 use http::header::TRANSFER_ENCODING;
 use tako_rs_proto::h1;
-
-use super::super::wire::Writer;
-
-/// Body pieces up to this size are copied next to the head instead of written on their own.
-const COPY_LIMIT: usize = 2048;
-
-/// How a response body goes on the wire.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Framing {
-  /// Nothing follows the head: a HEAD request, or a status without content.
-  None,
-  /// The bytes still owed to a declared `content-length`.
-  Length(u64),
-  Chunked,
-  /// Until the connection closes: an HTTP/1.0 client and a body of unknown length.
-  Close,
-}
+use tako_rs_proto::h1::BodyEncoder;
+use tako_rs_proto::h1::ResponseHead;
 
 /// What the request decided about its response.
 pub(super) struct Exchange {
@@ -33,153 +16,79 @@ pub(super) struct Exchange {
   pub keep_alive: bool,
 }
 
-/// Writes the status line and fields; returns the body framing and whether the connection
-/// stays open.
-pub(super) fn head(
-  out: &mut BytesMut,
-  status: StatusCode,
-  headers: &HeaderMap,
-  exact: Option<u64>,
-  exchange: &Exchange,
-  date: Option<&HeaderValue>,
-) -> (Framing, bool) {
-  let code = status.as_u16();
-  let bodiless = code < 200 || code == 204;
-  let declared = headers.get(CONTENT_LENGTH).and_then(parse_length);
-  let framing = if bodiless || code == 304 || exchange.head_request {
-    Framing::None
-  } else if let Some(len) = declared.or(exact) {
-    Framing::Length(len)
-  } else if exchange.version == h1::Version::Http11 {
-    Framing::Chunked
-  } else {
-    Framing::Close
-  };
-  let connection = headers.get(CONNECTION);
-  let keep_alive = exchange.keep_alive
-    && framing != Framing::Close
-    && !connection.is_some_and(|value| has_token(value.as_bytes(), b"close"));
+impl Exchange {
+  /// Writes the status line and fields; returns the body framing and whether the connection
+  /// stays open.
+  pub(super) fn head(
+    &self,
+    out: &mut BytesMut,
+    status: StatusCode,
+    headers: &HeaderMap,
+    exact: Option<u64>,
+    date: Option<&HeaderValue>,
+  ) -> (BodyEncoder, bool) {
+    let code = status.as_u16();
+    let bodiless = code < 200 || code == 204;
+    let declared = headers.get(CONTENT_LENGTH).and_then(parse_length);
+    let encoder = if bodiless || code == 304 || self.head_request {
+      BodyEncoder::None
+    } else if let Some(len) = declared.or(exact) {
+      BodyEncoder::Length(len)
+    } else if self.version == h1::Version::Http11 {
+      BodyEncoder::Chunked
+    } else {
+      BodyEncoder::Close
+    };
+    let connection = headers.get(CONNECTION);
+    let keep_alive = self.keep_alive
+      && encoder != BodyEncoder::Close
+      && !connection.is_some_and(|value| has_token(value.as_bytes(), b"close"));
 
-  h1::status_line(
-    out,
-    exchange.version,
-    code,
-    status.canonical_reason().unwrap_or(""),
-  );
-  for (name, value) in headers {
-    if name == TRANSFER_ENCODING || (bodiless && name == CONTENT_LENGTH) {
-      continue;
+    let reason = status.canonical_reason().unwrap_or("");
+    let mut head = ResponseHead::new(out, self.version, code, reason);
+    for (name, value) in headers {
+      if name == TRANSFER_ENCODING || (bodiless && name == CONTENT_LENGTH) {
+        continue;
+      }
+      head.field(name.as_str().as_bytes(), value.as_bytes());
     }
-    h1::field(out, name.as_str().as_bytes(), value.as_bytes());
-  }
-  if declared.is_none() && !bodiless && code != 304 {
-    match framing {
-      Framing::Length(len) => content_length(out, len),
-      Framing::Chunked => h1::field(out, b"transfer-encoding", b"chunked"),
-      // A HEAD response names the length its GET would have had.
-      Framing::None => {
-        if let Some(len) = exact {
-          content_length(out, len);
+    if declared.is_none() && !bodiless && code != 304 {
+      match encoder {
+        BodyEncoder::Length(len) => head.content_length(len),
+        BodyEncoder::Chunked => head.field(b"transfer-encoding", b"chunked"),
+        // A HEAD response names the length its GET would have had.
+        BodyEncoder::None => {
+          if let Some(len) = exact {
+            head.content_length(len);
+          }
         }
+        BodyEncoder::Close => {}
       }
-      Framing::Close => {}
     }
-  }
-  if let Some(date) = date {
-    h1::field(out, b"date", date.as_bytes());
-  }
-  if connection.is_none() {
-    match (exchange.version, keep_alive) {
-      (h1::Version::Http11, false) => h1::field(out, b"connection", b"close"),
-      (h1::Version::Http10, true) => h1::field(out, b"connection", b"keep-alive"),
-      _ => {}
+    if let Some(date) = date {
+      head.field(b"date", date.as_bytes());
     }
-  }
-  h1::end_head(out);
-  (framing, keep_alive)
-}
-
-/// Writes one piece of body; `false` when it ran past the declared length.
-pub(super) fn data(
-  out: &mut BytesMut,
-  writer: &mut Writer,
-  framing: &mut Framing,
-  data: Bytes,
-) -> bool {
-  match framing {
-    Framing::None => true,
-    Framing::Length(left) => {
-      let len = data.len() as u64;
-      if len > *left {
-        let fits = usize::try_from(*left).unwrap_or(usize::MAX);
-        emit(out, writer, data.slice(..fits));
-        *left = 0;
-        return false;
+    if connection.is_none() {
+      match (self.version, keep_alive) {
+        (h1::Version::Http11, false) => head.field(b"connection", b"close"),
+        (h1::Version::Http10, true) => head.field(b"connection", b"keep-alive"),
+        _ => {}
       }
-      *left -= len;
-      emit(out, writer, data);
-      true
     }
-    Framing::Chunked => {
-      if !data.is_empty() {
-        h1::chunk_head(out, data.len());
-        emit(out, writer, data);
-        out.put_slice(b"\r\n");
-      }
-      true
-    }
-    Framing::Close => {
-      emit(out, writer, data);
-      true
-    }
+    head.finish();
+    (encoder, keep_alive)
   }
 }
 
-/// Ends the body; `false` when it fell short of the declared length.
-pub(super) fn finish(out: &mut BytesMut, framing: Framing, trailers: Option<&HeaderMap>) -> bool {
-  match framing {
-    Framing::Chunked => {
-      let fields = trailers
-        .into_iter()
-        .flatten()
-        .map(|(name, value)| (name.as_str().as_bytes(), value.as_bytes()));
-      h1::last_chunk(out, fields);
-      true
-    }
-    Framing::Length(left) => left == 0,
-    Framing::None | Framing::Close => true,
-  }
-}
-
-/// Queues the bytes collected so far, so a large piece can follow them without a copy.
-pub(super) fn flush(out: &mut BytesMut, writer: &mut Writer) {
-  if !out.is_empty() {
-    writer.push(out.split().freeze());
-  }
-}
-
-fn emit(out: &mut BytesMut, writer: &mut Writer, data: Bytes) {
-  if data.len() <= COPY_LIMIT {
-    out.put_slice(&data);
-  } else {
-    flush(out, writer);
-    writer.push(data);
-  }
-}
-
-fn content_length(out: &mut BytesMut, len: u64) {
-  let mut digits = [0u8; 20];
-  let mut at = digits.len();
-  let mut rest = len;
-  loop {
-    at -= 1;
-    digits[at] = b'0' + (rest % 10) as u8;
-    rest /= 10;
-    if rest == 0 {
-      break;
-    }
-  }
-  h1::field(out, b"content-length", &digits[at..]);
+/// The answer to a head that cannot be served; the connection closes after it.
+pub(super) fn rejection(out: &mut BytesMut, error: h1::Error, date: &HeaderValue) {
+  let status = StatusCode::from_u16(error.status()).unwrap_or(StatusCode::BAD_REQUEST);
+  let reason = status.canonical_reason().unwrap_or("");
+  let mut head = ResponseHead::new(out, h1::Version::Http11, status.as_u16(), reason);
+  head.field(b"content-length", b"0");
+  head.field(b"connection", b"close");
+  head.field(b"date", date.as_bytes());
+  head.finish();
 }
 
 fn parse_length(value: &HeaderValue) -> Option<u64> {
