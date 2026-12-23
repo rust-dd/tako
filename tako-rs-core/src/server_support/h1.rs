@@ -272,7 +272,7 @@ where
     }
     let meta = response::Exchange {
       version: head.version,
-      head_request: head.method[..] == *b"HEAD",
+      head_request: head.method() == b"HEAD",
       keep_alive: self.keep_alive && head.keep_alive,
     };
     let upgrade = head.upgrade;
@@ -293,7 +293,7 @@ where
       };
       body
     };
-    let Some(mut request) = request::build(head, body) else {
+    let Some(mut request) = request::build(&head, body) else {
       self.upload = Upload::Done;
       self.reject(h1::Error::Malformed);
       return;
