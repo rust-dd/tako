@@ -40,7 +40,7 @@ pub(crate) enum Socket {
     /// Removes the socket file after shutdown; only one worker's copy does.
     owner: bool,
   },
-  #[cfg(all(target_os = "linux", feature = "vsock"))]
+  #[cfg(all(target_os = "linux", feature = "vsock", not(feature = "compio")))]
   Vsock {
     cid: u32,
     port: u32,
@@ -233,7 +233,7 @@ fn stream_sockets<B: Runtime>(
       );
       sockets
     }
-    #[cfg(all(target_os = "linux", feature = "vsock"))]
+    #[cfg(all(target_os = "linux", feature = "vsock", not(feature = "compio")))]
     Where::Vsock { cid, port } => {
       if let Some(what) = tcp_only {
         return Err(format!("{what} need a TCP address").into());
