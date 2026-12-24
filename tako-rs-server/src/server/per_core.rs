@@ -281,7 +281,7 @@ fn worker_tokio<M: ServeMode>(
     .map_err(|error| WorkerError::new(id, WorkerErrorKind::Startup, error))?;
   let local = tokio::task::LocalSet::new();
   local.block_on(&runtime, async move {
-    M::enter_worker();
+    tako_rs_core::rt::enter_worker();
     supervisor.running(id);
     let upgrades = tako_rs_core::server_support::UpgradeSupervisor::new(ctx.upgrades.clone());
     let mut tasks = tokio::task::JoinSet::new();
@@ -344,7 +344,7 @@ fn worker_compio<M: ServeMode>(
     .build()
     .map_err(|error| WorkerError::new(id, WorkerErrorKind::Startup, error))?;
   runtime.block_on(async move {
-    M::enter_worker();
+    tako_rs_core::rt::enter_worker();
     supervisor.running(id);
     let upgrades = tako_rs_core::server_support::UpgradeSupervisor::new(ctx.upgrades.clone());
     let mut tasks = futures_util::stream::FuturesUnordered::new();

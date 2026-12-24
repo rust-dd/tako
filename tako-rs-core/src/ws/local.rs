@@ -61,13 +61,12 @@ impl LocalWebSocketUpgrade {
     H: FnOnce(WebSocket) -> Fut + 'static,
     Fut: Future<Output = ()> + 'static,
   {
-    if !crate::rt::on_local_worker() {
-      tracing::error!("LocalWebSocketUpgrade needs a thread-per-core worker of a local router");
-      return handshake::rejection(StatusCode::INTERNAL_SERVER_ERROR);
-    }
     let (response, session) = self.upgrade.with_handler(handler).accept();
-    if let Some(session) = session {
-      crate::rt::spawn_local(session.run());
+    if let Some(session) = session
+      && crate::rt::spawn_local(session.run()).is_err()
+    {
+      tracing::error!("LocalWebSocketUpgrade needs a thread-per-core worker");
+      return handshake::rejection(StatusCode::INTERNAL_SERVER_ERROR);
     }
     response
   }
