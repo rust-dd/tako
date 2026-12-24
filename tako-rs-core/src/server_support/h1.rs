@@ -25,6 +25,7 @@ use super::Graceful;
 use super::ShutdownSignal;
 use super::UpgradeRegistry;
 use super::wire::Idle;
+use super::wire::Linger;
 use super::wire::POLL_BUDGET;
 use super::wire::PollDate;
 use super::wire::poll_read;
@@ -125,6 +126,7 @@ struct Driver<S, M, F> {
   input: Input,
   /// No request is started after the one in flight.
   closing: bool,
+  linger: Linger,
   date: PollDate,
   idle: Option<Idle>,
 }
@@ -149,6 +151,7 @@ where
       upload: Upload::Done,
       input: Input::Wanted,
       closing: false,
+      linger: Linger::default(),
       date: PollDate::default(),
       idle: options.idle_timeout.map(Idle::new),
     }
@@ -480,8 +483,7 @@ where
         && this.exchange.is_none()
         && (this.closing || this.input == Input::Closed)
       {
-        // A failed shutdown changes nothing: every response is already written.
-        return Pin::new(io).poll_shutdown(cx).map(|_| Ok(()));
+        return this.linger.poll(io, cx);
       }
       if this.input == Input::Wanted
         && let Poll::Ready(result) = poll_read(io, cx, &mut this.read)

@@ -4901,7 +4901,6 @@ dependencies = [
  "tako-rs-macros",
  "tako-rs-plugins",
  "tako-rs-server",
- "tako-rs-streams",
  "tikv-jemallocator",
  "tokio",
  "tonic",
@@ -4935,6 +4934,7 @@ dependencies = [
  "mime",
  "mime_guess",
  "parking_lot 0.13.0",
+ "percent-encoding",
  "pin-project-lite",
  "prost",
  "prost-types",
@@ -5095,30 +5095,6 @@ dependencies = [
  "tokio-vsock",
  "tracing",
  "wtransport",
-]
-
-[[package]]
-name = "tako-rs-streams"
-version = "2.8.1"
-dependencies = [
- "anyhow",
- "bytes",
- "compio",
- "futures-util",
- "http",
- "http-body",
- "http-body-util",
- "httpdate",
- "mime_guess",
- "percent-encoding",
- "pin-project-lite",
- "scc",
- "send_wrapper",
- "tako-rs",
- "tako-rs-core",
- "tokio",
- "tokio-util",
- "tracing",
 ]
 
 [[package]]

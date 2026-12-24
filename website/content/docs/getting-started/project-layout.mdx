@@ -1,6 +1,6 @@
 ---
 title: Project layout
-description: The nine-crate tako workspace — what the tako-rs umbrella re-exports and which sub-crate owns each part of the framework.
+description: The seven-crate tako workspace — what the tako-rs umbrella re-exports and which sub-crate owns each part of the framework.
 category: concept
 since: 2.0.0
 status: stable
@@ -8,9 +8,9 @@ status: stable
 
 # Project layout
 
-Tako is a Cargo workspace of nine crates. Application code depends on a single
+Tako is a Cargo workspace of seven crates. Application code depends on a single
 one — the `tako-rs` umbrella — and reaches everything else through the
-`tako::*` path. The remaining eight crates are the internal building blocks;
+`tako::*` path. The remaining six crates are the internal building blocks;
 you rarely name them directly.
 
 ## The umbrella crate
@@ -32,16 +32,15 @@ A `tako::prelude` module bundles the types most handlers reach for — `Router`,
 query / form / path extractors, and the middleware traits — so a single
 `use tako::prelude::*;` covers everyday code.
 
-## The nine crates
+## The seven crates
 
 | Crate | Owns | Reach for it when |
 |---|---|---|
 | `tako-rs` | Umbrella re-export (`tako::*`), cargo feature surface, prelude, allocator hook | Always — this is your only direct dependency |
-| `tako-rs-core` | Router, handlers, middleware and plugin traits, body / request / response types, state, signals, queue, WebSocket, the HTTP/1.1 and HTTP/2 connection drivers, plus GraphQL / gRPC / OpenAPI helpers | Foundational — pulled in by everything |
+| `tako-rs-core` | Router, handlers, middleware and plugin traits, body / request / response types, state, signals, queue, WebSocket, SSE, file streaming, static file serving, the HTTP/1.1 and HTTP/2 connection drivers, plus GraphQL / gRPC / OpenAPI helpers | Foundational — pulled in by everything |
 | `tako-rs-extractors` | Concrete request extractors: cookies, form, query, path, headers, JWT, multipart, simd-json, and more | Reading typed data out of requests |
 | `tako-rs-server` | HTTP/1.1, HTTP/2, HTTP/3, WebTransport, TLS, raw TCP / UDP / QUIC / Unix, PROXY protocol, plus compio variants | Binding listeners and serving transports |
 | `tako-rs-proto` | HTTP/1.1 and HTTP/2 protocol engines: parsing, framing, HPACK, flow control; no I/O | Never directly — the core's connection drivers use it |
-| `tako-rs-streams` | SSE, file streaming, static file serving | Realtime and streaming responses |
 | `tako-rs-plugins` | Bundled middleware (auth, CSRF, sessions, …) and plugins (CORS, compression, rate limiting, idempotency, metrics) | Production middleware off the shelf |
 | `tako-rs-macros` | The `#[tako::route]` / `#[tako::get]` / `.post` / … attribute family | Declarative route registration with typed path slots |
 
@@ -50,7 +49,7 @@ query / form / path extractors, and the middleware traits — so a single
 `tako-rs-core` defines the framework primitives every other crate depends on:
 the `Router` that maps `(method, path)` to handlers, the `Request` / `Response`
 type aliases, the `Responder` trait for return values, and the `IntoMiddleware`
-trait for the middleware chain. The extractor, server, streams, and plugins
+trait for the middleware chain. The extractor, server, and plugins
 crates each layer concrete implementations on top of those traits, and the
 macros crate generates route registrations that plug into the same router.
 

@@ -20,10 +20,12 @@ pub mod route;
 pub mod router;
 pub mod router_state;
 pub mod state;
+pub mod r#static;
 pub mod time;
 pub mod types;
 pub mod upgrade;
 
+mod file_io;
 mod recycle;
 #[doc(hidden)]
 pub mod rt;
@@ -41,6 +43,14 @@ pub mod tls;
 
 #[cfg(feature = "signals")]
 pub mod signals;
+
+#[cfg(feature = "sse")]
+#[cfg_attr(docsrs, doc(cfg(feature = "sse")))]
+pub mod sse;
+
+#[cfg(feature = "file-stream")]
+#[cfg_attr(docsrs, doc(cfg(feature = "file-stream")))]
+pub mod file_stream;
 
 #[cfg(feature = "tako-tracing")]
 #[cfg_attr(docsrs, doc(cfg(feature = "tako-tracing")))]

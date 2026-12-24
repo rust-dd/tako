@@ -5,7 +5,8 @@ use std::time::SystemTime;
 use bytes::Bytes;
 use futures_util::StreamExt;
 use futures_util::stream::BoxStream;
-use tako_rs_core::body::TakoBody;
+
+use crate::body::TakoBody;
 
 pub(crate) mod conditional;
 pub(crate) mod date;

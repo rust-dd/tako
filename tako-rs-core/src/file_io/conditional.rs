@@ -5,11 +5,11 @@ use http::HeaderMap;
 use http::Method;
 use http::StatusCode;
 use http::header;
-use tako_rs_core::body::TakoBody;
-use tako_rs_core::types::Response;
 
 use super::date::format_http_date;
 use super::date::parse_http_date;
+use crate::body::TakoBody;
+use crate::types::Response;
 
 /// GET preconditions: 412 when `If-Match` or `If-Unmodified-Since` fails, 304 on a cache hit,
 /// else `None`. `etag` must be quoted, optionally prefixed with `W/`.

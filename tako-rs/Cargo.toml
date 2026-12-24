@@ -24,13 +24,12 @@ tako-rs-extractors = { workspace = true }
 tako-rs-macros = { workspace = true }
 tako-rs-plugins = { workspace = true }
 tako-rs-server = { workspace = true }
-tako-rs-streams = { workspace = true }
 tikv-jemallocator = { workspace = true, optional = true }
 
 [features]
 default = []
 ws = ["tako-rs-core/ws"]
-sse = ["tako-rs-streams/sse"]
+sse = ["tako-rs-core/sse"]
 proxy-protocol = ["tako-rs-server/proxy-protocol"]
 udp = ["tako-rs-server/udp"]
 queue-cron = ["tako-rs-core/queue-cron"]
@@ -49,10 +48,10 @@ http3-qlog = ["http3", "tako-rs-server/http3-qlog"]
 webtransport = ["http3", "tako-rs-server/webtransport", "tako-rs-core/webtransport"]
 
 # Compio runtime
-compio = ["tako-rs-core/compio", "tako-rs-extractors/compio", "tako-rs-server/compio", "tako-rs-streams/compio", "tako-rs-plugins/compio"]
+compio = ["tako-rs-core/compio", "tako-rs-extractors/compio", "tako-rs-server/compio", "tako-rs-plugins/compio"]
 
 # Body/streaming features
-file-stream = ["tako-rs-streams/file-stream", "tako-rs-core/file-stream"]
+file-stream = ["tako-rs-core/file-stream"]
 
 # Extractors
 multipart = ["tako-rs-extractors/multipart", "tako-rs-core/multipart"]

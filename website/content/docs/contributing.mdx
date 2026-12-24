@@ -9,7 +9,7 @@ crate: tako-rs
 
 # Contributing
 
-Tako is a Cargo workspace of nine crates. This page covers how to build and
+Tako is a Cargo workspace of seven crates. This page covers how to build and
 test it, the style conventions the codebase follows, and the release flow.
 
 ## Building and testing
@@ -106,18 +106,17 @@ Use bare Conventional-Commit prefixes with **no scope**: `fix:`, `feat:`,
 
 ## Workspace layout
 
-Nine crates, published as `tako-rs` plus eight `tako-rs-*` sub-crates. The
+Seven crates, published as `tako-rs` plus six `tako-rs-*` sub-crates. The
 umbrella re-exports everything under `tako::*`; the sub-crates are
 implementation detail.
 
 | Crate | Owns |
 |---|---|
 | `tako-rs` | Umbrella re-export, cargo feature surface, prelude, allocator hook |
-| `tako-rs-core` | Router, handlers, middleware/plugin traits, body/request/response types, state, signals, queue, WebSocket, HTTP/1.1 and HTTP/2 connection drivers, GraphQL / gRPC / OpenAPI helpers |
+| `tako-rs-core` | Router, handlers, middleware/plugin traits, body/request/response types, state, signals, queue, WebSocket, SSE, file streaming, static files, HTTP/1.1 and HTTP/2 connection drivers, GraphQL / gRPC / OpenAPI helpers |
 | `tako-rs-extractors` | Concrete request extractors |
 | `tako-rs-server` | HTTP/1.1, HTTP/2, HTTP/3, WebTransport, TLS, raw TCP / UDP / QUIC / Unix, PROXY protocol, compio variants |
 | `tako-rs-proto` | HTTP/1.1 and HTTP/2 protocol engines, with no I/O |
-| `tako-rs-streams` | SSE, file streaming, static files |
 | `tako-rs-plugins` | Bundled middleware and plugins |
 | `tako-rs-macros` | The `#[tako::route]` / `#[tako::get]` attribute family |
 

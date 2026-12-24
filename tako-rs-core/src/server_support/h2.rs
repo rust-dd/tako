@@ -32,6 +32,7 @@ use tokio::io::AsyncWrite;
 use super::Graceful;
 use super::ShutdownSignal;
 use super::wire::Idle;
+use super::wire::Linger;
 use super::wire::POLL_BUDGET;
 use super::wire::PollDate;
 use super::wire::Tick;
@@ -178,6 +179,8 @@ struct Driver<S, M, F> {
   chunks: Vec<Bytes>,
   read_closed: bool,
   closing: bool,
+  /// Set once every stream finished, while the connection closes without a reset.
+  linger: Option<Linger>,
   date: PollDate,
   stream_buffer: usize,
   keep_alive: Option<Tick>,
@@ -208,6 +211,7 @@ where
       chunks: Vec::new(),
       read_closed: false,
       closing: false,
+      linger: None,
       date: PollDate::default(),
       stream_buffer: options.stream_buffer,
       keep_alive: options.keep_alive.map(Tick::new),
@@ -493,6 +497,9 @@ where
 
   fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
     let this = self.get_mut();
+    if let Some(linger) = &mut this.linger {
+      return linger.poll(&mut this.io, cx);
+    }
     this.date.reset();
     this.poll_timers(cx);
     for _ in 0..POLL_BUDGET {
@@ -522,7 +529,7 @@ where
         progress |= result?;
       }
       if this.finished() {
-        return Poll::Ready(Ok(()));
+        return this.linger.insert(Linger::default()).poll(&mut this.io, cx);
       }
       if !progress {
         return Poll::Pending;
