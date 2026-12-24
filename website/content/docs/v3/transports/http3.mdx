@@ -107,6 +107,11 @@ connections. See [Worker models](/docs/v3/server#worker-models).
 At `max_connections`, a new QUIC connection is refused at once, and none is
 accepted once shutdown starts. `ConnInfo` carries the SNI the client sent.
 
+The socket's driver polls request handlers in place, with no task per request.
+A handler that panics answers `500`, and a response body that panics resets its
+stream with `H3_INTERNAL_ERROR`, as a body that fails does. The panic is logged
+at error level, and the other requests on the connection go on.
+
 ## Tuning QUIC
 
 HTTP/3 knobs live on `ServerConfig` alongside the HTTP/1.1 and HTTP/2 settings and
