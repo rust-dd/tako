@@ -18,11 +18,21 @@ pub(crate) struct Context {
   pub(crate) router: Arc<Router>,
   pub(crate) config: Arc<ServerConfig>,
   pub(crate) upgrades: UpgradeRegistry,
+  /// `h3=":port"` of the server's first HTTP/3 listener, sent by its TLS listeners.
+  pub(crate) alt_svc: Option<http::HeaderValue>,
 }
 
 impl Context {
   fn upgrades(&self) -> UpgradeSupervisor {
     UpgradeSupervisor::new(self.upgrades.clone())
+  }
+
+  fn service(&self, protocol: crate::serve::Protocol) -> crate::serve::Service {
+    crate::serve::Service {
+      router: Arc::clone(&self.router),
+      protocol,
+      alt_svc: self.alt_svc.clone(),
+    }
   }
 }
 
@@ -59,7 +69,7 @@ pub(crate) async fn on_tokio(
   match (serve, socket) {
     (Serve::Http(protocol), Socket::Tcp(listener)) => {
       let listener = tokio::net::TcpListener::from_std(listener)?;
-      let (router, upgrades) = (Arc::clone(&ctx.router), ctx.upgrades());
+      let upgrades = ctx.upgrades();
       match balance {
         Some((worker, balance)) => {
           let label = listener.local_addr()?.to_string();
@@ -69,9 +79,27 @@ pub(crate) async fn on_tokio(
             worker,
             label,
           };
-          accept_loop(listener, router, protocol, config, stop, upgrades, spawn).await
+          accept_loop(
+            listener,
+            ctx.service(protocol),
+            config,
+            stop,
+            upgrades,
+            spawn,
+          )
+          .await
         }
-        None => accept_loop(listener, router, protocol, config, stop, upgrades, spawn).await,
+        None => {
+          accept_loop(
+            listener,
+            ctx.service(protocol),
+            config,
+            stop,
+            upgrades,
+            spawn,
+          )
+          .await
+        }
       }
     }
     #[cfg(unix)]
@@ -84,14 +112,30 @@ pub(crate) async fn on_tokio(
       },
     ) => {
       let listener = crate::serve::on_tokio::UnixSocket::from_std(listener, path, owner)?;
-      let (router, upgrades) = (Arc::clone(&ctx.router), ctx.upgrades());
-      accept_loop(listener, router, protocol, config, stop, upgrades, spawn).await
+      let upgrades = ctx.upgrades();
+      accept_loop(
+        listener,
+        ctx.service(protocol),
+        config,
+        stop,
+        upgrades,
+        spawn,
+      )
+      .await
     }
     #[cfg(all(target_os = "linux", feature = "vsock"))]
     (Serve::Http(protocol), Socket::Vsock { cid, port }) => {
       let listener = tokio_vsock::VsockListener::bind(tokio_vsock::VsockAddr::new(cid, port))?;
-      let (router, upgrades) = (Arc::clone(&ctx.router), ctx.upgrades());
-      accept_loop(listener, router, protocol, config, stop, upgrades, spawn).await
+      let upgrades = ctx.upgrades();
+      accept_loop(
+        listener,
+        ctx.service(protocol),
+        config,
+        stop,
+        upgrades,
+        spawn,
+      )
+      .await
     }
     #[cfg(feature = "http3")]
     (Serve::H3(connections), Socket::Udp(socket)) => {
@@ -134,8 +178,8 @@ pub(crate) async fn on_compio(
   match (serve, socket) {
     (Serve::Http(protocol), Socket::Tcp(listener)) => {
       let listener = compio::net::TcpListener::from_std(listener)?;
-      let (router, upgrades) = (Arc::clone(&ctx.router), ctx.upgrades());
-      accept_loop(listener, router, protocol, config, stop, upgrades).await
+      let upgrades = ctx.upgrades();
+      accept_loop(listener, ctx.service(protocol), config, stop, upgrades).await
     }
     #[cfg(unix)]
     (
@@ -147,8 +191,8 @@ pub(crate) async fn on_compio(
       },
     ) => {
       let listener = crate::serve::on_compio::UnixSocket::from_std(listener, path, owner)?;
-      let (router, upgrades) = (Arc::clone(&ctx.router), ctx.upgrades());
-      accept_loop(listener, router, protocol, config, stop, upgrades).await
+      let upgrades = ctx.upgrades();
+      accept_loop(listener, ctx.service(protocol), config, stop, upgrades).await
     }
     #[cfg(feature = "http3")]
     (Serve::H3(connections), Socket::Udp(socket)) => {

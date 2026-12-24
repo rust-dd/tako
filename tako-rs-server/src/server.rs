@@ -200,8 +200,24 @@ fn prepare<B: Runtime>(
     router: Arc::new(router),
     config: Arc::new(common.config),
     upgrades: UpgradeRegistry::default(),
+    alt_svc: alt_svc(&bound),
   };
   Ok(Prepared { ctx, bound, addrs })
+}
+
+/// The `Alt-Svc` value that points clients at the first HTTP/3 listener, if there is one.
+fn alt_svc<B: Runtime>(bound: &[Bound<B>]) -> Option<http::HeaderValue> {
+  #[cfg(feature = "http3")]
+  for listener in bound {
+    if let (bind::Serve::H3(_), Some(bind::Socket::Udp(socket))) =
+      (&listener.serve, listener.sockets.first())
+    {
+      let port = socket.local_addr().ok()?.port();
+      return http::HeaderValue::try_from(format!("h3=\":{port}\"; ma=86400")).ok();
+    }
+  }
+  let _ = bound;
+  None
 }
 
 /// A server ready to start: its shared context, bound listeners, and their addresses.

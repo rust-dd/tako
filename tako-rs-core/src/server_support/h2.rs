@@ -107,9 +107,30 @@ where
   Z: Future<Output = ()>,
 {
   let router = connection_router(router);
-  let driver = Driver::new(io, options, sleep, move |req| {
-    respond(Arc::clone(&router), req, &info)
-  });
+  let start = move |req| respond(Arc::clone(&router), req, &info);
+  serve_h2_fn(io, options, stopping, sleep, start).await
+}
+
+/// [`serve_h2_with`] where `start` answers each request instead of a router.
+///
+/// # Errors
+///
+/// The socket's I/O error, if reading or writing failed.
+pub async fn serve_h2_fn<S, M, F, T, Z>(
+  io: S,
+  options: H2Options,
+  stopping: Arc<ShutdownSignal>,
+  sleep: T,
+  start: M,
+) -> io::Result<()>
+where
+  S: AsyncRead + AsyncWrite + Unpin,
+  M: FnMut(Request) -> F + Unpin,
+  F: Future<Output = Response>,
+  T: Fn(Duration) -> Z + Unpin,
+  Z: Future<Output = ()>,
+{
+  let driver = Driver::new(io, options, sleep, start);
   Graceful::new(driver, Driver::graceful_shutdown, stopping).await
 }
 

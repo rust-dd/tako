@@ -26,6 +26,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::Peer;
 use super::Protocol;
+use super::Service;
 use super::Settings;
 use super::Wire;
 use super::serve_http;
@@ -122,8 +123,7 @@ impl Listener for UnixSocket {
 /// Serves `listener` until `stop` resolves, then drains for at most `config.drain_timeout`.
 pub(crate) async fn accept_loop<L>(
   listener: L,
-  router: Arc<Router>,
-  protocol: Protocol,
+  service: Service,
   config: &ServerConfig,
   stop: impl Future<Output = ()>,
   upgrades: UpgradeSupervisor,
@@ -133,6 +133,11 @@ where
   <L::Stream as Splittable>::ReadHalf: AsyncRead + Unpin,
   <L::Stream as Splittable>::WriteHalf: AsyncWrite + Unpin,
 {
+  let Service {
+    router,
+    protocol,
+    alt_svc,
+  } = service;
   let label = listener.label();
   #[cfg(feature = "signals")]
   signal_tx::emit_server_started(&label, listener.kind(), protocol.is_tls()).await;
@@ -142,7 +147,10 @@ where
     listener.kind()
   );
 
-  let settings = Settings::new(config, upgrades.registry());
+  let mut settings = Settings::new(config, upgrades.registry());
+  if protocol.is_tls() {
+    settings.alt_svc = alt_svc;
+  }
   let serving = std::rc::Rc::new(Serving::new(router, protocol, settings));
   let semaphore = config
     .max_connections

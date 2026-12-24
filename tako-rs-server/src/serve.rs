@@ -24,6 +24,8 @@ use tako_rs_core::server_support::respond;
 use tako_rs_core::server_support::serve_h1_fn;
 use tako_rs_core::server_support::serve_h1_with;
 #[cfg(feature = "http2")]
+use tako_rs_core::server_support::serve_h2_fn;
+#[cfg(feature = "http2")]
 use tako_rs_core::server_support::serve_h2_with;
 use tako_rs_core::types::Request;
 use tokio::io::AsyncRead;
@@ -75,7 +77,6 @@ impl Protocol {
     }
   }
 
-  #[cfg(feature = "signals")]
   pub(crate) fn is_tls(&self) -> bool {
     #[cfg(feature = "tls")]
     let tls = matches!(self, Self::Tls(_));
@@ -194,6 +195,13 @@ impl Annotation {
   }
 }
 
+/// What one listener serves: the router, its protocol, and the `Alt-Svc` its TLS responses carry.
+pub(crate) struct Service {
+  pub(crate) router: Arc<Router>,
+  pub(crate) protocol: Protocol,
+  pub(crate) alt_svc: Option<http::HeaderValue>,
+}
+
 /// Per-connection settings, copied out of [`ServerConfig`] once per listener.
 #[derive(Clone)]
 pub(crate) struct Settings {
@@ -206,6 +214,8 @@ pub(crate) struct Settings {
   pub(crate) proxy_read_timeout: Duration,
   #[cfg(feature = "tls")]
   pub(crate) tls_handshake_timeout: Duration,
+  /// Added to every response, such as the `Alt-Svc` that points TLS clients at HTTP/3.
+  pub(crate) alt_svc: Option<http::HeaderValue>,
 }
 
 impl Settings {
@@ -219,6 +229,7 @@ impl Settings {
       proxy_read_timeout: config.proxy_read_timeout,
       #[cfg(feature = "tls")]
       tls_handshake_timeout: config.tls_handshake_timeout,
+      alt_svc: None,
     }
   }
 }
@@ -256,20 +267,36 @@ where
 {
   let info = peer.info(wire, tls);
   let stopping = Arc::clone(&settings.stopping);
+  let annotation = peer.annotation();
+  if annotation.is_none() && settings.alt_svc.is_none() {
+    #[cfg(feature = "http2")]
+    if wire == Wire::H2 {
+      return serve_h2_with(io, router, info, settings.h2, stopping, sleep).await;
+    }
+    return serve_h1_with(io, router, info, settings.h1.clone(), stopping, sleep).await;
+  }
+
+  let router = connection_router(router);
+  let alt_svc = settings.alt_svc.clone();
+  let start = move |mut req: Request| {
+    if let Some(annotation) = &annotation {
+      annotation.apply(&mut req);
+    }
+    let pending = respond(Arc::clone(&router), req, &info);
+    let alt_svc = alt_svc.clone();
+    async move {
+      let mut response = pending.await;
+      if let Some(alt_svc) = alt_svc {
+        response
+          .headers_mut()
+          .insert(http::header::ALT_SVC, alt_svc);
+      }
+      response
+    }
+  };
   #[cfg(feature = "http2")]
   if wire == Wire::H2 {
-    return serve_h2_with(io, router, info, settings.h2, stopping, sleep).await;
+    return serve_h2_fn(io, settings.h2, stopping, sleep, start).await;
   }
-  let h1 = settings.h1.clone();
-  match peer.annotation() {
-    None => serve_h1_with(io, router, info, h1, stopping, sleep).await,
-    Some(annotation) => {
-      let router = connection_router(router);
-      let start = move |mut req: Request| {
-        annotation.apply(&mut req);
-        respond(Arc::clone(&router), req, &info)
-      };
-      serve_h1_fn(io, h1, stopping, sleep, start).await
-    }
-  }
+  serve_h1_fn(io, settings.h1.clone(), stopping, sleep, start).await
 }

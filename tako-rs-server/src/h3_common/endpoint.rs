@@ -21,9 +21,11 @@ impl ConnectionConfig {
     config: &crate::ServerConfig,
     #[cfg(feature = "http3-qlog")] qlog_dir: Option<&std::path::Path>,
   ) -> Result<Self, tako_rs_core::types::BoxError> {
-    // Early data requires replay protection, which this server does not provide.
+    // Early data requires replay protection, which this server does not provide; a prebuilt
+    // config may carry other ALPN ids, but this listener speaks only h3.
     let mut tls = tls.clone();
     tls.max_early_data_size = 0;
+    tls.alpn_protocols = vec![b"h3".to_vec()];
     let crypto = quinn::crypto::rustls::QuicServerConfig::try_from(tls)?;
     let mut base = quinn::ServerConfig::with_crypto(Arc::new(crypto));
     base.transport_config(Arc::new(super::config::transport_config_from(config)));

@@ -25,6 +25,8 @@ pub use h2::H2Options;
 #[cfg(feature = "http2")]
 pub use h2::serve_h2;
 #[cfg(feature = "http2")]
+pub use h2::serve_h2_fn;
+#[cfg(feature = "http2")]
 pub use h2::serve_h2_with;
 pub use headers::sanitize_response;
 pub use http::dispatch_with_info;
