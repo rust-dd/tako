@@ -5,11 +5,12 @@
 //!
 //! ```rust
 //! use tako::middleware::bearer_auth::BearerAuth;
-//! use tako::middleware::IntoMiddleware;
+//! use tako::router::Router;
 //!
 //! // Single static token.
 //! let auth = BearerAuth::static_token("secret-api-key");
-//! let mw = auth.into_middleware();
+//! let router = Router::new();
+//! router.wrap(auth);
 //!
 //! // Multiple valid tokens.
 //! let multi = BearerAuth::static_tokens([
