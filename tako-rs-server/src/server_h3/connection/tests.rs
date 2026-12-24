@@ -28,7 +28,7 @@ async fn exercise_router_sharing() {
   .with_single_cert(vec![certificate.clone()], key.into())
   .unwrap();
   tls.alpn_protocols = vec![b"h3".to_vec()];
-  let connections = crate::h3_common::endpoint::ConnectionConfig::for_listener(
+  let connections = crate::quic::ConnectionConfig::for_listener(
     &tls,
     &crate::ServerConfig::default(),
     #[cfg(feature = "http3-qlog")]

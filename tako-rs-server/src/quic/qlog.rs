@@ -52,8 +52,8 @@ impl Qlog {
     })
   }
 
-  pub(super) fn stream(&self) -> Option<quinn::QlogStream> {
-    let mut config = quinn::QlogConfig::default();
+  pub(super) fn stream(&self) -> Option<quinn_proto::QlogStream> {
+    let mut config = quinn_proto::QlogConfig::default();
     config.title(Some("Tako HTTP/3 server".into()));
     config.writer(Box::new(writer::Writer::new(
       self.sender.clone(),

@@ -21,11 +21,11 @@ use tako_rs_core::types::BoxError;
 use tokio_util::sync::CancellationToken;
 
 use crate::ServerConfig;
-use crate::h3_common::endpoint::BoundEndpoint;
-use crate::h3_common::endpoint::ConnectionConfig;
-use crate::h3_common::endpoint::QuicApp;
 use crate::h3_common::sessions::Accepted;
 use crate::h3_common::sessions::Sessions;
+use crate::quic::BoundEndpoint;
+use crate::quic::ConnectionConfig;
+use crate::quic::QuicApp;
 
 /// A QUIC endpoint on `socket`; must run inside the compio runtime that drives it.
 pub(crate) fn endpoint_on(

@@ -20,17 +20,14 @@ use crate::serve::Protocol;
 pub(crate) enum Serve<B: Runtime> {
   Http(Protocol),
   #[cfg(feature = "http3")]
-  H3(Arc<crate::h3_common::endpoint::ConnectionConfig>),
+  H3(Arc<crate::quic::ConnectionConfig>),
   Tcp(B::TcpHandler),
   #[cfg(feature = "udp")]
   Udp(B::UdpHandler),
   #[cfg(unix)]
   RawUnix(B::UnixHandler),
   #[cfg(feature = "http3")]
-  Quic(
-    Arc<crate::h3_common::endpoint::ConnectionConfig>,
-    B::QuicHandler,
-  ),
+  Quic(Arc<crate::quic::ConnectionConfig>, B::QuicHandler),
 }
 
 /// One worker's socket for a listener.
@@ -108,7 +105,7 @@ fn serve<B: Runtime>(
     #[cfg(feature = "http3")]
     Kind::H3(cert) => {
       let tls = crate::build_rustls_server_config(&cert, vec![b"h3".to_vec()])?;
-      let connections = crate::h3_common::endpoint::ConnectionConfig::for_listener(
+      let connections = crate::quic::ConnectionConfig::for_listener(
         &tls,
         config,
         #[cfg(feature = "http3-qlog")]
@@ -124,7 +121,7 @@ fn serve<B: Runtime>(
     #[cfg(feature = "http3")]
     Kind::Quic(cert, handler) => {
       let tls = crate::build_rustls_server_config(&cert, vec![b"h3".to_vec()])?;
-      let connections = crate::h3_common::endpoint::ConnectionConfig::for_raw(
+      let connections = crate::quic::ConnectionConfig::for_raw(
         &tls,
         config,
         #[cfg(feature = "http3-qlog")]

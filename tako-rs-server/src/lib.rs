@@ -30,6 +30,8 @@ mod server_compio;
 
 #[cfg(feature = "http3")]
 mod h3_common;
+#[cfg(feature = "http3")]
+mod quic;
 
 #[cfg(feature = "webtransport")]
 #[cfg_attr(docsrs, doc(cfg(feature = "webtransport")))]

@@ -11,9 +11,9 @@ use tokio_util::sync::CancellationToken;
 
 use super::connection::handle_connection;
 use crate::ServerConfig;
-use crate::h3_common::endpoint::BoundEndpoint;
-use crate::h3_common::endpoint::ConnectionConfig;
-use crate::h3_common::endpoint::QuicApp;
+use crate::quic::BoundEndpoint;
+use crate::quic::ConnectionConfig;
+use crate::quic::QuicApp;
 
 /// A QUIC endpoint on `socket`; must run inside the Tokio runtime that drives it.
 pub(crate) fn endpoint_on(

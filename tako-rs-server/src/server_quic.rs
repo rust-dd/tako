@@ -12,8 +12,8 @@ use quinn as quic;
 use tako_rs_core::types::BoxError;
 
 use crate::ServerConfig;
-use crate::h3_common::endpoint::BoundEndpoint;
-use crate::h3_common::endpoint::QuicApp;
+use crate::quic::BoundEndpoint;
+use crate::quic::QuicApp;
 
 /// A QUIC connection with datagrams on, for peers that speak neither HTTP/3 nor WebTransport.
 pub struct RawQuicSession {
