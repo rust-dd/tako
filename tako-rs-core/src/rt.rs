@@ -57,6 +57,21 @@ pub fn enter_local_worker() {
   LOCAL_WORKER.with(|worker| worker.set(true));
 }
 
+/// Whether the calling thread is a local router's worker, where [`spawn_local`] works.
+#[cfg(all(feature = "local-router", feature = "ws"))]
+pub(crate) fn on_local_worker() -> bool {
+  LOCAL_WORKER.with(std::cell::Cell::get)
+}
+
+/// Runs `future` in the background on this worker; Tokio workers run a `LocalSet`.
+#[cfg(all(feature = "local-router", feature = "ws"))]
+pub(crate) fn spawn_local(future: impl Future<Output = ()> + 'static) {
+  #[cfg(feature = "compio")]
+  compio::runtime::spawn(future).detach();
+  #[cfg(not(feature = "compio"))]
+  tokio::task::spawn_local(future);
+}
+
 /// A timer on the caller's runtime. Compio's timer is `!Send`, but it only ever runs on the
 /// thread that made it, so this wrapper is `Send` for code that must be.
 pub struct Sleep(Inner);
