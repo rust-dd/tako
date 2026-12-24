@@ -13,7 +13,7 @@
 //! }
 //! ```
 
-#[cfg(feature = "local-router")]
+#[cfg(local_router)]
 mod local;
 
 use std::future::Future;
@@ -98,11 +98,11 @@ pub trait IntoMiddleware {
 /// router.wrap(Tag("v1"));
 /// ```
 pub trait Middleware<M: Mode = Shared>: Send + Sync + 'static {
-  #[cfg(not(feature = "local-router"))]
+  #[cfg(not(local_router))]
   fn call(&self, req: Request, next: Next<M>) -> impl Future<Output = Response> + Send + 'static;
 
   /// Only a shared router needs the future to be `Send`.
-  #[cfg(feature = "local-router")]
+  #[cfg(local_router)]
   fn call(&self, req: Request, next: Next<M>) -> impl Future<Output = Response> + 'static;
 }
 
@@ -113,7 +113,7 @@ pub trait Storable<M: Mode> {
   fn into_boxed(self) -> BoxMiddleware<M>;
 }
 
-#[cfg(not(feature = "local-router"))]
+#[cfg(not(local_router))]
 impl<W: Middleware<Shared>> Storable<Shared> for W {
   fn into_boxed(self) -> BoxMiddleware<Shared> {
     Arc::new(
@@ -124,7 +124,7 @@ impl<W: Middleware<Shared>> Storable<Shared> for W {
   }
 }
 
-#[cfg(not(feature = "local-router"))]
+#[cfg(not(local_router))]
 impl<W: Middleware<Shared>> IntoMiddleware for W {
   fn into_middleware(
     self,

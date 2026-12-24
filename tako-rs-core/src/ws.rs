@@ -4,7 +4,7 @@ mod driver;
 mod error;
 mod frame;
 mod handshake;
-#[cfg(feature = "local-router")]
+#[cfg(local_router)]
 mod local;
 mod mask;
 mod message;
@@ -24,7 +24,7 @@ pub use error::ProtocolError;
 pub(crate) use handshake::accept;
 #[cfg(all(feature = "async-graphql", not(feature = "compio")))]
 pub(crate) use handshake::rejection;
-#[cfg(feature = "local-router")]
+#[cfg(local_router)]
 pub use local::LocalWebSocketUpgrade;
 pub use message::CloseCode;
 pub use message::CloseFrame;

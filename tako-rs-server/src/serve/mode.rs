@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-#[cfg(feature = "local-router")]
+#[cfg(local_router)]
 use tako_rs_core::router::Local;
 use tako_rs_core::router::Mode;
 use tako_rs_core::router::Router;
@@ -72,7 +72,7 @@ impl ServeMode for Shared {
   }
 }
 
-#[cfg(feature = "local-router")]
+#[cfg(local_router)]
 impl ServeMode for Local {
   const SHARED: bool = false;
 

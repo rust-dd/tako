@@ -51,7 +51,7 @@ pub use layers::ErrorHandlerWithParts;
 #[doc(hidden)]
 pub use mode::AnyRouter;
 pub use mode::IntoBoxFuture;
-#[cfg(feature = "local-router")]
+#[cfg(local_router)]
 pub use mode::Local;
 #[doc(hidden)]
 pub use mode::MaybeSend;

@@ -96,7 +96,7 @@ impl Router {
   }
 }
 
-#[cfg(feature = "local-router")]
+#[cfg(local_router)]
 impl Router<super::Local> {
   /// A router whose handler and middleware futures need not be `Send`; thread-per-core
   /// servers run it, each future staying on the worker that started it.

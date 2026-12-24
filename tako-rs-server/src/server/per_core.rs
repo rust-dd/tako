@@ -112,7 +112,7 @@ impl ServerBuilder<ThreadPerCore<super::backend::Tokio>> {
   pub fn start<M: RouterMode>(self, router: Router<M>) -> Result<ServerHandle, ServerError> {
     match M::into_any(router) {
       AnyRouter::Shared(router) => self.start_with(router),
-      #[cfg(feature = "local-router")]
+      #[cfg(local_router)]
       AnyRouter::Local(router) => self.start_with(router),
     }
   }
@@ -176,7 +176,7 @@ impl ServerBuilder<ThreadPerCore<super::backend::Compio>> {
   pub fn start<M: RouterMode>(self, router: Router<M>) -> Result<ServerHandle, ServerError> {
     match M::into_any(router) {
       AnyRouter::Shared(router) => self.start_with(router),
-      #[cfg(feature = "local-router")]
+      #[cfg(local_router)]
       AnyRouter::Local(router) => self.start_with(router),
     }
   }

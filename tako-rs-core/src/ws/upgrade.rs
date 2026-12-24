@@ -114,7 +114,7 @@ where
   }
 
   /// The same upgrade, running `handler` instead.
-  #[cfg(feature = "local-router")]
+  #[cfg(local_router)]
   pub(super) fn with_handler<H2, Fut2>(self, handler: H2) -> WebSocketUpgrade<H2, Fut2> {
     WebSocketUpgrade {
       request: self.request,

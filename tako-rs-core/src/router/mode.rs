@@ -19,7 +19,7 @@ mod sealed {
   pub trait Sealed {}
 
   /// The kind of erased future that need not be `Send`.
-  #[cfg(feature = "local-router")]
+  #[cfg(local_router)]
   pub struct NotSend(std::marker::PhantomData<*const ()>);
 }
 
@@ -51,29 +51,29 @@ pub enum Shared {}
 
 /// Futures stay on the worker thread that started them, so they need not be `Send`; only
 /// thread-per-core servers run a local router.
-#[cfg(feature = "local-router")]
+#[cfg(local_router)]
 pub enum Local {}
 
 /// A router of either mode.
 #[doc(hidden)]
 pub enum AnyRouter {
   Shared(Router<Shared>),
-  #[cfg(feature = "local-router")]
+  #[cfg(local_router)]
   Local(Router<Local>),
 }
 
 /// `Send` for shared routers' futures; any type under `local-router`, where the router's mode
 /// decides.
 #[doc(hidden)]
-#[cfg(not(feature = "local-router"))]
+#[cfg(not(local_router))]
 pub trait MaybeSend: Send {}
-#[cfg(not(feature = "local-router"))]
+#[cfg(not(local_router))]
 impl<T: Send> MaybeSend for T {}
 
 #[doc(hidden)]
-#[cfg(feature = "local-router")]
+#[cfg(local_router)]
 pub trait MaybeSend {}
-#[cfg(feature = "local-router")]
+#[cfg(local_router)]
 impl<T> MaybeSend for T {}
 
 /// A future a router of mode `M` can box: a `Send` one when shared, any one when local.
@@ -91,7 +91,7 @@ where
   }
 }
 
-#[cfg(feature = "local-router")]
+#[cfg(local_router)]
 impl<F> IntoBoxFuture<Local> for F
 where
   F: Future<Output: Responder> + 'static,
@@ -154,7 +154,7 @@ macro_rules! impl_mode {
 }
 
 impl_mode!(Shared, (), Pin<Box<dyn Future<Output = Response> + Send>>);
-#[cfg(feature = "local-router")]
+#[cfg(local_router)]
 impl_mode!(
   Local,
   sealed::NotSend,

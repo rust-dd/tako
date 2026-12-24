@@ -25,7 +25,7 @@
 //! ```
 
 mod future;
-#[cfg(feature = "local-router")]
+#[cfg(local_router)]
 mod local;
 
 use std::future::Future;
@@ -85,11 +85,11 @@ pub trait Handler<T>: Send + Sync + 'static {
   const ENTRIES: Entries = Entries::ALL;
 
   /// Returns an unboxed future; `BoxHandler` erases its type without boxing small futures.
-  #[cfg(not(feature = "local-router"))]
+  #[cfg(not(local_router))]
   fn call(self, req: Request) -> impl Future<Output = Response> + Send + 'static;
 
   /// Returns an unboxed future, which only a shared router needs to be `Send`.
-  #[cfg(feature = "local-router")]
+  #[cfg(local_router)]
   fn call(self, req: Request) -> impl Future<Output = Response> + 'static;
 
   /// The future `call` returns, erased; the extractor impls hand over the one they erased.
@@ -113,7 +113,7 @@ pub trait RouteHandler<T, M: Mode>: Handler<T> + Clone {
   fn into_box_handler(self) -> BoxHandler<M>;
 }
 
-#[cfg(not(feature = "local-router"))]
+#[cfg(not(local_router))]
 impl<H: Handler<T> + Clone, T> RouteHandler<T, Shared> for H {
   fn into_box_handler(self) -> BoxHandler<Shared> {
     BoxHandler::erasing(H::ENTRIES, move |req| self.clone().call_send(req))
@@ -125,7 +125,7 @@ pub(crate) trait SendHandler<T>: Handler<T> + Clone {
   fn call_send(self, req: Request) -> HandlerFuture;
 }
 
-#[cfg(not(feature = "local-router"))]
+#[cfg(not(local_router))]
 impl<H: Handler<T> + Clone, T> SendHandler<T> for H {
   fn call_send(self, req: Request) -> HandlerFuture {
     // SAFETY: `call`'s future is `Send` by the trait, and `call_erased` erases that future.
@@ -345,9 +345,9 @@ macro_rules! impl_handler {
   };
 }
 
-#[cfg(not(feature = "local-router"))]
+#[cfg(not(local_router))]
 impl_handlers!(+ Send);
-#[cfg(feature = "local-router")]
+#[cfg(local_router)]
 impl_handlers!();
 
 #[cfg(test)]
