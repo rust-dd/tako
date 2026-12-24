@@ -36,9 +36,12 @@ impl ConnectionConfig {
     // WebTransport advertises HTTP/3 datagrams, which RFC 9297 allows only on top of QUIC
     // datagrams (RFC 9221).
     let datagrams = config.h3_enable_datagrams || cfg!(feature = "webtransport");
+    // RFC 9114 needs three peer uni streams: control, QPACK encoder and decoder.
+    let mut config = config.clone();
+    config.h3_max_concurrent_uni_streams = config.h3_max_concurrent_uni_streams.max(3);
     Self::build(
       tls,
-      config,
+      &config,
       datagrams,
       #[cfg(feature = "http3-qlog")]
       qlog_dir,
@@ -82,6 +85,12 @@ impl ConnectionConfig {
 
   pub(crate) fn base(&self) -> ServerConfig {
     self.base.as_ref().clone()
+  }
+
+  /// The config an endpoint falls back to, without a qlog stream.
+  #[cfg_attr(feature = "webtransport", allow(dead_code))]
+  pub(crate) fn endpoint(&self) -> Arc<ServerConfig> {
+    Arc::clone(&self.base)
   }
 
   pub(crate) fn for_connection(&self) -> Arc<ServerConfig> {

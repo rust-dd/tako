@@ -30,7 +30,7 @@ pub(crate) trait ServeMode: Mode {
   const SHARED: bool;
 
   /// This router as a shared one, if it is.
-  #[cfg_attr(not(feature = "http3"), allow(dead_code))]
+  #[cfg_attr(not(feature = "webtransport"), allow(dead_code))]
   fn shared(router: &Arc<Router<Self>>) -> Option<Arc<Router<Shared>>>;
 
   /// Marks the calling thread as a worker of this router.

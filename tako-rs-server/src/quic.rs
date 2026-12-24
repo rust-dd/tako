@@ -10,6 +10,7 @@ pub(crate) use config::ConnectionConfig;
 /// What a QUIC listener serves on its connections.
 #[derive(Clone, Copy)]
 pub(crate) enum QuicApp {
+  #[cfg(feature = "webtransport")]
   H3,
   Raw,
 }
@@ -17,6 +18,7 @@ pub(crate) enum QuicApp {
 impl QuicApp {
   pub(crate) fn name(self) -> &'static str {
     match self {
+      #[cfg(feature = "webtransport")]
       Self::H3 => "HTTP/3",
       Self::Raw => "QUIC",
     }
@@ -26,6 +28,7 @@ impl QuicApp {
   #[cfg(feature = "signals")]
   pub(crate) fn protocol(self) -> &'static str {
     match self {
+      #[cfg(feature = "webtransport")]
       Self::H3 => "h3",
       Self::Raw => "quic",
     }

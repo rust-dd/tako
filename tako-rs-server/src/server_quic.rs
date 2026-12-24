@@ -15,6 +15,15 @@ use crate::ServerConfig;
 use crate::quic::BoundEndpoint;
 use crate::quic::QuicApp;
 
+#[cfg(feature = "compio")]
+pub(crate) mod on_compio;
+#[cfg(not(feature = "compio"))]
+pub(crate) mod on_tokio;
+#[cfg(feature = "compio")]
+pub(crate) use on_compio::endpoint_on;
+#[cfg(not(feature = "compio"))]
+pub(crate) use on_tokio::endpoint_on;
+
 /// A QUIC connection with datagrams on, for peers that speak neither HTTP/3 nor WebTransport.
 pub struct RawQuicSession {
   conn: quic::Connection,
@@ -88,7 +97,7 @@ where
   H: Fn(RawQuicSession) -> F + Send + Sync + 'static,
   F: Future<Output = ()> + Send + 'static,
 {
-  crate::server_h3::run::accept_loop(
+  on_tokio::accept_loop(
     bound,
     Some(signal),
     config,
@@ -110,12 +119,8 @@ where
   H: Fn(RawQuicSession) -> F + 'static,
   F: Future<Output = ()> + 'static,
 {
-  crate::server_compio::h3::accept_loop(
-    bound,
-    signal,
-    config,
-    QuicApp::Raw,
-    move |conn, _, _, _| handler(RawQuicSession { conn }),
-  )
+  on_compio::accept_loop(bound, signal, config, QuicApp::Raw, move |conn, _, _, _| {
+    handler(RawQuicSession { conn })
+  })
   .await
 }

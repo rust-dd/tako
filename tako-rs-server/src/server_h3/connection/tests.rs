@@ -36,7 +36,7 @@ async fn exercise_router_sharing() {
   )
   .unwrap();
   let socket = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
-  let server = crate::server_h3::endpoint_on(socket, Arc::new(connections))
+  let server = crate::server_quic::endpoint_on(socket, Arc::new(connections))
     .unwrap()
     .endpoint;
   let address = server.local_addr().unwrap();
