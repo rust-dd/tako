@@ -1,6 +1,6 @@
 #![cfg_attr(docsrs, feature(doc_cfg))]
 
-//! SSE, file streaming, static files and raw QUIC sessions, re-exported under `tako::*`.
+//! SSE, file streaming and static files, re-exported under `tako::*`.
 
 mod file_io;
 
@@ -13,7 +13,3 @@ pub mod sse;
 pub mod file_stream;
 
 pub mod r#static;
-
-#[cfg(all(feature = "webtransport", not(feature = "compio")))]
-#[cfg_attr(docsrs, doc(cfg(feature = "webtransport")))]
-pub mod webtransport;

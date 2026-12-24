@@ -5,6 +5,6 @@ edition = "2024"
 
 [dependencies]
 anyhow = { workspace = true }
-tako-rs = { workspace = true, features = ["webtransport"] }
+tako-rs = { workspace = true, features = ["http3"] }
 tokio = { workspace = true }
 tracing-subscriber = { workspace = true }

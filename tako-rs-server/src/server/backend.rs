@@ -50,6 +50,9 @@ pub trait Runtime: sealed::Sealed + Copy + Send + 'static {
   #[doc(hidden)]
   #[cfg(unix)]
   type UnixHandler: Clone + Send + Sync + 'static;
+  #[doc(hidden)]
+  #[cfg(feature = "http3")]
+  type QuicHandler: Clone + Send + Sync + 'static;
 }
 
 /// A runtime whose threads share one task queue and steal from each other.
@@ -83,6 +86,10 @@ pub(crate) type TokioUnixHandler = Arc<
     + Sync,
 >;
 
+#[cfg(all(feature = "http3", not(feature = "compio")))]
+pub(crate) type TokioQuicHandler =
+  Arc<dyn Fn(crate::RawQuicSession) -> Pin<Box<dyn Future<Output = ()> + Send>> + Send + Sync>;
+
 #[cfg(not(feature = "compio"))]
 impl Runtime for Tokio {
   type TcpHandler = TokioTcpHandler;
@@ -90,6 +97,8 @@ impl Runtime for Tokio {
   type UdpHandler = TokioUdpHandler;
   #[cfg(unix)]
   type UnixHandler = TokioUnixHandler;
+  #[cfg(feature = "http3")]
+  type QuicHandler = TokioQuicHandler;
 }
 
 #[cfg(not(feature = "compio"))]
@@ -119,6 +128,10 @@ pub(crate) type CompioUnixHandler = Arc<
     + Sync,
 >;
 
+#[cfg(all(feature = "http3", feature = "compio"))]
+pub(crate) type CompioQuicHandler =
+  Arc<dyn Fn(crate::RawQuicSession) -> Pin<Box<dyn Future<Output = ()>>> + Send + Sync>;
+
 #[cfg(feature = "compio")]
 impl Runtime for Compio {
   type TcpHandler = CompioTcpHandler;
@@ -126,4 +139,6 @@ impl Runtime for Compio {
   type UdpHandler = CompioUdpHandler;
   #[cfg(unix)]
   type UnixHandler = CompioUnixHandler;
+  #[cfg(feature = "http3")]
+  type QuicHandler = CompioQuicHandler;
 }

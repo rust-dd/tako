@@ -47,6 +47,8 @@ impl<B: Runtime> Clone for Serve<B> {
       Self::Udp(handler) => Self::Udp(handler.clone()),
       #[cfg(unix)]
       Self::RawUnix(handler) => Self::RawUnix(handler.clone()),
+      #[cfg(feature = "http3")]
+      Self::Quic(connections, handler) => Self::Quic(Arc::clone(connections), handler.clone()),
     }
   }
 }
@@ -153,6 +155,12 @@ pub(crate) async fn on_tokio(
       let router = Arc::clone(&ctx.router);
       crate::server_h3::run_endpoint(endpoint, router, Some(stop), (**config).clone()).await
     }
+    #[cfg(feature = "http3")]
+    (Serve::Quic(connections, handler), Socket::Udp(socket)) => {
+      let endpoint = crate::server_h3::endpoint_on(socket, connections)?;
+      let handler = move |session| handler(session);
+      crate::server_quic::run_endpoint(endpoint, handler, stop, (**config).clone()).await
+    }
     (Serve::Tcp(handler), Socket::Tcp(listener)) => {
       let listener = tokio::net::TcpListener::from_std(listener)?;
       let handler = move |stream, peer| handler(stream, peer);
@@ -230,6 +238,12 @@ pub(crate) async fn on_compio(
       let endpoint = crate::server_compio::h3::endpoint_on(socket, connections)?;
       let router = Arc::clone(&ctx.router);
       crate::server_compio::h3::run_endpoint(endpoint, router, stop, (**config).clone()).await
+    }
+    #[cfg(feature = "http3")]
+    (Serve::Quic(connections, handler), Socket::Udp(socket)) => {
+      let endpoint = crate::server_compio::h3::endpoint_on(socket, connections)?;
+      let handler = move |session| handler(session);
+      crate::server_quic::run_endpoint(endpoint, handler, stop, (**config).clone()).await
     }
     (Serve::Tcp(handler), Socket::Tcp(listener)) => {
       let listener = compio::net::TcpListener::from_std(listener)?;

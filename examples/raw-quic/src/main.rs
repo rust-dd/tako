@@ -1,9 +1,14 @@
-use tako::webtransport::RawQuicSession;
-use tako::webtransport::serve_webtransport;
+use anyhow::Result;
+use tako::Backend;
+use tako::Server;
+use tako::TlsCert;
+use tako::router::Router;
+use tako::server::Quic;
+use tako::server::RawQuicSession;
 
 async fn handle_session(session: RawQuicSession) {
   let remote = session.remote_address();
-  println!("New WebTransport session from {remote}");
+  println!("New QUIC session from {remote}");
 
   // Handle bidirectional streams (echo server)
   loop {
@@ -49,19 +54,21 @@ async fn handle_session(session: RawQuicSession) {
   println!("Session closed: {remote}");
 }
 
-#[tokio::main]
-async fn main() {
+fn main() -> Result<()> {
   tracing_subscriber::fmt::init();
 
-  println!("WebTransport echo server on [::]:4433");
+  println!("Raw QUIC echo server on [::]:4433");
   println!("Requires TLS certificates: cert.pem and key.pem");
   println!();
   println!("Generate self-signed certs for testing:");
   println!("  openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 \\");
   println!("    -keyout key.pem -out cert.pem -days 365 -nodes -subj '/CN=localhost'");
 
-  serve_webtransport("[::]:4433", "cert.pem", "key.pem", |session| {
-    Box::pin(handle_session(session))
-  })
-  .await;
+  let cert = TlsCert::pem_paths("cert.pem", "key.pem");
+  Server::builder()
+    .thread_per_core(Backend::Tokio)
+    .listen(Quic(cert, handle_session), "[::]:4433")
+    .serve(Router::new())?;
+
+  Ok(())
 }

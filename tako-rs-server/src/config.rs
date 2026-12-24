@@ -47,7 +47,7 @@ pub struct ServerConfig {
   /// HTTP/3 congestion controller, CUBIC by default.
   pub h3_congestion: H3Congestion,
   /// QUIC datagrams (RFC 9221) on HTTP/3 connections; always on with `webtransport`, whose
-  /// sessions require them.
+  /// sessions require them, and on raw `Quic` listeners.
   pub h3_enable_datagrams: bool,
   /// Sends a QUIC Retry to every unvalidated client address, which stops spoofed-source
   /// amplification at the cost of one round-trip per new client.
@@ -56,7 +56,8 @@ pub struct ServerConfig {
   /// `drain_timeout`.
   pub h3_goaway_grace: Duration,
   /// Cap on concurrent connections, `None` for none; an upgraded connection such as a WebSocket
-  /// counts until its socket closes. Raw TCP and Unix streams count until their handler returns.
+  /// counts until its socket closes. Raw TCP, Unix and QUIC connections count until their
+  /// handler returns.
   /// On raw UDP, caps active datagram handlers; excess datagrams are dropped without queuing.
   /// A configured limit must be positive and at most [`tokio::sync::Semaphore::MAX_PERMITS`].
   pub max_connections: Option<usize>,

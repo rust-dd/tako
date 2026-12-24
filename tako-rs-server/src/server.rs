@@ -63,6 +63,8 @@ pub use listen::IntoAddress;
 pub use listen::Listen;
 #[cfg(feature = "proxy-protocol")]
 pub use listen::Proxy;
+#[cfg(feature = "http3")]
+pub use listen::Quic;
 #[cfg(unix)]
 pub use listen::RawUnix;
 pub use listen::Tcp;
