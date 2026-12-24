@@ -2,7 +2,6 @@
 //! threshold, then admits one half-open probe after the cool-down.
 
 use std::future::Future;
-use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::atomic::AtomicU8;
 use std::sync::atomic::AtomicU64;
@@ -16,8 +15,9 @@ use http::header::RETRY_AFTER;
 use parking_lot::Mutex;
 use scc::HashMap as SccHashMap;
 use tako_rs_core::body::TakoBody;
-use tako_rs_core::middleware::IntoMiddleware;
+use tako_rs_core::middleware::Middleware;
 use tako_rs_core::middleware::Next;
+use tako_rs_core::router::Mode;
 use tako_rs_core::router_state::MatchedPath;
 use tako_rs_core::types::Request;
 use tako_rs_core::types::Response;
@@ -179,102 +179,90 @@ fn build_open_response(status: StatusCode, retry_after: u32) -> Response {
   resp
 }
 
-impl IntoMiddleware for CircuitBreaker {
-  fn into_middleware(
-    self,
-  ) -> impl Fn(Request, Next) -> Pin<Box<dyn Future<Output = Response> + Send + 'static>>
-  + Clone
-  + Send
-  + Sync
-  + 'static {
+impl<M: Mode> Middleware<M> for CircuitBreaker {
+  fn call(&self, req: Request, next: Next<M>) -> impl Future<Output = Response> + 'static {
     let min_requests = self.min_requests;
     let failure_ratio = self.failure_ratio;
     let cool_down = self.cool_down;
     let open_status = self.open_status;
     let retry_after_secs = self.retry_after_secs;
     let window = self.window;
-    let key_fn = self.key_fn;
-    let classifier = self.classifier;
-    let states = self.states;
+    let key_fn = self.key_fn.clone();
+    let classifier = self.classifier.clone();
+    let states = self.states.clone();
+    async move {
+      let key = key_fn(&req);
+      let state = states
+        .entry_async(key.clone())
+        .await
+        .or_insert_with(|| Arc::new(State::default()))
+        .clone();
 
-    move |req: Request, next: Next| {
-      let key_fn = key_fn.clone();
-      let classifier = classifier.clone();
-      let states = states.clone();
-      Box::pin(async move {
-        let key = key_fn(&req);
-        let state = states
-          .entry_async(key.clone())
-          .await
-          .or_insert_with(|| Arc::new(State::default()))
-          .clone();
-
-        let cur = state.state.load(Ordering::Acquire);
-        if cur == STATE_OPEN {
-          let opened = *state.opened_at.lock();
-          if let Some(at) = opened {
-            if at.elapsed() < cool_down {
-              return build_open_response(open_status, retry_after_secs);
-            }
-            // Cool-down elapsed: transition to half-open if we win the race.
-            if state
-              .state
-              .compare_exchange(
-                STATE_OPEN,
-                STATE_HALF_OPEN,
-                Ordering::AcqRel,
-                Ordering::Acquire,
-              )
-              .is_ok()
-            {
-              state.reset_window();
-            }
-          }
-        }
-
-        // Half-open admits one probe at a time.
-        let cur = state.state.load(Ordering::Acquire);
-        let _probe_guard = if cur == STATE_HALF_OPEN {
-          if state
-            .probe_in_flight
-            .compare_exchange(0, 1, Ordering::AcqRel, Ordering::Acquire)
-            .is_err()
-          {
+      let cur = state.state.load(Ordering::Acquire);
+      if cur == STATE_OPEN {
+        let opened = *state.opened_at.lock();
+        if let Some(at) = opened {
+          if at.elapsed() < cool_down {
             return build_open_response(open_status, retry_after_secs);
           }
-          Some(ProbeSlotGuard(&state.probe_in_flight))
-        } else {
-          None
-        };
-
-        let resp = next.run(req).await;
-        let failed = (classifier)(&resp);
-
-        state.maybe_roll_window(window);
-
-        if failed {
-          let f = state.failures.fetch_add(1, Ordering::Relaxed) + 1;
-          let s = state.successes.load(Ordering::Relaxed);
-          let total = f + s;
-          let ratio = f as f32 / total.max(1) as f32;
-          let should_open = match cur {
-            STATE_HALF_OPEN => true,
-            _ => total >= min_requests && ratio >= failure_ratio,
-          };
-          if should_open {
-            state.state.store(STATE_OPEN, Ordering::Release);
-            *state.opened_at.lock() = Some(Instant::now());
-          }
-        } else {
-          state.successes.fetch_add(1, Ordering::Relaxed);
-          if cur == STATE_HALF_OPEN {
-            state.state.store(STATE_CLOSED, Ordering::Release);
+          // Cool-down elapsed: transition to half-open if we win the race.
+          if state
+            .state
+            .compare_exchange(
+              STATE_OPEN,
+              STATE_HALF_OPEN,
+              Ordering::AcqRel,
+              Ordering::Acquire,
+            )
+            .is_ok()
+          {
             state.reset_window();
           }
         }
+      }
 
-        resp
-      })
+      // Half-open admits one probe at a time.
+      let cur = state.state.load(Ordering::Acquire);
+      let _probe_guard = if cur == STATE_HALF_OPEN {
+        if state
+          .probe_in_flight
+          .compare_exchange(0, 1, Ordering::AcqRel, Ordering::Acquire)
+          .is_err()
+        {
+          return build_open_response(open_status, retry_after_secs);
+        }
+        Some(ProbeSlotGuard(&state.probe_in_flight))
+      } else {
+        None
+      };
+
+      let resp = next.run(req).await;
+      let failed = (classifier)(&resp);
+
+      state.maybe_roll_window(window);
+
+      if failed {
+        let f = state.failures.fetch_add(1, Ordering::Relaxed) + 1;
+        let s = state.successes.load(Ordering::Relaxed);
+        let total = f + s;
+        let ratio = f as f32 / total.max(1) as f32;
+        let should_open = match cur {
+          STATE_HALF_OPEN => true,
+          _ => total >= min_requests && ratio >= failure_ratio,
+        };
+        if should_open {
+          state.state.store(STATE_OPEN, Ordering::Release);
+          *state.opened_at.lock() = Some(Instant::now());
+        }
+      } else {
+        state.successes.fetch_add(1, Ordering::Relaxed);
+        if cur == STATE_HALF_OPEN {
+          state.state.store(STATE_CLOSED, Ordering::Release);
+          state.reset_window();
+        }
+      }
+
+      resp
     }
   }
 }

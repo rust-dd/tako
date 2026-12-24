@@ -1,7 +1,7 @@
+use std::future::Future;
 use std::sync::Arc;
 
 use anyhow::Result;
-use async_trait::async_trait;
 use bytes::Bytes;
 use http::HeaderValue;
 use http::StatusCode;
@@ -15,8 +15,11 @@ use http::header::VARY;
 use http_body::Body;
 use http_body::Frame;
 use tako_rs_core::body::TakoBody;
+use tako_rs_core::middleware::Middleware;
 use tako_rs_core::middleware::Next;
+use tako_rs_core::middleware::Storable;
 use tako_rs_core::plugins::TakoPlugin;
+use tako_rs_core::router::Mode;
 use tako_rs_core::router::Router;
 use tako_rs_core::types::Request;
 use tako_rs_core::types::Response;
@@ -64,29 +67,41 @@ pub struct CompressionPlugin {
   pub(crate) cfg: Config,
 }
 
-#[async_trait]
-impl TakoPlugin for CompressionPlugin {
+impl<M: Mode> TakoPlugin<M> for CompressionPlugin
+where
+  CompressionLayer: Storable<M>,
+{
   fn name(&self) -> &'static str {
     "CompressionPlugin"
   }
 
-  fn setup(&self, router: &Router) -> Result<()> {
-    let cfg = Arc::new(self.cfg.clone());
-    router.middleware(move |req, next| {
-      let cfg = cfg.clone();
-      async move {
-        if cfg.stream {
-          compress_stream_middleware(req, next, cfg).await
-        } else {
-          compress_middleware(req, next, cfg).await
-        }
-      }
+  fn setup(&self, router: &Router<M>) -> Result<()> {
+    router.wrap(CompressionLayer {
+      cfg: Arc::new(self.cfg.clone()),
     });
     Ok(())
   }
 }
 
-async fn compress_middleware(req: Request, next: Next, cfg: Arc<Config>) -> Response {
+/// The middleware a [`CompressionPlugin`] registers.
+pub struct CompressionLayer {
+  cfg: Arc<Config>,
+}
+
+impl<M: Mode> Middleware<M> for CompressionLayer {
+  fn call(&self, req: Request, next: Next<M>) -> impl Future<Output = Response> + 'static {
+    let cfg = self.cfg.clone();
+    async move {
+      if cfg.stream {
+        compress_stream_middleware(req, next, cfg).await
+      } else {
+        compress_middleware(req, next, cfg).await
+      }
+    }
+  }
+}
+
+async fn compress_middleware<M: Mode>(req: Request, next: Next<M>, cfg: Arc<Config>) -> Response {
   let chosen = negotiate(&req, &cfg);
   let request_is_authenticated = cfg.protect_sensitive && request_carries_credentials(&req);
 
@@ -166,7 +181,11 @@ fn compress_buffer(body: &Bytes, encoding: Encoding, cfg: &Config) -> Option<Vec
   }
 }
 
-async fn compress_stream_middleware(req: Request, next: Next, cfg: Arc<Config>) -> Response {
+async fn compress_stream_middleware<M: Mode>(
+  req: Request,
+  next: Next<M>,
+  cfg: Arc<Config>,
+) -> Response {
   let chosen = negotiate(&req, &cfg);
   let request_is_authenticated = cfg.protect_sensitive && request_carries_credentials(&req);
 
