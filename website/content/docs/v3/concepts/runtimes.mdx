@@ -1,0 +1,128 @@
+---
+title: Runtimes
+description: Tako's dual-runtime model — Tokio vs Compio, which transports each supports, TLS and HTTP/2 coverage, and how to switch.
+category: concept
+since: 2.0.0
+status: stable
+runtime: both
+---
+
+# Runtimes
+
+Tako runs on two async runtimes, chosen at build time. The application model —
+`Router`, handlers, extractors, middleware, responders — is identical on both.
+Transport availability and some middleware adapters differ. Router and route
+timeouts work on both; `middleware::timeout::Timeout` exists only on Tokio.
+
+- **Tokio** (default) — multi-threaded, work-stealing scheduler with `Send`
+  futures end-to-end. This is what the standalone `Server` builder targets.
+- **Compio** (opt-in via the `compio` feature) — single-threaded
+  thread-per-core over io_uring / IOCP / kqueue. Futures are `!Send` and pinned
+  to the runtime thread that produced them.
+
+## One runtime selection per build
+
+Without `compio`, Tako selects Tokio. Enabling `compio` switches the HTTP server,
+router timers, middleware, queues, and per-thread workers to Compio.
+`cargo build --all-features` compiles and selects Compio.
+
+## Switching runtimes
+
+By default you get Tokio. To build on Compio, disable defaults and enable the
+`compio` feature; add `compio-tls` for TLS on that runtime. Transport features
+such as `ws` work on either runtime.
+
+<Tabs items={['Tokio','Compio']}>
+<Tab value="Tokio">
+
+```toml
+[dependencies]
+tako-rs = "2"
+```
+
+</Tab>
+<Tab value="Compio">
+
+```toml
+[dependencies]
+tako-rs = { version = "2", default-features = false, features = [
+  "compio",
+  "compio-tls",
+  "ws",
+] }
+```
+
+</Tab>
+</Tabs>
+
+The umbrella crate swaps the server type for you: with `compio` on, the
+re-exports surface `CompioServer` / `CompioServerBuilder` instead of `Server` /
+`ServerBuilder`. The core router API is shared by both. Start servers with the selected builder
+and its `try_spawn_*` methods.
+
+## Transport coverage
+
+Every transport runs on both runtimes:
+
+| Protocol | Tokio | Compio | Feature flag |
+|---|---|---|---|
+| HTTP/1.1 | yes | yes | *default* |
+| HTTP/2 | yes | yes | `http2` |
+| HTTP/3 (QUIC) | yes | yes | `http3` |
+| TLS (rustls) | yes | yes | `tls` / `compio-tls` |
+| WebSocket | yes | yes | `ws` |
+| WebTransport | yes | yes | `webtransport` |
+| SSE | yes | yes | `sse` |
+| gRPC (unary and streaming) | yes | yes | `grpc` |
+| Raw TCP | yes | yes | *default* |
+| Raw UDP | yes | yes | `udp` |
+| Raw QUIC | yes | yes | `http3` |
+| Unix sockets | yes | yes | *default* (unix only) |
+| PROXY protocol v1/v2 | yes | yes | `proxy-protocol` |
+
+HTTP/2 over TLS, cleartext h2c, HTTP/3, WebTransport, Unix sockets, and PROXY
+protocol are supported on both runtimes. Raw TCP, UDP and QUIC use each runtime’s
+native I/O API; a raw QUIC session wraps quinn on Tokio and `compio-quic` on
+Compio.
+
+## Crossing the runtime boundary internally
+
+Where the framework itself must cross the boundary — for example, an HTTP/3
+request body read on the Compio runtime — it uses `send_wrapper::SendWrapper` to
+satisfy the `Send` bound of `TakoBody` at the type level. The wrapper panics on cross-thread
+access, so a misuse becomes a loud panic rather than undefined behaviour. The
+soundness contract is per-runtime, not global: every wrapped future is
+constructed and polled on the same Compio runtime thread and never handed back
+to a multi-threaded Tokio executor.
+
+## Thread-per-core
+
+The thread-per-core server, always built, hosts the same thread-safe
+`Router` on N current-thread workers, fanned out with `SO_REUSEPORT`; Tokio
+workers also hand new connections to the least busy worker.
+`serve_per_thread(addr, router, config)` waits for Ctrl+C, SIGTERM, or a terminal
+worker failure, drains the workers, and returns failures. For observable
+readiness and errors, `spawn_per_thread_supervised(addr, router, config)` returns
+a `PerThreadHandle` with `wait_ready()`, `readiness()`, and async `result()`.
+`spawn_per_thread(addr, router, config)` still returns the worker thread handles
+and a `PerThreadShutdown` for explicit control. With the `compio` feature the
+workers run on Compio.
+
+On both runtimes the same workers also speak HTTP/2 and TLS:
+`serve_per_thread_h2c(addr, router, config)` (feature `http2`) serves HTTP/2
+with prior knowledge, and `serve_per_thread_tls(addr, router, tls, config)`
+(feature `tls`) serves HTTP/1.1 with WebSocket upgrades, or HTTP/2 when the
+`rustls::ServerConfig` offers `h2` through ALPN; build it with
+`tako::build_rustls_server_config`. Both have `spawn_*_supervised` variants.
+A connection and its HTTP/2 streams stay on the worker that accepted it, which
+avoids the cross-thread wake-ups of the multi-thread `Server` and is several
+times faster under load. For HTTP/3 on per-thread workers, see
+[HTTP/3](/docs/v3/transports/http3#per-thread-workers).
+
+## Related
+
+- [Installation](/docs/v3/getting-started/installation) — selecting the runtime in
+  `Cargo.toml`.
+- [Feature reference](/docs/v3/reference/features) — the full runtime-selection
+  feature table.
+- [Transports](/docs/v3/transports) — per-protocol guides.

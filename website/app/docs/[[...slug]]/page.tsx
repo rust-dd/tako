@@ -1,5 +1,6 @@
-import { type DocsPageData, markdownUrl, pageImage, source } from '@/lib/source';
+import { type DocsPageData, markdownUrl, pageImage, pageVersion, source } from '@/lib/source';
 import { repoUrl, siteName, siteUrl } from '@/lib/site';
+import { stableVersion } from '@/lib/versions';
 import {
   DocsPage,
   DocsBody,
@@ -10,6 +11,8 @@ import { MarkdownCopyButton, ViewOptionsPopover } from 'fumadocs-ui/layouts/docs
 import { notFound } from 'next/navigation';
 import { getMDXComponents } from '@/mdx-components';
 import { JsonLd } from '@/components/JsonLd';
+import { RustExample, type RustExampleProps } from '@/components/RustExample';
+import { VersionBanner } from '@/components/VersionBanner';
 import type { Metadata } from 'next';
 
 export default async function Page(props: {
@@ -21,12 +24,14 @@ export default async function Page(props: {
 
   const MDX = page.data.body;
   const markdown = markdownUrl(page);
+  const version = pageVersion(page);
 
   return (
     <DocsPage toc={page.data.toc} full={page.data.full} lastUpdate={page.data.lastModified}>
       <JsonLd data={breadcrumbList(page)} />
       <DocsTitle>{page.data.title}</DocsTitle>
       <DocsDescription>{page.data.description}</DocsDescription>
+      <VersionBanner page={page} />
       <div className="flex flex-row flex-wrap items-center gap-2 border-b pb-6">
         <MarkdownCopyButton markdownUrl={markdown} />
         <ViewOptionsPopover
@@ -36,19 +41,25 @@ export default async function Page(props: {
       </div>
       <DocsBody>
         {/* The MDX H1 stays in the source for the Markdown export; DocsTitle is the page heading. */}
-        <MDX components={getMDXComponents({ h1: () => null })} />
+        <MDX
+          components={getMDXComponents({
+            h1: () => null,
+            RustExample: (example: RustExampleProps) => <RustExample {...example} version={version} />,
+          })}
+        />
       </DocsBody>
     </DocsPage>
   );
 }
 
 function breadcrumbList(page: DocsPageData) {
-  const trail = [{ name: 'Documentation', url: '/docs' }];
-  for (let depth = 1; depth < page.slugs.length; depth++) {
+  const version = pageVersion(page);
+  const trail = [{ name: `${version.title} documentation`, url: `/docs/${version.slug}` }];
+  for (let depth = 2; depth < page.slugs.length; depth++) {
     const parent = source.getPage(page.slugs.slice(0, depth));
     if (parent) trail.push({ name: parent.data.title, url: parent.url });
   }
-  if (page.slugs.length > 0) trail.push({ name: page.data.title, url: page.url });
+  if (page.slugs.length > 1) trail.push({ name: page.data.title, url: page.url });
 
   return {
     '@context': 'https://schema.org',
@@ -74,9 +85,12 @@ export async function generateMetadata(props: {
   if (!page) notFound();
 
   const image = pageImage(page).url;
+  const version = pageVersion(page);
+  const title =
+    version === stableVersion ? page.data.title : `${page.data.title} (${version.title}, ${version.label})`;
 
   return {
-    title: page.data.title,
+    title,
     description: page.data.description,
     alternates: {
       canonical: page.url,
@@ -87,7 +101,7 @@ export async function generateMetadata(props: {
       siteName,
       locale: 'en_US',
       url: page.url,
-      title: page.data.title,
+      title,
       description: page.data.description,
       images: image,
     },

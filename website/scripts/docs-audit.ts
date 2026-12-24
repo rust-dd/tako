@@ -5,7 +5,8 @@
  * Hard failures (exit 1):
  *   1. Frontmatter zod schema violation (delegates to lint-mdx.ts)
  *   2. MDX file missing from its directory's meta.json `pages` array
- *   3. <RustExample path="..." /> points at a file that does not exist
+ *   3. <RustExample path="..." /> points at a file that does not exist: in the
+ *      version's snapshot (lib/versions.ts) if it has one, else in the workspace
  *   4. Internal /docs/... link that does not resolve to a real page
  *
  * The link resolver builds the set of valid page paths from the content
@@ -15,9 +16,11 @@
 import { spawnSync } from 'node:child_process';
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join, relative } from 'node:path';
+import { docsVersion } from '../lib/versions';
 
-const ROOT = join(import.meta.dir, '..', 'content', 'docs');
-const WORKSPACE = join(import.meta.dir, '..', '..');
+const WEBSITE = join(import.meta.dir, '..');
+const ROOT = join(WEBSITE, 'content', 'docs');
+const WORKSPACE = join(WEBSITE, '..');
 
 let errors = 0;
 
@@ -89,10 +92,12 @@ const linkRe = /\]\((\/docs[^)\s]*)\)|href="(\/docs[^"]*)"/g;
 for (const file of walk(ROOT)) {
   const rel = relative(WORKSPACE, file);
   const src = readFileSync(file, 'utf8');
+  const snapshot = docsVersion(relative(ROOT, file).split('/')[0])?.snapshot;
+  const exampleRoot = snapshot ? join(WEBSITE, snapshot) : WORKSPACE;
 
   let m: RegExpExecArray | null;
   while ((m = rustExampleRe.exec(src)) !== null) {
-    const target = join(WORKSPACE, m[1]);
+    const target = join(exampleRoot, m[1]);
     let isFile = false;
     try {
       isFile = statSync(target).isFile();
@@ -101,7 +106,7 @@ for (const file of walk(ROOT)) {
     }
     if (!isFile) {
       errors++;
-      console.error(`✘ ${rel}: RustExample path "${m[1]}" is not a file`);
+      console.error(`✘ ${rel}: RustExample path "${m[1]}" is not a file in ${relative(WORKSPACE, exampleRoot) || '.'}`);
     }
   }
   rustExampleRe.lastIndex = 0;
