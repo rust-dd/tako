@@ -1,43 +1,36 @@
-//! The only runtime-specific parts of the WebSocket engine.
+//! The WebSocket engine's shared state, and how it tells the driver's own sends apart.
+
+use std::cell::Cell;
+use std::sync::atomic::AtomicU64;
+use std::sync::atomic::Ordering;
 
 #[cfg(feature = "compio")]
-pub(crate) use compio_runtime::Owner;
+pub(crate) use local::Shared;
 #[cfg(feature = "compio")]
-pub(crate) use compio_runtime::Shared;
+pub(crate) use local::lock;
 #[cfg(feature = "compio")]
-pub(crate) use compio_runtime::Sleep;
+pub(crate) use local::shared;
 #[cfg(feature = "compio")]
-pub(crate) use compio_runtime::lock;
-#[cfg(feature = "compio")]
-pub(crate) use compio_runtime::shared;
-#[cfg(feature = "compio")]
-pub(crate) use compio_runtime::sleep;
-#[cfg(feature = "compio")]
-pub(crate) use compio_runtime::spawn;
+pub(crate) use local::spawn;
 #[cfg(not(feature = "compio"))]
-pub(crate) use tokio_runtime::Owner;
+pub(crate) use sendable::Shared;
 #[cfg(not(feature = "compio"))]
-pub(crate) use tokio_runtime::Shared;
+pub(crate) use sendable::lock;
 #[cfg(not(feature = "compio"))]
-pub(crate) use tokio_runtime::Sleep;
+pub(crate) use sendable::shared;
 #[cfg(not(feature = "compio"))]
-pub(crate) use tokio_runtime::lock;
-#[cfg(not(feature = "compio"))]
-pub(crate) use tokio_runtime::shared;
-#[cfg(not(feature = "compio"))]
-pub(crate) use tokio_runtime::sleep;
-#[cfg(not(feature = "compio"))]
-pub(crate) use tokio_runtime::spawn;
+pub(crate) use sendable::spawn;
 
+pub(crate) use crate::rt::Sleep;
+pub(crate) use crate::rt::sleep;
+
+/// Tokio: handles may move between threads, so the state sits behind a mutex.
 #[cfg(not(feature = "compio"))]
-mod tokio_runtime {
-  use std::future::Future;
-  use std::pin::Pin;
+mod sendable {
   use std::sync::Arc;
   use std::sync::Mutex;
   use std::sync::MutexGuard;
   use std::sync::PoisonError;
-  use std::time::Duration;
 
   /// State shared by a connection's `WebSocket` handles and its driver.
   pub(crate) type Shared<T> = Arc<Mutex<T>>;
@@ -51,49 +44,17 @@ mod tokio_runtime {
     shared.lock().unwrap_or_else(PoisonError::into_inner)
   }
 
-  /// The driver's task while it polls the handler: sends from there are queued until it yields.
-  #[derive(Default)]
-  pub(crate) struct Owner {
-    task: Option<tokio::task::Id>,
-    polling: bool,
-  }
-
-  impl Owner {
-    pub(crate) fn enter(&mut self) {
-      if self.task.is_none() {
-        self.task = tokio::task::try_id();
-      }
-      self.polling = true;
-    }
-
-    pub(crate) fn leave(&mut self) {
-      self.polling = false;
-    }
-
-    pub(crate) fn is_current(&self) -> bool {
-      self.polling && self.task.is_some() && tokio::task::try_id() == self.task
-    }
-  }
-
-  pub(crate) fn spawn(future: impl Future<Output = ()> + Send + 'static) {
-    tokio::spawn(future);
-  }
-
-  pub(crate) type Sleep = Pin<Box<tokio::time::Sleep>>;
-
-  pub(crate) fn sleep(duration: Duration) -> Sleep {
-    Box::pin(tokio::time::sleep(duration))
-  }
+  pub(crate) use crate::rt::spawn;
 }
 
+/// Compio: a connection and its handler stay on one thread, so handlers may hold compio's
+/// `!Send` owned-buffer types.
 #[cfg(feature = "compio")]
-mod compio_runtime {
+mod local {
   use std::cell::RefCell;
   use std::cell::RefMut;
   use std::future::Future;
-  use std::pin::Pin;
   use std::rc::Rc;
-  use std::time::Duration;
 
   /// State shared by a connection's `WebSocket` handles and its driver.
   pub(crate) type Shared<T> = Rc<RefCell<T>>;
@@ -106,33 +67,56 @@ mod compio_runtime {
     shared.borrow_mut()
   }
 
-  /// Set while the driver polls the handler; on one thread that alone identifies its sends.
-  #[derive(Default)]
-  pub(crate) struct Owner {
-    polling: bool,
-  }
-
-  impl Owner {
-    pub(crate) fn enter(&mut self) {
-      self.polling = true;
-    }
-
-    pub(crate) fn leave(&mut self) {
-      self.polling = false;
-    }
-
-    pub(crate) fn is_current(&self) -> bool {
-      self.polling
-    }
-  }
-
   pub(crate) fn spawn(future: impl Future<Output = ()> + 'static) {
     compio::runtime::spawn(future).detach();
   }
+}
 
-  pub(crate) type Sleep = Pin<Box<dyn Future<Output = ()>>>;
+/// The driver while it polls the handler: sends from there are queued until it yields. A Tokio
+/// task id identifies it; outside Tokio, as on compio, which runs a task on one thread, the
+/// thread does.
+#[derive(Default)]
+pub(crate) struct Owner {
+  task: Option<tokio::task::Id>,
+  thread: Option<u64>,
+  polling: bool,
+}
 
-  pub(crate) fn sleep(duration: Duration) -> Sleep {
-    Box::pin(compio::time::sleep(duration))
+impl Owner {
+  pub(crate) fn enter(&mut self) {
+    if self.task.is_none() && self.thread.is_none() {
+      self.task = tokio::task::try_id();
+      if self.task.is_none() {
+        self.thread = Some(thread_id());
+      }
+    }
+    self.polling = true;
   }
+
+  pub(crate) fn leave(&mut self) {
+    self.polling = false;
+  }
+
+  pub(crate) fn is_current(&self) -> bool {
+    self.polling
+      && match (self.task, self.thread) {
+        (Some(task), _) => tokio::task::try_id() == Some(task),
+        (None, Some(thread)) => thread_id() == thread,
+        (None, None) => false,
+      }
+  }
+}
+
+/// A number for the calling thread, cheaper than `thread::current`, which clones a handle.
+fn thread_id() -> u64 {
+  static NEXT: AtomicU64 = AtomicU64::new(1);
+  thread_local! {
+    static ID: Cell<u64> = const { Cell::new(0) };
+  }
+  ID.with(|id| {
+    if id.get() == 0 {
+      id.set(NEXT.fetch_add(1, Ordering::Relaxed));
+    }
+    id.get()
+  })
 }

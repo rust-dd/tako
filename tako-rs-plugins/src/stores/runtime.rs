@@ -1,4 +1,3 @@
-use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -13,23 +12,8 @@ pub(crate) fn unavailable(error: tako_rs_core::types::BoxError) -> Response {
   http::StatusCode::SERVICE_UNAVAILABLE.into_response()
 }
 
-pub(crate) fn spawn(future: impl Future<Output = ()> + Send + 'static) {
-  #[cfg(not(feature = "compio"))]
-  {
-    tokio::spawn(future);
-  }
-  #[cfg(feature = "compio")]
-  {
-    compio::runtime::spawn(future).detach();
-  }
-}
-
-pub(crate) async fn sleep(duration: Duration) {
-  #[cfg(not(feature = "compio"))]
-  tokio::time::sleep(duration).await;
-  #[cfg(feature = "compio")]
-  send_wrapper::SendWrapper::new(compio::time::sleep(duration)).await;
-}
+pub(crate) use tako_rs_core::rt::sleep;
+pub(crate) use tako_rs_core::rt::spawn;
 
 pub(crate) fn sweep<T, F>(store: &Arc<T>, interval: Duration, cleanup: F)
 where

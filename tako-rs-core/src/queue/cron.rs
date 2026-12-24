@@ -84,10 +84,7 @@ impl CronScheduler {
       };
       let wait =
         Duration::try_from(next.duration_since(Timestamp::now())).unwrap_or(Duration::ZERO);
-      #[cfg(not(feature = "compio"))]
-      tokio::time::sleep(wait).await;
-      #[cfg(feature = "compio")]
-      compio::time::sleep(wait).await;
+      crate::rt::sleep(wait).await;
       if let Err(error) = self
         .backend
         .push(&self.queue, self.payload.as_slice(), PushOptions::default())

@@ -2,8 +2,6 @@ use std::time::Duration;
 
 use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::mpsc;
-#[cfg(not(feature = "compio"))]
-use tokio::time::timeout;
 
 use super::arbiter::SignalArbiter;
 use super::rpc::RpcTimeoutError;
@@ -40,15 +38,11 @@ impl SignalArbiter {
       }
     };
 
-    #[cfg(not(feature = "compio"))]
-    tokio::spawn(forward);
-    #[cfg(feature = "compio")]
-    compio::runtime::spawn(forward).detach();
+    crate::rt::spawn(forward);
 
     out_rx
   }
 
-  #[cfg(not(feature = "compio"))]
   pub async fn call_rpc_timeout<Req, Res>(
     &self,
     id: impl AsRef<str>,
@@ -59,30 +53,10 @@ impl SignalArbiter {
     Req: Send + Sync + 'static,
     Res: Send + Sync + Clone + 'static,
   {
-    match timeout(dur, self.call_rpc_result::<Req, Res>(id, req)).await {
+    match crate::rt::timeout(dur, self.call_rpc_result::<Req, Res>(id, req)).await {
       Ok(Ok(res)) => Ok(res),
       Ok(Err(e)) => Err(RpcTimeoutError::Rpc(e)),
       Err(_) => Err(RpcTimeoutError::Timeout),
-    }
-  }
-
-  #[cfg(feature = "compio")]
-  pub async fn call_rpc_timeout<Req, Res>(
-    &self,
-    id: impl AsRef<str>,
-    req: Req,
-    dur: Duration,
-  ) -> Result<Res, RpcTimeoutError>
-  where
-    Req: Send + Sync + 'static,
-    Res: Send + Sync + Clone + 'static,
-  {
-    let sleep = std::pin::pin!(compio::time::sleep(dur));
-    let work = std::pin::pin!(self.call_rpc_result::<Req, Res>(id, req));
-    match futures_util::future::select(work, sleep).await {
-      futures_util::future::Either::Left((Ok(res), _)) => Ok(res),
-      futures_util::future::Either::Left((Err(e), _)) => Err(RpcTimeoutError::Rpc(e)),
-      futures_util::future::Either::Right(((), _)) => Err(RpcTimeoutError::Timeout),
     }
   }
 }

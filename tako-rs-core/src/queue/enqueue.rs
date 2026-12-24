@@ -143,10 +143,7 @@ impl Queue {
           .meta("name", job_name)
           .meta("id", id.to_string()),
       );
-      #[cfg(not(feature = "compio"))]
-      tokio::spawn(arbiter);
-      #[cfg(feature = "compio")]
-      compio::runtime::spawn(arbiter).detach();
+      crate::rt::spawn(arbiter);
     }
     Ok(id)
   }

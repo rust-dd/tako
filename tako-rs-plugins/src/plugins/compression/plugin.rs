@@ -131,11 +131,9 @@ async fn compress_middleware(req: Request, next: Next, cfg: Arc<Config>) -> Resp
 
   let compressed = if body_bytes.len() >= cfg.blocking_threshold {
     let input = body_bytes.clone();
-    #[cfg(not(feature = "compio"))]
-    let task = tokio::task::spawn_blocking(move || compress_buffer(&input, enc, &cfg));
-    #[cfg(feature = "compio")]
-    let task = compio::runtime::spawn_blocking(move || compress_buffer(&input, enc, &cfg));
-    task.await.ok().flatten()
+    tako_rs_core::rt::spawn_blocking(move || compress_buffer(&input, enc, &cfg))
+      .await
+      .flatten()
   } else {
     compress_buffer(&body_bytes, enc, &cfg)
   };
