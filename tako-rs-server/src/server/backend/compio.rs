@@ -84,6 +84,9 @@ impl super::sealed::Sealed for Compio {
         let listener = serve_socket(serve, socket, ctx.clone(), stop, balance);
         tasks.push(compio::runtime::spawn(listener));
       }
+      if tasks.is_empty() {
+        supervisor.stopping().await;
+      }
       let mut failure = None;
       let mut aborted = std::pin::pin!(supervisor.aborted());
       loop {

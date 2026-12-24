@@ -46,6 +46,7 @@ guides first, up to [2.6](/docs/v2/reference/migration-2-6), then the
 | `!Send` handler futures | not possible | `Router::local()` on nightly, with the `local-router` feature |
 | Named middleware | `IntoMiddleware` | `Middleware<M>` and `router.wrap(..)`; `IntoMiddleware` keeps working |
 | Socket activation | `ListenFds` returns Tokio sockets | `ListenFds` returns std sockets for `listen` |
+| Inherited UDP sockets | `ListenFds::udp_socket` returns one; HTTP/3 and QUIC bind their own address | `listen` takes it for `H3`, `Quic` and `Udp`; one QUIC driver serves it |
 | gzip and DEFLATE | flate2 on miniz_oxide | flate2 on zlib-rs |
 
 ## One server builder

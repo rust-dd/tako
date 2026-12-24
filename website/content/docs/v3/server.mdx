@@ -147,10 +147,11 @@ The second argument of `listen` is anything that implements `IntoAddress`:
 | `Vsock { cid, port }` | `Vsock { cid: 3, port: 5000 }` | Linux with the `vsock` feature, on Tokio only: compio rejects it at compile time. Needs the multi-threaded server, or one thread-per-core worker |
 | `std::net::TcpListener` | from `bind_with_port_fallback` or socket activation | Already bound; every worker accepts from the same socket |
 | `std::os::unix::net::UnixListener` | from socket activation | Already bound; its socket file is left in place |
+| `std::net::UdpSocket` | from socket activation | Already bound, for `H3`, `Quic` and `Udp`; its kernel buffers are left as they are |
 
-HTTP/3, QUIC and UDP listeners need a UDP socket address: `"host:port"` or a
-`SocketAddr`. `Proxy` and `Tcp` listeners need a TCP address, and `RawUnix` needs
-a Unix one; a mismatch is an error from `start`.
+HTTP/3, QUIC and UDP listeners need a UDP socket address: `"host:port"`, a
+`SocketAddr`, or a bound `std::net::UdpSocket`. `Proxy` and `Tcp` listeners need a
+TCP address, and `RawUnix` needs a Unix one; a mismatch is an error from `start`.
 
 HTTP requests that arrive on a Unix socket carry a `tako::server::UnixPeerAddr`
 extension with the peer's path.
@@ -182,9 +183,17 @@ fn main() -> anyhow::Result<()> {
 }
 ```
 
-`unix_listener(i)` works the same way. `udp_socket(i)` returns an inherited UDP
-socket, but `listen` takes no UDP sockets, so HTTP/3, QUIC and UDP listeners
-bind their own address.
+`unix_listener(i)` works the same way, and `udp_socket(i)` takes an inherited UDP
+socket for an `H3`, `Quic` or `Udp` listener, from systemd's `ListenDatagram=`.
+Every worker reads an inherited socket of a `Udp` listener, as every worker
+accepts from an inherited TCP listener. An `H3` or `Quic` listener serves it from
+one QUIC driver: the driver holds the state of its connections, and only
+`SO_REUSEPORT` sockets keep a connection's datagrams on one of several. On
+`thread_per_core` that driver runs on the first worker, which serves every
+connection of the listener while the other workers serve the other listeners;
+bind an address instead to spread HTTP/3 over every worker. tako does not change
+an inherited socket's buffers, so set `ReceiveBuffer=` and `SendBuffer=` in the
+socket unit to the `h3_socket_buffer` it would ask for.
 
 ### Port fallback
 

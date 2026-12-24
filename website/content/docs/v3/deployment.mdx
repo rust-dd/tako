@@ -180,8 +180,9 @@ WantedBy=sockets.target
 ```
 
 Every worker accepts from the inherited socket. `unix_listener(i)` takes an
-inherited Unix socket the same way. HTTP/3, QUIC and UDP listeners bind their
-own address; see [Socket activation](/docs/v3/server#socket-activation).
+inherited Unix socket the same way, and `udp_socket(i)` a UDP socket for an `H3`,
+`Quic` or `Udp` listener; one worker serves an inherited HTTP/3 or QUIC socket.
+See [Socket activation](/docs/v3/server#socket-activation).
 
 ## Behind a load balancer
 
