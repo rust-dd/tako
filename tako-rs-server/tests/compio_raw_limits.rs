@@ -70,22 +70,26 @@ fn compio_raw_unix_waits_for_capacity_and_shutdown_cancels_the_active_handler() 
     let (started, mut received) = tokio::sync::mpsc::unbounded_channel();
     let release = Arc::new(tokio::sync::Semaphore::new(0));
     let handler_release = release.clone();
-    let stop = tokio_util::sync::CancellationToken::new();
-    let server = compio::runtime::spawn(tako_rs_server::server_unix::serve_unix_with_config(
-      path.clone(),
-      move |stream, _| {
-        let started = started.clone();
-        let release = handler_release.clone();
-        Box::pin(async move {
-          started.send(()).unwrap();
-          release.acquire().await.unwrap().forget();
-          drop(stream);
-          Ok(())
-        })
-      },
-      stop.clone().cancelled_owned(),
-      limits(),
-    ));
+    let handler = move |stream: compio::net::UnixStream, _: tako_rs_server::UnixPeerAddr| {
+      let started = started.clone();
+      let release = handler_release.clone();
+      async move {
+        started.send(()).unwrap();
+        release.acquire().await.unwrap().forget();
+        drop(stream);
+        Ok(())
+      }
+    };
+    let server = Server::builder()
+      .thread_per_core(Backend::Compio)
+      .workers(1)
+      .config(limits())
+      .listen(
+        tako_rs_server::RawUnix(handler),
+        tako_rs_server::Unix(path.clone()),
+      )
+      .start(Router::new())
+      .unwrap();
 
     let _first = loop {
       if let Ok(stream) = std::os::unix::net::UnixStream::connect(&path) {
@@ -105,10 +109,9 @@ fn compio_raw_unix_waits_for_capacity_and_shutdown_cancels_the_active_handler() 
     release.add_permits(1);
     receive(&mut received).await;
 
-    stop.cancel();
-    compio::time::timeout(Duration::from_secs(1), server)
+    server.trigger();
+    compio::time::timeout(Duration::from_secs(1), server.result())
       .await
-      .unwrap()
       .unwrap()
       .unwrap();
     let compio::BufResult(result, _) =
@@ -116,7 +119,10 @@ fn compio_raw_unix_waits_for_capacity_and_shutdown_cancels_the_active_handler() 
         .await
         .unwrap();
     assert_eq!(result.unwrap(), 0);
-    std::fs::remove_file(path).unwrap();
+    assert!(
+      !path.exists(),
+      "the server removes the socket file it bound"
+    );
   });
 }
 

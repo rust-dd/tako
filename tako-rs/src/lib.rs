@@ -78,8 +78,6 @@ pub use tako_rs_server::bind_with_port_fallback;
 pub use tako_rs_server::build_rustls_server_config;
 #[cfg(feature = "proxy-protocol")]
 pub use tako_rs_server::proxy_protocol;
-#[cfg(unix)]
-pub use tako_rs_server::server_unix;
 pub use tako_rs_server::shutdown_signal;
 #[cfg(feature = "socket-activation")]
 pub use tako_rs_server::socket_activation;
@@ -106,6 +104,8 @@ pub mod server {
   pub use tako_rs_server::MultiThreaded;
   #[cfg(feature = "proxy-protocol")]
   pub use tako_rs_server::Proxy;
+  #[cfg(unix)]
+  pub use tako_rs_server::RawUnix;
   pub use tako_rs_server::Runtime;
   pub use tako_rs_server::Server;
   pub use tako_rs_server::ServerBuilder;
@@ -123,6 +123,8 @@ pub mod server {
   pub use tako_rs_server::Udp;
   #[cfg(unix)]
   pub use tako_rs_server::Unix;
+  #[cfg(unix)]
+  pub use tako_rs_server::UnixPeerAddr;
   pub use tako_rs_server::Unset;
   #[cfg(all(target_os = "linux", feature = "vsock"))]
   pub use tako_rs_server::Vsock;

@@ -8,7 +8,7 @@ use tako::responder::Responder;
 use tako::router::Router;
 use tako::server::Http1;
 use tako::server::Unix;
-use tako::server_unix::UnixPeerAddr;
+use tako::server::UnixPeerAddr;
 use tako::types::Request;
 
 async fn hello(req: Request) -> impl Responder {

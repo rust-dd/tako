@@ -3,9 +3,14 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use tako_rs_core::router::Router;
+use tako_rs_server::Backend;
+use tako_rs_server::RawUnix;
+use tako_rs_server::Server;
 use tako_rs_server::ServerConfig;
+use tako_rs_server::Unix;
+use tako_rs_server::UnixPeerAddr;
 use tokio::io::AsyncReadExt;
-use tokio_util::sync::CancellationToken;
 
 #[tokio::test]
 async fn raw_unix_waits_for_capacity_and_shutdown_cancels_the_active_handler() {
@@ -13,26 +18,27 @@ async fn raw_unix_waits_for_capacity_and_shutdown_cancels_the_active_handler() {
   let (started, mut received) = tokio::sync::mpsc::unbounded_channel();
   let release = Arc::new(tokio::sync::Semaphore::new(0));
   let handler_release = release.clone();
-  let stop = CancellationToken::new();
-  let server = tokio::spawn(tako_rs_server::server_unix::serve_unix_with_config(
-    path.clone(),
-    move |stream, _| {
-      let started = started.clone();
-      let release = handler_release.clone();
-      Box::pin(async move {
-        started.send(()).unwrap();
-        release.acquire().await.unwrap().forget();
-        drop(stream);
-        Ok(())
-      })
-    },
-    stop.clone().cancelled_owned(),
-    ServerConfig {
+  let handler = move |stream: tokio::net::UnixStream, _: UnixPeerAddr| {
+    let started = started.clone();
+    let release = handler_release.clone();
+    async move {
+      started.send(()).unwrap();
+      release.acquire().await.unwrap().forget();
+      drop(stream);
+      Ok(())
+    }
+  };
+  let server = Server::builder()
+    .multi_threaded(Backend::Tokio)
+    .on_current_runtime()
+    .config(ServerConfig {
       max_connections: Some(1),
       drain_timeout: Duration::from_millis(20),
       ..ServerConfig::default()
-    },
-  ));
+    })
+    .listen(RawUnix(handler), Unix(path.clone()))
+    .start(Router::new())
+    .unwrap();
 
   let _first = loop {
     if let Ok(stream) = tokio::net::UnixStream::connect(&path).await {
@@ -59,12 +65,14 @@ async fn raw_unix_waits_for_capacity_and_shutdown_cancels_the_active_handler() {
     .unwrap()
     .unwrap();
 
-  stop.cancel();
-  tokio::time::timeout(Duration::from_secs(1), server)
+  server.trigger();
+  tokio::time::timeout(Duration::from_secs(1), server.result())
     .await
-    .unwrap()
     .unwrap()
     .unwrap();
   assert_eq!(second.read(&mut [0]).await.unwrap(), 0);
-  std::fs::remove_file(path).unwrap();
+  assert!(
+    !path.exists(),
+    "the server removes the socket file it bound"
+  );
 }

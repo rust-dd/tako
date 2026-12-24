@@ -48,7 +48,7 @@ mod server_tcp;
 mod server_udp;
 
 #[cfg(unix)]
-pub mod server_unix;
+mod server_unix;
 
 #[cfg(feature = "proxy-protocol")]
 #[cfg_attr(docsrs, doc(cfg(feature = "proxy-protocol")))]

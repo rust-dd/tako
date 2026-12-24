@@ -45,7 +45,17 @@ impl<B: Runtime> Clone for Serve<B> {
       Self::Tcp(handler) => Self::Tcp(handler.clone()),
       #[cfg(feature = "udp")]
       Self::Udp(handler) => Self::Udp(handler.clone()),
+      #[cfg(unix)]
+      Self::RawUnix(handler) => Self::RawUnix(handler.clone()),
     }
+  }
+}
+
+/// Removes a Unix socket file this server bound, after its listener stopped.
+#[cfg(unix)]
+fn remove_socket(path: &std::path::Path, owner: bool) {
+  if owner && !crate::unix_path::is_abstract_path(path) {
+    let _ = std::fs::remove_file(path);
   }
 }
 
@@ -149,6 +159,27 @@ pub(crate) async fn on_tokio(
       crate::server_tcp::run_listener(listener, handler, stop, (**config).clone()).await?;
       Ok(())
     }
+    #[cfg(unix)]
+    (
+      Serve::RawUnix(handler),
+      Socket::Unix {
+        listener,
+        path,
+        owner,
+      },
+    ) => {
+      let listener = tokio::net::UnixListener::from_std(listener)?;
+      let handler = move |stream, addr: tokio::net::unix::SocketAddr| {
+        let peer = tako_rs_core::conn_info::UnixPeerAddr {
+          path: addr.as_pathname().map(std::path::Path::to_path_buf),
+        };
+        handler(stream, peer)
+      };
+      let served =
+        crate::server_unix::run_listener(listener, &path, handler, stop, (**config).clone()).await;
+      remove_socket(&path, owner);
+      Ok(served?)
+    }
     #[cfg(feature = "udp")]
     (Serve::Udp(handler), Socket::Udp(socket)) => {
       let socket = tokio::net::UdpSocket::from_std(socket)?;
@@ -205,6 +236,22 @@ pub(crate) async fn on_compio(
       let handler = move |stream, peer| handler(stream, peer);
       crate::server_tcp::run_listener(listener, handler, stop, (**config).clone()).await?;
       Ok(())
+    }
+    #[cfg(unix)]
+    (
+      Serve::RawUnix(handler),
+      Socket::Unix {
+        listener,
+        path,
+        owner,
+      },
+    ) => {
+      let listener = compio::net::UnixListener::from_std(listener)?;
+      let handler = move |stream, peer| handler(stream, peer);
+      let served =
+        crate::server_unix::run_listener(listener, &path, handler, stop, (**config).clone()).await;
+      remove_socket(&path, owner);
+      Ok(served?)
     }
     #[cfg(feature = "udp")]
     (Serve::Udp(handler), Socket::Udp(socket)) => {

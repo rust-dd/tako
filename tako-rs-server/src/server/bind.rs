@@ -24,6 +24,8 @@ pub(crate) enum Serve<B: Runtime> {
   Tcp(B::TcpHandler),
   #[cfg(feature = "udp")]
   Udp(B::UdpHandler),
+  #[cfg(unix)]
+  RawUnix(B::UnixHandler),
 }
 
 /// One worker's socket for a listener.
@@ -112,6 +114,8 @@ fn serve<B: Runtime>(
     Kind::Tcp(handler) => Serve::Tcp(handler),
     #[cfg(feature = "udp")]
     Kind::Udp(handler) => Serve::Udp(handler),
+    #[cfg(unix)]
+    Kind::RawUnix(handler) => Serve::RawUnix(handler),
   })
 }
 
@@ -138,6 +142,11 @@ fn stream_sockets<B: Runtime>(
     Serve::Http(Protocol::ProxyHttp1) => Some("PROXY protocol listeners"),
     _ => None,
   };
+  #[cfg(unix)]
+  if matches!(serve, Serve::RawUnix(_)) && !matches!(place, Where::Unix(_) | Where::UnixListener(_))
+  {
+    return Err("raw Unix handlers need a Unix address".into());
+  }
   Ok(match place {
     Where::Socket(addr) => socket::bind_tcp_group(addr?, backlog, workers)?
       .into_iter()

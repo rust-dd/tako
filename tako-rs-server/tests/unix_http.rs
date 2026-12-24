@@ -132,31 +132,27 @@ mod tokio_runtime {
     use tokio::io::AsyncWriteExt;
 
     let path = socket_path("tokio-raw");
-    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
-    let server_path = path.clone();
-    let server = tokio::spawn(async move {
-      tako_rs_server::server_unix::serve_unix_with_shutdown(
-        &server_path,
-        |mut stream, _addr| {
-          Box::pin(async move {
-            let mut buf = [0u8; 4];
-            stream.read_exact(&mut buf).await?;
-            stream.write_all(&buf).await
-          })
-        },
-        async move {
-          let _ = stopped.await;
-        },
+    let handler = |mut stream: tokio::net::UnixStream, _: tako_rs_server::UnixPeerAddr| async move {
+      let mut buf = [0u8; 4];
+      stream.read_exact(&mut buf).await?;
+      stream.write_all(&buf).await
+    };
+    let server = tako_rs_server::Server::builder()
+      .multi_threaded(tako_rs_server::Backend::Tokio)
+      .on_current_runtime()
+      .listen(
+        tako_rs_server::RawUnix(handler),
+        tako_rs_server::Unix(path.clone()),
       )
-      .await
-    });
+      .start(tako_rs_core::router::Router::new())
+      .unwrap();
     let client_path = path.clone();
     let echoed = tokio::task::spawn_blocking(move || echo(&client_path))
       .await
       .unwrap();
     assert_eq!(&echoed, b"ping");
-    stop.send(()).unwrap();
-    server.await.unwrap().unwrap();
+    server.trigger();
+    server.result().await.unwrap();
   }
 }
 
@@ -171,26 +167,20 @@ mod compio_runtime {
 
     compio::runtime::Runtime::new().unwrap().block_on(async {
       let path = socket_path("compio-raw");
-      let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
-      let server_path = path.clone();
-      let server = compio::runtime::spawn(async move {
-        tako_rs_server::server_unix::serve_unix_with_shutdown(
-          &server_path,
-          |mut stream, peer| {
-            Box::pin(async move {
-              assert!(peer.path.is_none());
-              let compio::BufResult(result, buf) = stream.read_exact(vec![0u8; 4]).await;
-              result?;
-              let compio::BufResult(result, _) = stream.write_all(buf).await;
-              result
-            })
-          },
-          async move {
-            let _ = stopped.await;
-          },
-        )
-        .await
-      });
+      let handler =
+        |mut stream: compio::net::UnixStream, peer: tako_rs_server::UnixPeerAddr| async move {
+          assert!(peer.path.is_none());
+          let compio::BufResult(result, buf) = stream.read_exact(vec![0u8; 4]).await;
+          result?;
+          let compio::BufResult(result, _) = stream.write_all(buf).await;
+          result
+        };
+      let server = tako_rs_server::Server::builder()
+        .thread_per_core(tako_rs_server::Backend::Compio)
+        .workers(1)
+        .listen(tako_rs_server::RawUnix(handler), tako_rs_server::Unix(path.clone()))
+        .start(tako_rs_core::router::Router::new())
+        .unwrap();
       let (sender, received) = tokio::sync::oneshot::channel();
       let client_path = path.clone();
       let client = std::thread::spawn(move || sender.send(echo(&client_path)).unwrap());
@@ -200,11 +190,10 @@ mod compio_runtime {
         .unwrap();
       client.join().unwrap();
       assert_eq!(&echoed, b"ping");
-      stop.send(()).unwrap();
-      compio::time::timeout(Duration::from_secs(2), server)
+      server.trigger();
+      compio::time::timeout(Duration::from_secs(2), server.result())
         .await
         .expect("raw unix server did not stop")
-        .unwrap()
         .unwrap();
     });
   }

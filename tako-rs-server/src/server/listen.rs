@@ -50,6 +50,11 @@ pub struct Proxy<P>(pub P);
 /// A raw TCP handler, called with every accepted stream and its peer address.
 pub struct Tcp<F>(pub F);
 
+/// A raw Unix-socket handler, called with every accepted stream and its peer; listen on a
+/// [`Unix`] address.
+#[cfg(unix)]
+pub struct RawUnix<F>(pub F);
+
 /// A raw UDP handler, called with every datagram, its sender, and the socket to reply on.
 #[cfg(feature = "udp")]
 pub struct Udp<F>(pub F);
@@ -77,6 +82,8 @@ pub(crate) enum Kind<B: Runtime> {
   Tcp(B::TcpHandler),
   #[cfg(feature = "udp")]
   Udp(B::UdpHandler),
+  #[cfg(unix)]
+  RawUnix(B::UnixHandler),
 }
 
 impl<B: Runtime> Kind<B> {
@@ -215,6 +222,67 @@ impl<F, Fut> Listen<Compio> for Udp<F>
 where
   F: Fn(Vec<u8>, SocketAddr, Arc<compio::net::UdpSocket>) -> Fut + Send + Sync + 'static,
   Fut: Future<Output = ()> + 'static,
+{
+}
+
+#[cfg(all(unix, not(feature = "compio")))]
+impl<F, Fut> sealed::IntoSpec<Tokio> for RawUnix<F>
+where
+  F: Fn(tokio::net::UnixStream, tako_rs_core::conn_info::UnixPeerAddr) -> Fut
+    + Send
+    + Sync
+    + 'static,
+  Fut: Future<Output = io::Result<()>> + Send + 'static,
+{
+  fn into_spec(self) -> Spec<Tokio> {
+    let handler = self.0;
+    let handler: super::backend::TokioUnixHandler = Arc::new(move |stream, peer| {
+      let served: Pin<Box<dyn Future<Output = io::Result<()>> + Send>> =
+        Box::pin(handler(stream, peer));
+      served
+    });
+    Spec(Kind::RawUnix(handler))
+  }
+}
+
+#[cfg(all(unix, not(feature = "compio")))]
+impl<F, Fut> Listen<Tokio> for RawUnix<F>
+where
+  F: Fn(tokio::net::UnixStream, tako_rs_core::conn_info::UnixPeerAddr) -> Fut
+    + Send
+    + Sync
+    + 'static,
+  Fut: Future<Output = io::Result<()>> + Send + 'static,
+{
+}
+
+#[cfg(all(unix, feature = "compio"))]
+impl<F, Fut> sealed::IntoSpec<Compio> for RawUnix<F>
+where
+  F: Fn(compio::net::UnixStream, tako_rs_core::conn_info::UnixPeerAddr) -> Fut
+    + Send
+    + Sync
+    + 'static,
+  Fut: Future<Output = io::Result<()>> + 'static,
+{
+  fn into_spec(self) -> Spec<Compio> {
+    let handler = self.0;
+    let handler: super::backend::CompioUnixHandler = Arc::new(move |stream, peer| {
+      let served: Pin<Box<dyn Future<Output = io::Result<()>>>> = Box::pin(handler(stream, peer));
+      served
+    });
+    Spec(Kind::RawUnix(handler))
+  }
+}
+
+#[cfg(all(unix, feature = "compio"))]
+impl<F, Fut> Listen<Compio> for RawUnix<F>
+where
+  F: Fn(compio::net::UnixStream, tako_rs_core::conn_info::UnixPeerAddr) -> Fut
+    + Send
+    + Sync
+    + 'static,
+  Fut: Future<Output = io::Result<()>> + 'static,
 {
 }
 

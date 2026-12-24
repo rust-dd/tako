@@ -47,6 +47,9 @@ pub trait Runtime: sealed::Sealed + Copy + Send + 'static {
   #[doc(hidden)]
   #[cfg(feature = "udp")]
   type UdpHandler: Clone + Send + Sync + 'static;
+  #[doc(hidden)]
+  #[cfg(unix)]
+  type UnixHandler: Clone + Send + Sync + 'static;
 }
 
 /// A runtime whose threads share one task queue and steal from each other.
@@ -70,11 +73,23 @@ pub(crate) type TokioUdpHandler = Arc<
     + Sync,
 >;
 
+#[cfg(all(unix, not(feature = "compio")))]
+pub(crate) type TokioUnixHandler = Arc<
+  dyn Fn(
+      tokio::net::UnixStream,
+      tako_rs_core::conn_info::UnixPeerAddr,
+    ) -> Pin<Box<dyn Future<Output = io::Result<()>> + Send>>
+    + Send
+    + Sync,
+>;
+
 #[cfg(not(feature = "compio"))]
 impl Runtime for Tokio {
   type TcpHandler = TokioTcpHandler;
   #[cfg(feature = "udp")]
   type UdpHandler = TokioUdpHandler;
+  #[cfg(unix)]
+  type UnixHandler = TokioUnixHandler;
 }
 
 #[cfg(not(feature = "compio"))]
@@ -94,9 +109,21 @@ pub(crate) type CompioUdpHandler = Arc<
     + Sync,
 >;
 
+#[cfg(all(unix, feature = "compio"))]
+pub(crate) type CompioUnixHandler = Arc<
+  dyn Fn(
+      compio::net::UnixStream,
+      tako_rs_core::conn_info::UnixPeerAddr,
+    ) -> Pin<Box<dyn Future<Output = io::Result<()>>>>
+    + Send
+    + Sync,
+>;
+
 #[cfg(feature = "compio")]
 impl Runtime for Compio {
   type TcpHandler = CompioTcpHandler;
   #[cfg(feature = "udp")]
   type UdpHandler = CompioUdpHandler;
+  #[cfg(unix)]
+  type UnixHandler = CompioUnixHandler;
 }

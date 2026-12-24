@@ -63,6 +63,8 @@ pub use listen::IntoAddress;
 pub use listen::Listen;
 #[cfg(feature = "proxy-protocol")]
 pub use listen::Proxy;
+#[cfg(unix)]
+pub use listen::RawUnix;
 pub use listen::Tcp;
 #[cfg(feature = "tls")]
 pub use listen::Tls;
@@ -77,6 +79,8 @@ pub use multi::CurrentRuntime;
 #[cfg(not(feature = "compio"))]
 pub use multi::MultiThreaded;
 pub use per_core::ThreadPerCore;
+#[cfg(unix)]
+pub use tako_rs_core::conn_info::UnixPeerAddr;
 
 use self::bind::Bound;
 use self::listen::Spec;
