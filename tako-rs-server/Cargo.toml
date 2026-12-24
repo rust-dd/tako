@@ -27,7 +27,6 @@ http = { workspace = true }
 http-body = { workspace = true }
 listenfd = { workspace = true, optional = true }
 pin-project-lite = { workspace = true }
-quinn = { workspace = true, optional = true }
 quinn-proto = { workspace = true, optional = true }
 quinn-udp = { workspace = true, optional = true }
 rustls = { workspace = true, optional = true }
@@ -50,8 +49,7 @@ tls = ["tako-rs/tls", "dep:tokio-rustls", "dep:rustls", "tako-rs-core/tls"]
 http2 = ["tako-rs/http2", "tako-rs-core/http2"]
 # http3 requires the same rustls assembly as `tls` (cert resolver, mTLS,
 # ReloadableResolver) so it pulls the `tls` feature in to share the helpers.
-# On compio it also turns on `compio-quic`, with its ring-backed rustls glue, for raw QUIC.
-http3 = ["tako-rs/http3", "tls", "dep:quinn", "dep:quinn-proto", "dep:quinn-udp", "dep:tako-rs-proto", "tako-rs-core/http3", "futures-util/io", "compio?/quic", "compio?/ring"]
+http3 = ["tako-rs/http3", "tls", "dep:quinn-proto", "dep:quinn-udp", "dep:tako-rs-proto", "tako-rs-core/http3", "futures-util/io"]
 http3-qlog = ["tako-rs/http3-qlog", "http3", "quinn-proto/qlog"]
 # W3C WebTransport sessions on the HTTP/3 server, on either runtime.
 webtransport = ["tako-rs/webtransport", "http3"]
@@ -82,6 +80,7 @@ h3-quinn = { workspace = true }
 http-body-util = { workspace = true }
 hyper = { workspace = true, features = ["client", "http1", "http2"] }
 hyper-util = { workspace = true }
+quinn = { workspace = true }
 rcgen = { workspace = true }
 serde_json = { workspace = true }
 socket2 = { workspace = true }
