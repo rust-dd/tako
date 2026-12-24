@@ -29,7 +29,6 @@ use crate::serve::mode::ServeMode;
 
 mod affinity;
 pub(crate) mod backend;
-#[cfg(not(feature = "compio"))]
 mod balance;
 mod bind;
 mod error;
@@ -134,7 +133,7 @@ mod mode {
 
 impl ServerBuilder<Unset> {
   /// One single-threaded runtime per core, each with its own `SO_REUSEPORT` socket for every
-  /// listener, so a connection never leaves the core that accepted it.
+  /// listener; a connection stays on the core that starts serving it.
   pub fn thread_per_core<B: Runtime>(self, backend: B) -> ServerBuilder<ThreadPerCore<B>> {
     ServerBuilder {
       mode: ThreadPerCore::new(backend),

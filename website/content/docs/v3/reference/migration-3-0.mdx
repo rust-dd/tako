@@ -404,8 +404,10 @@ WebSocket over HTTP/2 (RFC 8441) is still not supported.
 workers do except vsock: HTTP/1.1 with WebSocket upgrades, h2c, TLS where ALPN
 `h2` gets HTTP/2, HTTP/3, the PROXY protocol, raw TCP and UDP, and Unix sockets.
 The TLS handshake deadline is `ServerConfig::tls_handshake_timeout` on both
-runtimes. Compio workers do not balance connections between workers. See
-[Thread-per-core](/docs/v3/concepts/runtimes#thread-per-core).
+runtimes, and `ConnInfo` reports the TLS SNI and version on both.
+`balance_connections` moves connections between Compio workers as it does
+between Tokio workers, except on Windows, where a socket stays with the worker
+that accepted it. See [Thread-per-core](/docs/v3/concepts/runtimes#thread-per-core).
 
 ## Timers on either runtime
 
