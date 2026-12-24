@@ -35,7 +35,8 @@ impl ContentTypePolicy {
 
 #[derive(Clone)]
 pub struct Config {
-  /// Order is ignored: negotiation prefers Brotli, Gzip, DEFLATE, then Zstandard.
+  /// Order is ignored: on equal q-values negotiation prefers gzip, then Brotli, DEFLATE and
+  /// Zstandard.
   pub enabled: Vec<Encoding>,
   /// Bytes; smaller bodies are sent uncompressed.
   pub min_size: usize,

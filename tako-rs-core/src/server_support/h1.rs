@@ -388,6 +388,8 @@ where
         .meta
         .head(self.output.buf(), parts.status, &parts.headers, exact, date);
     exchange.meta.keep_alive = keep_alive && !exchange.upgrading;
+    // Once written, the map serves a later request or response on this thread.
+    crate::recycle::recycle_headers(parts.headers);
     if exchange.upgrading || encoder == BodyEncoder::None {
       exchange.phase = Phase::Sent;
       return;

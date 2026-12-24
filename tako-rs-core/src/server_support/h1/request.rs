@@ -20,7 +20,8 @@ pub(super) fn build(head: &h1::RequestHead, body: TakoBody) -> Option<Request> {
     h1::Version::Http11 => Version::HTTP_11,
   };
   let fields = head.fields();
-  let mut headers = HeaderMap::with_capacity(fields.len());
+  let mut headers = crate::recycle::take_headers();
+  headers.reserve(fields.len());
   for (name, value) in fields {
     // SAFETY: httparse accepted the value, and it admits the bytes HeaderValue does: HTAB,
     // space, visible ASCII and obs-text, never CR, LF or another control byte.

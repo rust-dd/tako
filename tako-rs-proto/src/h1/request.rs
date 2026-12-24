@@ -15,7 +15,7 @@ pub struct RequestHead {
   bytes: Bytes,
   method: Span,
   target: Span,
-  fields: Vec<(Span, Span)>,
+  fields: Fields,
   pub version: Version,
   pub framing: Framing,
   pub keep_alive: bool,
@@ -24,10 +24,53 @@ pub struct RequestHead {
   pub upgrade: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// A part of the head; heads are bounded far below 4 GiB, so `u32` offsets are enough.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 struct Span {
-  start: usize,
-  end: usize,
+  start: u32,
+  end: u32,
+}
+
+impl Span {
+  fn range(self) -> std::ops::Range<usize> {
+    self.start as usize..self.end as usize
+  }
+}
+
+/// Field positions inside the head itself up to [`INLINE`], so a typical request allocates
+/// none; more spill to the heap.
+const INLINE: usize = 16;
+
+#[allow(
+  clippy::large_enum_variant,
+  reason = "keeping the spans inline is what saves the allocation"
+)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Fields {
+  Inline(usize, [(Span, Span); INLINE]),
+  Heap(Vec<(Span, Span)>),
+}
+
+impl Fields {
+  fn new(spans: impl ExactSizeIterator<Item = (Span, Span)>) -> Self {
+    if spans.len() > INLINE {
+      return Self::Heap(spans.collect());
+    }
+    let mut items = [(Span::default(), Span::default()); INLINE];
+    let mut len = 0;
+    for (slot, item) in items.iter_mut().zip(spans) {
+      *slot = item;
+      len += 1;
+    }
+    Self::Inline(len, items)
+  }
+
+  fn as_slice(&self) -> &[(Span, Span)] {
+    match self {
+      Self::Inline(len, items) => &items[..*len],
+      Self::Heap(items) => items,
+    }
+  }
 }
 
 impl RequestHead {
@@ -43,7 +86,9 @@ impl RequestHead {
     let parsed =
       request.parse_with_uninit_headers(buf, &mut headers[..limits.max_headers.min(MAX_HEADERS)]);
     let len = match parsed {
-      Ok(httparse::Status::Complete(len)) if len > limits.max_head_len => {
+      Ok(httparse::Status::Complete(len))
+        if len > limits.max_head_len || u32::try_from(len).is_err() =>
+      {
         return Err(Error::TooLarge);
       }
       Ok(httparse::Status::Complete(len)) => len,
@@ -61,26 +106,29 @@ impl RequestHead {
       _ => return Err(Error::Version),
     };
     let base = buf.as_ptr() as usize;
+    // The head is under 4 GiB, checked above, so the offsets fit.
     let span = |part: &[u8]| {
       let start = part.as_ptr() as usize - base;
       Span {
-        start,
-        end: start + part.len(),
+        start: start as u32,
+        end: (start + part.len()) as u32,
       }
     };
     let method = span(request.method.unwrap_or_default().as_bytes());
     let target = span(request.path.unwrap_or_default().as_bytes());
-    let fields = request
-      .headers
-      .iter()
-      .map(|header| (span(header.name.as_bytes()), span(header.value)))
-      .collect::<Vec<_>>();
+    let fields = Fields::new(
+      request
+        .headers
+        .iter()
+        .map(|header| (span(header.name.as_bytes()), span(header.value))),
+    );
     // Splitting keeps the bytes where they are, so the spans stay valid.
     let bytes = buf.split_to(len).freeze();
     let semantics = Semantics::of(
       fields
+        .as_slice()
         .iter()
-        .map(|&(name, value)| (&bytes[name.start..name.end], &bytes[value.start..value.end])),
+        .map(|&(name, value)| (&bytes[name.range()], &bytes[value.range()])),
       version,
     )?;
     Ok(Some(Self {
@@ -98,23 +146,22 @@ impl RequestHead {
 
   #[must_use]
   pub fn method(&self) -> &[u8] {
-    &self.bytes[self.method.start..self.method.end]
+    &self.bytes[self.method.range()]
   }
 
   /// The request target as sent: origin, absolute, authority or asterisk form.
   #[must_use]
   pub fn target(&self) -> Bytes {
-    self.bytes.slice(self.target.start..self.target.end)
+    self.bytes.slice(self.target.range())
   }
 
   /// Field names keep the case the client used; values share the head's memory.
   pub fn fields(&self) -> impl ExactSizeIterator<Item = (&[u8], Bytes)> + '_ {
-    self.fields.iter().map(|&(name, value)| {
-      (
-        &self.bytes[name.start..name.end],
-        self.bytes.slice(value.start..value.end),
-      )
-    })
+    self
+      .fields
+      .as_slice()
+      .iter()
+      .map(|&(name, value)| (&self.bytes[name.range()], self.bytes.slice(value.range())))
   }
 }
 
