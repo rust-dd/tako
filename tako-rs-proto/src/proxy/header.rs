@@ -91,9 +91,9 @@ pub struct ProxyHeader {
   pub unique_id: Option<Vec<u8>>,
   /// Every TLV, including types without a typed field.
   pub tlvs: Vec<ProxyTlv>,
-  /// Whether the optional `PP2_TYPE_CRC32C` checksum matched; `None` without one and for v1. A
-  /// mismatch is logged but does not reject the header.
-  pub crc32c_verified: Option<bool>,
+  /// Whether the header carried the optional `PP2_TYPE_CRC32C` checksum; one that does not match
+  /// rejects the header.
+  pub crc32c_verified: bool,
 }
 
 impl ProxyHeader {
@@ -111,7 +111,7 @@ impl ProxyHeader {
       tls: None,
       unique_id: None,
       tlvs: Vec::new(),
-      crc32c_verified: None,
+      crc32c_verified: false,
     }
   }
 }
