@@ -1,5 +1,5 @@
-//! Thread-per-core HTTP/1 server: every worker thread runs its own `SO_REUSEPORT` listener on a
-//! Tokio current-thread runtime, or compio with `compio`, and all workers share one router.
+//! Thread-per-core HTTP/1.1, h2c and TLS server: every worker runs its own `SO_REUSEPORT`
+//! listener on a Tokio current-thread runtime, or compio with `compio`, sharing one router.
 //!
 //! ```no_run
 //! use tako_rs_server::per_thread::{PerThreadConfig, serve_per_thread};

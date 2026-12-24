@@ -71,7 +71,6 @@ through reverse proxies:
 
 - `Content-Type: text/event-stream`
 - `Cache-Control: no-cache, no-store, must-revalidate`
-- `Connection: keep-alive`
 - `X-Accel-Buffering: no` — disables nginx response buffering, which would
   otherwise hold frames until the connection closes.
 
@@ -133,8 +132,9 @@ let response = Sse::events(events).keep_alive(Duration::from_secs(15));
 ```
 
 <Callout type="info">
-Keep-alive is backed by `tokio::time::Sleep`. It is available on the structured
-and raw paths through the same `.keep_alive` method.
+Keep-alive runs on the timer of the runtime that serves the response, Tokio or
+Compio. It is available on the structured and raw paths through the same
+`.keep_alive` method.
 </Callout>
 
 ## Honoring reconnection

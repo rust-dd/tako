@@ -22,8 +22,8 @@ pub enum H3Congestion {
 pub struct ServerConfig {
   /// How long shutdown waits for in-flight connections before aborting them, 30 s by default.
   pub drain_timeout: Duration,
-  /// How long a connection may go without a complete request head (30 s; `None` disables it).
-  /// Plain HTTP/1 checks every half deadline, so an idle connection closes after 1-1.5x this.
+  /// Idle deadline of HTTP/1.1 and HTTP/2 connections with no request in flight, partial heads
+  /// included: they close after 1 to 1.5 times this (30 s; `None` or zero disables it).
   pub header_read_timeout: Option<Duration>,
   /// HTTP/1 keep-alive (default `true`).
   pub keep_alive: bool,
