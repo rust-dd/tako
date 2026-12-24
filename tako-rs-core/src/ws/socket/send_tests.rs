@@ -8,8 +8,8 @@ use super::Config;
 use super::Core;
 use super::WebSocket;
 use crate::ws::Message;
-use crate::ws::runtime::lock;
-use crate::ws::runtime::shared;
+use crate::ws::testing::lock;
+use crate::ws::testing::shared;
 use crate::ws::testing::timeout;
 use crate::ws::testing::upgraded_pair;
 
@@ -22,7 +22,7 @@ async fn cancelling_a_backpressured_send_does_not_enqueue_its_message() {
     ..Config::default()
   };
   let core = shared(Core::new(upgraded, config));
-  let mut ws = WebSocket::new(core.clone());
+  let mut ws = WebSocket::<crate::router::Shared>::new(core.clone());
   crate::ws::testing::spawn(async move {
     lock(&core).owner.enter();
     ws.send(Message::Binary(Bytes::from_static(&[1; 128])))
@@ -61,7 +61,7 @@ async fn a_backpressured_send_resumes_without_losing_or_repeating_its_message() 
     ..Config::default()
   };
   let core = shared(Core::new(upgraded, config));
-  let mut ws = WebSocket::new(core.clone());
+  let mut ws = WebSocket::<crate::router::Shared>::new(core.clone());
   crate::ws::testing::spawn(async move {
     lock(&core).owner.enter();
     ws.send(Message::Binary(Bytes::from_static(&[2; 128])))
@@ -98,7 +98,7 @@ async fn a_backpressured_send_resumes_without_losing_or_repeating_its_message() 
 async fn cancelling_a_write_through_send_preserves_the_accepted_frame() {
   let (upgraded, mut client, _) = upgraded_pair(64).await;
   let core = shared(Core::new(upgraded, Config::default()));
-  let mut ws = WebSocket::new(core.clone());
+  let mut ws = WebSocket::<crate::router::Shared>::new(core.clone());
   assert!(
     ws.send(Message::Binary(Bytes::from_static(&[3; 128])))
       .now_or_never()

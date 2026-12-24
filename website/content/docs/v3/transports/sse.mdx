@@ -142,10 +142,9 @@ Compio. It is available on the structured and raw paths through the same
 `.keep_alive` method.
 </Callout>
 
-<Callout type="warn">
-Both responders need a `Send` stream. With the `compio` feature, `tako::time`
-timers are `!Send`, so they cannot drive an `Sse` stream on Compio; streams that
-do not wait on a timer, and `.keep_alive`, work there.
+<Callout type="info">
+Both responders need a `Send` stream. `tako::time` timers are `Send` on both
+runtimes, so they can drive one on Tokio and on Compio.
 </Callout>
 
 ## Honoring reconnection
