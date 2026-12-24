@@ -247,7 +247,9 @@ other listener; with `thread_per_core`, limits hold per worker.
   same setting caps active datagram handlers, and excess datagrams are dropped
   without a queue.
 - An `accept` error such as `EMFILE` backs off along `accept_backoff` (5 ms
-  doubling to 1 s by default) and the listener keeps serving.
+  doubling to 1 s by default) and the listener keeps serving. A UDP receive
+  error such as `ENOBUFS` or a queued ICMP `ECONNREFUSED` backs off the same
+  way; the listener ends only when its socket is gone.
 - On shutdown the listener stops accepting and gives running handlers
   `drain_timeout` to finish, then drops them with a warning.
 
