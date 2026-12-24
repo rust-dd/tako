@@ -1,6 +1,8 @@
 //! HTTP/2 on tako's own engine: one task per connection, every stream polled inside it.
 
+use std::collections::HashSet;
 use std::future::Future;
+use std::hash::BuildHasherDefault;
 use std::io;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -22,6 +24,7 @@ use tako_rs_proto::h2::Reason;
 use tako_rs_proto::h2::conn::Config;
 use tako_rs_proto::h2::conn::Connection;
 use tako_rs_proto::h2::conn::Event;
+use tako_rs_proto::h2::conn::IdHasher;
 use tako_rs_proto::h2::conn::StreamMap;
 use tokio::io::AsyncRead;
 use tokio::io::AsyncWrite;
@@ -85,8 +88,41 @@ where
 /// Where a stream's handler future lives; emptied, it serves a later stream.
 type Slot<F> = Pin<Box<Option<F>>>;
 
+/// Streams by ID, as `StreamMap` keys them.
+type StreamSet = HashSet<u32, BuildHasherDefault<IdHasher>>;
+
 /// Empty slots a connection keeps for its next streams.
 const SPARE_SLOTS: usize = 32;
+
+/// Moves out of `events` each request body that came whole, in one DATA frame, in the same
+/// batch as its head; that frame is left empty.
+fn take_whole_bodies(events: &mut [Event], open: &mut StreamSet, whole: &mut StreamMap<Bytes>) {
+  for event in events {
+    match event {
+      Event::Request {
+        stream_id,
+        end_stream: false,
+        ..
+      } => {
+        open.insert(*stream_id);
+      }
+      Event::Data {
+        stream_id,
+        data,
+        end_stream,
+      } => {
+        if open.remove(stream_id) && *end_stream {
+          whole.insert(*stream_id, std::mem::take(data));
+        }
+      }
+      Event::Trailers { stream_id, .. } | Event::Reset { stream_id, .. } => {
+        open.remove(stream_id);
+      }
+      Event::Request { .. } | Event::GoAway { .. } => {}
+    }
+  }
+  open.clear();
+}
 
 /// A handler still running after its first poll.
 struct Running<F>(Slot<F>);
@@ -133,6 +169,10 @@ struct Driver<S, M, F> {
   spare: Vec<Slot<F>>,
   aborts: StreamMap<AbortHandle>,
   uploads: StreamMap<BodySender>,
+  /// Streams whose head the batch holds and whose body has not shown up in it yet.
+  open: StreamSet,
+  /// Bodies that came whole in the batch, by stream.
+  whole: StreamMap<Bytes>,
   bodies: Vec<(u32, TakoBody)>,
   writer: Writer,
   chunks: Vec<Bytes>,
@@ -161,6 +201,8 @@ where
       handlers: FuturesUnordered::new(),
       aborts: StreamMap::default(),
       uploads: StreamMap::default(),
+      open: StreamSet::default(),
+      whole: StreamMap::default(),
       bodies: Vec::new(),
       writer: Writer::default(),
       chunks: Vec::new(),
@@ -206,6 +248,7 @@ where
 
   fn dispatch(&mut self, cx: &mut Context<'_>) {
     let mut events = std::mem::take(&mut self.events);
+    take_whole_bodies(&mut events, &mut self.open, &mut self.whole);
     for event in events.drain(..) {
       match event {
         Event::Request {
@@ -216,7 +259,8 @@ where
           if let Some(idle) = &mut self.idle {
             idle.touch();
           }
-          self.start_request(stream_id, head, end_stream, cx);
+          let whole = self.whole.remove(&stream_id);
+          self.start_request(stream_id, head, end_stream, whole, cx);
         }
         Event::Data {
           stream_id,
@@ -251,21 +295,28 @@ where
     self.poll_fresh(cx);
   }
 
-  /// A request without a body is polled at once; one with a body waits until the rest of the
-  /// batch, which often holds that body, is dispatched.
+  /// A request whose body is complete is polled at once; one whose body is still streaming
+  /// waits until the rest of the batch, which often holds that body, is dispatched.
   fn start_request(
     &mut self,
     stream_id: u32,
     head: tako_rs_proto::h2::conn::RequestHead,
     end_stream: bool,
+    whole: Option<Bytes>,
     cx: &mut Context<'_>,
   ) {
-    let body = if end_stream {
-      TakoBody::empty()
-    } else {
-      let (sender, body) = TakoBody::channel();
-      self.uploads.insert(stream_id, sender);
-      body
+    let complete = end_stream || whole.is_some();
+    let body = match whole {
+      _ if end_stream => TakoBody::empty(),
+      Some(data) => {
+        self.engine.release(stream_id, data.len());
+        TakoBody::from(data)
+      }
+      None => {
+        let (sender, body) = TakoBody::channel();
+        self.uploads.insert(stream_id, sender);
+        body
+      }
     };
     let mut head = head;
     let req = request::build(&mut head, body);
@@ -277,7 +328,7 @@ where
     };
     let mut slot = self.spare.pop().unwrap_or_else(|| Box::pin(None));
     slot.set(Some((self.start)(req)));
-    if end_stream {
+    if complete {
       self.first_poll(stream_id, slot, cx);
     } else {
       self.fresh.push((stream_id, slot));
