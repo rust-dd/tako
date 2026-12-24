@@ -4,5 +4,6 @@
 pub mod fields;
 pub mod h1;
 pub mod h2;
+pub mod h3;
 mod huffman;
 pub mod proxy;
