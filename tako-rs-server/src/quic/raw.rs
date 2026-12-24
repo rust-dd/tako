@@ -4,7 +4,6 @@
 mod session;
 
 use std::convert::Infallible;
-use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
 use std::task::Context;
 use std::task::Poll;
@@ -12,7 +11,6 @@ use std::time::Duration;
 use std::time::Instant;
 
 use bytes::Bytes;
-use futures_util::FutureExt;
 use quinn_proto::Dir;
 use quinn_proto::Event;
 use quinn_proto::StreamEvent;
@@ -126,12 +124,10 @@ impl RawConn {
   /// session.
   fn start(&mut self, app: &Raw, io: &mut Io<'_, '_>) {
     let session = RawQuicSession::new(Arc::clone(&self.shared));
-    let handler = AssertUnwindSafe((app.handler)(session)).catch_unwind();
+    let handler = Arc::clone(&app.handler);
     let shared = Arc::clone(&self.shared);
     io.tasks.push(Box::pin(async move {
-      if handler.await.is_err() {
-        tracing::error!("raw QUIC session handler panicked");
-      }
+      super::guard::run("raw QUIC session handler", move || handler(session)).await;
       shared.quic.handler_finished();
     }));
     self.started = true;

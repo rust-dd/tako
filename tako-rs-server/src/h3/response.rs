@@ -21,6 +21,8 @@ use tako_rs_proto::h3::conn::encode_head;
 use tako_rs_proto::h3::conn::encode_trailers;
 use tako_rs_proto::h3::frame;
 
+use crate::quic::guard;
+
 /// Body bytes copied behind their frame head into one chunk; larger ones go out as they are.
 const INLINE_BODY: usize = 4096;
 /// Body frames one stream writes before it lets the other streams run.
@@ -234,20 +236,24 @@ fn fields(headers: &HeaderMap) -> impl Iterator<Item = (&[u8], &[u8], bool)> {
   })
 }
 
-/// The first poll needs no waker, as most bodies are ready and a stream waker allocates.
+/// The first poll needs no waker, as most bodies are ready and a stream waker allocates. A body
+/// that panics fails as one that errs.
 fn poll_body(
   body: &mut TakoBody,
   waker: &mut Option<Waker>,
   make: &impl Fn() -> Waker,
 ) -> Poll<Option<Result<Frame<Bytes>, BoxError>>> {
-  if let Some(waker) = waker {
-    return Pin::new(body).poll_frame(&mut Context::from_waker(waker));
-  }
-  if let Poll::Ready(frame) =
-    Pin::new(&mut *body).poll_frame(&mut Context::from_waker(Waker::noop()))
-  {
-    return Poll::Ready(frame);
-  }
-  let waker = waker.insert(make());
-  Pin::new(body).poll_frame(&mut Context::from_waker(waker))
+  let polled = guard::catch("HTTP/3 response body", || {
+    if let Some(waker) = waker {
+      return Pin::new(&mut *body).poll_frame(&mut Context::from_waker(waker));
+    }
+    if let Poll::Ready(frame) =
+      Pin::new(&mut *body).poll_frame(&mut Context::from_waker(Waker::noop()))
+    {
+      return Poll::Ready(frame);
+    }
+    let waker = waker.insert(make());
+    Pin::new(&mut *body).poll_frame(&mut Context::from_waker(waker))
+  });
+  polled.unwrap_or_else(|guard::Panicked| Poll::Ready(Some(Err("response body panicked".into()))))
 }
