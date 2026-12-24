@@ -3,8 +3,8 @@
 use std::time::Duration;
 
 use tako_rs_core::router::Router;
-use tako_rs_server_pt::PerThreadConfig;
-use tako_rs_server_pt::spawn_per_thread;
+use tako_rs_server::per_thread::PerThreadConfig;
+use tako_rs_server::per_thread::spawn_per_thread;
 use tokio::io::AsyncReadExt;
 use tokio::io::AsyncWriteExt;
 

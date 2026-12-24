@@ -9,8 +9,8 @@ use tokio::io::AsyncWrite;
 use tokio_rustls::TlsAcceptor;
 
 use super::Conn;
-use crate::options::HANDSHAKE_TIMEOUT;
-use crate::options::h1_options;
+use crate::per_thread::options::HANDSHAKE_TIMEOUT;
+use crate::per_thread::options::h1_options;
 
 pub(super) async fn serve<S>(acceptor: TlsAcceptor, conn: Conn<S>)
 where

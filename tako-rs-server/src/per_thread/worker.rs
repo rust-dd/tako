@@ -14,16 +14,16 @@ use tokio::runtime::Builder;
 use tokio::sync::mpsc;
 use tokio::task::LocalSet;
 
-use crate::PerThreadError;
-use crate::PerThreadErrorKind;
-use crate::balance::Handoff;
-use crate::balance::LiveConnection;
-use crate::balance::WorkerBalance;
-use crate::config::PerThreadConfig;
-use crate::conn::Conn;
-use crate::listener::bind_reuseport;
-use crate::protocol::Protocol;
-use crate::shutdown::PerThreadShutdown;
+use crate::per_thread::PerThreadError;
+use crate::per_thread::PerThreadErrorKind;
+use crate::per_thread::balance::Handoff;
+use crate::per_thread::balance::LiveConnection;
+use crate::per_thread::balance::WorkerBalance;
+use crate::per_thread::config::PerThreadConfig;
+use crate::per_thread::conn::Conn;
+use crate::per_thread::listener::bind_reuseport;
+use crate::per_thread::protocol::Protocol;
+use crate::per_thread::shutdown::PerThreadShutdown;
 
 pub(crate) fn worker_main(
   worker_id: usize,

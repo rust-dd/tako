@@ -10,8 +10,8 @@ use tako_rs_core::server_support::serve_h1;
 use tokio::io::AsyncRead;
 use tokio::io::AsyncWrite;
 
-use crate::options::h1_options;
-use crate::protocol::WorkerProtocol;
+use crate::per_thread::options::h1_options;
+use crate::per_thread::protocol::WorkerProtocol;
 
 /// One accepted connection and the worker state it is served with.
 pub(crate) struct Conn<S> {
@@ -81,7 +81,7 @@ async fn serve_h2<S>(
 ) where
   S: AsyncRead + AsyncWrite + Unpin,
 {
-  let options = crate::options::h2_options(idle_timeout);
+  let options = crate::per_thread::options::h2_options(idle_timeout);
   if let Err(err) =
     tako_rs_core::server_support::serve_h2(io, router, info, options, stopping).await
   {

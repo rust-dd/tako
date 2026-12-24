@@ -18,10 +18,10 @@ use tako_rs_core::server_support::serve_h2_with;
 use tokio::sync::OwnedSemaphorePermit;
 use tokio_util::compat::FuturesAsyncReadCompatExt;
 
-use crate::options::h1_options;
+use crate::per_thread::options::h1_options;
 #[cfg(feature = "http2")]
-use crate::options::h2_options;
-use crate::protocol::WorkerProtocol;
+use crate::per_thread::options::h2_options;
+use crate::per_thread::protocol::WorkerProtocol;
 
 pub(crate) struct Conn {
   pub(crate) stream: compio::net::TcpStream,
@@ -66,25 +66,26 @@ impl WorkerProtocol {
 #[cfg(feature = "tls")]
 async fn serve_tls(acceptor: &compio::tls::TlsAcceptor, conn: Conn) -> io::Result<()> {
   let handshake = acceptor.accept(conn.stream);
-  let stream = match compio::time::timeout(crate::options::HANDSHAKE_TIMEOUT, handshake).await {
-    Ok(Ok(stream)) => stream,
-    Ok(Err(err)) => {
-      tracing::debug!(
-        "worker {}: TLS handshake with {} failed: {err}",
-        conn.worker_id,
-        conn.peer
-      );
-      return Ok(());
-    }
-    Err(_) => {
-      tracing::debug!(
-        "worker {}: TLS handshake with {} timed out",
-        conn.worker_id,
-        conn.peer
-      );
-      return Ok(());
-    }
-  };
+  let stream =
+    match compio::time::timeout(crate::per_thread::options::HANDSHAKE_TIMEOUT, handshake).await {
+      Ok(Ok(stream)) => stream,
+      Ok(Err(err)) => {
+        tracing::debug!(
+          "worker {}: TLS handshake with {} failed: {err}",
+          conn.worker_id,
+          conn.peer
+        );
+        return Ok(());
+      }
+      Err(_) => {
+        tracing::debug!(
+          "worker {}: TLS handshake with {} timed out",
+          conn.worker_id,
+          conn.peer
+        );
+        return Ok(());
+      }
+    };
   let alpn = stream
     .negotiated_alpn()
     .map(|alpn| bytes::Bytes::copy_from_slice(&alpn));

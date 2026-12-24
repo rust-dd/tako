@@ -71,6 +71,8 @@ pub mod server_udp;
 #[cfg(unix)]
 pub mod server_unix;
 
+pub mod per_thread;
+
 #[cfg(feature = "proxy-protocol")]
 #[cfg_attr(docsrs, doc(cfg(feature = "proxy-protocol")))]
 pub mod proxy_protocol;

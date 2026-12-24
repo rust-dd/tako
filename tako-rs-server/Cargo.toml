@@ -20,6 +20,7 @@ anyhow = { workspace = true }
 arc-swap = { workspace = true }
 bytes = { workspace = true }
 compio = { workspace = true, optional = true }
+core_affinity = { workspace = true, optional = true }
 crc32c = { workspace = true, optional = true }
 cyper-core = { workspace = true, optional = true }
 futures-util = { workspace = true }
@@ -35,7 +36,7 @@ quinn-proto = { workspace = true, optional = true }
 quinn-udp = { workspace = true, optional = true }
 rustls = { workspace = true, optional = true }
 send_wrapper = { workspace = true, optional = true }
-socket2 = { workspace = true, features = ["all"], optional = true }
+socket2 = { workspace = true, features = ["all"] }
 tako-rs-core = { workspace = true }
 tokio = { workspace = true }
 tokio-rustls = { workspace = true, optional = true }
@@ -44,7 +45,8 @@ tokio-vsock = { workspace = true, optional = true }
 tracing = { workspace = true }
 
 [features]
-default = []
+default = ["affinity"]
+affinity = ["dep:core_affinity"]
 proxy-protocol = ["tako-rs/proxy-protocol", "dep:crc32c"]
 udp = ["tako-rs/udp"]
 signals = ["tako-rs/signals", "tako-rs-core/signals"]
@@ -53,7 +55,7 @@ http2 = ["tako-rs/http2", "tako-rs-core/http2"]
 # http3 requires the same rustls assembly as `tls` (cert resolver, mTLS,
 # ReloadableResolver) so it pulls the `tls` feature in to share the helpers.
 # On compio it also turns on `compio-quic` with its ring-backed rustls glue.
-http3 = ["tako-rs/http3", "tls", "dep:h3", "dep:h3-quinn", "dep:quinn", "dep:quinn-proto", "dep:quinn-udp", "dep:socket2", "tako-rs-core/http3", "compio?/h3", "compio?/ring"]
+http3 = ["tako-rs/http3", "tls", "dep:h3", "dep:h3-quinn", "dep:quinn", "dep:quinn-proto", "dep:quinn-udp", "tako-rs-core/http3", "compio?/h3", "compio?/ring"]
 http3-qlog = ["tako-rs/http3-qlog", "http3", "quinn/qlog", "compio?/qlog"]
 # W3C WebTransport sessions on the HTTP/3 server, on either runtime.
 webtransport = ["tako-rs/webtransport", "http3", "dep:h3-datagram", "h3/i-implement-a-third-party-backend-and-opt-into-breaking-changes", "h3-quinn/datagram"]

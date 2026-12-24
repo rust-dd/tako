@@ -1,8 +1,8 @@
 use std::time::Duration;
 use std::time::Instant;
 
-/// Configuration for [`serve_per_thread`](crate::serve_per_thread) and
-/// [`spawn_per_thread`](crate::spawn_per_thread).
+/// Configuration for [`serve_per_thread`](crate::per_thread::serve_per_thread) and
+/// [`spawn_per_thread`](crate::per_thread::spawn_per_thread).
 #[derive(Debug, Clone)]
 pub struct PerThreadConfig {
   /// Number of worker threads. Defaults to the number of logical CPUs.

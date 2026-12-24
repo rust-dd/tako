@@ -234,48 +234,28 @@ pub mod plugins {
   pub use tako_rs_plugins::plugins::rate_limiter;
 }
 
-#[cfg(feature = "per-thread")]
-#[cfg_attr(docsrs, doc(cfg(feature = "per-thread")))]
-pub use tako_rs_server_pt::PerThreadConfig;
-#[cfg(feature = "per-thread")]
-#[cfg_attr(docsrs, doc(cfg(feature = "per-thread")))]
-pub use tako_rs_server_pt::PerThreadError;
-#[cfg(feature = "per-thread")]
-#[cfg_attr(docsrs, doc(cfg(feature = "per-thread")))]
-pub use tako_rs_server_pt::PerThreadErrorKind;
-#[cfg(feature = "per-thread")]
-#[cfg_attr(docsrs, doc(cfg(feature = "per-thread")))]
-pub use tako_rs_server_pt::PerThreadHandle;
-#[cfg(feature = "per-thread")]
-#[cfg_attr(docsrs, doc(cfg(feature = "per-thread")))]
-pub use tako_rs_server_pt::PerThreadReadiness;
-#[cfg(feature = "per-thread")]
-#[cfg_attr(docsrs, doc(cfg(feature = "per-thread")))]
-pub use tako_rs_server_pt::PerThreadShutdown;
-#[cfg(feature = "per-thread")]
-#[cfg_attr(docsrs, doc(cfg(feature = "per-thread")))]
-pub use tako_rs_server_pt::PerThreadWorkerState;
-#[cfg(feature = "per-thread")]
-#[cfg_attr(docsrs, doc(cfg(feature = "per-thread")))]
-pub use tako_rs_server_pt::serve_per_thread;
-#[cfg(all(feature = "per-thread", feature = "http2"))]
-#[cfg_attr(docsrs, doc(cfg(all(feature = "per-thread", feature = "http2"))))]
-pub use tako_rs_server_pt::serve_per_thread_h2c;
-#[cfg(all(feature = "per-thread", feature = "tls"))]
-#[cfg_attr(docsrs, doc(cfg(all(feature = "per-thread", feature = "tls"))))]
-pub use tako_rs_server_pt::serve_per_thread_tls;
-#[cfg(feature = "per-thread")]
-#[cfg_attr(docsrs, doc(cfg(feature = "per-thread")))]
-pub use tako_rs_server_pt::spawn_per_thread;
-#[cfg(all(feature = "per-thread", feature = "http2"))]
-#[cfg_attr(docsrs, doc(cfg(all(feature = "per-thread", feature = "http2"))))]
-pub use tako_rs_server_pt::spawn_per_thread_h2c_supervised;
-#[cfg(feature = "per-thread")]
-#[cfg_attr(docsrs, doc(cfg(feature = "per-thread")))]
-pub use tako_rs_server_pt::spawn_per_thread_supervised;
-#[cfg(all(feature = "per-thread", feature = "tls"))]
-#[cfg_attr(docsrs, doc(cfg(all(feature = "per-thread", feature = "tls"))))]
-pub use tako_rs_server_pt::spawn_per_thread_tls_supervised;
+pub use tako_rs_server::per_thread::PerThreadConfig;
+pub use tako_rs_server::per_thread::PerThreadError;
+pub use tako_rs_server::per_thread::PerThreadErrorKind;
+pub use tako_rs_server::per_thread::PerThreadHandle;
+pub use tako_rs_server::per_thread::PerThreadReadiness;
+pub use tako_rs_server::per_thread::PerThreadShutdown;
+pub use tako_rs_server::per_thread::PerThreadWorkerState;
+pub use tako_rs_server::per_thread::serve_per_thread;
+#[cfg(feature = "http2")]
+#[cfg_attr(docsrs, doc(cfg(feature = "http2")))]
+pub use tako_rs_server::per_thread::serve_per_thread_h2c;
+#[cfg(feature = "tls")]
+#[cfg_attr(docsrs, doc(cfg(feature = "tls")))]
+pub use tako_rs_server::per_thread::serve_per_thread_tls;
+pub use tako_rs_server::per_thread::spawn_per_thread;
+#[cfg(feature = "http2")]
+#[cfg_attr(docsrs, doc(cfg(feature = "http2")))]
+pub use tako_rs_server::per_thread::spawn_per_thread_h2c_supervised;
+pub use tako_rs_server::per_thread::spawn_per_thread_supervised;
+#[cfg(feature = "tls")]
+#[cfg_attr(docsrs, doc(cfg(feature = "tls")))]
+pub use tako_rs_server::per_thread::spawn_per_thread_tls_supervised;
 #[cfg(feature = "jemalloc")]
 #[cfg_attr(docsrs, doc(cfg(feature = "jemalloc")))]
 pub use tikv_jemallocator::Jemalloc;
