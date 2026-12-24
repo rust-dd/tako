@@ -39,7 +39,7 @@ async fn numbers(_: Request) -> impl Responder {
 async fn json_ticks(_: Request) -> impl Responder {
   let s = stream::iter(0u64..20).map(|i| {
     if i % 5 == 4 {
-      Err::<Frame<Bytes>, _>(std::io::Error::new(std::io::ErrorKind::Other, "boom"))
+      Err::<Frame<Bytes>, _>(std::io::Error::other("boom"))
     } else {
       let payload = format!("{{\"tick\":{}}}", i);
       Ok(Frame::data(Bytes::from(payload)))

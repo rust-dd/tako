@@ -15,15 +15,10 @@ async fn handle_session(session: RawQuicSession) {
             println!("[{remote}] New bidirectional stream");
             tokio::spawn(async move {
               let mut buf = vec![0u8; 4096];
-              loop {
-                match recv.read(&mut buf).await {
-                  Ok(Some(n)) => {
-                    println!("[stream] Echoing {n} bytes");
-                    if send.write_all(&buf[..n]).await.is_err() {
-                      break;
-                    }
-                  }
-                  _ => break,
+              while let Ok(Some(n)) = recv.read(&mut buf).await {
+                println!("[stream] Echoing {n} bytes");
+                if send.write_all(&buf[..n]).await.is_err() {
+                  break;
                 }
               }
             });
