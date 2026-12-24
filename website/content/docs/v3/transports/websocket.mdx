@@ -133,12 +133,17 @@ handler runs:
 |---|---|---|
 | `.protocols(list)` | none | Subprotocol allow-list; the first server-preferred match the client offers is echoed back. |
 | `.allowed_origins(list)` | any origin | Reject upgrades whose `Origin` is not on the list with `403`. |
-| `.max_frame_size(n)` | 16 MiB | Largest frame payload; a larger frame closes the connection with 1009. |
-| `.max_message_size(n)` | 64 MiB | Largest reassembled message; a larger one closes the connection with 1009. |
+| `.max_frame_size(n)` | 1 MiB | Largest frame payload; a larger frame closes the connection with 1009. |
+| `.max_message_size(n)` | 1 MiB | Largest reassembled message; a larger one closes the connection with 1009. |
 | `.read_buffer_size(n)` | 4 KiB | Initial capacity, from 1 byte to 64 KiB; the buffer grows with incoming frame data. |
 | `.write_buffer_size(n)` | 64 KiB | Queued bytes past which `send()` writes at once. |
 | `.upgrade_timeout(d)` | none | Give up if the server never hands over the upgraded connection. |
 | `.max_lifetime(d)` | none | Close with 1001 once the connection has been open this long. |
+
+The 1 MiB frame and message caps bound what one connection can make the server
+hold while a fragmented message builds up: at 64 MiB, 64 clients sending
+continuation frames that never end fill a 4 GiB server. Raise both
+for larger messages; a browser sends each message as a single frame.
 
 ```rust
 use std::time::Duration;
@@ -149,7 +154,8 @@ use tako::ws::WebSocketUpgrade;
 async fn chat(req: Request) -> impl Responder {
   WebSocketUpgrade::new(req, |_ws| async move {})
     .protocols(["chat", "superchat"])
-    .max_message_size(1 << 20)
+    .max_frame_size(8 << 20)
+    .max_message_size(8 << 20)
     .allowed_origins(["https://app.example.com"])
     .upgrade_timeout(Duration::from_secs(10))
     .max_lifetime(Duration::from_secs(3600))
