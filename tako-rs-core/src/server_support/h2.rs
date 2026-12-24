@@ -137,7 +137,7 @@ struct Driver<S, M, F, T, Z> {
   engine: Connection,
   start: M,
   events: Vec<Event>,
-  /// Handlers started by this batch of frames, not yet polled.
+  /// Handlers of this batch whose request bodies may still be in it, not yet polled.
   fresh: Vec<(u32, Pin<Box<F>>)>,
   /// Handlers that did not finish on their first poll.
   handlers: FuturesUnordered<Tagged<Pin<Box<F>>>>,
@@ -231,7 +231,7 @@ where
           if let Some(idle) = &mut self.idle {
             idle.touch();
           }
-          self.start_request(stream_id, head, end_stream);
+          self.start_request(stream_id, head, end_stream, cx);
         }
         Event::Data {
           stream_id,
@@ -266,11 +266,14 @@ where
     self.poll_fresh(cx);
   }
 
+  /// A request without a body is polled at once; one with a body waits until the rest of the
+  /// batch, which often holds that body, is dispatched.
   fn start_request(
     &mut self,
     stream_id: u32,
     head: tako_rs_proto::h2::conn::RequestHead,
     end_stream: bool,
+    cx: &mut Context<'_>,
   ) {
     let body = if end_stream {
       TakoBody::empty()
@@ -284,27 +287,35 @@ where
       self.engine.reset(stream_id, Reason::PROTOCOL_ERROR);
       return;
     };
-    self.fresh.push((stream_id, Box::pin((self.start)(req))));
+    let future = Box::pin((self.start)(req));
+    if end_stream {
+      self.first_poll(stream_id, future, cx);
+    } else {
+      self.fresh.push((stream_id, future));
+    }
   }
 
-  /// Polls the handlers started in this batch once its body frames are delivered too, so a
-  /// unary call whose data came in the same read finishes at once; one that waits joins
-  /// `handlers`.
+  /// Polls the handlers whose bodies were still on the way, now that the batch is dispatched.
   fn poll_fresh(&mut self, cx: &mut Context<'_>) {
     let mut fresh = std::mem::take(&mut self.fresh);
-    for (stream_id, mut future) in fresh.drain(..) {
-      if let Poll::Ready(response) = future.as_mut().poll(cx) {
-        self.respond(stream_id, response);
-        continue;
-      }
-      let (handle, registration) = AbortHandle::new_pair();
-      self.aborts.insert(stream_id, handle);
-      self.handlers.push(Tagged {
-        id: stream_id,
-        future: Abortable::new(future, registration),
-      });
+    for (stream_id, future) in fresh.drain(..) {
+      self.first_poll(stream_id, future, cx);
     }
     self.fresh = fresh;
+  }
+
+  /// Most handlers finish on their first poll; only one that waits joins `handlers`.
+  fn first_poll(&mut self, stream_id: u32, mut future: Pin<Box<F>>, cx: &mut Context<'_>) {
+    if let Poll::Ready(response) = future.as_mut().poll(cx) {
+      self.respond(stream_id, response);
+      return;
+    }
+    let (handle, registration) = AbortHandle::new_pair();
+    self.aborts.insert(stream_id, handle);
+    self.handlers.push(Tagged {
+      id: stream_id,
+      future: Abortable::new(future, registration),
+    });
   }
 
   /// Returns consumed request bytes to flow control. A body nobody holds any more, neither
