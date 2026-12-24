@@ -14,6 +14,7 @@ use super::header::ProxyHeader;
 use super::header::ProxyTransport;
 use super::header::ProxyVersion;
 use super::header::apply_tlvs;
+use super::header::next_tlv;
 
 /// PROXY protocol v2 binary signature (12 bytes).
 pub(super) const SIGNATURE: [u8; 12] = *b"\r\n\r\n\0\r\nQUIT\n";
@@ -47,15 +48,12 @@ pub(super) fn parse(buf: &[u8]) -> Parsed {
 /// Offset of the first `PP2_TYPE_CRC32C` value within the TLV section, and that value.
 fn locate_crc32c_tlv(mut buf: &[u8]) -> Option<(usize, &[u8])> {
   let mut offset = 0usize;
-  while buf.len() >= 3 {
-    let kind = buf[0];
-    let len = u16::from_be_bytes([buf[1], buf[2]]) as usize;
-    let value = buf.get(3..3 + len)?;
+  while let Ok((kind, value, rest)) = next_tlv(buf) {
     if kind == PP2_TYPE_CRC32C {
       return Some((offset + 3, value));
     }
-    buf = &buf[3 + len..];
-    offset += 3 + len;
+    offset += 3 + value.len();
+    buf = rest;
   }
   None
 }
@@ -176,10 +174,7 @@ fn parse_v2(bytes: &[u8]) -> Result<ProxyHeader, Error> {
     verified => verified.is_some(),
   };
 
-  if consumed < addr_buf.len() {
-    apply_tlvs(&mut header, &addr_buf[consumed..]);
-  }
-
+  apply_tlvs(&mut header, &addr_buf[consumed..])?;
   Ok(header)
 }
 

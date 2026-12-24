@@ -118,13 +118,13 @@ impl<H, Fut, L> WebSocketUpgrade<H, Fut, L> {
     self
   }
 
-  /// Largest frame payload accepted, 16 MiB by default.
+  /// Largest frame payload accepted, 1 MiB by default.
   pub fn max_frame_size(mut self, n: usize) -> Self {
     self.config.limits.max_frame_size = n;
     self
   }
 
-  /// Largest message accepted, 64 MiB by default.
+  /// Largest message accepted, 1 MiB by default.
   pub fn max_message_size(mut self, n: usize) -> Self {
     self.config.limits.max_message_size = n;
     self

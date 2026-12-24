@@ -64,8 +64,10 @@ fn local_ignores_the_family_protocol_and_payload() {
 
 #[test]
 fn unspecified_family_or_protocol_does_not_supply_an_address() {
+  let mut noop = vec![0x04, 0, 213];
+  noop.resize(216, 0x11);
   for family_protocol in [0x00, 0x01, 0x02, 0x10, 0x20, 0x30] {
-    let header = parse(&wire(1, family_protocol, &[0x11; 216])).unwrap();
+    let header = parse(&wire(1, family_protocol, &noop)).unwrap();
     assert_eq!(header.transport, ProxyTransport::Unknown);
     assert!(header.source.is_none());
     assert!(header.source_unix.is_none());

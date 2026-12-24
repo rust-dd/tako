@@ -103,6 +103,10 @@ async fn drive(
   tasks: &mut tokio::task::JoinSet<Result<(), BoxError>>,
   supervisor: &Arc<Supervisor>,
 ) -> Result<(), WorkerError> {
+  // A worker left without a socket, as by an inherited QUIC socket, idles until shutdown.
+  if tasks.is_empty() {
+    supervisor.stopping().await;
+  }
   let mut failure = None;
   let mut aborted = std::pin::pin!(supervisor.aborted());
   loop {

@@ -354,10 +354,13 @@ pub(crate) enum Where {
   /// A Unix socket bound elsewhere; its file is left in place after shutdown.
   #[cfg(unix)]
   UnixListener(std::os::unix::net::UnixListener),
+  /// A UDP socket bound elsewhere; its kernel buffers are left as they are.
+  #[cfg(any(feature = "http3", feature = "udp"))]
+  UdpSocket(std::net::UdpSocket),
 }
 
 /// A listener address: `"host:port"`, a [`SocketAddr`], [`Unix`], [`Vsock`] on Tokio, or a bound
-/// [`std::net::TcpListener`] or Unix listener.
+/// [`std::net::TcpListener`], Unix listener or [`std::net::UdpSocket`].
 #[cfg_attr(
   all(target_os = "linux", feature = "vsock", feature = "compio"),
   diagnostic::on_unimplemented(
@@ -423,6 +426,13 @@ impl IntoAddress for std::net::TcpListener {
 impl IntoAddress for std::os::unix::net::UnixListener {
   fn into_address(self) -> Address {
     Address(Where::UnixListener(self))
+  }
+}
+
+#[cfg(any(feature = "http3", feature = "udp"))]
+impl IntoAddress for std::net::UdpSocket {
+  fn into_address(self) -> Address {
+    Address(Where::UdpSocket(self))
   }
 }
 
