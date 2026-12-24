@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use futures_util::FutureExt;
 use tako_rs_core::router::Router;
+use tako_rs_core::router::Shared;
 
 use super::ServerBuilder;
 use super::backend::Tokio;
@@ -205,7 +206,7 @@ fn quic_drivers(threads: usize) -> usize {
 /// stopped.
 async fn run(
   bound: Vec<Bound<Tokio>>,
-  ctx: Context<tako_rs_core::router::Shared>,
+  ctx: Context<Shared>,
   supervisor: Arc<Supervisor>,
 ) -> Result<(), WorkerError> {
   supervisor.running(0);
@@ -213,14 +214,12 @@ async fn run(
   let mut tasks = tokio::task::JoinSet::new();
   for Bound { serve, sockets } in bound {
     for socket in sockets {
-      let spawn = crate::serve::on_tokio::Spawn::Shared;
       let stop = supervisor.stopping();
-      tasks.spawn(super::backend::tokio::serve_socket(
+      tasks.spawn(super::backend::tokio::serve_socket::<_, Shared>(
         serve.clone(),
         socket,
         ctx.clone(),
         stop,
-        spawn,
         None,
       ));
     }

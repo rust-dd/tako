@@ -7,6 +7,8 @@ use std::net::SocketAddr;
 use std::pin::Pin;
 use std::sync::Arc;
 
+use tako_rs_core::router::Local;
+use tako_rs_core::router::Locality;
 use tako_rs_core::types::BoxError;
 
 use crate::serve::mode::ServeMode;
@@ -81,7 +83,7 @@ impl super::sealed::Sealed for Tokio {
       let mut tasks = tokio::task::JoinSet::new();
       for (serve, socket, balance) in listeners {
         let stop = supervisor.stopping();
-        let listener = serve_socket(serve, socket, ctx.clone(), stop, Spawn::Local, balance);
+        let listener = serve_socket::<_, Local>(serve, socket, ctx.clone(), stop, balance);
         tasks.spawn_local(listener);
       }
       let outcome = drive(id, &mut tasks, supervisor).await;
@@ -131,13 +133,13 @@ async fn drive(
   failure.map_or(Ok(()), Err)
 }
 
-/// Serves `socket` on Tokio until `stop` resolves.
-pub(crate) async fn serve_socket<M: ServeMode>(
+/// Serves `socket` on Tokio until `stop` resolves; its connections and QUIC driver tasks have
+/// locality `L`.
+pub(crate) async fn serve_socket<M: ServeMode, L: Locality>(
   serve: Serve<Tokio>,
   socket: Socket,
   ctx: Context<M>,
   stop: impl Future<Output = ()> + Send + 'static,
-  spawn: Spawn,
   balance: Option<WorkerBalance>,
 ) -> Result<(), BoxError> {
   use crate::serve::on_tokio::HttpServing;
@@ -148,6 +150,11 @@ pub(crate) async fn serve_socket<M: ServeMode>(
   use crate::serve::on_tokio::UnixSocket;
   use crate::serve::on_tokio::accept_loop;
 
+  let spawn = if L::LOCAL {
+    Spawn::Local
+  } else {
+    Spawn::Shared
+  };
   let config = &ctx.config;
   let http = |protocol| Arc::new(HttpServing::new(ctx.service(protocol), config));
   match (serve, socket) {
@@ -182,13 +189,13 @@ pub(crate) async fn serve_socket<M: ServeMode>(
     (Serve::H3(connections), Socket::Udp(socket)) => {
       let socket = crate::quic::TokioSocket::new(socket)?;
       let app = crate::h3::Http3::new(Arc::clone(&ctx.router), config);
-      crate::quic::serve(socket, connections, app, config, stop).await
+      crate::quic::serve::<_, _, L>(socket, connections, app, config, stop).await
     }
     #[cfg(feature = "http3")]
     (Serve::Quic(connections, handler), Socket::Udp(socket)) => {
       let socket = crate::quic::TokioSocket::new(socket)?;
       let app = crate::quic::Raw::new(handler, config);
-      crate::quic::serve(socket, connections, app, config, stop).await
+      crate::quic::serve::<_, _, L>(socket, connections, app, config, stop).await
     }
     (Serve::Tcp(handler), Socket::Tcp(listener)) => {
       let listener = tokio::net::TcpListener::from_std(listener)?;

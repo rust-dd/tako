@@ -8,17 +8,16 @@ use std::task::Poll;
 use std::time::Duration;
 use std::time::Instant;
 
-use futures_util::StreamExt;
-use futures_util::stream::FuturesUnordered;
 use quinn_proto::ConnectionHandle;
 use quinn_proto::DatagramEvent;
 use quinn_proto::EndpointConfig;
 use quinn_proto::EndpointEvent;
 use quinn_proto::Incoming;
+use tako_rs_core::router::Locality;
 use tako_rs_core::rt::Sleep;
 
 use super::ConnectionConfig;
-use super::Task;
+use super::TaskSet;
 use super::app::App;
 use super::app::Conn;
 use super::app::Io;
@@ -54,7 +53,7 @@ struct Slot<C> {
 }
 
 /// One UDP socket's QUIC endpoint and every connection on it, with the application on them.
-pub(super) struct Driver<A: App, S, St> {
+pub(super) struct Driver<A: App, S, St, L: Locality> {
   socket: S,
   udp: Udp,
   endpoint: quinn_proto::Endpoint,
@@ -68,7 +67,7 @@ pub(super) struct Driver<A: App, S, St> {
   timers: BTreeSet<(Instant, usize)>,
   sleep: Option<Sleep>,
   armed: Option<Instant>,
-  tasks: FuturesUnordered<Task>,
+  tasks: TaskSet<L>,
   ready: Arc<Ready>,
   woken: Vec<Key>,
   datagrams: Vec<Datagram>,
@@ -83,7 +82,7 @@ struct Shutdown {
   drain: Instant,
 }
 
-impl<A: App, S: Socket, St: Future<Output = ()>> Driver<A, S, St> {
+impl<A: App, S: Socket, St: Future<Output = ()>, L: Locality> Driver<A, S, St, L> {
   pub(super) fn new(
     socket: S,
     listener: Arc<ConnectionConfig>,
@@ -111,7 +110,7 @@ impl<A: App, S: Socket, St: Future<Output = ()>> Driver<A, S, St> {
       timers: BTreeSet::new(),
       sleep: None,
       armed: None,
-      tasks: FuturesUnordered::new(),
+      tasks: TaskSet::new(),
       ready: Arc::default(),
       woken: Vec::new(),
       datagrams: Vec::new(),
@@ -131,7 +130,7 @@ impl<A: App, S: Socket, St: Future<Output = ()>> Driver<A, S, St> {
       let now = Instant::now();
       let mut busy = self.receive(now, cx)?;
       busy |= self.finish_handlers(now, cx);
-      while let Poll::Ready(Some(())) = self.tasks.poll_next_unpin(cx) {}
+      self.tasks.poll(cx);
       busy |= self.wake_streams(now, cx);
       self.expire(now);
       self.drain_step(now);

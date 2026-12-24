@@ -4,10 +4,9 @@ use std::task::Poll;
 use std::time::Duration;
 use std::time::Instant;
 
-use futures_util::stream::FuturesUnordered;
 use quinn_proto::StreamId;
 
-use super::Task;
+use super::Tasks;
 use super::wake::Ready;
 
 /// What a driver runs on its QUIC connections: HTTP/3, or raw QUIC sessions.
@@ -67,5 +66,5 @@ pub(crate) struct Io<'a, 'b> {
   pub(crate) now: Instant,
   pub(crate) cx: &'a mut Context<'b>,
   pub(crate) ready: &'a Arc<Ready>,
-  pub(crate) tasks: &'a mut FuturesUnordered<Task>,
+  pub(crate) tasks: &'a mut dyn Tasks,
 }

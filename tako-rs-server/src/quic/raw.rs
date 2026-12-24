@@ -4,6 +4,7 @@
 mod session;
 
 use std::convert::Infallible;
+use std::future::Future;
 use std::sync::Arc;
 use std::task::Context;
 use std::task::Poll;
@@ -23,14 +24,28 @@ use session::Shared;
 use super::App;
 use super::Conn;
 use super::Io;
+use super::LocalTask;
+use super::SendTask;
 use super::Session;
 use super::StreamMap;
-use super::Task;
 use super::stream::Pump;
 use crate::ServerConfig;
 
-/// A `Quic` listener's handler.
-pub(crate) type QuicHandler = Arc<dyn Fn(RawQuicSession) -> Task + Send + Sync>;
+/// A `Quic` listener's handler, whose sessions are `Send` on Tokio and need not be on compio.
+// `pub` in a private module: the sealed `Runtime` names it as its handler type.
+#[derive(Clone)]
+pub enum QuicHandler {
+  #[cfg_attr(
+    feature = "compio",
+    allow(dead_code, reason = "Tokio listeners make it")
+  )]
+  Shared(Arc<dyn Fn(RawQuicSession) -> SendTask + Send + Sync>),
+  #[cfg_attr(
+    not(feature = "compio"),
+    allow(dead_code, reason = "compio listeners make it")
+  )]
+  Local(Arc<dyn Fn(RawQuicSession) -> LocalTask + Send + Sync>),
+}
 
 /// The raw QUIC side of one driver.
 pub(crate) struct Raw {
@@ -78,6 +93,12 @@ impl App for Raw {
   }
 }
 
+/// Runs a session's handler, then lets the connection close.
+async fn finished(run: impl Future<Output = ()>, shared: Arc<Shared>) {
+  run.await;
+  shared.quic.handler_finished();
+}
+
 pub(crate) struct RawConn {
   quic: quinn_proto::Connection,
   shared: Arc<Shared>,
@@ -123,13 +144,26 @@ impl RawConn {
   /// The handshake is done: the handler runs as a driver task, where a panic ends only its
   /// session.
   fn start(&mut self, app: &Raw, io: &mut Io<'_, '_>) {
+    const WHAT: &str = "raw QUIC session handler";
     let session = RawQuicSession::new(Arc::clone(&self.shared));
-    let handler = Arc::clone(&app.handler);
     let shared = Arc::clone(&self.shared);
-    io.tasks.push(Box::pin(async move {
-      super::guard::run("raw QUIC session handler", move || handler(session)).await;
-      shared.quic.handler_finished();
-    }));
+    let pushed = match &app.handler {
+      QuicHandler::Shared(handler) => {
+        let handler = Arc::clone(handler);
+        let run = super::guard::run(WHAT, move || handler(session));
+        io.tasks.push(Box::pin(finished(run, shared)));
+        Ok(())
+      }
+      QuicHandler::Local(handler) => {
+        let handler = Arc::clone(handler);
+        let run = super::guard::run(WHAT, move || handler(session));
+        io.tasks.push_local(Box::pin(finished(run, shared)))
+      }
+    };
+    if pushed.is_err() {
+      tracing::error!("a !Send raw QUIC handler needs a thread-per-core worker");
+      self.shared.quic.handler_finished();
+    }
     self.started = true;
     #[cfg(feature = "signals")]
     super::signal(

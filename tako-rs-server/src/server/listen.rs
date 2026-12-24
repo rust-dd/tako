@@ -301,8 +301,9 @@ where
 {
   fn into_spec(self) -> Spec<Tokio> {
     let Self(cert, handler) = self;
-    let handler: crate::quic::QuicHandler =
-      Arc::new(move |session| -> crate::quic::Task { Box::pin(handler(session)) });
+    let handler = crate::quic::QuicHandler::Shared(Arc::new(move |session| {
+      Box::pin(handler(session)) as crate::quic::SendTask
+    }));
     Spec(Kind::Quic(cert, handler))
   }
 }
@@ -323,8 +324,9 @@ where
 {
   fn into_spec(self) -> Spec<Compio> {
     let Self(cert, handler) = self;
-    let handler: crate::quic::QuicHandler =
-      Arc::new(move |session| -> crate::quic::Task { Box::pin(handler(session)) });
+    let handler = crate::quic::QuicHandler::Local(Arc::new(move |session| {
+      Box::pin(handler(session)) as crate::quic::LocalTask
+    }));
     Spec(Kind::Quic(cert, handler))
   }
 }

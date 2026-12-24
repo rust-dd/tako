@@ -6,6 +6,7 @@ use std::net::SocketAddr;
 use std::pin::Pin;
 use std::sync::Arc;
 
+use tako_rs_core::router::Local;
 use tako_rs_core::types::BoxError;
 
 use crate::serve::mode::ServeMode;
@@ -162,13 +163,13 @@ async fn serve_socket<M: ServeMode>(
     (Serve::H3(connections), Socket::Udp(socket)) => {
       let socket = crate::quic::CompioSocket::new(socket)?;
       let app = crate::h3::Http3::new(Arc::clone(&ctx.router), config);
-      crate::quic::serve(socket, connections, app, config, stop).await
+      crate::quic::serve::<_, _, Local>(socket, connections, app, config, stop).await
     }
     #[cfg(feature = "http3")]
     (Serve::Quic(connections, handler), Socket::Udp(socket)) => {
       let socket = crate::quic::CompioSocket::new(socket)?;
       let app = crate::quic::Raw::new(handler, config);
-      crate::quic::serve(socket, connections, app, config, stop).await
+      crate::quic::serve::<_, _, Local>(socket, connections, app, config, stop).await
     }
     (Serve::Tcp(handler), Socket::Tcp(listener)) => {
       let listener = compio::net::TcpListener::from_std(listener)?;

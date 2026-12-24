@@ -4,8 +4,10 @@
 use bytes::Bytes;
 use bytes::BytesMut;
 use http::HeaderValue;
+use http::StatusCode;
 use quinn_proto::StreamId;
 use tako_rs_core::body::TakoBody;
+use tako_rs_core::responder::Responder;
 use tako_rs_core::router::Mode;
 use tako_rs_core::types::Response;
 use tako_rs_proto::fields::RequestHead;
@@ -65,17 +67,24 @@ impl Exchange {
   }
 
   /// A 2xx answer to an offer whose handler called `on_session` accepts the session: its head
-  /// gets the draft header Chrome needs, and the stream stays open.
+  /// gets the draft header Chrome needs, and the stream stays open. A driver that is not `local`
+  /// answers a session from `on_session_local` with 500.
   pub(super) fn accept<M: Mode>(
     &mut self,
     core: &mut Core<M>,
     mut response: Response,
+    local: bool,
   ) -> (Response, bool) {
     let Wt::Offer(slot) = std::mem::take(&mut self.wt) else {
       return (response, false);
     };
     let handler = slot.take();
     if response.status().is_success() {
+      if !local && matches!(handler, Some(SessionHandler::Local(_))) {
+        tracing::error!("WebTransport::on_session_local needs a thread-per-core worker");
+        core.offered = false;
+        return (StatusCode::INTERNAL_SERVER_ERROR.into_response(), false);
+      }
       if let Some(handler) = handler {
         response.headers_mut().insert(
           "sec-webtransport-http3-draft",
