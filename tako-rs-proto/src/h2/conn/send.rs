@@ -60,10 +60,50 @@ impl Connection {
     data: Bytes,
     end_stream: bool,
   ) -> Result<(), StreamGone> {
+    let Some(data) = self.data_now(stream_id, data, end_stream)? else {
+      return Ok(());
+    };
     self.queue(stream_id, end_stream, |stream| {
       stream.queued += data.len();
       Pending::Data(data, end_stream)
     })
+  }
+
+  /// Writes `data` at once when nothing waits ahead of it and the windows and frame size let
+  /// it go in one frame, so the stream's queue is never allocated; otherwise hands it back.
+  fn data_now(
+    &mut self,
+    stream_id: u32,
+    data: Bytes,
+    end_stream: bool,
+  ) -> Result<Option<Bytes>, StreamGone> {
+    let max_frame = self.remote.max_frame_size as usize;
+    let stream = self
+      .streams
+      .get_mut(&stream_id)
+      .filter(|stream| stream.send_open)
+      .ok_or(StreamGone)?;
+    let len = data.len();
+    let fits = len <= max_frame
+      && (len == 0 || (len as i64 <= self.send_window && len as i64 <= stream.send_window));
+    if !self.ready.is_empty() || !stream.pending.is_empty() || !fits {
+      return Ok(Some(data));
+    }
+    if end_stream {
+      stream.send_open = false;
+    }
+    if len > 0 {
+      frame::data_head(self.output.buf(), stream_id, len, end_stream);
+      self.send_window -= len as i64;
+      stream.send_window -= len as i64;
+      self.output.push(data);
+    } else if end_stream {
+      frame::data_head(self.output.buf(), stream_id, 0, true);
+    }
+    if end_stream {
+      self.finish_if_done(stream_id);
+    }
+    Ok(None)
   }
 
   /// Queues trailers, which also end the response.
@@ -76,7 +116,34 @@ impl Connection {
     stream_id: u32,
     fields: Vec<(Bytes, Bytes, bool)>,
   ) -> Result<(), StreamGone> {
-    self.queue(stream_id, true, |_| Pending::Trailers(fields))
+    let stream = self
+      .streams
+      .get_mut(&stream_id)
+      .filter(|stream| stream.send_open)
+      .ok_or(StreamGone)?;
+    if !self.ready.is_empty() || !stream.pending.is_empty() {
+      return self.queue(stream_id, true, |_| Pending::Trailers(fields));
+    }
+    stream.send_open = false;
+    self.write_trailers(stream_id, &fields);
+    self.finish_if_done(stream_id);
+    Ok(())
+  }
+
+  fn write_trailers(&mut self, stream_id: u32, fields: &[(Bytes, Bytes, bool)]) {
+    let buf = &mut self.header_buf;
+    self.encoder.begin(buf);
+    for (name, value, sensitive) in fields {
+      self.encoder.field(name, value, *sensitive, buf);
+    }
+    frame::headers(
+      self.output.buf(),
+      stream_id,
+      buf,
+      true,
+      self.remote.max_frame_size,
+    );
+    buf.clear();
   }
 
   /// DATA bytes of a response still waiting for flow control.
@@ -163,13 +230,7 @@ impl Connection {
           let Some(Pending::Trailers(fields)) = stream.pending.pop_front() else {
             continue;
           };
-          let buf = &mut self.header_buf;
-          self.encoder.begin(buf);
-          for (name, value, sensitive) in &fields {
-            self.encoder.field(name, value, *sensitive, buf);
-          }
-          frame::headers(self.output.buf(), id, buf, true, self.remote.max_frame_size);
-          buf.clear();
+          self.write_trailers(id, &fields);
         }
       }
     }

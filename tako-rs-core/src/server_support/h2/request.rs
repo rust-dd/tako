@@ -17,29 +17,30 @@ use tako_rs_proto::h2::hpack::Field;
 use crate::body::TakoBody;
 use crate::types::Request;
 
-/// Builds the request the router sees; `None` when a value does not parse as HTTP.
-pub(super) fn build(head: RequestHead, body: TakoBody) -> Option<Request> {
+/// Builds the request the router sees; `None` when a value does not parse as HTTP. The fields
+/// are moved out, leaving `head.fields` empty for the engine to reuse.
+pub(super) fn build(head: &mut RequestHead, body: TakoBody) -> Option<Request> {
   let mut parts = http::uri::Parts::default();
   if let Some(scheme) = &head.scheme {
     parts.scheme = Some(Scheme::try_from(&scheme[..]).ok()?);
   }
-  if let Some(authority) = head.authority {
+  if let Some(authority) = head.authority.take() {
     parts.authority = Some(Authority::from_maybe_shared(authority).ok()?);
   }
-  if let Some(path) = head.path {
+  if let Some(path) = head.path.take() {
     parts.path_and_query = Some(PathAndQuery::from_maybe_shared(path).ok()?);
   }
   let mut request = Request::new(body);
   *request.method_mut() = Method::from_bytes(&head.method).ok()?;
   *request.uri_mut() = Uri::from_parts(parts).ok()?;
   *request.version_mut() = Version::HTTP_2;
-  *request.headers_mut() = headers(head.fields)?;
+  *request.headers_mut() = headers(head.fields.drain(..))?;
   Some(request)
 }
 
 /// Request trailers; fields that do not parse are dropped.
 pub(super) fn trailers(fields: Vec<Field>) -> HeaderMap {
-  headers(fields).unwrap_or_default()
+  headers(fields.into_iter()).unwrap_or_default()
 }
 
 /// Response trailers as the engine queues them.
@@ -56,8 +57,9 @@ pub(super) fn trailer_fields(map: &HeaderMap) -> Vec<(Bytes, Bytes, bool)> {
     .collect()
 }
 
-fn headers(fields: Vec<Field>) -> Option<HeaderMap> {
-  let mut map = HeaderMap::with_capacity(fields.len());
+fn headers(fields: impl ExactSizeIterator<Item = Field>) -> Option<HeaderMap> {
+  let mut map = crate::recycle::take_headers();
+  map.reserve(fields.len());
   let mut cookie = None::<BytesMut>;
   for field in fields {
     let name = HeaderName::from_bytes(&field.name).ok()?;

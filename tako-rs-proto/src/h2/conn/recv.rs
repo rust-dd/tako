@@ -217,7 +217,7 @@ impl Connection {
     end_stream: bool,
     events: &mut Vec<Event>,
   ) -> Result<(), Reason> {
-    let mut fields = Vec::new();
+    let mut fields = self.field_list();
     let fits = self
       .decoder
       .decode(block, &mut fields)

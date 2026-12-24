@@ -132,6 +132,8 @@ pub struct Connection {
   /// Highest stream ID still served after our GOAWAY.
   going_away: Option<u32>,
   header_buf: BytesMut,
+  /// Emptied field lists handed back by [`Connection::recycle_fields`].
+  spare_fields: Vec<Vec<crate::h2::hpack::Field>>,
   /// Payload of our PING still waiting for its ACK.
   ping: Option<[u8; 8]>,
 }
@@ -163,6 +165,7 @@ impl Connection {
       calm: Calm::default(),
       going_away: None,
       header_buf: BytesMut::new(),
+      spare_fields: Vec::new(),
       ping: None,
     };
     let local = Settings {
@@ -185,6 +188,22 @@ impl Connection {
   }
 
   /// The buffer the adapter reads socket bytes into before calling [`Self::process`].
+  /// Takes back a request's field list once its fields are moved out, so the next request
+  /// head is decoded without allocating one.
+  pub fn recycle_fields(&mut self, mut fields: Vec<crate::h2::hpack::Field>) {
+    fields.clear();
+    if self.spare_fields.len() < 8 && fields.capacity() <= 64 {
+      self.spare_fields.push(fields);
+    }
+  }
+
+  pub(crate) fn field_list(&mut self) -> Vec<crate::h2::hpack::Field> {
+    self
+      .spare_fields
+      .pop()
+      .unwrap_or_else(|| Vec::with_capacity(8))
+  }
+
   pub fn input(&mut self) -> &mut BytesMut {
     &mut self.input
   }

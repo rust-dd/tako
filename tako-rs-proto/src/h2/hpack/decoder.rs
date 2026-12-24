@@ -14,6 +14,8 @@ pub struct Decoder {
   table: Table,
   max_table_size: usize,
   max_list_size: usize,
+  /// Huffman output, decoded here and copied out at its exact size.
+  scratch: BytesMut,
 }
 
 impl Decoder {
@@ -25,6 +27,7 @@ impl Decoder {
       table: Table::new(max_table_size),
       max_table_size,
       max_list_size,
+      scratch: BytesMut::new(),
     }
   }
 
@@ -107,16 +110,16 @@ impl Decoder {
   }
 
   fn literal(
-    &self,
+    &mut self,
     block: &Bytes,
     pos: &mut usize,
     prefix: u8,
   ) -> Result<(Bytes, Bytes), DecodeError> {
     let name = match integer(block, pos, prefix)? {
-      0 => string(block, pos)?,
+      0 => string(block, pos, &mut self.scratch)?,
       index => self.entry(index)?.0,
     };
-    Ok((name, string(block, pos)?))
+    Ok((name, string(block, pos, &mut self.scratch)?))
   }
 }
 
@@ -143,7 +146,7 @@ fn integer(block: &[u8], pos: &mut usize, prefix: u8) -> Result<usize, DecodeErr
   }
 }
 
-fn string(block: &Bytes, pos: &mut usize) -> Result<Bytes, DecodeError> {
+fn string(block: &Bytes, pos: &mut usize, scratch: &mut BytesMut) -> Result<Bytes, DecodeError> {
   let coded = block.get(*pos).ok_or(DecodeError::Truncated)? & 0x80 != 0;
   let len = integer(block, pos, 7)?;
   let start = *pos;
@@ -155,7 +158,9 @@ fn string(block: &Bytes, pos: &mut usize) -> Result<Bytes, DecodeError> {
   if !coded {
     return Ok(block.slice(start..end));
   }
-  let mut decoded = BytesMut::new();
-  huffman::decode(&block[start..end], &mut decoded)?;
-  Ok(decoded.freeze())
+  // A frozen BytesMut with spare room needs a second allocation for its shared header;
+  // an exact-size copy needs one.
+  scratch.clear();
+  huffman::decode(&block[start..end], scratch)?;
+  Ok(Bytes::copy_from_slice(scratch))
 }
