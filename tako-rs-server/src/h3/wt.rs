@@ -176,6 +176,8 @@ impl<M: Mode> Conn<M> {
     let returned = shared.quic.is_handler_done() && !matches!(session.phase, Phase::Closing(_));
     if returned {
       session.phase = Phase::Closing(now + grace);
+      shared.end(WebTransportClose::default());
+      shared.quic.discard();
     }
     let expired = match session.phase {
       Phase::Ending(at) => {
