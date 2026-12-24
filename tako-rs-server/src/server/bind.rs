@@ -78,12 +78,12 @@ pub(crate) fn bind<B: Runtime>(
       qlog_dir,
     )?;
     let sockets = if datagram {
-      let count = match serve {
+      let (count, buffer) = match serve {
         #[cfg(feature = "http3")]
-        Serve::H3(_) | Serve::Quic(..) => quic_drivers,
-        _ => workers,
+        Serve::H3(_) | Serve::Quic(..) => (quic_drivers, config.h3_socket_buffer),
+        _ => (workers, None),
       };
-      datagram_sockets(place, count)?
+      datagram_sockets(place, count, buffer)?
     } else {
       stream_sockets(&serve, place, workers, backlog)?
     };
@@ -250,11 +250,15 @@ fn stream_sockets<B: Runtime>(
   not(any(feature = "http3", feature = "udp")),
   allow(unused_variables, clippy::needless_pass_by_value)
 )]
-fn datagram_sockets(place: Where, workers: usize) -> Result<Vec<Socket>, ServerError> {
+fn datagram_sockets(
+  place: Where,
+  workers: usize,
+  buffer: Option<usize>,
+) -> Result<Vec<Socket>, ServerError> {
   #[cfg(any(feature = "http3", feature = "udp"))]
   if let Where::Socket(addr) = place {
     return Ok(
-      socket::bind_udp_group(addr?, workers)?
+      socket::bind_udp_group(addr?, workers, buffer)?
         .into_iter()
         .map(Socket::Udp)
         .collect(),
