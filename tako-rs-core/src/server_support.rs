@@ -8,6 +8,7 @@ mod h2;
 mod headers;
 mod http;
 mod lease;
+mod request;
 mod shutdown;
 mod upgrades;
 mod wire;
@@ -23,6 +24,8 @@ pub use headers::sanitize_response;
 pub use http::dispatch_with_info;
 pub use http::respond;
 pub use lease::Leased;
+pub use request::build as build_request;
+pub use request::trailers as request_trailers;
 pub use shutdown::ShutdownSignal;
 pub use upgrades::UpgradeRegistry;
 #[cfg(feature = "ws")]
