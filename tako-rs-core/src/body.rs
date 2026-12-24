@@ -103,6 +103,14 @@ impl TakoBody {
     )
   }
 
+  /// The bytes of a buffered body, which is left empty.
+  pub(crate) fn take_buffered(&mut self) -> Option<Bytes> {
+    if !self.is_buffered() {
+      return None;
+    }
+    std::mem::take(self).into_full_bytes()
+  }
+
   /// The bytes of a body built from a `Vec` or `String`.
   pub(crate) fn into_owned(self) -> Result<Vec<u8>, Self> {
     match self.0 {

@@ -81,6 +81,12 @@ pub async fn collect_body(req: &mut Request) -> Result<Bytes, BodyReadError> {
     .get::<BodyLimit>()
     .copied()
     .unwrap_or_default();
+  if let Some(bytes) = req.body_mut().take_buffered() {
+    return match limit.0 {
+      Some(limit) if bytes.len() > limit => Err(BodyReadError::TooLarge),
+      _ => Ok(bytes),
+    };
+  }
   let collected = match limit.0 {
     Some(limit) => Limited::new(req.body_mut(), limit).collect().await,
     None => req.body_mut().collect().await,
