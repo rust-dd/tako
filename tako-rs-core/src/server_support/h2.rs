@@ -137,6 +137,8 @@ struct Driver<S, M, F, T, Z> {
   engine: Connection,
   start: M,
   events: Vec<Event>,
+  /// Handlers started by this batch of frames, not yet polled.
+  fresh: Vec<(u32, Pin<Box<F>>)>,
   /// Handlers that did not finish on their first poll.
   handlers: FuturesUnordered<Tagged<Pin<Box<F>>>>,
   aborts: StreamMap<AbortHandle>,
@@ -167,6 +169,7 @@ where
       engine: Connection::new(options.engine),
       start,
       events: Vec::new(),
+      fresh: Vec::new(),
       handlers: FuturesUnordered::new(),
       aborts: StreamMap::default(),
       uploads: StreamMap::default(),
@@ -228,7 +231,7 @@ where
           if let Some(idle) = &mut self.idle {
             idle.touch();
           }
-          self.start_request(stream_id, head, end_stream, cx);
+          self.start_request(stream_id, head, end_stream);
         }
         Event::Data {
           stream_id,
@@ -252,6 +255,7 @@ where
           if let Some(handle) = self.aborts.remove(&stream_id) {
             handle.abort();
           }
+          self.fresh.retain(|(id, _)| *id != stream_id);
           self.uploads.remove(&stream_id);
           self.bodies.retain(|(id, _)| *id != stream_id);
         }
@@ -259,15 +263,14 @@ where
       }
     }
     self.events = events;
+    self.poll_fresh(cx);
   }
 
-  /// Most handlers finish on their first poll; only one that waits joins `handlers`.
   fn start_request(
     &mut self,
     stream_id: u32,
     head: tako_rs_proto::h2::conn::RequestHead,
     end_stream: bool,
-    cx: &mut Context<'_>,
   ) {
     let body = if end_stream {
       TakoBody::empty()
@@ -281,17 +284,27 @@ where
       self.engine.reset(stream_id, Reason::PROTOCOL_ERROR);
       return;
     };
-    let mut future = Box::pin((self.start)(req));
-    if let Poll::Ready(response) = future.as_mut().poll(cx) {
-      self.respond(stream_id, response);
-      return;
+    self.fresh.push((stream_id, Box::pin((self.start)(req))));
+  }
+
+  /// Polls the handlers started in this batch once its body frames are delivered too, so a
+  /// unary call whose data came in the same read finishes at once; one that waits joins
+  /// `handlers`.
+  fn poll_fresh(&mut self, cx: &mut Context<'_>) {
+    let mut fresh = std::mem::take(&mut self.fresh);
+    for (stream_id, mut future) in fresh.drain(..) {
+      if let Poll::Ready(response) = future.as_mut().poll(cx) {
+        self.respond(stream_id, response);
+        continue;
+      }
+      let (handle, registration) = AbortHandle::new_pair();
+      self.aborts.insert(stream_id, handle);
+      self.handlers.push(Tagged {
+        id: stream_id,
+        future: Abortable::new(future, registration),
+      });
     }
-    let (handle, registration) = AbortHandle::new_pair();
-    self.aborts.insert(stream_id, handle);
-    self.handlers.push(Tagged {
-      id: stream_id,
-      future: Abortable::new(future, registration),
-    });
+    self.fresh = fresh;
   }
 
   /// Returns consumed request bytes to flow control. A body nobody holds any more, neither
