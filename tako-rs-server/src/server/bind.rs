@@ -59,6 +59,7 @@ pub(crate) struct Bound<B: Runtime> {
 pub(crate) fn bind<B: Runtime>(
   listeners: Vec<(Spec<B>, Address)>,
   workers: usize,
+  #[cfg_attr(not(feature = "http3"), allow(unused_variables))] h3_drivers: usize,
   backlog: i32,
   #[cfg_attr(not(feature = "http3"), allow(unused_variables))] config: &crate::ServerConfig,
   #[cfg(feature = "http3-qlog")] qlog_dir: Option<&std::path::Path>,
@@ -77,7 +78,12 @@ pub(crate) fn bind<B: Runtime>(
       qlog_dir,
     )?;
     let sockets = if datagram {
-      datagram_sockets(place, workers)?
+      let count = match serve {
+        #[cfg(feature = "http3")]
+        Serve::H3(_) => h3_drivers,
+        _ => workers,
+      };
+      datagram_sockets(place, count)?
     } else {
       stream_sockets(&serve, place, workers, backlog)?
     };

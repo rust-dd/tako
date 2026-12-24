@@ -118,7 +118,8 @@ impl<B: Runtime> ServerBuilder<ThreadPerCore<B>> {
       return Err(invalid("backlog must be positive"));
     }
     let listeners = std::mem::take(&mut mode.listeners);
-    let prepared = super::prepare(common, listeners, mode.workers, mode.backlog, router)?;
+    let workers = mode.workers;
+    let prepared = super::prepare(common, listeners, workers, workers, mode.backlog, router)?;
     Ok((mode, prepared))
   }
 }

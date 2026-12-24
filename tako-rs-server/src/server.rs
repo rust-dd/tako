@@ -181,11 +181,13 @@ impl<M: Mode> ServerBuilder<M> {
   }
 }
 
-/// Validates the configuration, sets up the router, and binds every listener for `workers`.
+/// Validates the configuration, sets up the router, and binds every listener for `workers`,
+/// an HTTP/3 listener for `h3_drivers`.
 fn prepare<B: Runtime, M: ServeMode>(
   common: Common,
   listeners: Vec<(Spec<B>, listen::Address)>,
   workers: usize,
+  h3_drivers: usize,
   backlog: i32,
   router: Router<M>,
 ) -> Result<Prepared<B, M>, ServerError> {
@@ -197,6 +199,7 @@ fn prepare<B: Runtime, M: ServeMode>(
   let (bound, addrs) = bind::bind(
     listeners,
     workers,
+    h3_drivers,
     backlog,
     &common.config,
     #[cfg(feature = "http3-qlog")]
