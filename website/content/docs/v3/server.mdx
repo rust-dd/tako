@@ -144,7 +144,7 @@ The second argument of `listen` is anything that implements `IntoAddress`:
 | `"host:port"` | `"0.0.0.0:8080"`, `"localhost:8080"` | A `&str` or `String`; a host name resolves to its first address |
 | `SocketAddr` | `([127, 0, 0, 1], 8080)` also works | Port 0 picks a free port; `ServerHandle::local_addr` reports it |
 | `Unix(path)` | `Unix("/run/app.sock")` | Unix only. A path that starts with `@` names a Linux abstract socket. The server removes the socket file after shutdown |
-| `Vsock { cid, port }` | `Vsock { cid: 3, port: 5000 }` | Linux with the `vsock` feature. Needs the multi-threaded server, or one thread-per-core worker |
+| `Vsock { cid, port }` | `Vsock { cid: 3, port: 5000 }` | Linux with the `vsock` feature, on Tokio only: compio rejects it at compile time. Needs the multi-threaded server, or one thread-per-core worker |
 | `std::net::TcpListener` | from `bind_with_port_fallback` or socket activation | Already bound; every worker accepts from the same socket |
 | `std::os::unix::net::UnixListener` | from socket activation | Already bound; its socket file is left in place |
 
