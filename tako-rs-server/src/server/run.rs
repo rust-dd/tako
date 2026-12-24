@@ -116,8 +116,9 @@ pub(crate) async fn on_tokio<M: ServeMode>(
     }
     #[cfg(feature = "http3")]
     (Serve::H3(connections), Socket::Udp(socket)) => {
-      let socket = crate::h3::TokioSocket::new(socket)?;
-      crate::h3::serve(socket, connections, Arc::clone(&ctx.router), config, stop).await
+      let socket = crate::quic::TokioSocket::new(socket)?;
+      let app = crate::h3::Http3::new(Arc::clone(&ctx.router), config);
+      crate::quic::serve(socket, connections, app, config, stop).await
     }
     #[cfg(feature = "http3")]
     (Serve::Quic(connections, handler), Socket::Udp(socket)) => {
@@ -200,8 +201,9 @@ pub(crate) async fn on_compio<M: ServeMode>(
     }
     #[cfg(feature = "http3")]
     (Serve::H3(connections), Socket::Udp(socket)) => {
-      let socket = crate::h3::CompioSocket::new(socket)?;
-      crate::h3::serve(socket, connections, Arc::clone(&ctx.router), config, stop).await
+      let socket = crate::quic::CompioSocket::new(socket)?;
+      let app = crate::h3::Http3::new(Arc::clone(&ctx.router), config);
+      crate::quic::serve(socket, connections, app, config, stop).await
     }
     #[cfg(feature = "http3")]
     (Serve::Quic(connections, handler), Socket::Udp(socket)) => {

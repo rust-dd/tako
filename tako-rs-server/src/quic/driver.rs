@@ -5,6 +5,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::task::Context;
 use std::task::Poll;
+use std::time::Duration;
 use std::time::Instant;
 
 use futures_util::StreamExt;
@@ -13,24 +14,18 @@ use quinn_proto::ConnectionHandle;
 use quinn_proto::DatagramEvent;
 use quinn_proto::EndpointConfig;
 use quinn_proto::Incoming;
-use tako_rs_core::router::Mode;
-use tako_rs_core::router::Router;
 use tako_rs_core::rt::Sleep;
-use tako_rs_core::server_support::Answer;
-use tako_rs_proto::h3::Code;
 
-use super::Settings;
+use super::ConnectionConfig;
 use super::Task;
-use super::conn::Conn;
-use super::conn::Ctx;
-use super::conn::Scratch;
-use super::handlers::Handlers;
+use super::app::App;
+use super::app::Conn;
+use super::app::Io;
 use super::udp::Datagram;
 use super::udp::Socket;
 use super::udp::Udp;
 use super::wake::Key;
 use super::wake::Ready;
-use crate::quic::ConnectionConfig;
 
 /// Loop turns per poll before yielding, so one busy driver cannot starve its thread.
 const POLL_BUDGET: usize = 16;
@@ -39,26 +34,42 @@ const RECV_BATCHES: usize = 2;
 /// quinn's `MAX_TRANSMIT_DATAGRAMS`: datagrams one connection sends before the next one's turn.
 const TRANSMIT_BUDGET: usize = 20;
 
-/// One UDP socket's QUIC endpoint and every connection on it, with their request handlers.
-pub(super) struct Driver<M: Mode, S, St> {
+/// The `ServerConfig` fields a driver reads.
+pub(super) struct Settings {
+  pub(super) grace: Duration,
+  pub(super) drain_timeout: Duration,
+  pub(super) retry: bool,
+  pub(super) max_connections: Option<usize>,
+}
+
+/// A connection with the driver's bookkeeping.
+struct Slot<C> {
+  conn: C,
+  /// The deadline this connection has in the driver's timer set.
+  timer: Option<Instant>,
+  dirty: bool,
+  /// QUIC is done with it.
+  drained: bool,
+}
+
+/// One UDP socket's QUIC endpoint and every connection on it, with the application on them.
+pub(super) struct Driver<A: App, S, St> {
   socket: S,
   udp: Udp,
   endpoint: quinn_proto::Endpoint,
   listener: Arc<ConnectionConfig>,
   settings: Settings,
-  router: Arc<Router<M>>,
+  app: A,
   /// By `ConnectionHandle`, which quinn-proto allocates densely.
-  conns: Vec<Option<Conn<M>>>,
+  conns: Vec<Option<Slot<A::Conn>>>,
   live: usize,
   dirty: Vec<usize>,
   timers: BTreeSet<(Instant, usize)>,
   sleep: Option<Sleep>,
   armed: Option<Instant>,
-  handlers: Handlers<Answer<M>>,
   tasks: FuturesUnordered<Task>,
   ready: Arc<Ready>,
   woken: Vec<Key>,
-  scratch: Scratch,
   datagrams: Vec<Datagram>,
   response: Vec<u8>,
   stop: Pin<Box<St>>,
@@ -66,17 +77,17 @@ pub(super) struct Driver<M: Mode, S, St> {
 }
 
 struct Shutdown {
-  /// Requests in flight may finish until then.
+  /// Connections may finish their work until then.
   grace: Option<Instant>,
   drain: Instant,
 }
 
-impl<M: Mode, S: Socket, St: Future<Output = ()>> Driver<M, S, St> {
+impl<A: App, S: Socket, St: Future<Output = ()>> Driver<A, S, St> {
   pub(super) fn new(
     socket: S,
     listener: Arc<ConnectionConfig>,
     settings: Settings,
-    router: Arc<Router<M>>,
+    app: A,
     stop: St,
   ) -> io::Result<Self> {
     let udp = Udp::new(&socket)?;
@@ -92,18 +103,16 @@ impl<M: Mode, S: Socket, St: Future<Output = ()>> Driver<M, S, St> {
       endpoint,
       listener,
       settings,
-      router,
+      app,
       conns: Vec::new(),
       live: 0,
       dirty: Vec::new(),
       timers: BTreeSet::new(),
       sleep: None,
       armed: None,
-      handlers: Handlers::new(),
       tasks: FuturesUnordered::new(),
       ready: Arc::default(),
       woken: Vec::new(),
-      scratch: Scratch::default(),
       datagrams: Vec::new(),
       response: Vec::new(),
       stop: Box::pin(stop),
@@ -113,7 +122,7 @@ impl<M: Mode, S: Socket, St: Future<Output = ()>> Driver<M, S, St> {
 
   pub(super) fn poll(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
     self.ready.register(cx.waker());
-    self.scratch.date = None;
+    self.app.begin();
     if self.shutdown.is_none() && self.stop.as_mut().poll(cx).is_ready() {
       self.begin_shutdown(Instant::now());
     }
@@ -171,9 +180,9 @@ impl<M: Mode, S: Socket, St: Future<Output = ()>> Driver<M, S, St> {
     );
     match event {
       Some(DatagramEvent::ConnectionEvent(handle, event)) => {
-        if let Some(conn) = self.conns.get_mut(handle.0).and_then(Option::as_mut) {
-          conn.core.quic.handle_event(event);
-          mark(&mut self.dirty, handle.0, conn);
+        if let Some(slot) = self.conns.get_mut(handle.0).and_then(Option::as_mut) {
+          slot.conn.quic().handle_event(event);
+          mark(&mut self.dirty, handle.0, slot);
         }
       }
       Some(DatagramEvent::NewConnection(incoming)) => self.incoming(now, incoming, cx),
@@ -225,13 +234,25 @@ impl<M: Mode, S: Socket, St: Future<Output = ()>> Driver<M, S, St> {
         if self.conns.len() <= handle.0 {
           self.conns.resize_with(handle.0 + 1, || None);
         }
-        let mut conn = Conn::new(quic, &self.router, &self.settings);
-        mark(&mut self.dirty, handle.0, &mut conn);
-        self.conns[handle.0] = Some(conn);
+        let mut io = Io {
+          key: handle.0,
+          now,
+          cx,
+          ready: &self.ready,
+          tasks: &mut self.tasks,
+        };
+        let mut slot = Slot {
+          conn: self.app.connect(quic, &mut io),
+          timer: None,
+          dirty: false,
+          drained: false,
+        };
+        mark(&mut self.dirty, handle.0, &mut slot);
+        self.conns[handle.0] = Some(slot);
         self.live += 1;
       }
       Err(error) => {
-        tracing::debug!("HTTP/3 connection refused: {}", error.cause);
+        tracing::debug!("{} connection refused: {}", A::NAME, error.cause);
         if let Some(transmit) = error.response {
           self
             .udp
@@ -243,32 +264,26 @@ impl<M: Mode, S: Socket, St: Future<Output = ()>> Driver<M, S, St> {
 
   fn finish_handlers(&mut self, now: Instant, cx: &mut Context<'_>) -> bool {
     let mut busy = false;
-    while let Poll::Ready(Some((key, id, result))) = self.handlers.poll_next(cx) {
+    while let Poll::Ready(Some((key, done))) = self.app.poll_done(cx) {
       busy = true;
-      let Ok(response) = result else {
-        continue;
-      };
       let Self {
         conns,
         dirty,
-        handlers,
-        scratch,
+        app,
         ready,
         tasks,
         ..
       } = self;
-      if let Some(conn) = conns.get_mut(key).and_then(Option::as_mut) {
-        let mut ctx = Ctx {
+      if let Some(slot) = conns.get_mut(key).and_then(Option::as_mut) {
+        let mut io = Io {
           key,
           now,
           cx,
-          handlers,
-          scratch,
           ready,
           tasks,
         };
-        conn.respond(id, response, &mut ctx);
-        mark(dirty, key, conn);
+        slot.conn.done(done, app, &mut io);
+        mark(dirty, key, slot);
       }
     }
     busy
@@ -280,26 +295,23 @@ impl<M: Mode, S: Socket, St: Future<Output = ()>> Driver<M, S, St> {
     let Self {
       conns,
       dirty,
-      handlers,
-      scratch,
+      app,
       ready,
       tasks,
       woken,
       ..
     } = self;
     for (key, id) in woken.drain(..) {
-      if let Some(conn) = conns.get_mut(key).and_then(Option::as_mut) {
-        let mut ctx = Ctx {
+      if let Some(slot) = conns.get_mut(key).and_then(Option::as_mut) {
+        let mut io = Io {
           key,
           now,
           cx,
-          handlers,
-          scratch,
           ready,
           tasks,
         };
-        conn.wake(id, &mut ctx);
-        mark(dirty, key, conn);
+        slot.conn.wake(id, app, &mut io);
+        mark(dirty, key, slot);
       }
     }
     busy
@@ -310,10 +322,10 @@ impl<M: Mode, S: Socket, St: Future<Output = ()>> Driver<M, S, St> {
       && at <= now
     {
       self.timers.pop_first();
-      if let Some(conn) = self.conns.get_mut(key).and_then(Option::as_mut) {
-        conn.timer = None;
-        conn.core.quic.handle_timeout(now);
-        mark(&mut self.dirty, key, conn);
+      if let Some(slot) = self.conns.get_mut(key).and_then(Option::as_mut) {
+        slot.timer = None;
+        slot.conn.quic().handle_timeout(now);
+        mark(&mut self.dirty, key, slot);
       }
     }
   }
@@ -329,8 +341,7 @@ impl<M: Mode, S: Socket, St: Future<Output = ()>> Driver<M, S, St> {
       conns,
       live,
       dirty,
-      handlers,
-      scratch,
+      app,
       ready,
       tasks,
       endpoint,
@@ -340,7 +351,7 @@ impl<M: Mode, S: Socket, St: Future<Output = ()>> Driver<M, S, St> {
       ..
     } = self;
     for (index, &key) in batch.iter().enumerate() {
-      let Some(conn) = conns.get_mut(key).and_then(Option::as_mut) else {
+      let Some(slot) = conns.get_mut(key).and_then(Option::as_mut) else {
         continue;
       };
       if udp.is_held() {
@@ -348,54 +359,56 @@ impl<M: Mode, S: Socket, St: Future<Output = ()>> Driver<M, S, St> {
         dirty.extend_from_slice(&batch[index..]);
         break;
       }
-      conn.dirty = false;
-      let mut ctx = Ctx {
+      slot.dirty = false;
+      let mut io = Io {
         key,
         now,
         cx,
-        handlers,
-        scratch,
         ready,
         tasks,
       };
-      conn.process(&mut ctx);
-      while let Some(event) = conn.core.quic.poll_endpoint_events() {
-        conn.drained |= event.is_drained();
+      slot.conn.process(app, &mut io);
+      let quic = slot.conn.quic();
+      while let Some(event) = quic.poll_endpoint_events() {
+        slot.drained |= event.is_drained();
         if let Some(event) = endpoint.handle_event(ConnectionHandle(key), event) {
-          conn.core.quic.handle_event(event);
-          conn.dirty = true;
+          quic.handle_event(event);
+          slot.dirty = true;
         }
       }
       let mut sent = 0;
       while sent < TRANSMIT_BUDGET && !udp.is_held() {
         udp.out.clear();
         let max = udp.max_segments();
-        let Some(transmit) = conn.core.quic.poll_transmit(now, max, &mut udp.out) else {
+        let Some(transmit) = quic.poll_transmit(now, max, &mut udp.out) else {
           break;
         };
         sent += transmit
           .segment_size
           .map_or(1, |size| transmit.size.div_ceil(size));
-        udp.send(socket, ctx.cx, transmit);
+        udp.send(socket, io.cx, transmit);
       }
       if sent >= TRANSMIT_BUDGET || udp.is_held() {
-        conn.dirty = true;
+        slot.dirty = true;
       }
-      if let Some(at) = conn.timer.take() {
+      if let Some(at) = slot.timer.take() {
         timers.remove(&(at, key));
       }
-      if conn.is_finished() {
-        #[cfg(feature = "signals")]
-        conn.signal(false, &mut ctx);
+      if slot.drained && !slot.conn.is_running() {
+        slot.conn.finish(&mut io);
         conns[key] = None;
         *live -= 1;
         continue;
       }
-      conn.timer = conn.deadline();
-      if let Some(at) = conn.timer {
+      let quic = slot.conn.quic().poll_timeout();
+      slot.timer = match (quic, slot.conn.deadline()) {
+        (Some(quic), Some(app)) => Some(quic.min(app)),
+        (quic, app) => quic.or(app),
+      };
+      if let Some(at) = slot.timer {
         timers.insert((at, key));
       }
-      if conn.dirty {
+      if slot.dirty {
         dirty.push(key);
         busy = true;
       }
@@ -408,21 +421,21 @@ impl<M: Mode, S: Socket, St: Future<Output = ()>> Driver<M, S, St> {
   }
 
   fn begin_shutdown(&mut self, now: Instant) {
-    tracing::debug!("Shutdown signal received, stopping HTTP/3...");
+    tracing::debug!("Shutdown signal received, stopping {}...", A::NAME);
     self.shutdown = Some(Shutdown {
-      grace: Some(now + self.settings.goaway_grace),
+      grace: Some(now + self.settings.grace),
       drain: now + self.settings.drain_timeout,
     });
-    for (key, conn) in self.conns.iter_mut().enumerate() {
-      if let Some(conn) = conn {
-        conn.go_away();
-        mark(&mut self.dirty, key, conn);
+    for (key, slot) in self.conns.iter_mut().enumerate() {
+      if let Some(slot) = slot {
+        slot.conn.go_away();
+        mark(&mut self.dirty, key, slot);
       }
     }
   }
 
-  /// While shutting down, closes connections whose requests finished, and all of them once the
-  /// grace period ends.
+  /// While shutting down, closes connections whose work finished, and all of them once the grace
+  /// period ends.
   fn drain_step(&mut self, now: Instant) {
     let Some(shutdown) = &mut self.shutdown else {
       return;
@@ -431,13 +444,11 @@ impl<M: Mode, S: Socket, St: Future<Output = ()>> Driver<M, S, St> {
     if expired {
       shutdown.grace = None;
     }
-    for (key, conn) in self.conns.iter_mut().enumerate() {
-      if let Some(conn) = conn
-        && !conn.closed
-        && (expired || !conn.is_busy())
+    for (key, slot) in self.conns.iter_mut().enumerate() {
+      if let Some(slot) = slot
+        && slot.conn.drain(expired, now)
       {
-        conn.close(Code::H3_NO_ERROR, now);
-        mark(&mut self.dirty, key, conn);
+        mark(&mut self.dirty, key, slot);
       }
     }
   }
@@ -478,9 +489,9 @@ impl<M: Mode, S: Socket, St: Future<Output = ()>> Driver<M, S, St> {
   }
 }
 
-fn mark<M: Mode>(dirty: &mut Vec<usize>, key: usize, conn: &mut Conn<M>) {
-  if !conn.dirty {
-    conn.dirty = true;
+fn mark<C>(dirty: &mut Vec<usize>, key: usize, slot: &mut Slot<C>) {
+  if !slot.dirty {
+    slot.dirty = true;
     dirty.push(key);
   }
 }
