@@ -20,6 +20,8 @@ use crate::openapi::RouteOpenApi;
 use crate::plugins::TakoPlugin;
 use crate::router::Mode;
 use crate::router::Shared;
+use crate::router::chain::PerThread;
+use crate::router::chain::Version;
 #[cfg(feature = "signals")]
 use crate::signals::SignalArbiter;
 use crate::types::BoxMiddleware;
@@ -38,6 +40,9 @@ pub struct Route<M: Mode = Shared> {
   /// Every change must also set `has_middleware`, which dispatch checks to skip the chain.
   pub(crate) middlewares: ArcSwap<Vec<BoxMiddleware<M>>>,
   pub(crate) has_middleware: AtomicBool,
+  pub(crate) middleware_version: Version,
+  /// Per-thread copies of the middleware chain, ending in the handler, and of `scoped_state`.
+  pub(crate) per_thread: PerThread<M, (usize, usize)>,
   /// Whether trailing slash redirection is enabled.
   pub tsr: bool,
   #[cfg(feature = "plugins")]
@@ -75,6 +80,8 @@ impl<M: Mode> Route<M> {
       handler,
       middlewares: ArcSwap::new(Arc::default()),
       has_middleware: AtomicBool::new(false),
+      middleware_version: Version::default(),
+      per_thread: PerThread::new(),
       tsr: tsr.unwrap_or(false),
       #[cfg(feature = "plugins")]
       plugins: RwLock::new(Vec::new()),
@@ -111,6 +118,8 @@ impl<M: Mode> Route<M> {
       handler: self.handler.clone(),
       middlewares: ArcSwap::new(self.middlewares.load_full()),
       has_middleware: AtomicBool::new(self.has_middleware.load(Ordering::Acquire)),
+      middleware_version: Version::default(),
+      per_thread: PerThread::new(),
       tsr: self.tsr,
       #[cfg(feature = "plugins")]
       plugins: RwLock::new(self.plugins.read().clone()),

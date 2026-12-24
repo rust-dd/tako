@@ -145,6 +145,7 @@ impl<M: Mode> Router<M> {
         merged.push(M::nest(child.clone()));
         merged.extend(existing.iter().cloned());
         new_route.middlewares.store(Arc::new(merged));
+        new_route.middleware_version.bump();
         new_route.has_middleware.store(true, Ordering::Release);
 
         if let Err(err) = self

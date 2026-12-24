@@ -115,6 +115,7 @@ impl<M: Mode> Router<M> {
       next.push(mw.clone());
       Arc::new(next)
     });
+    self.middleware_version.bump();
     self.has_global_middleware.store(true, Ordering::Release);
     self
   }

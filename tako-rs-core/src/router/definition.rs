@@ -12,6 +12,8 @@ use arc_swap::ArcSwap;
 use super::ErrorHandler;
 use super::Mode;
 use super::Shared;
+use super::chain::PerThread;
+use super::chain::Version;
 use super::method_map::MethodMap;
 use crate::handler::BoxHandler;
 #[cfg(feature = "plugins")]
@@ -53,6 +55,10 @@ pub struct Router<M: Mode = Shared> {
   pub(crate) middlewares: ArcSwap<Vec<BoxMiddleware<M>>>,
   /// Lets dispatch skip the `ArcSwap` load while no global middleware is registered.
   pub(crate) has_global_middleware: AtomicBool,
+  pub(crate) middleware_version: Version,
+  /// Per-thread copies of the global middleware, ending in the fallback, and of the state;
+  /// boxed, since a `ThreadLocal` is half a kilobyte.
+  pub(crate) per_thread: Box<PerThread<M, usize>>,
   pub(crate) fallback: Option<BoxHandler<M>>,
   #[cfg(feature = "plugins")]
   pub(crate) plugins: Vec<Box<dyn TakoPlugin<M>>>,
@@ -121,6 +127,8 @@ impl<M: Mode> Router<M> {
       nested_routers: Vec::new(),
       middlewares: ArcSwap::new(Arc::default()),
       has_global_middleware: AtomicBool::new(false),
+      middleware_version: Version::default(),
+      per_thread: Box::new(PerThread::new()),
       fallback: None,
       #[cfg(feature = "plugins")]
       plugins: Vec::new(),

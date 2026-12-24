@@ -19,6 +19,8 @@ pub struct OriginalUriMarker(pub http::Uri);
 pub struct RouterState {
   inner: SccHashMap<TypeId, Arc<dyn Any + Send + Sync>>,
   parents: Vec<Arc<RouterState>>,
+  /// A per-thread handle's target, which every call reaches instead.
+  forward: Option<Arc<RouterState>>,
 }
 
 impl std::fmt::Debug for RouterState {
@@ -37,16 +39,32 @@ impl RouterState {
     Self {
       inner: SccHashMap::new(),
       parents: vec![child, parent],
+      forward: None,
+    }
+  }
+
+  /// A handle that reads and writes `target`; one per thread keeps requests from all
+  /// counting references to `target` itself.
+  pub(crate) fn forwarding(target: Arc<Self>) -> Self {
+    Self {
+      forward: Some(target),
+      ..Self::default()
     }
   }
 
   /// Insert (or replace) the value associated with `T`.
   pub fn insert<T: Send + Sync + 'static>(&self, value: T) {
+    if let Some(target) = &self.forward {
+      return target.insert(value);
+    }
     self.inner.upsert_sync(TypeId::of::<T>(), Arc::new(value));
   }
 
   /// Returns the `T`, looking through the layered states when this one has none.
   pub fn get<T: Send + Sync + 'static>(&self) -> Option<Arc<T>> {
+    if let Some(target) = &self.forward {
+      return target.get::<T>();
+    }
     self
       .inner
       .read_sync(&TypeId::of::<T>(), |_, v| Arc::clone(v))
@@ -55,6 +73,9 @@ impl RouterState {
   }
 
   pub fn is_empty(&self) -> bool {
+    if let Some(target) = &self.forward {
+      return target.is_empty();
+    }
     self.inner.is_empty() && self.parents.iter().all(|parent| parent.is_empty())
   }
 
@@ -65,6 +86,9 @@ impl RouterState {
     types.len()
   }
   fn collect_types(&self, types: &mut std::collections::HashSet<TypeId>) {
+    if let Some(target) = &self.forward {
+      return target.collect_types(types);
+    }
     self.inner.iter_sync(|key, _| {
       types.insert(*key);
       true

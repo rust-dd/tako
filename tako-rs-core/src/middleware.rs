@@ -20,9 +20,15 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 
+use futures_util::future::Either;
+use http::StatusCode;
+
 use crate::handler::BoxHandler;
+use crate::handler::HandlerFuture;
+use crate::router::Chain;
 use crate::router::Mode;
 use crate::router::Shared;
+use crate::router::empty_status_response;
 use crate::types::BoxMiddleware;
 use crate::types::Request;
 use crate::types::Response;
@@ -137,11 +143,12 @@ impl<W: Middleware<Shared>> IntoMiddleware for W {
 /// The rest of the chain; `next.run(req)` runs the remaining middleware, then the handler.
 #[doc(alias = "next")]
 pub struct Next<M: Mode = Shared> {
-  pub(crate) global_middlewares: Arc<Vec<BoxMiddleware<M>>>,
-  pub(crate) route_middlewares: Arc<Vec<BoxMiddleware<M>>>,
-  /// Position in `global_middlewares` followed by `route_middlewares`.
+  /// Usually the worker thread's own copy, so cloning it touches no counter other cores use.
+  pub(crate) chain: Arc<Chain<M>>,
+  /// Position in the chain's middleware.
   pub(crate) index: usize,
-  pub(crate) endpoint: BoxHandler<M>,
+  /// Runs instead of the chain's endpoint, as for the router's own redirects and 404s.
+  pub(crate) endpoint: Option<BoxHandler<M>>,
 }
 
 impl<M: Mode> std::fmt::Debug for Next<M> {
@@ -149,7 +156,7 @@ impl<M: Mode> std::fmt::Debug for Next<M> {
     f.debug_struct("Next")
       .field(
         "middlewares_remaining",
-        &(self.global_middlewares.len() + self.route_middlewares.len()).saturating_sub(self.index),
+        &self.chain.middlewares.len().saturating_sub(self.index),
       )
       .finish_non_exhaustive()
   }
@@ -158,8 +165,7 @@ impl<M: Mode> std::fmt::Debug for Next<M> {
 impl<M: Mode> Clone for Next<M> {
   fn clone(&self) -> Self {
     Self {
-      global_middlewares: Arc::clone(&self.global_middlewares),
-      route_middlewares: Arc::clone(&self.route_middlewares),
+      chain: Arc::clone(&self.chain),
       index: self.index,
       endpoint: self.endpoint.clone(),
     }
@@ -168,21 +174,33 @@ impl<M: Mode> Clone for Next<M> {
 
 impl<M: Mode> Next<M> {
   /// Executes the next middleware or endpoint in the chain.
-  pub async fn run(mut self, req: Request) -> Response {
-    let mw = if let Some(mw) = self.global_middlewares.get(self.index) {
-      Some(mw.clone())
-    } else {
-      self
-        .route_middlewares
-        .get(self.index.saturating_sub(self.global_middlewares.len()))
-        .cloned()
-    };
-
-    if let Some(mw) = mw {
-      self.index += 1;
-      mw(req, self).await
-    } else {
-      self.endpoint.call(req).await
+  pub async fn run(self, req: Request) -> Response {
+    match self.start(req) {
+      Either::Left(middleware) => middleware.await,
+      Either::Right(endpoint) => endpoint.await,
     }
+  }
+
+  /// Starts the next step outside `run`'s future, so that future keeps no copy of its locals.
+  fn start(self, req: Request) -> Either<M::BoxFuture, HandlerFuture<M::Kind>> {
+    let Self {
+      chain,
+      index,
+      endpoint,
+    } = self;
+    if let Some(mw) = chain.middlewares.get(index) {
+      let next = Self {
+        chain: Arc::clone(&chain),
+        index: index + 1,
+        endpoint,
+      };
+      return Either::Left(mw(req, next));
+    }
+    if let Some(endpoint) = endpoint.as_ref().or(chain.endpoint.as_ref()) {
+      return Either::Right(endpoint.call(req));
+    }
+    tracing::error!("a middleware chain ran out without an endpoint");
+    let response = empty_status_response(StatusCode::INTERNAL_SERVER_ERROR);
+    Either::Right(HandlerFuture::sendable(std::future::ready(response)))
   }
 }

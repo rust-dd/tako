@@ -9,6 +9,7 @@ use http::StatusCode;
 use http_body::Body;
 use smallvec::SmallVec;
 
+use super::Chain;
 use super::Dispatch;
 use super::Mode;
 use super::Router;
@@ -38,16 +39,40 @@ impl<M: Mode> Router<M> {
   ) -> Response {
     if self.has_global_middleware.load(Ordering::Acquire) {
       Next {
-        global_middlewares: self.middlewares.load_full(),
-        route_middlewares: Arc::default(),
+        chain: self.global_chain(),
         index: 0,
-        endpoint,
+        endpoint: Some(endpoint),
       }
       .run(req)
       .await
     } else {
       endpoint.call(req).await
     }
+  }
+
+  /// This thread's copy of the global middleware, ending in the fallback.
+  fn global_chain(&self) -> Arc<Chain<M>> {
+    self
+      .per_thread
+      .chain(self.middleware_version.get(), || Chain {
+        middlewares: self.middlewares.load().to_vec(),
+        endpoint: self.fallback.clone(),
+      })
+  }
+
+  /// This thread's copy of the global and `route`'s middleware, ending in its handler.
+  fn route_chain(&self, route: &Route<M>) -> Arc<Chain<M>> {
+    let versions = (
+      self.middleware_version.get(),
+      route.middleware_version.get(),
+    );
+    route.per_thread.chain(versions, || Chain {
+      middlewares: (self.middlewares.load().iter())
+        .chain(route.middlewares.load().iter())
+        .cloned()
+        .collect(),
+      endpoint: Some(route.handler.clone()),
+    })
   }
 
   /// Runs routing, middleware and request signal hooks under one request timeout.
@@ -162,16 +187,15 @@ impl<M: Mode> Router<M> {
       {
         res
       } else {
-        // Skip the `ArcSwap` loads when no middleware is registered.
+        // Skip the chain when no middleware is registered.
         let needs_chain = self.has_global_middleware.load(Ordering::Acquire)
           || route.has_middleware.load(Ordering::Acquire);
 
         if needs_chain {
           let next = Next {
-            global_middlewares: self.middlewares.load_full(),
-            route_middlewares: route.middlewares.load_full(),
+            chain: self.route_chain(route),
             index: 0,
-            endpoint: route.handler.clone(),
+            endpoint: None,
           };
           next.run(req).await
         } else {
@@ -254,9 +278,16 @@ impl<M: Mode> Router<M> {
             )
             .await
         } else if let Some(handler) = &self.fallback {
-          self
-            .run_with_global_middlewares_for_endpoint(req, handler.clone())
-            .await
+          if self.has_global_middleware.load(Ordering::Acquire) {
+            let next = Next {
+              chain: self.global_chain(),
+              index: 0,
+              endpoint: None,
+            };
+            next.run(req).await
+          } else {
+            handler.call(req).await
+          }
         } else {
           let handler = |_req: Request| async { empty_status_response(StatusCode::NOT_FOUND) };
 

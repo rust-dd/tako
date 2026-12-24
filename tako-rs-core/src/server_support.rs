@@ -51,7 +51,7 @@ pub enum Http {
 /// # use tako_rs_core::server_support::{connection_router, respond, serve_connection};
 /// # async fn run(io: tokio::net::TcpStream, router: Arc<Router>, info: ConnInfo) -> std::io::Result<()> {
 /// let router = connection_router(&router);
-/// let start = move |req| respond(Arc::clone(&router), req, &info);
+/// let start = move |req| respond(&router, req, &info);
 /// let stopping = Arc::new(ShutdownSignal::default());
 /// serve_connection(io, Http::Http1(H1Options::default()), stopping, start).await
 /// # }

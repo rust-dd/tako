@@ -295,7 +295,7 @@ where
   let router = connection_router(router);
   let annotation = peer.annotation();
   if annotation.is_none() && settings.alt_svc.is_none() {
-    let start = move |req| respond(Arc::clone(&router), req, &info);
+    let start = move |req| respond(&router, req, &info);
     return serve_connection(io, http, stopping, start).await;
   }
 
@@ -304,7 +304,7 @@ where
     if let Some(annotation) = &annotation {
       annotation.apply(&mut req);
     }
-    let pending = respond(Arc::clone(&router), req, &info);
+    let pending = respond(&router, req, &info);
     let alt_svc = alt_svc.clone();
     async move {
       let mut response = pending.await;

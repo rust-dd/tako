@@ -1,3 +1,4 @@
+use std::borrow::Borrow;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -21,15 +22,17 @@ use crate::types::Response;
   reason = "Each connection needs its own reference count instead of sharing the endpoint counter"
 )]
 /// Starts one request on a connection's router; multiplexed responses lose hop-by-hop fields.
-pub fn respond<M: Mode>(
-  router: Arc<Arc<Router<M>>>,
+/// Pass the router by reference: only the full pipeline clones it.
+pub fn respond<M: Mode, R: Borrow<Arc<Arc<Router<M>>>>>(
+  router: R,
   req: Request,
   info: &ConnInfo,
-) -> impl Future<Output = Response> + use<M> {
+) -> Answer<M> {
+  let router = router.borrow();
   let multiplexed = matches!(req.version(), http::Version::HTTP_2 | http::Version::HTTP_3);
   let pending = match router.begin_with_info(req, Some(info)) {
     Dispatch::Handler(handler) => Either::Left(handler),
-    Dispatch::Full(req) => Either::Right(M::dispatch_boxed(router, req)),
+    Dispatch::Full(req) => Either::Right(M::dispatch_boxed(Arc::clone(router), req)),
   };
   Answer::<M> {
     pending,
@@ -39,7 +42,7 @@ pub fn respond<M: Mode>(
 
 pin_project_lite::pin_project! {
   /// The response to one request a connection started.
-  struct Answer<M: Mode> {
+  pub struct Answer<M: Mode> {
     #[pin]
     pending: Either<HandlerFuture<M::Kind>, M::BoxFuture>,
     multiplexed: bool,

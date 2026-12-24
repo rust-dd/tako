@@ -45,6 +45,7 @@ impl<M: Mode> Route<M> {
       next.push(mw.clone());
       Arc::new(next)
     });
+    self.middleware_version.bump();
     self.has_middleware.store(true, Ordering::Release);
     self
   }
@@ -112,6 +113,7 @@ impl<M: Mode> Route<M> {
             merged.extend(existing.iter().cloned());
             Arc::new(merged)
           });
+          self.middleware_version.bump();
           self.has_middleware.store(true, Ordering::Release);
         }
         Ok(())

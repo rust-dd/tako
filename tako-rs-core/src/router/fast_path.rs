@@ -179,15 +179,17 @@ impl<M: Mode> Router<M> {
 }
 
 impl<M: Mode> Router<M> {
+  /// This thread's handle to the state `route` reads, so requests clone no shared count.
   fn state_for<'r>(&'r self, route: Option<&'r Route<M>>) -> Option<&'r Arc<RouterState>> {
-    route
-      .and_then(|route| route.scoped_state.as_ref())
-      .or_else(|| {
-        self
-          .has_router_state
-          .load(Ordering::Acquire)
-          .then_some(&self.router_state)
-      })
+    if let Some(route) = route
+      && let Some(state) = &route.scoped_state
+    {
+      return Some(route.per_thread.state(state));
+    }
+    self
+      .has_router_state
+      .load(Ordering::Acquire)
+      .then(|| self.per_thread.state(&self.router_state))
   }
 }
 

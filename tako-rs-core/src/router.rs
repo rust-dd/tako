@@ -24,6 +24,7 @@
 //! });
 //! ```
 
+pub(crate) mod chain;
 mod definition;
 mod dispatch;
 mod fast_path;
@@ -41,7 +42,9 @@ mod request_signals;
 mod state;
 mod timeout;
 
+pub(crate) use chain::Chain;
 pub use definition::Router;
+pub(crate) use dispatch::empty_status_response;
 pub(crate) use fast_path::Dispatch;
 pub use layers::ErrorHandler;
 pub use layers::ErrorHandlerWithParts;
