@@ -13,7 +13,7 @@ The umbrella crate `tako-rs` is the public entry point. Sub-crate
 features are reached through it — for example, `tako-rs/multipart`
 turns on `tako-rs-extractors/multipart` and `tako-rs-core/multipart`
 together. You should never need to depend on `tako-rs-core`,
-`tako-rs-extractors`, `tako-rs-server`, `tako-rs-streams`,
+`tako-rs-extractors`, `tako-rs-proto`, `tako-rs-server`, `tako-rs-streams`,
 or `tako-rs-plugins` directly.
 
 To inspect the current shape locally:
@@ -116,9 +116,12 @@ in that build. h2c is available through `http2`, WebTransport through
 HTTP/3 through `http3`, PROXY protocol through `proxy-protocol`, Unix sockets on
 every unix target, and TLS with ALPN HTTP/2 through `compio-tls` plus `http2`.
 
-`http2` turns on tako's own HTTP/2 engine on both runtimes. HTTP/1.1 runs on
-tako's own engine in every build, so hyper is not a dependency. The workspace selects the Tokio runtime, I/O, timer, signal,
-filesystem, and synchronization features it uses instead of `full`.
+`http2` turns on tako's own HTTP/2 engine on both runtimes, and HTTP/1.1 runs on
+tako's own engine in every build. No tako crate depends on hyper. It still
+arrives through `cyper-core`, the Compio stream adapter, with `compio`, and
+through the OTLP exporter's HTTP client with `metrics-opentelemetry`, but it
+serves no connection. The workspace selects the Tokio runtime, I/O, timer,
+signal, filesystem, and synchronization features it uses instead of `full`.
 
 The workspace MSRV is Rust 1.95. See the [2.1 migration guide](/docs/reference/migration-2-1)
 for feature changes and explicit allocator configuration.

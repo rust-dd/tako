@@ -19,7 +19,8 @@ HTTP/2, HTTP/3, a raw TCP socket, or a Unix socket.
 
 | Layer | Crate | Responsibility |
 |---|---|---|
-| Transports | `tako-rs-server`, `tako-rs-streams` | Accept connections, parse protocol frames, hand each request to the router |
+| Transports | `tako-rs-server`, `tako-rs-streams` | Accept connections, run each connection's protocol driver, hand each request to the router |
+| Protocol engines | `tako-rs-proto` | Parse and frame HTTP/1.1 and HTTP/2 without doing I/O |
 | Routing | `tako-rs-core` (`router`) | Match `(Method, path)` to a handler; run the middleware chain; answer `405` / fallback |
 | Middleware | `tako-rs-core` (`middleware`), `tako-rs-plugins` | Wrap the handler — auth, CORS, compression, rate limiting, metrics |
 | Extraction | `tako-rs-core` (`extractors`), `tako-rs-extractors` | Turn raw request parts into typed handler arguments |
@@ -69,14 +70,16 @@ independently nested routers carry different configuration.
 
 ## How transports plug in
 
-The server crate is the only layer that touches sockets. `Server::spawn_http` builds a
-default `Server` and accepts connections on a `TcpListener`, dispatching each
-request through the same `Router`. Other transports follow the identical shape
-through dedicated builder methods — `spawn_tls`, `spawn_h2c`, `spawn_h3`,
-`server_tcp`, `server_udp`, `server_unix`, and the compio variants — all of
-which drive the unchanged core router. WebTransport sessions start as CONNECT
-requests on the HTTP/3 server. Streaming and upgrade transports (WebSocket, SSE,
-file streaming) live in `tako-rs-streams` and hook into the same request flow.
+The server crates accept connections. `Server::spawn_http` builds a default
+`Server`, accepts connections on a `TcpListener`, and serves each one with tako's
+HTTP/1.1 driver, which parses requests with `tako-rs-proto` and dispatches them
+through the same `Router`. Other transports follow the identical shape through
+dedicated builder methods — `spawn_tls`, `spawn_h2c`, `spawn_h3`, `server_tcp`,
+`server_udp`, `server_unix`, and the compio variants — and HTTP/2 connections
+get tako's HTTP/2 driver; all of them drive the unchanged core router.
+WebTransport sessions start as CONNECT requests on the HTTP/3 server. WebSocket
+lives in `tako-rs-core`, SSE and file streaming in `tako-rs-streams`; both hook
+into the same request flow.
 
 This is the payoff of the layering: routing, middleware, extraction, and
 responses are written once and reused across every transport. To follow a
