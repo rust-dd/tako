@@ -212,7 +212,7 @@ pub(crate) struct Settings {
   pub(crate) proxy_read_timeout: Duration,
   #[cfg(feature = "tls")]
   pub(crate) tls_handshake_timeout: Duration,
-  /// Added to every response, such as the `Alt-Svc` that points TLS clients at HTTP/3.
+  /// The `Alt-Svc` that points TLS clients at HTTP/3, on every response that has none.
   pub(crate) alt_svc: Option<http::HeaderValue>,
 }
 
@@ -332,7 +332,8 @@ where
       if let Some(alt_svc) = alt_svc {
         response
           .headers_mut()
-          .insert(http::header::ALT_SVC, alt_svc);
+          .entry(http::header::ALT_SVC)
+          .or_insert(alt_svc);
       }
       response
     }

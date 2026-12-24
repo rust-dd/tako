@@ -378,10 +378,11 @@ fn main() -> Result<(), ServerError> {
 
 When a server has an `H3` listener, the responses of its `Tls` listeners carry
 `Alt-Svc: h3=":<port>"; ma=86400`, with the bound UDP port of the first `H3`
-listener. Browsers then move to HTTP/3 on the next request. The header replaces
-any `Alt-Svc` a handler or middleware set on those responses. Cleartext
-listeners send no `Alt-Svc`. To advertise an HTTP/3 endpoint that another
-process serves, use the [`AltSvc` middleware](/docs/v3/middleware/traffic#alt-svc).
+listener. Browsers then move to HTTP/3 on the next request. A response that
+already carries `Alt-Svc`, set by a handler or middleware, keeps its own value.
+Cleartext listeners send no `Alt-Svc`. To advertise an HTTP/3 endpoint that
+another process serves, use the
+[`AltSvc` middleware](/docs/v3/middleware/traffic#alt-svc).
 
 ## Related
 
