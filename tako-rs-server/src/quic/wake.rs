@@ -35,9 +35,18 @@ impl Ready {
 
   /// A waker that queues stream `id` of `conn` and wakes the driver.
   pub(crate) fn waker(self: &Arc<Self>, conn: usize, id: StreamId) -> Waker {
+    self.key_waker((conn, Some(id)))
+  }
+
+  /// A waker for connection `conn` as a whole.
+  pub(crate) fn conn_waker(self: &Arc<Self>, conn: usize) -> Waker {
+    self.key_waker((conn, None))
+  }
+
+  fn key_waker(self: &Arc<Self>, key: Key) -> Waker {
     Waker::from(Arc::new(StreamWake {
       ready: Arc::clone(self),
-      key: (conn, Some(id)),
+      key,
     }))
   }
 

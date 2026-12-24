@@ -122,9 +122,9 @@ pub(crate) async fn on_tokio<M: ServeMode>(
     }
     #[cfg(feature = "http3")]
     (Serve::Quic(connections, handler), Socket::Udp(socket)) => {
-      let endpoint = crate::server_quic::endpoint_on(socket, connections)?;
-      let handler = move |session| handler(session);
-      crate::server_quic::run_endpoint(endpoint, handler, stop, (**config).clone()).await
+      let socket = crate::quic::TokioSocket::new(socket)?;
+      let app = crate::quic::Raw::new(handler, config);
+      crate::quic::serve(socket, connections, app, config, stop).await
     }
     (Serve::Tcp(handler), Socket::Tcp(listener)) => {
       let listener = tokio::net::TcpListener::from_std(listener)?;
@@ -207,9 +207,9 @@ pub(crate) async fn on_compio<M: ServeMode>(
     }
     #[cfg(feature = "http3")]
     (Serve::Quic(connections, handler), Socket::Udp(socket)) => {
-      let endpoint = crate::server_quic::endpoint_on(socket, connections)?;
-      let handler = move |session| handler(session);
-      crate::server_quic::run_endpoint(endpoint, handler, stop, (**config).clone()).await
+      let socket = crate::quic::CompioSocket::new(socket)?;
+      let app = crate::quic::Raw::new(handler, config);
+      crate::quic::serve(socket, connections, app, config, stop).await
     }
     (Serve::Tcp(handler), Socket::Tcp(listener)) => {
       let listener = compio::net::TcpListener::from_std(listener)?;

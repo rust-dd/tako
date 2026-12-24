@@ -83,10 +83,6 @@ impl ConnectionConfig {
     })
   }
 
-  pub(crate) fn base(&self) -> ServerConfig {
-    self.base.as_ref().clone()
-  }
-
   /// The config an endpoint falls back to, without a qlog stream.
   pub(crate) fn endpoint(&self) -> Arc<ServerConfig> {
     Arc::clone(&self.base)
@@ -95,7 +91,7 @@ impl ConnectionConfig {
   pub(crate) fn for_connection(&self) -> Arc<ServerConfig> {
     #[cfg(feature = "http3-qlog")]
     if let Some(qlog) = &self.qlog {
-      let mut config = self.base();
+      let mut config = self.base.as_ref().clone();
       let mut transport = transport(&self.settings, self.datagrams);
       transport.qlog_stream(qlog.stream());
       config.transport_config(Arc::new(transport));

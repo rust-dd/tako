@@ -53,8 +53,8 @@ pub struct ServerConfig {
   /// Sends a QUIC Retry to every unvalidated client address, which stops spoofed-source
   /// amplification at the cost of one round-trip per new client.
   pub h3_use_retry: bool,
-  /// How long in-flight HTTP/3 streams may finish after a connection's GOAWAY; capped at
-  /// `drain_timeout`.
+  /// How long in-flight HTTP/3 streams may finish after a connection's GOAWAY, and a session's
+  /// streams after its WebTransport or raw QUIC handler returns; capped at `drain_timeout`.
   pub h3_goaway_grace: Duration,
   /// Cap on concurrent connections, `None` for none; an upgraded connection such as a WebSocket
   /// counts until its socket closes. Raw TCP, Unix and QUIC connections count until their

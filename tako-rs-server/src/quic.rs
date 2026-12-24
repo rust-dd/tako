@@ -6,9 +6,8 @@ mod config;
 mod driver;
 #[cfg(feature = "http3-qlog")]
 mod qlog;
-#[cfg(feature = "webtransport")]
+mod raw;
 mod session;
-#[cfg(feature = "webtransport")]
 pub(crate) mod stream;
 mod udp;
 mod wake;
@@ -24,15 +23,14 @@ pub(crate) use app::App;
 pub(crate) use app::Conn;
 pub(crate) use app::Io;
 pub(crate) use config::ConnectionConfig;
-#[cfg(feature = "webtransport")]
+pub use raw::QuicError;
+pub(crate) use raw::QuicHandler;
+pub(crate) use raw::Raw;
+pub use raw::RawQuicSession;
 pub use session::DatagramError;
-#[cfg(feature = "webtransport")]
 pub(crate) use session::Session;
-#[cfg(feature = "webtransport")]
 pub use stream::BidiStream;
-#[cfg(feature = "webtransport")]
 pub use stream::RecvStream;
-#[cfg(feature = "webtransport")]
 pub use stream::SendStream;
 #[cfg(feature = "signals")]
 use tako_rs_core::signals::transport as signal_tx;
@@ -74,12 +72,6 @@ impl Hasher for IdHasher {
   }
 }
 
-/// A raw QUIC endpoint with the config of its connections.
-pub(crate) struct BoundEndpoint<E> {
-  pub(crate) endpoint: E,
-  pub(crate) connections: std::sync::Arc<ConnectionConfig>,
-}
-
 /// Serves `app` on `socket` until `stop`, then gives connections the app's grace period and the
 /// drain timeout.
 pub(crate) async fn serve<A: App, S: Socket>(
@@ -116,14 +108,18 @@ pub(crate) async fn serve<A: App, S: Socket>(
   Ok(served?)
 }
 
-/// Emits a connection's opened or closed signal as a driver task.
+/// Emits a connection's opened or closed signal as a driver task, once `opened` changes `state`.
 #[cfg(feature = "signals")]
 pub(crate) fn signal(
   tasks: &mut futures_util::stream::FuturesUnordered<Task>,
+  state: &mut bool,
   peer: std::net::SocketAddr,
   opened: bool,
   protocol: &'static str,
 ) {
+  if std::mem::replace(state, opened) == opened {
+    return;
+  }
   let peer = peer.to_string();
   tasks.push(Box::pin(async move {
     if opened {

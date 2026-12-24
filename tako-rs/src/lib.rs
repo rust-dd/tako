@@ -86,13 +86,13 @@ pub use tako_rs_server::socket_activation;
 pub mod server {
   pub use tako_rs_server::AcceptBackoff;
   pub use tako_rs_server::Backend;
-  #[cfg(feature = "webtransport")]
+  #[cfg(feature = "http3")]
   pub use tako_rs_server::BidiStream;
   #[cfg(feature = "compio")]
   pub use tako_rs_server::Compio;
   #[cfg(not(feature = "compio"))]
   pub use tako_rs_server::CurrentRuntime;
-  #[cfg(feature = "webtransport")]
+  #[cfg(feature = "http3")]
   pub use tako_rs_server::DatagramError;
   #[cfg(feature = "http2")]
   pub use tako_rs_server::H2c;
@@ -111,13 +111,15 @@ pub mod server {
   #[cfg(feature = "http3")]
   pub use tako_rs_server::Quic;
   #[cfg(feature = "http3")]
+  pub use tako_rs_server::QuicError;
+  #[cfg(feature = "http3")]
   pub use tako_rs_server::RawQuicSession;
   #[cfg(unix)]
   pub use tako_rs_server::RawUnix;
-  #[cfg(feature = "webtransport")]
+  #[cfg(feature = "http3")]
   pub use tako_rs_server::RecvStream;
   pub use tako_rs_server::Runtime;
-  #[cfg(feature = "webtransport")]
+  #[cfg(feature = "http3")]
   pub use tako_rs_server::SendStream;
   pub use tako_rs_server::Server;
   pub use tako_rs_server::ServerBuilder;

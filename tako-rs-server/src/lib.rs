@@ -29,23 +29,22 @@ pub use tls_cert::build_rustls_server_config;
 mod h3;
 #[cfg(feature = "http3")]
 mod quic;
-#[cfg(feature = "webtransport")]
+#[cfg(feature = "http3")]
 pub use quic::BidiStream;
-#[cfg(feature = "webtransport")]
+#[cfg(feature = "http3")]
 pub use quic::DatagramError;
-#[cfg(feature = "webtransport")]
+#[cfg(feature = "http3")]
+pub use quic::QuicError;
+#[cfg(feature = "http3")]
+pub use quic::RawQuicSession;
+#[cfg(feature = "http3")]
 pub use quic::RecvStream;
-#[cfg(feature = "webtransport")]
+#[cfg(feature = "http3")]
 pub use quic::SendStream;
 
 #[cfg(feature = "webtransport")]
 #[cfg_attr(docsrs, doc(cfg(feature = "webtransport")))]
 pub mod webtransport;
-
-#[cfg(feature = "http3")]
-mod server_quic;
-#[cfg(feature = "http3")]
-pub use server_quic::RawQuicSession;
 
 #[cfg(feature = "udp")]
 mod server_udp;

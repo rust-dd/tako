@@ -330,10 +330,8 @@ impl<M: Mode> Conn<M> {
 
   #[cfg(feature = "signals")]
   fn signal(&mut self, opened: bool, tasks: &mut FuturesUnordered<Task>) {
-    if self.opened != opened {
-      self.opened = opened;
-      crate::quic::signal(tasks, self.core.quic.remote_address(), opened, "h3");
-    }
+    let peer = self.core.quic.remote_address();
+    crate::quic::signal(tasks, &mut self.opened, peer, opened, "h3");
   }
 }
 

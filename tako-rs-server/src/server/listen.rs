@@ -301,10 +301,8 @@ where
 {
   fn into_spec(self) -> Spec<Tokio> {
     let Self(cert, handler) = self;
-    let handler: super::backend::TokioQuicHandler = Arc::new(move |session| {
-      let served: Pin<Box<dyn Future<Output = ()> + Send>> = Box::pin(handler(session));
-      served
-    });
+    let handler: crate::quic::QuicHandler =
+      Arc::new(move |session| -> crate::quic::Task { Box::pin(handler(session)) });
     Spec(Kind::Quic(cert, handler))
   }
 }
@@ -325,10 +323,8 @@ where
 {
   fn into_spec(self) -> Spec<Compio> {
     let Self(cert, handler) = self;
-    let handler: super::backend::CompioQuicHandler = Arc::new(move |session| {
-      let served: Pin<Box<dyn Future<Output = ()>>> = Box::pin(handler(session));
-      served
-    });
+    let handler: crate::quic::QuicHandler =
+      Arc::new(move |session| -> crate::quic::Task { Box::pin(handler(session)) });
     Spec(Kind::Quic(cert, handler))
   }
 }

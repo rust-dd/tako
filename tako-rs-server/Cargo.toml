@@ -51,10 +51,10 @@ http2 = ["tako-rs/http2", "tako-rs-core/http2"]
 # http3 requires the same rustls assembly as `tls` (cert resolver, mTLS,
 # ReloadableResolver) so it pulls the `tls` feature in to share the helpers.
 # On compio it also turns on `compio-quic`, with its ring-backed rustls glue, for raw QUIC.
-http3 = ["tako-rs/http3", "tls", "dep:quinn", "dep:quinn-proto", "dep:quinn-udp", "dep:tako-rs-proto", "tako-rs-core/http3", "compio?/quic", "compio?/ring"]
+http3 = ["tako-rs/http3", "tls", "dep:quinn", "dep:quinn-proto", "dep:quinn-udp", "dep:tako-rs-proto", "tako-rs-core/http3", "futures-util/io", "compio?/quic", "compio?/ring"]
 http3-qlog = ["tako-rs/http3-qlog", "http3", "quinn-proto/qlog"]
 # W3C WebTransport sessions on the HTTP/3 server, on either runtime.
-webtransport = ["tako-rs/webtransport", "http3", "futures-util/io"]
+webtransport = ["tako-rs/webtransport", "http3"]
 compio = ["tako-rs/compio", "dep:compio", "dep:cyper-core", "tako-rs-core/compio"]
 # Thread-per-core workers run `Router<Local>`; nightly only.
 local-router = ["tako-rs/local-router", "tako-rs-core/local-router"]
