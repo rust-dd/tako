@@ -490,6 +490,8 @@ where
         && this.exchange.is_none()
         && (this.closing || this.input == Input::Closed)
       {
+        // Nothing read from here on is parsed, and a rejected head left the buffer at its largest.
+        this.read = BytesMut::new();
         return this.linger.poll(io, cx);
       }
       if this.input == Input::Wanted
