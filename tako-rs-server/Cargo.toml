@@ -51,7 +51,7 @@ proxy-protocol = ["tako-rs/proxy-protocol", "dep:crc32c"]
 udp = ["tako-rs/udp"]
 signals = ["tako-rs/signals", "tako-rs-core/signals"]
 tls = ["tako-rs/tls", "dep:tokio-rustls", "dep:rustls", "tako-rs-core/tls"]
-http2 = ["tako-rs/http2", "hyper/http2", "hyper-util/http2", "tako-rs-core/http2"]
+http2 = ["tako-rs/http2", "tako-rs-core/http2"]
 # http3 requires the same rustls assembly as `tls` (cert resolver, mTLS,
 # ReloadableResolver) so it pulls the `tls` feature in to share the helpers.
 # On compio it also turns on `compio-quic` with its ring-backed rustls glue.

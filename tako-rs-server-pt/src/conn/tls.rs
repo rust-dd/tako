@@ -53,16 +53,15 @@ where
 
   #[cfg(feature = "http2")]
   if alpn.as_deref() == Some(b"h2") {
-    let conn = Conn {
-      io: stream,
-      peer,
-      router,
-      upgrades,
+    super::serve_h2(
+      stream,
+      &router,
+      ConnInfo::h2_tls(peer, tls),
       stopping,
       header_read_timeout,
       worker_id,
-    };
-    super::h2::serve(conn, ConnInfo::h2_tls(peer, tls)).await;
+    )
+    .await;
     return;
   }
 

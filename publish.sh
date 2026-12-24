@@ -61,6 +61,7 @@ fi
 # Topological order — each crate must come AFTER its internal deps.
 # Verified against `tako-*/Cargo.toml` `tako-*.workspace = true` entries.
 PUBLISH_ORDER=(
+  "tako-rs-proto"      # no internal deps
   "tako-rs-macros"     # no internal deps
   "tako-rs-core"       # tako-rs-macros
   "tako-rs-extractors" # tako-rs-core

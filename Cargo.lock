@@ -4962,6 +4962,7 @@ dependencies = [
  "http",
  "http-body",
  "http-body-util",
+ "httpdate",
  "hyper",
  "hyper-util",
  "jiff",
@@ -4984,8 +4985,10 @@ dependencies = [
  "sonic-rs",
  "tako-rs",
  "tako-rs-macros",
+ "tako-rs-proto",
  "thread_local",
  "tokio",
+ "tokio-util",
  "tracing",
  "tracing-subscriber",
  "url",
@@ -5079,6 +5082,13 @@ dependencies = [
  "url",
  "uuid",
  "zstd",
+]
+
+[[package]]
+name = "tako-rs-proto"
+version = "2.8.1"
+dependencies = [
+ "bytes",
 ]
 
 [[package]]
