@@ -93,7 +93,7 @@ impl Connection {
         return Err(Reason::PROTOCOL_ERROR);
       }
       if self.peer_resets.contains(id) || !self.recent_resets.contains(id) {
-        self.send_reset(id, Reason::STREAM_CLOSED);
+        return self.stream_error(id, Reason::STREAM_CLOSED);
       }
       return Ok(());
     };
@@ -106,8 +106,7 @@ impl Connection {
     };
     if let Some(reason) = error {
       self.unreleased += data.flow_len;
-      self.reset_stream(id, reason, events);
-      return Ok(());
+      return self.reset_stream(id, reason, events);
     }
     stream.recv_window -= flow;
     stream.received += data.payload.len() as u64;
@@ -116,8 +115,7 @@ impl Connection {
     });
     if length_error {
       self.unreleased += data.flow_len;
-      self.reset_stream(id, Reason::PROTOCOL_ERROR, events);
-      return Ok(());
+      return self.reset_stream(id, Reason::PROTOCOL_ERROR, events);
     }
     if data.payload.is_empty() && !data.end_stream {
       self.calm.empty_data += 1;
@@ -236,8 +234,7 @@ impl Connection {
         None
       };
       if let Some(reason) = reason {
-        self.reset_stream(id, reason, events);
-        return Ok(());
+        return self.reset_stream(id, reason, events);
       }
       let discarding = stream.recv == Recv::Discarding;
       stream.recv = Recv::Closed;
@@ -268,12 +265,10 @@ impl Connection {
     }
     let Ok((head, expected_len)) = fields::request(fields, self.config.enable_connect_protocol)
     else {
-      self.send_reset(id, Reason::PROTOCOL_ERROR);
-      return Ok(());
+      return self.stream_error(id, Reason::PROTOCOL_ERROR);
     };
     if end_stream && expected_len.is_some_and(|len| len > 0) {
-      self.send_reset(id, Reason::PROTOCOL_ERROR);
-      return Ok(());
+      return self.stream_error(id, Reason::PROTOCOL_ERROR);
     }
     let mut stream = Stream::new(
       self.config.initial_window_size,
@@ -351,8 +346,7 @@ impl Connection {
     };
     stream.send_window += i64::from(increment);
     if stream.send_window > i64::from(MAX_WINDOW_SIZE) {
-      self.reset_stream(id, Reason::FLOW_CONTROL_ERROR, events);
-      return Ok(());
+      return self.reset_stream(id, Reason::FLOW_CONTROL_ERROR, events);
     }
     if !stream.pending.is_empty() && !stream.ready {
       stream.ready = true;
@@ -363,14 +357,26 @@ impl Connection {
   }
 
   /// Resets a stream after a stream error, telling the adapter if it knew the stream.
-  pub(super) fn reset_stream(&mut self, id: u32, reason: Reason, events: &mut Vec<Event>) {
-    self.send_reset(id, reason);
+  pub(super) fn reset_stream(
+    &mut self,
+    id: u32,
+    reason: Reason,
+    events: &mut Vec<Event>,
+  ) -> Result<(), Reason> {
     if self.streams.remove(&id).is_some() {
       events.push(Event::Reset {
         stream_id: id,
         reason,
       });
     }
+    self.stream_error(id, reason)
+  }
+
+  /// Resets a stream the peer got wrong. Each reset counts against the same budget as the
+  /// peer's own, or it could make this side do the work instead (CVE-2025-8671).
+  fn stream_error(&mut self, id: u32, reason: Reason) -> Result<(), Reason> {
+    self.send_reset(id, reason);
+    self.count_reset()
   }
 
   pub(super) fn send_reset(&mut self, id: u32, reason: Reason) {
