@@ -11,8 +11,8 @@ use http::header::COOKIE;
 use http::uri::Authority;
 use http::uri::PathAndQuery;
 use http::uri::Scheme;
-use tako_rs_proto::h2::conn::RequestHead;
-use tako_rs_proto::h2::hpack::Field;
+use tako_rs_proto::fields::Field;
+use tako_rs_proto::fields::RequestHead;
 
 use crate::body::TakoBody;
 use crate::types::Request;

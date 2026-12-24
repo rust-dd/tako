@@ -304,7 +304,7 @@ where
   fn start_request(
     &mut self,
     stream_id: u32,
-    head: tako_rs_proto::h2::conn::RequestHead,
+    head: tako_rs_proto::fields::RequestHead,
     end_stream: bool,
     whole: Option<Bytes>,
     cx: &mut Context<'_>,
