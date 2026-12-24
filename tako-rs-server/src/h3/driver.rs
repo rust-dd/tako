@@ -359,9 +359,8 @@ impl<M: Mode, S: Socket, St: Future<Output = ()>> Driver<M, S, St> {
         tasks,
       };
       conn.process(&mut ctx);
-      let mut drained = false;
       while let Some(event) = conn.core.quic.poll_endpoint_events() {
-        drained |= event.is_drained();
+        conn.drained |= event.is_drained();
         if let Some(event) = endpoint.handle_event(ConnectionHandle(key), event) {
           conn.core.quic.handle_event(event);
           conn.dirty = true;
@@ -385,14 +384,14 @@ impl<M: Mode, S: Socket, St: Future<Output = ()>> Driver<M, S, St> {
       if let Some(at) = conn.timer.take() {
         timers.remove(&(at, key));
       }
-      if drained {
+      if conn.is_finished() {
         #[cfg(feature = "signals")]
         conn.signal(false, &mut ctx);
         conns[key] = None;
         *live -= 1;
         continue;
       }
-      conn.timer = conn.core.quic.poll_timeout();
+      conn.timer = conn.deadline();
       if let Some(at) = conn.timer {
         timers.insert((at, key));
       }

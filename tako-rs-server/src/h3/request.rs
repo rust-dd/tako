@@ -25,6 +25,9 @@ use super::response::Out;
 use super::response::Progress;
 use super::varint;
 
+#[cfg(feature = "webtransport")]
+mod connect;
+
 /// Request body bytes handed to a handler and not read yet, before the stream stops reading
 /// and QUIC flow control holds the client back.
 const UPLOAD_WINDOW: usize = 64 << 10;
@@ -40,6 +43,8 @@ pub(super) struct Exchange {
   responded: bool,
   /// The stream's waker, made once a body or upload has to wait.
   waker: Option<Waker>,
+  #[cfg(feature = "webtransport")]
+  wt: connect::Wt,
 }
 
 struct Upload {
@@ -64,6 +69,8 @@ impl Exchange {
       out: None,
       responded: false,
       waker: None,
+      #[cfg(feature = "webtransport")]
+      wt: connect::Wt::None,
     }
   }
 
@@ -133,13 +140,19 @@ impl Exchange {
     match core.quic.recv_stream(id).read(true) {
       Ok(mut chunks) => {
         let mut taken = 0;
-        while taken < room && failure.is_none() {
+        while taken < room && failure.is_none() && !self.is_handed_off() {
           match chunks.next(usize::MAX) {
             Ok(Some(chunk)) => {
               taken += chunk.bytes.len();
               let mut input = chunk.bytes;
               loop {
                 match self.recv.recv(&mut core.h3, &mut input) {
+                  #[cfg(feature = "webtransport")]
+                  Ok(Some(Event::WebTransport { session_id })) => {
+                    let rest = std::mem::take(&mut input);
+                    self.wt = connect::Wt::Handoff(super::wt::Handoff { session_id, rest });
+                    break;
+                  }
                   Ok(Some(event)) => events.push(event),
                   Ok(None) => break,
                   Err(error) => {
@@ -212,6 +225,12 @@ impl Exchange {
           };
           self.start(core, id, head, body, ctx);
         }
+        #[cfg(feature = "webtransport")]
+        Event::Data(data) if matches!(self.wt, connect::Wt::Connect(_)) => {
+          if let connect::Wt::Connect(capsules) = &mut self.wt {
+            capsules.extend_from_slice(&data);
+          }
+        }
         Event::Data(data) => {
           if let Some(upload) = &mut self.upload {
             upload.unread += data.len();
@@ -254,12 +273,21 @@ impl Exchange {
     body: TakoBody,
     ctx: &mut Ctx<'_, '_, M>,
   ) {
+    #[cfg(feature = "webtransport")]
+    let offer = Self::offer(core, &head);
     let request = build_request(&mut head, body, Version::HTTP_3);
     core.h3.recycle_fields(head.fields);
     let Some(request) = request else {
       self.reset(core, id, Code::H3_MESSAGE_ERROR);
       return;
     };
+    #[cfg(feature = "webtransport")]
+    let mut request = request;
+    #[cfg(feature = "webtransport")]
+    if let Some(slot) = offer {
+      request.extensions_mut().insert(slot.clone());
+      self.wt = connect::Wt::Offer(slot);
+    }
     let pending = respond(&core.router, request, &core.info);
     match ctx.handlers.start(ctx.key, id, pending, ctx.cx) {
       Started::Done(response) => self.respond(core, id, response, ctx),
@@ -276,7 +304,11 @@ impl Exchange {
     ctx: &mut Ctx<'_, '_, M>,
   ) {
     self.handler = None;
+    #[cfg(feature = "webtransport")]
+    let (response, open) = self.accept(core, response);
     let out = Out::new(response, &mut ctx.scratch.buf, &mut ctx.scratch.date);
+    #[cfg(feature = "webtransport")]
+    let out = if open { out.keep_open() } else { out };
     self.drive(core, id, out, ctx);
   }
 
@@ -321,11 +353,13 @@ impl Exchange {
       Progress::Waiting => self.out = Some(out),
       Progress::Done | Progress::Failed => {
         self.responded = true;
-        // RFC 9114, section 4.1: a complete response may stop an upload nobody reads.
-        if self
-          .upload
-          .as_ref()
-          .is_none_or(|upload| upload.sender.is_abandoned())
+        // RFC 9114, section 4.1: a complete response may stop an upload nobody reads. A
+        // session's CONNECT stream reads on, for the client's close.
+        if !self.is_session()
+          && self
+            .upload
+            .as_ref()
+            .is_none_or(|upload| upload.sender.is_abandoned())
         {
           self.stop_reading(core, id, Code::H3_NO_ERROR);
         }
@@ -384,5 +418,25 @@ impl Exchange {
     if std::mem::replace(&mut self.reading, false) {
       let _ = core.quic.recv_stream(id).stop(varint(code));
     }
+  }
+}
+
+#[cfg(not(feature = "webtransport"))]
+#[allow(
+  clippy::unused_self,
+  reason = "with WebTransport they read the stream's state"
+)]
+impl Exchange {
+  /// The connection has to act on what this stream became.
+  pub(super) fn has_news(&self) -> bool {
+    false
+  }
+
+  fn is_handed_off(&self) -> bool {
+    false
+  }
+
+  fn is_session(&self) -> bool {
+    false
   }
 }

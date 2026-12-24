@@ -119,16 +119,10 @@ pub(crate) async fn on_tokio<M: ServeMode>(
       let listener = tokio_vsock::VsockListener::bind(tokio_vsock::VsockAddr::new(cid, port))?;
       accept_loop(listener, http(protocol), config, stop, spawn).await
     }
-    #[cfg(all(feature = "http3", not(feature = "webtransport")))]
+    #[cfg(feature = "http3")]
     (Serve::H3(connections), Socket::Udp(socket)) => {
       let socket = crate::h3::TokioSocket::new(socket)?;
       crate::h3::serve(socket, connections, Arc::clone(&ctx.router), config, stop).await
-    }
-    #[cfg(feature = "webtransport")]
-    (Serve::H3(connections), Socket::Udp(socket)) => {
-      let endpoint = crate::server_quic::endpoint_on(socket, connections)?;
-      let router = M::shared(&ctx.router).ok_or_else(local_h3)?;
-      crate::server_h3::run_endpoint(endpoint, router, Some(stop), (**config).clone()).await
     }
     #[cfg(feature = "http3")]
     (Serve::Quic(connections, handler), Socket::Udp(socket)) => {
@@ -209,16 +203,10 @@ pub(crate) async fn on_compio<M: ServeMode>(
       let listener = UnixSocket::from_std(listener, path, owner)?;
       accept_loop(listener, http(protocol), config, stop).await
     }
-    #[cfg(all(feature = "http3", not(feature = "webtransport")))]
+    #[cfg(feature = "http3")]
     (Serve::H3(connections), Socket::Udp(socket)) => {
       let socket = crate::h3::CompioSocket::new(socket)?;
       crate::h3::serve(socket, connections, Arc::clone(&ctx.router), config, stop).await
-    }
-    #[cfg(feature = "webtransport")]
-    (Serve::H3(connections), Socket::Udp(socket)) => {
-      let endpoint = crate::server_quic::endpoint_on(socket, connections)?;
-      let router = M::shared(&ctx.router).ok_or_else(local_h3)?;
-      crate::server_compio::h3::run_endpoint(endpoint, router, stop, (**config).clone()).await
     }
     #[cfg(feature = "http3")]
     (Serve::Quic(connections, handler), Socket::Udp(socket)) => {

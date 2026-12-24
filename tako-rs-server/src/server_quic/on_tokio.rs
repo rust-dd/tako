@@ -1,9 +1,7 @@
 //! The raw QUIC accept loop on Tokio, over quinn.
 
 use std::future::Future;
-use std::net::SocketAddr;
 use std::sync::Arc;
-use std::time::Duration;
 
 #[cfg(feature = "signals")]
 use tako_rs_core::signals::transport as signal_tx;
@@ -13,7 +11,6 @@ use tokio_util::sync::CancellationToken;
 use crate::ServerConfig;
 use crate::quic::BoundEndpoint;
 use crate::quic::ConnectionConfig;
-use crate::quic::QuicApp;
 
 /// A QUIC endpoint on `socket`; must run inside the Tokio runtime that drives it.
 pub(crate) fn endpoint_on(
@@ -32,17 +29,16 @@ pub(crate) fn endpoint_on(
   })
 }
 
-/// Serves every connection `bound` accepts with `serve` until `signal`, then cancels the token
-/// `serve` got and waits up to the drain timeout.
+/// Serves every connection `bound` accepts with `serve` until `signal`, then waits up to the
+/// drain timeout.
 pub(crate) async fn accept_loop<S, F>(
   bound: BoundEndpoint<quinn::Endpoint>,
   signal: Option<impl Future<Output = ()> + Send + 'static>,
   config: ServerConfig,
-  app: QuicApp,
   serve: S,
 ) -> Result<(), BoxError>
 where
-  S: Fn(quinn::Connection, SocketAddr, CancellationToken, Duration) -> F + Send + Sync + 'static,
+  S: Fn(quinn::Connection) -> F + Send + Sync + 'static,
   F: Future<Output = ()> + Send + 'static,
 {
   config.validate()?;
@@ -51,7 +47,7 @@ where
     endpoint,
     connections,
   } = bound;
-  let name = app.name();
+  let name = "QUIC";
   let serve = Arc::new(serve);
 
   let addr_str = endpoint.local_addr()?.to_string();
@@ -63,13 +59,10 @@ where
 
   let mut join_set = tokio::task::JoinSet::new();
   let drain_timeout = config.drain_timeout;
-  let goaway_grace = config.h3_goaway_grace.min(drain_timeout);
   let h3_use_retry = config.h3_use_retry;
   let max_conn_semaphore = config
     .max_connections
     .map(|n| Arc::new(tokio::sync::Semaphore::new(n)));
-
-  let conn_shutdown = CancellationToken::new();
 
   let cancel = CancellationToken::new();
   let mut signal_tasks = tokio::task::JoinSet::new();
@@ -107,7 +100,6 @@ where
         } else {
           None
         };
-        let conn_shutdown = conn_shutdown.clone();
         let incoming = match incoming.accept_with(connections.for_connection()) {
           Ok(incoming) => incoming,
           Err(error) => {
@@ -120,15 +112,16 @@ where
         join_set.spawn(async move {
           match incoming.await {
             Ok(conn) => {
+              #[cfg(feature = "signals")]
               let remote_addr = conn.remote_address();
 
               #[cfg(feature = "signals")]
-              signal_tx::emit_connection_opened(&remote_addr.to_string(), true, Some(app.protocol())).await;
+              signal_tx::emit_connection_opened(&remote_addr.to_string(), true, Some("quic")).await;
 
-              serve(conn, remote_addr, conn_shutdown, goaway_grace).await;
+              serve(conn).await;
 
               #[cfg(feature = "signals")]
-              signal_tx::emit_connection_closed(&remote_addr.to_string(), true, Some(app.protocol())).await;
+              signal_tx::emit_connection_closed(&remote_addr.to_string(), true, Some("quic")).await;
             }
             Err(e) => {
               tracing::error!("QUIC connection failed: {e}");
@@ -146,7 +139,6 @@ where
     }
   }
 
-  conn_shutdown.cancel();
   let deadline = tokio::time::Instant::now() + drain_timeout;
   let drain = tokio::time::timeout_at(deadline, async {
     while join_set.join_next().await.is_some() {}

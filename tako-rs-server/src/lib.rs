@@ -25,22 +25,14 @@ pub use tls_cert::TlsCert;
 #[cfg(feature = "tls")]
 pub use tls_cert::build_rustls_server_config;
 
-#[cfg(all(feature = "compio", feature = "webtransport"))]
-mod server_compio;
-
-#[cfg(all(feature = "http3", not(feature = "webtransport")))]
+#[cfg(feature = "http3")]
 mod h3;
-#[cfg(feature = "webtransport")]
-mod h3_common;
 #[cfg(feature = "http3")]
 mod quic;
 
 #[cfg(feature = "webtransport")]
 #[cfg_attr(docsrs, doc(cfg(feature = "webtransport")))]
 pub mod webtransport;
-
-#[cfg(all(feature = "webtransport", not(feature = "compio")))]
-mod server_h3;
 
 #[cfg(feature = "http3")]
 mod server_quic;

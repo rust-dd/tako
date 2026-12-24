@@ -32,6 +32,9 @@ pub(super) struct Out {
   chunks: [Bytes; 2],
   queued: usize,
   body: Option<TakoBody>,
+  /// The stream stays open after the head, as a WebTransport session's CONNECT stream does.
+  #[cfg(feature = "webtransport")]
+  open: bool,
 }
 
 pub(super) enum Progress {
@@ -58,6 +61,8 @@ impl Out {
       chunks: [Bytes::new(), Bytes::new()],
       queued: 0,
       body: None,
+      #[cfg(feature = "webtransport")]
+      open: false,
     };
     if !body.is_end_stream() {
       match body.into_owned() {
@@ -79,6 +84,25 @@ impl Out {
       chunks: [Bytes::new(), Bytes::new()],
       queued: 0,
       body: None,
+      #[cfg(feature = "webtransport")]
+      open: false,
+    }
+  }
+
+  /// A head whose stream stays open once it is out.
+  #[cfg(feature = "webtransport")]
+  pub(super) fn keep_open(mut self) -> Self {
+    self.body = None;
+    self.open = true;
+    self
+  }
+
+  /// Ends an open stream, after `data` in a DATA frame if given.
+  #[cfg(feature = "webtransport")]
+  pub(super) fn finish_with(&mut self, data: Option<Bytes>, buf: &mut BytesMut) {
+    self.open = false;
+    if let Some(data) = data {
+      self.data(data, buf);
     }
   }
 
@@ -139,6 +163,8 @@ impl Out {
           Err(_) => return Progress::Failed,
         }
       }
+      #[cfg(feature = "webtransport")]
+      let waiting = waiting || self.open;
       if waiting {
         return Progress::Waiting;
       }

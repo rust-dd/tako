@@ -4,6 +4,7 @@ use std::hash::Hasher;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::task::Context;
+use std::time::Duration;
 use std::time::Instant;
 
 use bytes::Bytes;
@@ -20,12 +21,10 @@ use tako_rs_core::router::Mode;
 use tako_rs_core::router::Router;
 use tako_rs_core::server_support::Answer;
 use tako_rs_core::server_support::connection_router;
+use tako_rs_core::types::Response;
 use tako_rs_proto::h3::Code;
 use tako_rs_proto::h3::conn::Connection as Engine;
-use tako_rs_proto::h3::conn::Error;
 use tako_rs_proto::h3::conn::Event;
-use tako_rs_proto::h3::conn::UniEvent;
-use tako_rs_proto::h3::conn::UniKind;
 use tako_rs_proto::h3::conn::UniStream;
 
 use super::Settings;
@@ -36,10 +35,10 @@ use super::varint;
 use super::wake::Ready;
 
 /// Streams by ID: peers cannot pick colliding IDs, as each new one must be the next.
-type StreamMap<V> = HashMap<StreamId, V, BuildHasherDefault<IdHasher>>;
+pub(super) type StreamMap<V> = HashMap<StreamId, V, BuildHasherDefault<IdHasher>>;
 
 #[derive(Default)]
-struct IdHasher(u64);
+pub(super) struct IdHasher(u64);
 
 impl Hasher for IdHasher {
   fn finish(&self) -> u64 {
@@ -67,6 +66,9 @@ pub(super) struct Core<M: Mode> {
   )]
   pub(super) router: Arc<Arc<Router<M>>>,
   pub(super) info: ConnInfo,
+  /// A WebTransport session was offered to the router or runs.
+  #[cfg(feature = "webtransport")]
+  pub(super) offered: bool,
 }
 
 /// Driver state a connection borrows while it handles its events.
@@ -77,7 +79,10 @@ pub(super) struct Ctx<'a, 'b, M: Mode> {
   pub(super) handlers: &'a mut Handlers<Answer<M>>,
   pub(super) scratch: &'a mut Scratch,
   pub(super) ready: &'a Arc<Ready>,
-  #[cfg_attr(not(feature = "signals"), allow(dead_code))]
+  #[cfg_attr(
+    not(any(feature = "signals", feature = "webtransport")),
+    allow(dead_code)
+  )]
   pub(super) tasks: &'a mut FuturesUnordered<Task>,
 }
 
@@ -91,17 +96,54 @@ pub(super) struct Scratch {
   pub(super) date: Option<HeaderValue>,
 }
 
+#[allow(
+  clippy::large_enum_variant,
+  reason = "request streams are the common case, and boxing each would cost an allocation"
+)]
+pub(super) enum Stream {
+  Request(Exchange),
+  #[cfg(feature = "webtransport")]
+  Wt(super::wt::WtStream),
+}
+
+impl Stream {
+  #[cfg_attr(
+    not(feature = "webtransport"),
+    allow(
+      clippy::unnecessary_wraps,
+      reason = "only WebTransport adds other streams"
+    )
+  )]
+  pub(super) fn request(&mut self) -> Option<&mut Exchange> {
+    match self {
+      Self::Request(exchange) => Some(exchange),
+      #[cfg(feature = "webtransport")]
+      Self::Wt(_) => None,
+    }
+  }
+}
+
+#[allow(
+  clippy::struct_excessive_bools,
+  reason = "driver bookkeeping, the two ends of its life and the signals state are independent"
+)]
 pub(super) struct Conn<M: Mode> {
   pub(super) core: Core<M>,
-  streams: StreamMap<Exchange>,
-  uni: StreamMap<UniStream>,
-  control: Option<StreamId>,
-  control_out: Vec<Bytes>,
+  pub(super) streams: StreamMap<Stream>,
+  pub(super) uni: StreamMap<UniStream>,
+  pub(super) control: Option<StreamId>,
+  pub(super) control_out: Vec<Bytes>,
   /// The deadline this connection has in the driver's timer set.
   pub(super) timer: Option<Instant>,
   pub(super) dirty: bool,
   /// Closed by either side: its streams are gone and it only drains.
   pub(super) closed: bool,
+  /// QUIC is done with it.
+  pub(super) drained: bool,
+  #[cfg(feature = "webtransport")]
+  pub(super) session: Option<super::wt::Session>,
+  #[cfg(feature = "webtransport")]
+  pub(super) grace: Duration,
   #[cfg(feature = "signals")]
   opened: bool,
 }
@@ -113,12 +155,16 @@ impl<M: Mode> Conn<M> {
     settings: &Settings,
   ) -> Self {
     let peer = quic.remote_address();
+    #[cfg(not(feature = "webtransport"))]
+    let _: Duration = settings.goaway_grace;
     Self {
       core: Core {
         quic,
         h3: Engine::new(settings.engine),
         router: connection_router(router),
         info: info(peer, None),
+        #[cfg(feature = "webtransport")]
+        offered: false,
       },
       streams: StreamMap::default(),
       uni: StreamMap::default(),
@@ -127,6 +173,11 @@ impl<M: Mode> Conn<M> {
       timer: None,
       dirty: false,
       closed: false,
+      drained: false,
+      #[cfg(feature = "webtransport")]
+      session: None,
+      #[cfg(feature = "webtransport")]
+      grace: settings.goaway_grace,
       #[cfg(feature = "signals")]
       opened: false,
     }
@@ -139,6 +190,8 @@ impl<M: Mode> Conn<M> {
         self.close(code, ctx.now);
       }
     }
+    #[cfg(feature = "webtransport")]
+    self.drive_session(ctx);
   }
 
   fn event(&mut self, event: QuicEvent, ctx: &mut Ctx<'_, '_, M>) -> Result<(), Code> {
@@ -171,32 +224,53 @@ impl<M: Mode> Conn<M> {
       QuicEvent::Stream(StreamEvent::Opened { dir: Dir::Uni }) => {
         while let Some(id) = self.core.quic.streams().accept(Dir::Uni) {
           self.uni.insert(id, UniStream::new());
-          self.read_uni(id)?;
+          self.read_uni(id, ctx)?;
         }
       }
-      QuicEvent::Stream(StreamEvent::Readable { id }) => match id.dir() {
-        Dir::Bi => self.on_stream(id, |x, core| x.read(core, id, ctx))?,
-        Dir::Uni => self.read_uni(id)?,
-      },
+      QuicEvent::Stream(StreamEvent::Readable { id }) => {
+        if self.uni.contains_key(&id) {
+          self.read_uni(id, ctx)?;
+        } else {
+          self.on_stream(id, ctx, |x, core, ctx| x.read(core, id, ctx))?;
+        }
+      }
       QuicEvent::Stream(StreamEvent::Writable { id }) => {
         if Some(id) == self.control {
           self.flush_control();
         } else {
-          self.on_stream(id, |x, core| {
+          self.on_stream(id, ctx, |x, core, ctx| {
             x.writable(core, id, ctx);
             Ok(())
           })?;
         }
       }
-      QuicEvent::Stream(StreamEvent::Stopped { id, .. }) => self.on_stream(id, |x, core| {
-        x.stopped(core, id);
-        Ok(())
-      })?,
+      QuicEvent::Stream(StreamEvent::Stopped { id, error_code }) => {
+        match self.streams.get_mut(&id) {
+          Some(Stream::Request(exchange)) => {
+            exchange.stopped(&mut self.core, id);
+            if exchange.is_done() {
+              self.streams.remove(&id);
+            }
+          }
+          #[cfg(feature = "webtransport")]
+          Some(Stream::Wt(stream)) => stream.stopped(error_code),
+          None => {}
+        }
+        #[cfg(not(feature = "webtransport"))]
+        let _ = error_code;
+      }
       QuicEvent::Stream(StreamEvent::Available { dir: Dir::Uni }) if self.control.is_none() => {
         self.open_control();
       }
       QuicEvent::Stream(StreamEvent::Finished { .. } | StreamEvent::Available { .. }) => {}
-      QuicEvent::DatagramReceived => while self.core.quic.datagrams().recv().is_some() {},
+      QuicEvent::DatagramReceived => {
+        while let Some(datagram) = self.core.quic.datagrams().recv() {
+          #[cfg(feature = "webtransport")]
+          self.datagram(&datagram);
+          #[cfg(not(feature = "webtransport"))]
+          drop(datagram);
+        }
+      }
       QuicEvent::DatagramsUnblocked => {}
     }
     Ok(())
@@ -206,10 +280,9 @@ impl<M: Mode> Conn<M> {
     match self.core.h3.accept_request(id.into()) {
       Ok(recv) => {
         let mut exchange = Exchange::new(recv);
-        exchange.read(&mut self.core, id, ctx)?;
-        if !exchange.is_done() {
-          self.streams.insert(id, exchange);
-        }
+        let result = exchange.read(&mut self.core, id, ctx);
+        self.settle(id, exchange, ctx);
+        result?;
       }
       Err(code) => {
         let _ = self.core.quic.send_stream(id).reset(varint(code));
@@ -219,150 +292,100 @@ impl<M: Mode> Conn<M> {
     Ok(())
   }
 
-  /// Runs `f` on stream `id`, forgetting the stream once it is done.
+  /// Runs `f` on request stream `id`, or moves the bytes of a WebTransport stream.
   fn on_stream(
     &mut self,
     id: StreamId,
-    f: impl FnOnce(&mut Exchange, &mut Core<M>) -> Result<(), Code>,
+    ctx: &mut Ctx<'_, '_, M>,
+    f: impl FnOnce(&mut Exchange, &mut Core<M>, &mut Ctx<'_, '_, M>) -> Result<(), Code>,
   ) -> Result<(), Code> {
-    let Some(exchange) = self.streams.get_mut(&id) else {
+    let Some(stream) = self.streams.get_mut(&id) else {
       return Ok(());
     };
-    let result = f(exchange, &mut self.core);
-    if exchange.is_done() {
-      self.streams.remove(&id);
+    let Some(exchange) = stream.request() else {
+      #[cfg(feature = "webtransport")]
+      if let Stream::Wt(stream) = stream
+        && stream.pump(&mut self.core.quic, id)
+      {
+        self.streams.remove(&id);
+      }
+      return Ok(());
+    };
+    let result = f(exchange, &mut self.core, ctx);
+    if (exchange.is_done() || exchange.has_news())
+      && let Some(Stream::Request(exchange)) = self.streams.remove(&id)
+    {
+      self.settle(id, exchange, ctx);
     }
+    #[cfg(feature = "webtransport")]
+    self.watch_connect(id);
     result
+  }
+
+  /// Keeps a request stream that is not done, after it may have become WebTransport's.
+  fn settle(&mut self, id: StreamId, exchange: Exchange, ctx: &mut Ctx<'_, '_, M>) {
+    #[cfg(feature = "webtransport")]
+    let Some(exchange) = self.take_over(id, exchange, ctx) else {
+      return;
+    };
+    #[cfg(not(feature = "webtransport"))]
+    let _ = ctx;
+    if !exchange.is_done() {
+      self.streams.insert(id, Stream::Request(exchange));
+    }
   }
 
   /// The waker of stream `id` fired.
   pub(super) fn wake(&mut self, id: StreamId, ctx: &mut Ctx<'_, '_, M>) {
-    if let Err(code) = self.on_stream(id, |x, core| x.wake(core, id, ctx)) {
+    if let Err(code) = self.on_stream(id, ctx, |x, core, ctx| x.wake(core, id, ctx)) {
       self.close(code, ctx.now);
+    }
+    #[cfg(feature = "webtransport")]
+    if self
+      .session
+      .as_ref()
+      .is_some_and(|session| session.connect == id)
+    {
+      self.drive_session(ctx);
     }
   }
 
   /// The handler of stream `id` returned.
-  pub(super) fn respond(
-    &mut self,
-    id: StreamId,
-    response: tako_rs_core::types::Response,
-    ctx: &mut Ctx<'_, '_, M>,
-  ) {
-    let _ = self.on_stream(id, |x, core| {
+  pub(super) fn respond(&mut self, id: StreamId, response: Response, ctx: &mut Ctx<'_, '_, M>) {
+    let _ = self.on_stream(id, ctx, |x, core, ctx| {
       x.respond(core, id, response, ctx);
       Ok(())
     });
-  }
-
-  fn read_uni(&mut self, id: StreamId) -> Result<(), Code> {
-    let Some(uni) = self.uni.get_mut(&id) else {
-      return Ok(());
-    };
-    let Core { quic, h3, .. } = &mut self.core;
-    let mut ended = false;
-    let mut stop = None;
-    let mut failure = None;
-    match quic.recv_stream(id).read(true) {
-      Ok(mut chunks) => loop {
-        match chunks.next(usize::MAX) {
-          Ok(Some(chunk)) => {
-            let mut input = chunk.bytes;
-            loop {
-              match uni.recv(h3, &mut input) {
-                Ok(Some(UniEvent::Opened(UniKind::Unknown(_)))) => {
-                  stop = Some(Code::H3_STREAM_CREATION_ERROR);
-                }
-                Ok(Some(_)) => {}
-                Ok(None) => break,
-                Err(error) => {
-                  failure = Some(error);
-                  break;
-                }
-              }
-            }
-            if stop.is_some() || failure.is_some() {
-              break;
-            }
-          }
-          Ok(None) | Err(quinn_proto::ReadError::Reset(_)) => {
-            ended = true;
-            break;
-          }
-          Err(quinn_proto::ReadError::Blocked) => break,
-        }
-      },
-      Err(_) => ended = true,
-    }
-    match failure {
-      Some(Error::Connection(code)) => return Err(code),
-      Some(Error::Stream(code)) => stop = Some(code),
-      Some(Error::HeadTooLarge) => stop = Some(Code::H3_EXCESSIVE_LOAD),
-      None => {}
-    }
-    if let Some(code) = stop {
-      let _ = quic.recv_stream(id).stop(varint(code));
-      self.uni.remove(&id);
-    } else if ended {
-      let result = uni.finish(h3);
-      self.uni.remove(&id);
-      if let Err(Error::Connection(code)) = result {
-        return Err(code);
-      }
-    }
-    Ok(())
-  }
-
-  fn open_control(&mut self) {
-    if self.control.is_some() {
-      return;
-    }
-    let Some(id) = self.core.quic.streams().open(Dir::Uni) else {
-      return;
-    };
-    self.control = Some(id);
-    let mut out = BytesMut::new();
-    self.core.h3.open_control(&mut out);
-    self.control_out.push(out.freeze());
-    self.flush_control();
-  }
-
-  fn flush_control(&mut self) {
-    let Some(id) = self.control else {
-      return;
-    };
-    if let Ok(written) = self
-      .core
-      .quic
-      .send_stream(id)
-      .write_chunks(&mut self.control_out)
-    {
-      self.control_out.drain(..written.chunks);
-    }
-  }
-
-  /// Starts a graceful close: GOAWAY, after which new requests are rejected.
-  pub(super) fn go_away(&mut self) {
-    if self.closed {
-      return;
-    }
-    if self.control.is_none() {
-      self.close(Code::H3_NO_ERROR, Instant::now());
-      return;
-    }
-    let mut out = BytesMut::new();
-    if self.core.h3.goaway(&mut out) {
-      self.control_out.push(out.freeze());
-      self.flush_control();
-    }
   }
 
   /// A handler or a response is still in progress, or response bytes are not acknowledged
   /// yet: closing drops what QUIC has not delivered.
   pub(super) fn is_busy(&mut self) -> bool {
     let control = usize::from(self.control.is_some());
-    self.streams.values().any(Exchange::is_busy)
-      || self.core.quic.streams().send_streams() > control
+    self.streams.values().any(|stream| match stream {
+      Stream::Request(exchange) => exchange.is_busy(),
+      #[cfg(feature = "webtransport")]
+      Stream::Wt(_) => true,
+    }) || self.core.quic.streams().send_streams() > control
+  }
+
+  /// The next deadline: QUIC's, or that of a session's end.
+  pub(super) fn deadline(&mut self) -> Option<Instant> {
+    let quic = self.core.quic.poll_timeout();
+    #[cfg(feature = "webtransport")]
+    if let Some(at) = self.session.as_ref().and_then(super::wt::Session::deadline) {
+      return Some(quic.map_or(at, |quic| quic.min(at)));
+    }
+    quic
+  }
+
+  /// QUIC drained it and nothing of it still runs.
+  pub(super) fn is_finished(&self) -> bool {
+    #[cfg(feature = "webtransport")]
+    if self.session.is_some() {
+      return false;
+    }
+    self.drained
   }
 
   /// Closes the connection with `code` and drops every stream.
@@ -375,7 +398,9 @@ impl<M: Mode> Conn<M> {
 
   fn shut(&mut self) {
     self.closed = true;
-    for exchange in self.streams.values_mut() {
+    #[cfg(feature = "webtransport")]
+    self.lose_session();
+    for exchange in self.streams.values_mut().filter_map(Stream::request) {
       exchange.abort();
     }
     self.streams.clear();

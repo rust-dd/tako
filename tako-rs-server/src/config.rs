@@ -5,10 +5,10 @@ use std::time::Duration;
 mod validation;
 pub use validation::ServerConfigError;
 
-/// QUIC congestion controller for HTTP/3, from `quinn::congestion` without a quinn dependency.
+/// QUIC congestion controller of HTTP/3 and raw QUIC connections.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum H3Congestion {
-  /// CUBIC — quinn's default and the most widely deployed.
+  /// CUBIC — the default and the most widely deployed.
   #[default]
   Cubic,
   /// `NewReno` — older, conservative.
@@ -36,13 +36,14 @@ pub struct ServerConfig {
   pub h2_max_send_buf_size: usize,
   /// HTTP/2 keep-alive ping interval. `None` or zero disables.
   pub h2_keep_alive_interval: Option<Duration>,
-  /// HTTP/3 cap on concurrent client-initiated bidirectional streams. Maps to
-  /// `quinn::TransportConfig::max_concurrent_bidi_streams`.
+  /// Cap on concurrent client-initiated bidirectional QUIC streams: HTTP/3 requests and
+  /// WebTransport streams.
   pub h3_max_concurrent_bidi_streams: u32,
-  /// HTTP/3 cap on concurrent client-initiated unidirectional streams. Maps to
-  /// `quinn::TransportConfig::max_concurrent_uni_streams`.
+  /// Cap on concurrent client-initiated unidirectional QUIC streams; HTTP/3 listeners allow at
+  /// least 3, for the client's control and QPACK streams.
   pub h3_max_concurrent_uni_streams: u32,
-  /// HTTP/3 idle timeout without QUIC packets in either direction; `None` keeps quinn's default.
+  /// Idle timeout without QUIC packets in either direction, 30 s by default; zero disables it
+  /// and `None` also means 30 s.
   pub h3_max_idle_timeout: Option<Duration>,
   /// HTTP/3 congestion controller, CUBIC by default.
   pub h3_congestion: H3Congestion,

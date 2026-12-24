@@ -88,7 +88,6 @@ impl ConnectionConfig {
   }
 
   /// The config an endpoint falls back to, without a qlog stream.
-  #[cfg_attr(feature = "webtransport", allow(dead_code))]
   pub(crate) fn endpoint(&self) -> Arc<ServerConfig> {
     Arc::clone(&self.base)
   }

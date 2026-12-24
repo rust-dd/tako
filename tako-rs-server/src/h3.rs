@@ -2,12 +2,15 @@
 //! connections and polls request handlers inline, with no task per connection or per request.
 
 mod conn;
+mod control;
 mod driver;
 mod handlers;
 mod request;
 mod response;
 mod udp;
 mod wake;
+#[cfg(feature = "webtransport")]
+mod wt;
 
 use std::future::Future;
 use std::pin::Pin;
@@ -48,8 +51,18 @@ struct Settings {
 
 impl Settings {
   fn new(config: &ServerConfig) -> Self {
+    // Browsers require extended CONNECT, datagrams and the session limit before a session.
+    #[cfg(feature = "webtransport")]
+    let engine = Config {
+      enable_connect_protocol: true,
+      enable_datagram: true,
+      webtransport_sessions: Some(1),
+      ..Config::default()
+    };
+    #[cfg(not(feature = "webtransport"))]
+    let engine = Config::default();
     Self {
-      engine: Config::default(),
+      engine,
       goaway_grace: config.h3_goaway_grace.min(config.drain_timeout),
       drain_timeout: config.drain_timeout,
       retry: config.h3_use_retry,

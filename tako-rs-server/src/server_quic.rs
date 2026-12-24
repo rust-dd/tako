@@ -13,7 +13,6 @@ use tako_rs_core::types::BoxError;
 
 use crate::ServerConfig;
 use crate::quic::BoundEndpoint;
-use crate::quic::QuicApp;
 
 #[cfg(feature = "compio")]
 pub(crate) mod on_compio;
@@ -97,13 +96,9 @@ where
   H: Fn(RawQuicSession) -> F + Send + Sync + 'static,
   F: Future<Output = ()> + Send + 'static,
 {
-  on_tokio::accept_loop(
-    bound,
-    Some(signal),
-    config,
-    QuicApp::Raw,
-    move |conn, _, _, _| handler(RawQuicSession { conn }),
-  )
+  on_tokio::accept_loop(bound, Some(signal), config, move |conn| {
+    handler(RawQuicSession { conn })
+  })
   .await
 }
 
@@ -119,7 +114,7 @@ where
   H: Fn(RawQuicSession) -> F + 'static,
   F: Future<Output = ()> + 'static,
 {
-  on_compio::accept_loop(bound, signal, config, QuicApp::Raw, move |conn, _, _, _| {
+  on_compio::accept_loop(bound, signal, config, move |conn| {
     handler(RawQuicSession { conn })
   })
   .await

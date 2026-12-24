@@ -1,10 +1,8 @@
 //! The raw QUIC accept loop on compio, over `compio-quic`.
 
 use std::future::Future;
-use std::net::SocketAddr;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::Duration;
 
 use compio::quic::Connection;
 use compio::quic::Endpoint;
@@ -16,12 +14,10 @@ use futures_util::stream::FuturesUnordered;
 #[cfg(feature = "signals")]
 use tako_rs_core::signals::transport as signal_tx;
 use tako_rs_core::types::BoxError;
-use tokio_util::sync::CancellationToken;
 
 use crate::ServerConfig;
 use crate::quic::BoundEndpoint;
 use crate::quic::ConnectionConfig;
-use crate::quic::QuicApp;
 
 /// A QUIC endpoint on `socket`; must run inside the compio runtime that drives it.
 pub(crate) fn endpoint_on(
@@ -41,17 +37,16 @@ pub(crate) fn endpoint_on(
   })
 }
 
-/// Serves every connection `bound` accepts with `serve` until `signal`, then cancels the token
-/// `serve` got and waits up to the drain timeout.
+/// Serves every connection `bound` accepts with `serve` until `signal`, then waits up to the
+/// drain timeout.
 pub(crate) async fn accept_loop<S, F>(
   bound: BoundEndpoint<Endpoint>,
   signal: impl Future<Output = ()>,
   config: ServerConfig,
-  app: QuicApp,
   serve: S,
 ) -> Result<(), BoxError>
 where
-  S: Fn(Connection, SocketAddr, CancellationToken, Duration) -> F + 'static,
+  S: Fn(Connection) -> F + 'static,
   F: Future<Output = ()> + 'static,
 {
   config.validate()?;
@@ -60,7 +55,7 @@ where
     endpoint,
     connections: connection_config,
   } = bound;
-  let name = app.name();
+  let name = "QUIC";
   let serve = Rc::new(serve);
   #[cfg(feature = "tako-tracing")]
   tako_rs_core::tracing::init_tracing();
@@ -74,12 +69,10 @@ where
 
   let mut connections = FuturesUnordered::new();
   let drain_timeout = config.drain_timeout;
-  let goaway_grace = config.h3_goaway_grace.min(drain_timeout);
   let h3_use_retry = config.h3_use_retry;
   let max_conn_semaphore = config
     .max_connections
     .map(|n| Arc::new(tokio::sync::Semaphore::new(n)));
-  let conn_shutdown = CancellationToken::new();
   let mut signal = std::pin::pin!(signal);
 
   loop {
@@ -107,7 +100,6 @@ where
           None
         };
         let serve = Rc::clone(&serve);
-        let conn_shutdown = conn_shutdown.clone();
         let incoming =
           match incoming.accept_with(Arc::unwrap_or_clone(connection_config.for_connection())) {
             Ok(incoming) => incoming,
@@ -121,25 +113,16 @@ where
           let _permit = permit;
           match incoming.await {
             Ok(conn) => {
+              #[cfg(feature = "signals")]
               let remote_addr = conn.remote_address();
 
               #[cfg(feature = "signals")]
-              signal_tx::emit_connection_opened(
-                &remote_addr.to_string(),
-                true,
-                Some(app.protocol()),
-              )
-              .await;
+              signal_tx::emit_connection_opened(&remote_addr.to_string(), true, Some("quic")).await;
 
-              serve(conn, remote_addr, conn_shutdown, goaway_grace).await;
+              serve(conn).await;
 
               #[cfg(feature = "signals")]
-              signal_tx::emit_connection_closed(
-                &remote_addr.to_string(),
-                true,
-                Some(app.protocol()),
-              )
-              .await;
+              signal_tx::emit_connection_closed(&remote_addr.to_string(), true, Some("quic")).await;
             }
             Err(e) => {
               tracing::error!("QUIC connection failed: {e}");
@@ -155,7 +138,6 @@ where
     }
   }
 
-  conn_shutdown.cancel();
   let deadline = std::time::Instant::now() + drain_timeout;
   if compio::time::timeout_at(deadline, async {
     while connections.next().await.is_some() {}
