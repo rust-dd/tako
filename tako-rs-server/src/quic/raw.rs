@@ -24,7 +24,6 @@ use session::Shared;
 use super::App;
 use super::Conn;
 use super::Io;
-use super::LocalTask;
 use super::SendTask;
 use super::Session;
 use super::StreamMap;
@@ -35,16 +34,9 @@ use crate::ServerConfig;
 // `pub` in a private module: the sealed `Runtime` names it as its handler type.
 #[derive(Clone)]
 pub enum QuicHandler {
-  #[cfg_attr(
-    feature = "compio",
-    allow(dead_code, reason = "Tokio listeners make it")
-  )]
   Shared(Arc<dyn Fn(RawQuicSession) -> SendTask + Send + Sync>),
-  #[cfg_attr(
-    not(feature = "compio"),
-    allow(dead_code, reason = "compio listeners make it")
-  )]
-  Local(Arc<dyn Fn(RawQuicSession) -> LocalTask + Send + Sync>),
+  #[cfg(feature = "compio")]
+  Local(Arc<dyn Fn(RawQuicSession) -> super::LocalTask + Send + Sync>),
 }
 
 /// The raw QUIC side of one driver.
@@ -147,22 +139,25 @@ impl RawConn {
     const WHAT: &str = "raw QUIC session handler";
     let session = RawQuicSession::new(Arc::clone(&self.shared));
     let shared = Arc::clone(&self.shared);
-    let pushed = match &app.handler {
+    match &app.handler {
       QuicHandler::Shared(handler) => {
         let handler = Arc::clone(handler);
         let run = super::guard::run(WHAT, move || handler(session));
         io.tasks.push(Box::pin(finished(run, shared)));
-        Ok(())
       }
+      #[cfg(feature = "compio")]
       QuicHandler::Local(handler) => {
         let handler = Arc::clone(handler);
         let run = super::guard::run(WHAT, move || handler(session));
-        io.tasks.push_local(Box::pin(finished(run, shared)))
+        if io
+          .tasks
+          .push_local(Box::pin(finished(run, shared)))
+          .is_err()
+        {
+          tracing::error!("a compio raw QUIC handler needs a thread-per-core worker");
+          self.shared.quic.handler_finished();
+        }
       }
-    };
-    if pushed.is_err() {
-      tracing::error!("a !Send raw QUIC handler needs a thread-per-core worker");
-      self.shared.quic.handler_finished();
     }
     self.started = true;
     #[cfg(feature = "signals")]

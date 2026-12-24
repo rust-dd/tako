@@ -5,7 +5,6 @@
 //!
 //! ## With a raw TCP listener
 //! ```rust,no_run
-//! # #[cfg(not(feature = "compio"))]
 //! # fn example() -> Result<(), tako::ServerError> {
 //! use tako::Backend;
 //! use tako::Server;
@@ -26,13 +25,10 @@
 //!   )
 //!   .serve(Router::new())
 //! # }
-//! # #[cfg(feature = "compio")]
-//! # fn example() {}
 //! ```
 //!
 //! ## HTTP server with PROXY protocol
 //! ```rust,no_run
-//! # #[cfg(not(feature = "compio"))]
 //! # fn example() -> Result<(), tako::ServerError> {
 //! use tako::Backend;
 //! use tako::Server;
@@ -43,13 +39,6 @@
 //!   .thread_per_core(Backend::Tokio)
 //!   .listen(Proxy(Http1), "0.0.0.0:8080")
 //!   .serve(Router::new())
-//! # }
-//! # #[cfg(feature = "compio")]
-//! # fn example() -> Result<(), tako::ServerError> {
-//! # tako::Server::builder()
-//! #   .thread_per_core(tako::Backend::Compio)
-//! #   .listen(tako::server::Proxy(tako::server::Http1), "0.0.0.0:8080")
-//! #   .serve(tako::router::Router::new())
 //! # }
 //! ```
 
@@ -67,7 +56,6 @@ pub use tako_rs_proto::proxy::ProxyVersion;
 
 /// Reads a v1 or v2 header and leaves the stream at the first byte after it; an unrecognized or
 /// malformed header is an `InvalidData` error.
-#[cfg(not(feature = "compio"))]
 pub async fn read_proxy_protocol<R: tokio::io::AsyncReadExt + Unpin>(
   reader: &mut R,
 ) -> io::Result<ProxyHeader> {
@@ -87,10 +75,10 @@ pub async fn read_proxy_protocol<R: tokio::io::AsyncReadExt + Unpin>(
   }
 }
 
-/// Reads a v1 or v2 header and leaves the stream at the first byte after it; an unrecognized or
-/// malformed header is an `InvalidData` error.
+/// [`read_proxy_protocol`] for a compio stream, such as one a `Tcp` handler gets on
+/// `Backend::Compio`.
 #[cfg(feature = "compio")]
-pub async fn read_proxy_protocol<R: compio::io::AsyncRead>(
+pub async fn read_proxy_protocol_compio<R: compio::io::AsyncRead>(
   reader: &mut R,
 ) -> io::Result<ProxyHeader> {
   use compio::buf::IntoInner;

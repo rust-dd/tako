@@ -4,6 +4,7 @@ use std::future::Future;
 use std::io;
 use std::sync::Arc;
 
+use tako_rs_core::router::Locality;
 use tako_rs_core::router::Mode;
 use tako_rs_core::router::Router;
 use tako_rs_core::server_support::Leased;
@@ -16,7 +17,6 @@ use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 
 use super::Serving;
-use super::Spawn;
 use crate::ServerConfig;
 use crate::serve::Peer;
 use crate::serve::Protocol;
@@ -50,14 +50,13 @@ where
     self.protocol.is_tls()
   }
 
-  fn start<G: Send + 'static>(
+  fn start<Loc: Locality, G: Send + 'static>(
     &self,
     connections: &mut JoinSet<()>,
-    spawn: Spawn,
     connection: (S, Peer, G),
     cancel: &CancellationToken,
   ) {
-    M::spawn_http(self, connections, spawn, connection, cancel);
+    M::spawn_http::<Loc, _, _>(self, connections, connection, cancel);
   }
 
   fn stop(&self) {

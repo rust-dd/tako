@@ -171,16 +171,10 @@ impl TlsCert {
 ///
 /// let resolver = Arc::new(ReloadableResolver::from_pem("cert.pem", "key.pem")?);
 /// let cert = TlsCert::resolver(resolver.clone());
-/// # #[cfg(not(feature = "compio"))]
 /// let _server = Server::builder()
 ///   .thread_per_core(Backend::Tokio)
 ///   .listen(Tls(cert), "0.0.0.0:8443")
 ///   .start(Router::new())?;
-/// # #[cfg(feature = "compio")]
-/// # let _server = Server::builder()
-/// #   .thread_per_core(Backend::Compio)
-/// #   .listen(Tls(cert), "0.0.0.0:8443")
-/// #   .start(Router::new())?;
 /// // Later, after a cert rotation:
 /// resolver.reload_from_pem("cert.pem", "key.pem")?;
 /// # Ok(())

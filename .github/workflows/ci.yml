@@ -207,13 +207,6 @@ jobs:
       - name: Build the examples workspace
         working-directory: examples
         run: cargo build --workspace
-      - name: Build the compio examples
-        working-directory: examples
-        run: |
-          set -euo pipefail
-          for example in autobahn-echo-compio bench-pt hello-world-compio streams-compio tls-compio websocket-compio; do
-            cargo build -p "${example}" --features compio
-          done
       - name: Build bench-ntex
         run: cargo build --manifest-path examples/bench-ntex/Cargo.toml
 

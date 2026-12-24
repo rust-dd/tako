@@ -63,6 +63,9 @@ impl super::sealed::Sealed for Compio {
   // On Windows a socket stays on the completion port of the worker that accepted it.
   const MOVES_CONNECTIONS: bool = cfg!(unix);
 
+  #[cfg(all(target_os = "linux", feature = "vsock"))]
+  const VSOCK: bool = false;
+
   fn run_worker<M: ServeMode>(
     id: usize,
     listeners: Vec<WorkerListener<Self, WorkerBalance>>,
@@ -141,7 +144,7 @@ async fn serve_socket<M: ServeMode>(
       let listener = compio::net::TcpListener::from_std(listener)?;
       match balance {
         Some(balance) => {
-          let listener = crate::server::balance::Balanced::new(listener, balance)?;
+          let listener = crate::server::balance::on_compio::Balanced::new(listener, balance)?;
           accept_loop(listener, http(protocol), config, stop).await
         }
         None => accept_loop(listener, http(protocol), config, stop).await,
@@ -191,7 +194,7 @@ async fn serve_socket<M: ServeMode>(
     (Serve::Udp(handler), Socket::Udp(socket)) => {
       let socket = compio::net::UdpSocket::from_std(socket)?;
       let handler = move |data, peer, socket| handler(data, peer, socket);
-      crate::server_udp::run_socket(socket, handler, stop, (**config).clone()).await?;
+      crate::server_udp::run_socket_compio(socket, handler, stop, (**config).clone()).await?;
       Ok(())
     }
     #[allow(

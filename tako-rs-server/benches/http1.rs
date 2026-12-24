@@ -1,7 +1,6 @@
 //! Local HTTP/1 keepalive/pipelining control with separate client and server runtimes.
 //! Uses the multi-threaded Tokio server, not the thread-per-core profile the Arena runs.
 
-#[cfg(not(feature = "compio"))]
 mod tokio_benchmark {
   use std::time::Duration;
   use std::time::Instant;
@@ -166,8 +165,5 @@ mod tokio_benchmark {
 }
 
 fn main() {
-  #[cfg(not(feature = "compio"))]
   tokio_benchmark::benchmark();
-  #[cfg(feature = "compio")]
-  eprintln!("The HTTP/1 control uses Tokio; run without the compio feature.");
 }

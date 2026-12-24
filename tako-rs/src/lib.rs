@@ -90,7 +90,6 @@ pub mod server {
   pub use tako_rs_server::BidiStream;
   #[cfg(feature = "compio")]
   pub use tako_rs_server::Compio;
-  #[cfg(not(feature = "compio"))]
   pub use tako_rs_server::CurrentRuntime;
   #[cfg(feature = "http3")]
   pub use tako_rs_server::DatagramError;
@@ -104,7 +103,6 @@ pub mod server {
   pub use tako_rs_server::IntoAddress;
   pub use tako_rs_server::Listen;
   pub use tako_rs_server::Mode;
-  #[cfg(not(feature = "compio"))]
   pub use tako_rs_server::MultiThreaded;
   #[cfg(feature = "proxy-protocol")]
   pub use tako_rs_server::Proxy;
@@ -131,7 +129,6 @@ pub mod server {
   #[cfg(feature = "tls")]
   pub use tako_rs_server::Tls;
   pub use tako_rs_server::TlsCert;
-  #[cfg(not(feature = "compio"))]
   pub use tako_rs_server::Tokio;
   #[cfg(feature = "udp")]
   pub use tako_rs_server::Udp;

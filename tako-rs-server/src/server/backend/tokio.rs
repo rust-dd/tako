@@ -12,7 +12,6 @@ use tako_rs_core::router::Locality;
 use tako_rs_core::types::BoxError;
 
 use crate::serve::mode::ServeMode;
-use crate::serve::on_tokio::Spawn;
 use crate::server::balance::WorkerBalance;
 use crate::server::bind::Serve;
 use crate::server::bind::Socket;
@@ -64,6 +63,9 @@ impl super::sealed::Sealed for Tokio {
   type QuicHandler = crate::quic::QuicHandler;
 
   const MOVES_CONNECTIONS: bool = true;
+
+  #[cfg(all(target_os = "linux", feature = "vsock"))]
+  const VSOCK: bool = true;
 
   fn run_worker<M: ServeMode>(
     id: usize,
@@ -150,11 +152,6 @@ pub(crate) async fn serve_socket<M: ServeMode, L: Locality>(
   use crate::serve::on_tokio::UnixSocket;
   use crate::serve::on_tokio::accept_loop;
 
-  let spawn = if L::LOCAL {
-    Spawn::Local
-  } else {
-    Spawn::Shared
-  };
   let config = &ctx.config;
   let http = |protocol| Arc::new(HttpServing::new(ctx.service(protocol), config));
   match (serve, socket) {
@@ -162,10 +159,10 @@ pub(crate) async fn serve_socket<M: ServeMode, L: Locality>(
       let listener = tokio::net::TcpListener::from_std(listener)?;
       match balance {
         Some(balance) => {
-          let listener = crate::server::balance::Balanced::new(listener, balance)?;
-          accept_loop(listener, http(protocol), config, stop, spawn).await
+          let listener = crate::server::balance::on_tokio::Balanced::new(listener, balance)?;
+          accept_loop::<L, _, _>(listener, http(protocol), config, stop).await
         }
-        None => accept_loop(listener, http(protocol), config, stop, spawn).await,
+        None => accept_loop::<L, _, _>(listener, http(protocol), config, stop).await,
       }
     }
     #[cfg(unix)]
@@ -178,12 +175,12 @@ pub(crate) async fn serve_socket<M: ServeMode, L: Locality>(
       },
     ) => {
       let listener = UnixSocket::from_std(listener, path, owner)?;
-      accept_loop(listener, http(protocol), config, stop, spawn).await
+      accept_loop::<L, _, _>(listener, http(protocol), config, stop).await
     }
     #[cfg(all(target_os = "linux", feature = "vsock"))]
     (Serve::Http(protocol), Socket::Vsock { cid, port }) => {
       let listener = tokio_vsock::VsockListener::bind(tokio_vsock::VsockAddr::new(cid, port))?;
-      accept_loop(listener, http(protocol), config, stop, spawn).await
+      accept_loop::<L, _, _>(listener, http(protocol), config, stop).await
     }
     #[cfg(feature = "http3")]
     (Serve::H3(connections), Socket::Udp(socket)) => {
@@ -199,7 +196,7 @@ pub(crate) async fn serve_socket<M: ServeMode, L: Locality>(
     }
     (Serve::Tcp(handler), Socket::Tcp(listener)) => {
       let listener = tokio::net::TcpListener::from_std(listener)?;
-      accept_loop(listener, RawTcp(handler), config, stop, spawn).await
+      accept_loop::<L, _, _>(listener, RawTcp(handler), config, stop).await
     }
     #[cfg(unix)]
     (
@@ -211,7 +208,7 @@ pub(crate) async fn serve_socket<M: ServeMode, L: Locality>(
       },
     ) => {
       let listener = UnixSocket::from_std(listener, path, owner)?;
-      accept_loop(listener, RawUnix(handler), config, stop, spawn).await
+      accept_loop::<L, _, _>(listener, RawUnix(handler), config, stop).await
     }
     #[cfg(feature = "udp")]
     (Serve::Udp(handler), Socket::Udp(socket)) => {

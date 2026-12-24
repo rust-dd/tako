@@ -1,6 +1,5 @@
 //! Loopback HTTP/3 throughput with separate client and server runtimes.
 
-#[cfg(not(feature = "compio"))]
 mod tokio_benchmark {
   use std::sync::Arc;
   use std::time::Duration;
@@ -162,8 +161,5 @@ mod tokio_benchmark {
 }
 
 fn main() {
-  #[cfg(not(feature = "compio"))]
   tokio_benchmark::benchmark();
-  #[cfg(feature = "compio")]
-  eprintln!("The HTTP/3 benchmark uses Tokio; run without the compio feature.");
 }

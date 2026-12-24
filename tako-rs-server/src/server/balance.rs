@@ -11,14 +11,8 @@ use tokio::sync::mpsc;
 use crate::serve::Peer;
 
 #[cfg(feature = "compio")]
-mod on_compio;
-#[cfg(not(feature = "compio"))]
-mod on_tokio;
-
-#[cfg(feature = "compio")]
-pub(crate) use on_compio::Balanced;
-#[cfg(not(feature = "compio"))]
-pub(crate) use on_tokio::Balanced;
+pub(crate) mod on_compio;
+pub(crate) mod on_tokio;
 
 /// An accepted connection on its way to another worker.
 type Handoff = (std::net::TcpStream, SocketAddr);
