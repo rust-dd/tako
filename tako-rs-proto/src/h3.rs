@@ -2,8 +2,11 @@
 //! QUIC library that hands out stream bytes.
 
 mod code;
+pub mod conn;
 pub mod frame;
 pub mod qpack;
+mod settings;
 pub mod varint;
 
 pub use code::Code;
+pub use settings::Settings;

@@ -166,3 +166,19 @@ pub fn goaway(id: u64, out: &mut impl BufMut) {
   head(GOAWAY, varint::size(id) as u64, out);
   varint::encode(id, out);
 }
+
+/// Appends a HEADERS frame whose field section `encode` writes, patching in its length after.
+pub(crate) fn headers(out: &mut BytesMut, encode: impl FnOnce(&mut BytesMut)) {
+  varint::encode(HEADERS, out);
+  let at = out.len();
+  out.put_u8(0);
+  encode(out);
+  let len = out.len() - at - 1;
+  let size = varint::size(len as u64);
+  if size > 1 {
+    out.put_bytes(0, size - 1);
+    out.copy_within(at + 1..at + 1 + len, at + size);
+  }
+  let mut slot = &mut out[at..at + size];
+  varint::encode(len as u64, &mut slot);
+}

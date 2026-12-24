@@ -3,10 +3,13 @@
 
 mod decoder;
 mod encoder;
+mod instructions;
 mod static_table;
 
 pub use decoder::Decoder;
 pub use encoder::encode;
+pub(crate) use instructions::DecoderStream;
+pub(crate) use instructions::check_encoder_stream;
 
 /// Why a field section could not be decoded.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
