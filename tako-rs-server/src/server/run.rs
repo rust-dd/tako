@@ -23,15 +23,12 @@ pub(crate) struct Context {
 }
 
 impl Context {
-  fn upgrades(&self) -> UpgradeSupervisor {
-    UpgradeSupervisor::new(self.upgrades.clone())
-  }
-
   fn service(&self, protocol: crate::serve::Protocol) -> crate::serve::Service {
     crate::serve::Service {
       router: Arc::clone(&self.router),
       protocol,
       alt_svc: self.alt_svc.clone(),
+      upgrades: UpgradeSupervisor::new(self.upgrades.clone()),
     }
   }
 }
@@ -53,14 +50,6 @@ impl<B: Runtime> Clone for Serve<B> {
   }
 }
 
-/// Removes a Unix socket file this server bound, after its listener stopped.
-#[cfg(unix)]
-fn remove_socket(path: &std::path::Path, owner: bool) {
-  if owner && !crate::unix_path::is_abstract_path(path) {
-    let _ = std::fs::remove_file(path);
-  }
-}
-
 fn mismatch() -> BoxError {
   "listener and socket kinds do not match".into()
 }
@@ -75,13 +64,19 @@ pub(crate) async fn on_tokio(
   spawn: crate::serve::on_tokio::Spawn,
   balance: Option<(usize, super::balance::WorkerBalance)>,
 ) -> Result<(), BoxError> {
+  use crate::serve::on_tokio::HttpServing;
+  use crate::serve::on_tokio::RawTcp;
+  #[cfg(unix)]
+  use crate::serve::on_tokio::RawUnix;
+  #[cfg(unix)]
+  use crate::serve::on_tokio::UnixSocket;
   use crate::serve::on_tokio::accept_loop;
 
   let config = &ctx.config;
+  let http = |protocol| Arc::new(HttpServing::new(ctx.service(protocol), config));
   match (serve, socket) {
     (Serve::Http(protocol), Socket::Tcp(listener)) => {
       let listener = tokio::net::TcpListener::from_std(listener)?;
-      let upgrades = ctx.upgrades();
       match balance {
         Some((worker, balance)) => {
           let label = listener.local_addr()?.to_string();
@@ -91,27 +86,9 @@ pub(crate) async fn on_tokio(
             worker,
             label,
           };
-          accept_loop(
-            listener,
-            ctx.service(protocol),
-            config,
-            stop,
-            upgrades,
-            spawn,
-          )
-          .await
+          accept_loop(listener, http(protocol), config, stop, spawn).await
         }
-        None => {
-          accept_loop(
-            listener,
-            ctx.service(protocol),
-            config,
-            stop,
-            upgrades,
-            spawn,
-          )
-          .await
-        }
+        None => accept_loop(listener, http(protocol), config, stop, spawn).await,
       }
     }
     #[cfg(unix)]
@@ -123,31 +100,13 @@ pub(crate) async fn on_tokio(
         owner,
       },
     ) => {
-      let listener = crate::serve::on_tokio::UnixSocket::from_std(listener, path, owner)?;
-      let upgrades = ctx.upgrades();
-      accept_loop(
-        listener,
-        ctx.service(protocol),
-        config,
-        stop,
-        upgrades,
-        spawn,
-      )
-      .await
+      let listener = UnixSocket::from_std(listener, path, owner)?;
+      accept_loop(listener, http(protocol), config, stop, spawn).await
     }
     #[cfg(all(target_os = "linux", feature = "vsock"))]
     (Serve::Http(protocol), Socket::Vsock { cid, port }) => {
       let listener = tokio_vsock::VsockListener::bind(tokio_vsock::VsockAddr::new(cid, port))?;
-      let upgrades = ctx.upgrades();
-      accept_loop(
-        listener,
-        ctx.service(protocol),
-        config,
-        stop,
-        upgrades,
-        spawn,
-      )
-      .await
+      accept_loop(listener, http(protocol), config, stop, spawn).await
     }
     #[cfg(feature = "http3")]
     (Serve::H3(connections), Socket::Udp(socket)) => {
@@ -163,9 +122,7 @@ pub(crate) async fn on_tokio(
     }
     (Serve::Tcp(handler), Socket::Tcp(listener)) => {
       let listener = tokio::net::TcpListener::from_std(listener)?;
-      let handler = move |stream, peer| handler(stream, peer);
-      crate::server_tcp::run_listener(listener, handler, stop, (**config).clone()).await?;
-      Ok(())
+      accept_loop(listener, RawTcp(handler), config, stop, spawn).await
     }
     #[cfg(unix)]
     (
@@ -176,17 +133,8 @@ pub(crate) async fn on_tokio(
         owner,
       },
     ) => {
-      let listener = tokio::net::UnixListener::from_std(listener)?;
-      let handler = move |stream, addr: tokio::net::unix::SocketAddr| {
-        let peer = tako_rs_core::conn_info::UnixPeerAddr {
-          path: addr.as_pathname().map(std::path::Path::to_path_buf),
-        };
-        handler(stream, peer)
-      };
-      let served =
-        crate::server_unix::run_listener(listener, &path, handler, stop, (**config).clone()).await;
-      remove_socket(&path, owner);
-      Ok(served?)
+      let listener = UnixSocket::from_std(listener, path, owner)?;
+      accept_loop(listener, RawUnix(handler), config, stop, spawn).await
     }
     #[cfg(feature = "udp")]
     (Serve::Udp(handler), Socket::Udp(socket)) => {
@@ -211,14 +159,20 @@ pub(crate) async fn on_compio(
   ctx: Context,
   stop: impl std::future::Future<Output = ()> + 'static,
 ) -> Result<(), BoxError> {
+  use crate::serve::on_compio::HttpServing;
+  use crate::serve::on_compio::RawTcp;
+  #[cfg(unix)]
+  use crate::serve::on_compio::RawUnix;
+  #[cfg(unix)]
+  use crate::serve::on_compio::UnixSocket;
   use crate::serve::on_compio::accept_loop;
 
   let config = &ctx.config;
+  let http = |protocol| std::rc::Rc::new(HttpServing::new(ctx.service(protocol), config));
   match (serve, socket) {
     (Serve::Http(protocol), Socket::Tcp(listener)) => {
       let listener = compio::net::TcpListener::from_std(listener)?;
-      let upgrades = ctx.upgrades();
-      accept_loop(listener, ctx.service(protocol), config, stop, upgrades).await
+      accept_loop(listener, http(protocol), config, stop).await
     }
     #[cfg(unix)]
     (
@@ -229,9 +183,8 @@ pub(crate) async fn on_compio(
         owner,
       },
     ) => {
-      let listener = crate::serve::on_compio::UnixSocket::from_std(listener, path, owner)?;
-      let upgrades = ctx.upgrades();
-      accept_loop(listener, ctx.service(protocol), config, stop, upgrades).await
+      let listener = UnixSocket::from_std(listener, path, owner)?;
+      accept_loop(listener, http(protocol), config, stop).await
     }
     #[cfg(feature = "http3")]
     (Serve::H3(connections), Socket::Udp(socket)) => {
@@ -247,9 +200,7 @@ pub(crate) async fn on_compio(
     }
     (Serve::Tcp(handler), Socket::Tcp(listener)) => {
       let listener = compio::net::TcpListener::from_std(listener)?;
-      let handler = move |stream, peer| handler(stream, peer);
-      crate::server_tcp::run_listener(listener, handler, stop, (**config).clone()).await?;
-      Ok(())
+      accept_loop(listener, RawTcp(handler), config, stop).await
     }
     #[cfg(unix)]
     (
@@ -260,12 +211,8 @@ pub(crate) async fn on_compio(
         owner,
       },
     ) => {
-      let listener = compio::net::UnixListener::from_std(listener)?;
-      let handler = move |stream, peer| handler(stream, peer);
-      let served =
-        crate::server_unix::run_listener(listener, &path, handler, stop, (**config).clone()).await;
-      remove_socket(&path, owner);
-      Ok(served?)
+      let listener = UnixSocket::from_std(listener, path, owner)?;
+      accept_loop(listener, RawUnix(handler), config, stop).await
     }
     #[cfg(feature = "udp")]
     (Serve::Udp(handler), Socket::Udp(socket)) => {

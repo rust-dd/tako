@@ -20,6 +20,7 @@ use tako_rs_core::server_support::H2Options;
 use tako_rs_core::server_support::Http;
 use tako_rs_core::server_support::ShutdownSignal;
 use tako_rs_core::server_support::UpgradeRegistry;
+use tako_rs_core::server_support::UpgradeSupervisor;
 use tako_rs_core::server_support::connection_router;
 use tako_rs_core::server_support::respond;
 use tako_rs_core::server_support::serve_connection;
@@ -188,11 +189,13 @@ impl Annotation {
   }
 }
 
-/// What one listener serves: the router, its protocol, and the `Alt-Svc` its TLS responses carry.
+/// What one HTTP listener serves: the router, its protocol, the `Alt-Svc` its TLS responses
+/// carry, and the supervisor of its upgraded connections.
 pub(crate) struct Service {
   pub(crate) router: Arc<Router>,
   pub(crate) protocol: Protocol,
   pub(crate) alt_svc: Option<http::HeaderValue>,
+  pub(crate) upgrades: UpgradeSupervisor,
 }
 
 /// Per-connection settings, copied out of [`ServerConfig`] once per listener.
@@ -213,7 +216,11 @@ pub(crate) struct Settings {
 
 impl Settings {
   /// Settings from `config`; upgraded connections register with `upgrades`.
-  pub(crate) fn new(config: &ServerConfig, upgrades: UpgradeRegistry) -> Self {
+  pub(crate) fn new(
+    config: &ServerConfig,
+    upgrades: UpgradeRegistry,
+    alt_svc: Option<http::HeaderValue>,
+  ) -> Self {
     let idle_timeout = config
       .header_read_timeout
       .filter(|timeout| !timeout.is_zero());
@@ -243,7 +250,7 @@ impl Settings {
       proxy_read_timeout: config.proxy_read_timeout,
       #[cfg(feature = "tls")]
       tls_handshake_timeout: config.tls_handshake_timeout,
-      alt_svc: None,
+      alt_svc,
     }
   }
 }

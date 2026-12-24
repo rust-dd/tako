@@ -25,7 +25,7 @@ pub use tls_cert::TlsCert;
 #[cfg(feature = "tls")]
 pub use tls_cert::build_rustls_server_config;
 
-#[cfg(feature = "compio")]
+#[cfg(all(feature = "compio", feature = "http3"))]
 mod server_compio;
 
 #[cfg(feature = "http3")]
@@ -43,13 +43,8 @@ mod server_quic;
 #[cfg(feature = "http3")]
 pub use server_quic::RawQuicSession;
 
-mod server_tcp;
-
 #[cfg(feature = "udp")]
 mod server_udp;
-
-#[cfg(unix)]
-mod server_unix;
 
 #[cfg(feature = "proxy-protocol")]
 #[cfg_attr(docsrs, doc(cfg(feature = "proxy-protocol")))]
