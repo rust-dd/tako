@@ -3,45 +3,53 @@
 //!
 //! # Examples
 //!
-//! ## With raw TCP server
+//! ## With a raw TCP listener
 //! ```rust,no_run
-//! use tako::server_tcp::serve_tcp;
+//! # #[cfg(not(feature = "compio"))]
+//! # fn example() -> Result<(), tako::ServerError> {
+//! use tako::Backend;
+//! use tako::Server;
 //! use tako::proxy_protocol::read_proxy_protocol;
+//! use tako::router::Router;
+//! use tako::server::Tcp;
 //!
-//! # async fn example() -> std::io::Result<()> {
-//! serve_tcp("0.0.0.0:8080", |mut stream, _addr| {
-//!     Box::pin(async move {
-//!         let header = read_proxy_protocol(&mut stream).await?;
-//!         println!("Real client: {:?}", header.source);
-//!         // Continue reading HTTP or custom protocol data from stream...
-//!         Ok(())
-//!     })
-//! }).await?;
-//! # Ok(())
+//! Server::builder()
+//!   .thread_per_core(Backend::Tokio)
+//!   .listen(
+//!     Tcp(|mut stream, _peer| async move {
+//!       let header = read_proxy_protocol(&mut stream).await?;
+//!       println!("Real client: {:?}", header.source);
+//!       // Continue reading HTTP or custom protocol data from stream...
+//!       Ok(())
+//!     }),
+//!     "0.0.0.0:8080",
+//!   )
+//!   .serve(Router::new())
 //! # }
+//! # #[cfg(feature = "compio")]
+//! # fn example() {}
 //! ```
 //!
 //! ## HTTP server with PROXY protocol
 //! ```rust,no_run
-//! use tako::router::Router;
-//!
 //! # #[cfg(not(feature = "compio"))]
-//! # async fn example() -> Result<(), tako::types::BoxError> {
-//! let listener = tokio::net::TcpListener::bind("0.0.0.0:8080").await?;
-//! let handle = tako::Server::builder()
-//!     .build()
-//!     .try_spawn_proxy_protocol(listener, Router::new())?;
-//! handle.result().await?;
-//! # Ok(())
+//! # fn example() -> Result<(), tako::ServerError> {
+//! use tako::Backend;
+//! use tako::Server;
+//! use tako::router::Router;
+//! use tako::server::{Http1, Proxy};
+//!
+//! Server::builder()
+//!   .thread_per_core(Backend::Tokio)
+//!   .listen(Proxy(Http1), "0.0.0.0:8080")
+//!   .serve(Router::new())
 //! # }
 //! # #[cfg(feature = "compio")]
-//! # async fn example() -> Result<(), tako::types::BoxError> {
-//! # let listener = compio::net::TcpListener::bind("0.0.0.0:8080").await?;
-//! # let handle = tako::CompioServer::builder()
-//! #     .build()
-//! #     .try_spawn_proxy_protocol(listener, Router::new())?;
-//! # handle.result().await?;
-//! # Ok(())
+//! # fn example() -> Result<(), tako::ServerError> {
+//! # tako::Server::builder()
+//! #   .thread_per_core(tako::Backend::Compio)
+//! #   .listen(tako::server::Proxy(tako::server::Http1), "0.0.0.0:8080")
+//! #   .serve(tako::router::Router::new())
 //! # }
 //! ```
 

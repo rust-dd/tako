@@ -1,11 +1,13 @@
 use anyhow::Result;
 use serde::Deserialize;
 use serde::Serialize;
+use tako::Backend;
 use tako::Method;
+use tako::Server;
 use tako::extractors::header_map::HeaderMap;
 use tako::extractors::json::Json;
 use tako::router::Router;
-use tokio::net::TcpListener;
+use tako::server::Http1;
 
 #[derive(Deserialize)]
 struct Input {
@@ -37,19 +39,14 @@ async fn echo_with_headers(
   })
 }
 
-#[tokio::main]
-async fn main() -> Result<()> {
-  let listener = TcpListener::bind("127.0.0.1:8080").await?;
-
+fn main() -> Result<()> {
   let mut router = Router::new();
   router.route(Method::POST, "/echo", echo_with_headers);
 
-  tako::Server::builder()
-    .build()
-    .spawn_http(listener, router)
-    .result()
-    .await
-    .expect("HTTP server failed");
+  Server::builder()
+    .thread_per_core(Backend::Tokio)
+    .listen(Http1, "127.0.0.1:8080")
+    .serve(router)?;
 
   Ok(())
 }

@@ -88,45 +88,24 @@ async fn h2_request(address: std::net::SocketAddr) {
   driver.await.unwrap().unwrap();
 }
 
-#[cfg(all(feature = "http2", not(feature = "compio")))]
+#[cfg(feature = "http2")]
+#[path = "support/server.rs"]
+mod server;
+
+#[cfg(feature = "http2")]
 #[tokio::test]
 async fn h2_authority_without_host_resolves_the_tenant() {
   use std::time::Duration;
 
-  let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-  let address = listener.local_addr().unwrap();
-  let server = tako_rs_server::Server::builder()
-    .build()
-    .try_spawn_h2c(listener, router())
+  let server = server::builder()
+    .listen(tako_rs_server::H2c, "127.0.0.1:0")
+    .start(router())
     .unwrap();
-  tokio::time::timeout(Duration::from_secs(5), h2_request(address))
-    .await
-    .unwrap();
+  tokio::time::timeout(
+    Duration::from_secs(5),
+    h2_request(server.local_addr().unwrap()),
+  )
+  .await
+  .unwrap();
   server.shutdown(Duration::from_secs(1)).await;
-}
-
-#[cfg(all(feature = "http2", feature = "compio"))]
-#[compio::test]
-async fn h2_authority_without_host_resolves_the_tenant() {
-  use std::time::Duration;
-
-  let listener = compio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-  let address = listener.local_addr().unwrap();
-  let server = tako_rs_server::CompioServer::builder()
-    .build()
-    .try_spawn_h2c(listener, router())
-    .unwrap();
-  let (done, received) = tokio::sync::oneshot::channel();
-  let client = std::thread::spawn(move || {
-    tokio::runtime::Runtime::new().unwrap().block_on(async {
-      tokio::time::timeout(Duration::from_secs(5), h2_request(address))
-        .await
-        .unwrap();
-    });
-    let _ = done.send(());
-  });
-  let result = compio::time::timeout(Duration::from_secs(8), received).await;
-  server.shutdown(Duration::from_secs(1)).await;
-  client.join().unwrap();
-  result.unwrap().unwrap();
 }

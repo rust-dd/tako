@@ -10,7 +10,9 @@ use rustls::pki_types::CertificateDer;
 use tako_rs_core::conn_info::ConnInfo;
 use tako_rs_core::router::Router;
 use tako_rs_core::types::Request;
-use tako_rs_server::CompioServer;
+use tako_rs_server::Backend;
+use tako_rs_server::H3;
+use tako_rs_server::Server;
 use tako_rs_server::ServerConfig;
 use tako_rs_server::TlsCert;
 
@@ -60,15 +62,19 @@ async fn exercise_h3() {
       "done"
     }
   });
-  let handle = CompioServer::builder()
-    .tls(TlsCert::der(vec![certificate.clone()], key.into()))
+  let handle = Server::builder()
+    .thread_per_core(Backend::Compio)
+    .workers(1)
     .config(ServerConfig {
       drain_timeout: Duration::from_millis(100),
       h3_goaway_grace: Duration::from_millis(20),
       ..ServerConfig::default()
     })
-    .build()
-    .try_spawn_h3("127.0.0.1:0", router)
+    .listen(
+      H3(TlsCert::der(vec![certificate.clone()], key.into())),
+      "127.0.0.1:0",
+    )
+    .start(router)
     .unwrap();
   let address = handle.local_addr().unwrap();
 

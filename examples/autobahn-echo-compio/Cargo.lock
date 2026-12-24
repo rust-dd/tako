@@ -104,7 +104,6 @@ checksum = "1505bd5d3d116872e7271a6d4e16d81d0c8570876c8de68093a09ac269d8aac0"
 name = "autobahn-echo-compio"
 version = "0.0.0"
 dependencies = [
- "compio",
  "tako-rs",
 ]
 
@@ -902,30 +901,9 @@ version = "1.12.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2c3e324da4c95177d6291d4c8730197c0d1822f8a9766814a4a44fa5ab797c9c"
 dependencies = [
- "atomic-waker",
- "bytes",
- "futures-core",
- "http",
- "http-body",
- "httparse",
- "httpdate",
- "itoa",
- "pin-project-lite",
- "smallvec",
- "tokio",
-]
-
-[[package]]
-name = "hyper-util"
-version = "0.1.21"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ddc03d96684f9226b8a787cdb71488417b53ab5ea8fdb1dac946cb9431cc8bff"
-dependencies = [
  "bytes",
  "http",
  "http-body",
- "hyper",
- "pin-project-lite",
  "tokio",
 ]
 
@@ -1862,7 +1840,6 @@ dependencies = [
  "tako-rs-macros",
  "tako-rs-plugins",
  "tako-rs-server",
- "tako-rs-server-pt",
  "tako-rs-streams",
 ]
 
@@ -1881,7 +1858,7 @@ dependencies = [
  "http",
  "http-body",
  "http-body-util",
- "hyper",
+ "httpdate",
  "linkme",
  "matchit",
  "mime",
@@ -1894,8 +1871,10 @@ dependencies = [
  "serde_json",
  "sha1 0.11.0",
  "smallvec",
+ "tako-rs-proto",
  "thread_local",
  "tokio",
+ "tokio-util",
  "tracing",
  "url",
 ]
@@ -1966,6 +1945,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "tako-rs-proto"
+version = "2.8.1"
+dependencies = [
+ "bytes",
+ "httparse",
+]
+
+[[package]]
 name = "tako-rs-server"
 version = "2.8.1"
 dependencies = [
@@ -1973,31 +1960,13 @@ dependencies = [
  "arc-swap",
  "bytes",
  "compio",
+ "core_affinity",
  "cyper-core",
  "futures-util",
  "http",
  "http-body",
- "hyper",
- "hyper-util",
  "pin-project-lite",
  "send_wrapper",
- "tako-rs-core",
- "tokio",
- "tokio-util",
- "tracing",
-]
-
-[[package]]
-name = "tako-rs-server-pt"
-version = "2.8.1"
-dependencies = [
- "bytes",
- "compio",
- "core_affinity",
- "cyper-core",
- "futures-util",
- "hyper",
- "hyper-util",
  "socket2",
  "tako-rs-core",
  "tokio",
@@ -2143,7 +2112,6 @@ dependencies = [
  "futures-core",
  "futures-io",
  "futures-sink",
- "futures-util",
  "pin-project-lite",
  "tokio",
 ]

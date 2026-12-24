@@ -1,26 +1,23 @@
 use anyhow::Result;
-use compio::net::TcpListener;
+use tako::Backend;
 use tako::Method;
+use tako::Server;
 use tako::responder::Responder;
 use tako::router::Router;
+use tako::server::Http1;
 
 async fn hello_world() -> impl Responder {
   "Hello, World!".into_response()
 }
 
-#[compio::main]
-async fn main() -> Result<()> {
-  let listener = TcpListener::bind("127.0.0.1:8080").await?;
-
+fn main() -> Result<()> {
   let mut router = Router::new();
   router.route(Method::GET, "/", hello_world);
 
-  tako::CompioServer::builder()
-    .build()
-    .spawn_http(listener, router)
-    .result()
-    .await
-    .expect("HTTP server failed");
+  Server::builder()
+    .thread_per_core(Backend::Compio)
+    .listen(Http1, "127.0.0.1:8080")
+    .serve(router)?;
 
   Ok(())
 }

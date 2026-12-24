@@ -50,12 +50,6 @@ webtransport = ["http3", "tako-rs-server/webtransport", "tako-rs-streams/webtran
 
 # Compio runtime
 compio = ["tako-rs-core/compio", "tako-rs-extractors/compio", "tako-rs-server/compio", "tako-rs-streams/compio", "tako-rs-plugins/compio"]
-# compio-tls implies `compio`: tako-rs-server's `compio-tls` already
-# pulls in `tako-rs-server/compio`, which turns off the tokio-based `Server` /
-# `ServerBuilder` re-exports. If we didn't also flip `tako-rs/compio`, the
-# `#[cfg(not(feature = "compio"))]` gates in `src/lib.rs` would still try to
-# re-export items that are no longer present.
-compio-tls = ["compio", "tako-rs-server/compio-tls", "tako-rs-core/compio-tls"]
 
 # Body/streaming features
 file-stream = ["tako-rs-streams/file-stream", "tako-rs-core/file-stream"]

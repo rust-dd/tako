@@ -3,7 +3,9 @@ use std::time::Duration;
 use anyhow::Result;
 use serde::Deserialize;
 use serde::Serialize;
+use tako::Backend;
 use tako::Method;
+use tako::Server;
 use tako::extractors::json::Json;
 use tako::extractors::state::State;
 use tako::queue::Job;
@@ -12,6 +14,7 @@ use tako::queue::QueueError;
 use tako::queue::RetryPolicy;
 use tako::responder::Responder;
 use tako::router::Router;
+use tako::server::Http1;
 use tako::types::Request;
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -185,7 +188,11 @@ async fn main() -> Result<()> {
   router.route(Method::GET, "/stats", stats_handler);
   router.route(Method::GET, "/health", health);
 
-  let listener = tokio::net::TcpListener::bind("127.0.0.1:8080").await?;
+  let handle = Server::builder()
+    .multi_threaded(Backend::Tokio)
+    .on_current_runtime()
+    .listen(Http1, "127.0.0.1:8080")
+    .start(router)?;
 
   println!("Job queue server on http://127.0.0.1:8080");
   println!();
@@ -207,7 +214,6 @@ async fn main() -> Result<()> {
   println!("  curl -X POST http://127.0.0.1:8080/fail");
   println!("  curl http://127.0.0.1:8080/stats");
 
-  let handle = tako::Server::builder().build().spawn_http(listener, router);
   tokio::select! {
     result = handle.result() => result?,
     signal = tako::shutdown_signal() => {

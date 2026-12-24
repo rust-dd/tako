@@ -17,10 +17,13 @@ use std::time::Duration;
 use std::time::Instant;
 
 use tako_rs_core::router::Router;
-#[cfg(feature = "compio")]
-use tako_rs_server::CompioServer as RuntimeServer;
-#[cfg(not(feature = "compio"))]
-use tako_rs_server::Server as RuntimeServer;
+use tako_rs_server::Http1;
+use tako_rs_server::ServerError;
+use tako_rs_server::ServerHandle;
+use tako_rs_server::Unix;
+
+#[path = "support/server.rs"]
+mod server;
 
 const CHILD_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -96,14 +99,11 @@ fn wait_for(path: &Path) {
 }
 
 fn run<T>(future: impl Future<Output = T>) -> T {
-  #[cfg(not(feature = "compio"))]
-  {
-    tokio::runtime::Runtime::new().unwrap().block_on(future)
-  }
-  #[cfg(feature = "compio")]
-  {
-    compio::runtime::Runtime::new().unwrap().block_on(future)
-  }
+  tokio::runtime::Runtime::new().unwrap().block_on(future)
+}
+
+fn start(socket: &Path, router: Router) -> Result<ServerHandle, ServerError> {
+  server::builder().listen(Http1, Unix(socket)).start(router)
 }
 
 async fn wait_for_shutdown(path: &Path) {
@@ -113,10 +113,7 @@ async fn wait_for_shutdown(path: &Path) {
       Instant::now() < deadline,
       "parent did not stop the listener"
     );
-    #[cfg(not(feature = "compio"))]
     tokio::time::sleep(Duration::from_millis(5)).await;
-    #[cfg(feature = "compio")]
-    compio::time::sleep(Duration::from_millis(5)).await;
   }
 }
 
@@ -124,7 +121,7 @@ fn inode(path: &Path) -> u64 {
   std::fs::symlink_metadata(path).unwrap().ino()
 }
 
-fn error_kind(error: &tako_rs_server::ServerError) -> std::io::ErrorKind {
+fn error_kind(error: &ServerError) -> std::io::ErrorKind {
   error.downcast_ref::<std::io::Error>().unwrap().kind()
 }
 
@@ -162,10 +159,7 @@ fn lock_contention_preserves_stale_socket() {
   wait_for(&directory.0.join("ready"));
   let lock_inode = inode(&directory.0.join("socket.lock"));
   let (error, retained_inode) = run(async {
-    let result = RuntimeServer::builder()
-      .build()
-      .try_spawn_unix_http(&socket, Router::new())
-      .await;
+    let result = start(&socket, Router::new());
     let retained_inode = inode(&socket);
     let error = match result {
       Ok(server) => {
@@ -182,10 +176,7 @@ fn lock_contention_preserves_stale_socket() {
   assert_eq!(retained_inode, stale_inode);
 
   run(async {
-    let server = RuntimeServer::builder()
-      .build()
-      .try_spawn_unix_http(&socket, Router::new())
-      .await
+    let server = start(&socket, Router::new())
       .expect("the startup lock must be released when its process exits");
     server.shutdown(Duration::from_secs(1)).await;
   });
@@ -205,11 +196,7 @@ fn concurrent_starts_preserve_winning_listener() {
       let mut router = Router::new();
       router.get("/", || async { "winner" });
       let socket = directory.join("socket");
-      match RuntimeServer::builder()
-        .build()
-        .try_spawn_unix_http(&socket, router)
-        .await
-      {
+      match start(&socket, router) {
         Ok(server) => {
           let pending = directory.join(format!("{name}.pending"));
           std::fs::write(&pending, format!("ok:{}", inode(&socket))).unwrap();
@@ -250,10 +237,10 @@ fn concurrent_starts_preserve_winning_listener() {
   wait_for(&directory.0.join("second.result"));
   let results = ["first", "second"]
     .map(|name| std::fs::read_to_string(directory.0.join(format!("{name}.result"))).unwrap());
-  let winners: Vec<_> = results
+  let winners = results
     .iter()
     .filter_map(|s| s.strip_prefix("ok:"))
-    .collect();
+    .collect::<Vec<_>>();
   assert_eq!(
     winners.len(),
     1,
@@ -263,10 +250,7 @@ fn concurrent_starts_preserve_winning_listener() {
   assert_eq!(inode(&socket), winning_inode);
 
   let error = run(async {
-    RuntimeServer::builder()
-      .build()
-      .try_spawn_unix_http(&socket, Router::new())
-      .await
+    start(&socket, Router::new())
       .expect_err("a subsequent startup must preserve the winning listener")
   });
   assert_eq!(error_kind(&error), std::io::ErrorKind::AddrInUse);

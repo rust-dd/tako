@@ -1,0 +1,261 @@
+//! Turns `listen` calls into sockets bound for every worker, before any worker starts.
+
+use std::io;
+use std::net::SocketAddr;
+#[cfg(unix)]
+use std::path::PathBuf;
+#[cfg(feature = "http3")]
+use std::sync::Arc;
+
+use super::backend::Runtime;
+use super::handle::ServerError;
+use super::listen::Address;
+use super::listen::Kind;
+use super::listen::Spec;
+use super::listen::Where;
+use super::socket;
+use crate::serve::Protocol;
+
+/// What a bound listener serves.
+pub(crate) enum Serve<B: Runtime> {
+  Http(Protocol),
+  #[cfg(feature = "http3")]
+  H3(Arc<crate::h3_common::endpoint::ConnectionConfig>),
+  Tcp(B::TcpHandler),
+  #[cfg(feature = "udp")]
+  Udp(B::UdpHandler),
+  #[cfg(unix)]
+  RawUnix(B::UnixHandler),
+}
+
+/// One worker's socket for a listener.
+pub(crate) enum Socket {
+  Tcp(std::net::TcpListener),
+  #[cfg(unix)]
+  Unix {
+    listener: std::os::unix::net::UnixListener,
+    path: PathBuf,
+    /// Removes the socket file after shutdown; only one worker's copy does.
+    owner: bool,
+  },
+  #[cfg(all(target_os = "linux", feature = "vsock"))]
+  Vsock {
+    cid: u32,
+    port: u32,
+  },
+  #[cfg(any(feature = "http3", feature = "udp"))]
+  Udp(std::net::UdpSocket),
+}
+
+/// A listener with one socket per worker.
+pub(crate) struct Bound<B: Runtime> {
+  pub(crate) serve: Serve<B>,
+  pub(crate) sockets: Vec<Socket>,
+}
+
+/// Binds every listener for `workers` workers and returns them with their bound addresses.
+pub(crate) fn bind<B: Runtime>(
+  listeners: Vec<(Spec<B>, Address)>,
+  workers: usize,
+  backlog: i32,
+  #[cfg_attr(not(feature = "http3"), allow(unused_variables))] config: &crate::ServerConfig,
+  #[cfg(feature = "http3-qlog")] qlog_dir: Option<&std::path::Path>,
+) -> Result<(Vec<Bound<B>>, Vec<SocketAddr>), ServerError> {
+  if listeners.is_empty() {
+    return Err("a server needs at least one `listen` call".into());
+  }
+  let mut bound = Vec::with_capacity(listeners.len());
+  let mut addrs = Vec::new();
+  for (spec, Address(place)) in listeners {
+    let datagram = spec.0.is_datagram();
+    let serve = serve(
+      spec.0,
+      config,
+      #[cfg(feature = "http3-qlog")]
+      qlog_dir,
+    )?;
+    let sockets = if datagram {
+      datagram_sockets(place, workers)?
+    } else {
+      stream_sockets(&serve, place, workers, backlog)?
+    };
+    if let Some(addr) = sockets.first().and_then(local_addr) {
+      addrs.push(addr);
+    }
+    bound.push(Bound { serve, sockets });
+  }
+  Ok((bound, addrs))
+}
+
+#[cfg_attr(not(feature = "tls"), allow(clippy::unnecessary_wraps))]
+fn serve<B: Runtime>(
+  kind: Kind<B>,
+  #[cfg_attr(not(feature = "http3"), allow(unused_variables))] config: &crate::ServerConfig,
+  #[cfg(feature = "http3-qlog")] qlog_dir: Option<&std::path::Path>,
+) -> Result<Serve<B>, ServerError> {
+  Ok(match kind {
+    Kind::Http(protocol) => Serve::Http(protocol),
+    #[cfg(feature = "tls")]
+    Kind::Tls(cert) => Serve::Http(Protocol::Tls(crate::build_rustls_server_config(
+      &cert,
+      tcp_alpn(),
+    )?)),
+    #[cfg(feature = "http3")]
+    Kind::H3(cert) => {
+      let tls = crate::build_rustls_server_config(&cert, vec![b"h3".to_vec()])?;
+      let connections = crate::h3_common::endpoint::ConnectionConfig::for_listener(
+        &tls,
+        config,
+        #[cfg(feature = "http3-qlog")]
+        qlog_dir,
+      )?;
+      Serve::H3(Arc::new(connections))
+    }
+    Kind::Tcp(handler) => Serve::Tcp(handler),
+    #[cfg(feature = "udp")]
+    Kind::Udp(handler) => Serve::Udp(handler),
+    #[cfg(unix)]
+    Kind::RawUnix(handler) => Serve::RawUnix(handler),
+  })
+}
+
+/// ALPN of a TCP TLS listener: `h2` first when this build speaks HTTP/2.
+#[cfg(feature = "tls")]
+fn tcp_alpn() -> Vec<Vec<u8>> {
+  let mut alpn = Vec::with_capacity(2);
+  if cfg!(feature = "http2") {
+    alpn.push(b"h2".to_vec());
+  }
+  alpn.push(b"http/1.1".to_vec());
+  alpn
+}
+
+fn stream_sockets<B: Runtime>(
+  serve: &Serve<B>,
+  place: Where,
+  workers: usize,
+  backlog: i32,
+) -> Result<Vec<Socket>, ServerError> {
+  let tcp_only = match serve {
+    Serve::Tcp(_) => Some("raw TCP handlers"),
+    #[cfg(feature = "proxy-protocol")]
+    Serve::Http(Protocol::ProxyHttp1) => Some("PROXY protocol listeners"),
+    _ => None,
+  };
+  #[cfg(unix)]
+  if matches!(serve, Serve::RawUnix(_)) && !matches!(place, Where::Unix(_) | Where::UnixListener(_))
+  {
+    return Err("raw Unix handlers need a Unix address".into());
+  }
+  Ok(match place {
+    Where::Socket(addr) => socket::bind_tcp_group(addr?, backlog, workers)?
+      .into_iter()
+      .map(Socket::Tcp)
+      .collect(),
+    Where::Listener(listener) => {
+      listener.set_nonblocking(true)?;
+      let mut sockets = Vec::with_capacity(workers);
+      for _ in 1..workers {
+        sockets.push(Socket::Tcp(listener.try_clone()?));
+      }
+      sockets.insert(0, Socket::Tcp(listener));
+      sockets
+    }
+    #[cfg(unix)]
+    Where::Unix(path) => {
+      if let Some(what) = tcp_only {
+        return Err(format!("{what} need a TCP address").into());
+      }
+      let listener = crate::unix_path::bind_listener(&path)?;
+      listener.set_nonblocking(true)?;
+      let mut sockets = Vec::with_capacity(workers);
+      for _ in 1..workers {
+        sockets.push(Socket::Unix {
+          listener: listener.try_clone()?,
+          path: path.clone(),
+          owner: false,
+        });
+      }
+      sockets.insert(
+        0,
+        Socket::Unix {
+          listener,
+          path,
+          owner: true,
+        },
+      );
+      sockets
+    }
+    #[cfg(unix)]
+    Where::UnixListener(listener) => {
+      if let Some(what) = tcp_only {
+        return Err(format!("{what} need a TCP address").into());
+      }
+      listener.set_nonblocking(true)?;
+      let path = listener
+        .local_addr()?
+        .as_pathname()
+        .map_or_else(|| PathBuf::from("unix"), std::path::Path::to_path_buf);
+      let mut sockets = Vec::with_capacity(workers);
+      for _ in 1..workers {
+        sockets.push(Socket::Unix {
+          listener: listener.try_clone()?,
+          path: path.clone(),
+          owner: false,
+        });
+      }
+      sockets.insert(
+        0,
+        Socket::Unix {
+          listener,
+          path,
+          owner: false,
+        },
+      );
+      sockets
+    }
+    #[cfg(all(target_os = "linux", feature = "vsock"))]
+    Where::Vsock { cid, port } => {
+      if let Some(what) = tcp_only {
+        return Err(format!("{what} need a TCP address").into());
+      }
+      if workers != 1 {
+        return Err("vsock listeners need the multi-threaded server".into());
+      }
+      vec![Socket::Vsock { cid, port }]
+    }
+  })
+}
+
+#[cfg_attr(
+  not(any(feature = "http3", feature = "udp")),
+  allow(unused_variables, clippy::needless_pass_by_value)
+)]
+fn datagram_sockets(place: Where, workers: usize) -> Result<Vec<Socket>, ServerError> {
+  #[cfg(any(feature = "http3", feature = "udp"))]
+  if let Where::Socket(addr) = place {
+    return Ok(
+      socket::bind_udp_group(addr?, workers)?
+        .into_iter()
+        .map(Socket::Udp)
+        .collect(),
+    );
+  }
+  Err(ServerError::from(io::Error::new(
+    io::ErrorKind::InvalidInput,
+    "HTTP/3 and UDP listeners need a UDP socket address",
+  )))
+}
+
+fn local_addr(socket: &Socket) -> Option<SocketAddr> {
+  match socket {
+    Socket::Tcp(listener) => listener.local_addr().ok(),
+    #[cfg(any(feature = "http3", feature = "udp"))]
+    Socket::Udp(socket) => socket.local_addr().ok(),
+    #[allow(
+      unreachable_patterns,
+      reason = "Unix and vsock exist only on some targets"
+    )]
+    _ => None,
+  }
+}

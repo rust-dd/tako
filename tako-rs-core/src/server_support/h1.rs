@@ -25,15 +25,11 @@ use tokio::sync::oneshot;
 use super::Graceful;
 use super::ShutdownSignal;
 use super::UpgradeRegistry;
-use super::connection_router;
-use super::respond;
 use super::wire::Idle;
 use super::wire::POLL_BUDGET;
 use super::wire::PollDate;
 use super::wire::poll_read;
 use crate::body::TakoBody;
-use crate::conn_info::ConnInfo;
-use crate::router::Router;
 use crate::types::Request;
 use crate::types::Response;
 use crate::upgrade::Upgraded;
@@ -51,7 +47,7 @@ const RESPONSE_BUFFER: usize = 256 << 10;
 /// Pipelined requests answered before their responses are written.
 const PIPELINE_BATCH: usize = 64;
 
-/// Settings for [`serve_h1`].
+/// HTTP/1.1 settings of [`super::serve_connection`].
 #[derive(Clone)]
 pub struct H1Options {
   pub limits: Limits,
@@ -75,67 +71,19 @@ impl Default for H1Options {
   }
 }
 
-/// Serves one HTTP/1.1 connection until it closes, upgrades, or `stopping` drains it.
-///
-/// # Errors
-///
-/// The socket's I/O error, if reading or writing failed.
-pub async fn serve_h1<S>(
-  io: S,
-  router: &Arc<Router>,
-  info: ConnInfo,
-  options: H1Options,
-  stopping: Arc<ShutdownSignal>,
-) -> io::Result<()>
-where
-  S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
-{
-  serve_h1_with(io, router, info, options, stopping, tokio::time::sleep).await
-}
-
-/// [`serve_h1`] on another runtime: `sleep` is its timer.
-///
-/// # Errors
-///
-/// The socket's I/O error, if reading or writing failed.
-pub async fn serve_h1_with<S, T, Z>(
-  io: S,
-  router: &Arc<Router>,
-  info: ConnInfo,
-  options: H1Options,
-  stopping: Arc<ShutdownSignal>,
-  sleep: T,
-) -> io::Result<()>
-where
-  S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
-  T: Fn(Duration) -> Z + Unpin,
-  Z: Future<Output = ()>,
-{
-  let router = connection_router(router);
-  let start = move |req| respond(Arc::clone(&router), req, &info);
-  serve_h1_fn(io, options, stopping, sleep, start).await
-}
-
-/// [`serve_h1_with`] where `start` answers each request instead of a router.
-///
-/// # Errors
-///
-/// The socket's I/O error, if reading or writing failed.
-pub async fn serve_h1_fn<S, M, F, T, Z>(
+/// Serves one HTTP/1.1 connection with `start` answering each request.
+pub(super) async fn serve<S, M, F>(
   io: S,
   options: H1Options,
   stopping: Arc<ShutdownSignal>,
-  sleep: T,
   start: M,
 ) -> io::Result<()>
 where
   S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
   M: FnMut(Request) -> F + Unpin,
   F: Future<Output = Response>,
-  T: Fn(Duration) -> Z + Unpin,
-  Z: Future<Output = ()>,
 {
-  let driver = Driver::new(io, options, sleep, start);
+  let driver = Driver::new(io, options, start);
   Graceful::new(driver, Driver::graceful_shutdown, stopping).await
 }
 
@@ -161,7 +109,7 @@ enum Input {
   Closed,
 }
 
-struct Driver<S, M, F, T, Z> {
+struct Driver<S, M, F> {
   io: Option<S>,
   read: BytesMut,
   output: Output,
@@ -177,19 +125,16 @@ struct Driver<S, M, F, T, Z> {
   /// No request is started after the one in flight.
   closing: bool,
   date: PollDate,
-  sleep: T,
-  idle: Option<Idle<Z>>,
+  idle: Option<Idle>,
 }
 
-impl<S, M, F, T, Z> Driver<S, M, F, T, Z>
+impl<S, M, F> Driver<S, M, F>
 where
   S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
   M: FnMut(Request) -> F + Unpin,
   F: Future<Output = Response>,
-  T: Fn(Duration) -> Z + Unpin,
-  Z: Future<Output = ()>,
 {
-  fn new(io: S, options: H1Options, sleep: T, start: M) -> Self {
+  fn new(io: S, options: H1Options, start: M) -> Self {
     Self {
       io: Some(io),
       read: BytesMut::with_capacity(8 << 10),
@@ -204,10 +149,7 @@ where
       input: Input::Wanted,
       closing: false,
       date: PollDate::default(),
-      idle: options
-        .idle_timeout
-        .map(|timeout| Idle::new(timeout, &sleep)),
-      sleep,
+      idle: options.idle_timeout.map(Idle::new),
     }
   }
 
@@ -228,7 +170,7 @@ where
   fn poll_timers(&mut self, cx: &mut Context<'_>) {
     let active = self.exchange.is_some();
     if let Some(idle) = &mut self.idle
-      && idle.expired(cx, &self.sleep, active)
+      && idle.expired(cx, active)
     {
       self.closing = true;
     }
@@ -493,13 +435,11 @@ where
   }
 }
 
-impl<S, M, F, T, Z> Future for Driver<S, M, F, T, Z>
+impl<S, M, F> Future for Driver<S, M, F>
 where
   S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
   M: FnMut(Request) -> F + Unpin,
   F: Future<Output = Response>,
-  T: Fn(Duration) -> Z + Unpin,
-  Z: Future<Output = ()>,
 {
   type Output = io::Result<()>;
 

@@ -21,6 +21,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::Peer;
 use super::Protocol;
+use super::Service;
 use super::Settings;
 use super::Wire;
 use super::serve_http;
@@ -72,17 +73,22 @@ impl Listener for TcpListener {
 pub(crate) struct UnixSocket {
   inner: tokio::net::UnixListener,
   path: PathBuf,
+  /// Whether this copy removes the socket file after shutdown.
+  owner: bool,
 }
 
 #[cfg(unix)]
 impl UnixSocket {
-  /// Binds `path`, replacing a stale socket file; `@`-prefixed paths are Linux abstract names.
-  pub(crate) fn bind(path: PathBuf) -> io::Result<Self> {
-    let listener = crate::unix_path::bind_listener(&path)?;
-    listener.set_nonblocking(true)?;
+  /// Takes a bound, non-blocking listener; must run inside a Tokio runtime.
+  pub(crate) fn from_std(
+    listener: std::os::unix::net::UnixListener,
+    path: PathBuf,
+    owner: bool,
+  ) -> io::Result<Self> {
     Ok(Self {
       inner: tokio::net::UnixListener::from_std(listener)?,
       path,
+      owner,
     })
   }
 }
@@ -109,7 +115,7 @@ impl Listener for UnixSocket {
   }
 
   fn finish(&self) {
-    if !crate::unix_path::is_abstract_path(&self.path) {
+    if self.owner && !crate::unix_path::is_abstract_path(&self.path) {
       let _ = std::fs::remove_file(&self.path);
     }
   }
@@ -147,43 +153,20 @@ pub(crate) enum Spawn {
   Local,
 }
 
-/// Validates `config`, sets the router up, and serves `listener` on the shared runtime.
-pub(crate) async fn run<L: Listener>(
-  listener: L,
-  router: tako_rs_core::router::Router,
-  protocol: Protocol,
-  stop: impl Future<Output = ()>,
-  config: ServerConfig,
-  upgrades: UpgradeSupervisor,
-) -> Result<(), BoxError> {
-  config.validate()?;
-  #[cfg(feature = "tako-tracing")]
-  tako_rs_core::tracing::init_tracing();
-  #[cfg(feature = "plugins")]
-  router.setup_plugins_once()?;
-  let router = Arc::new(router);
-  accept_loop(
-    listener,
-    router,
-    protocol,
-    &config,
-    stop,
-    upgrades,
-    Spawn::Shared,
-  )
-  .await
-}
-
 /// Serves `listener` until `stop` resolves, then drains for at most `config.drain_timeout`.
 pub(crate) async fn accept_loop<L: Listener>(
   mut listener: L,
-  router: Arc<Router>,
-  protocol: Protocol,
+  service: Service,
   config: &ServerConfig,
   stop: impl Future<Output = ()>,
   upgrades: UpgradeSupervisor,
   spawn: Spawn,
 ) -> Result<(), BoxError> {
+  let Service {
+    router,
+    protocol,
+    alt_svc,
+  } = service;
   let label = listener.label();
   #[cfg(feature = "signals")]
   signal_tx::emit_server_started(&label, listener.kind(), protocol.is_tls()).await;
@@ -193,7 +176,10 @@ pub(crate) async fn accept_loop<L: Listener>(
     listener.kind()
   );
 
-  let settings = Settings::new(config, upgrades.registry());
+  let mut settings = Settings::new(config, upgrades.registry());
+  if protocol.is_tls() {
+    settings.alt_svc = alt_svc;
+  }
   let serving = Arc::new(Serving::new(router, protocol, settings));
   let semaphore = config
     .max_connections
@@ -242,7 +228,7 @@ pub(crate) async fn accept_loop<L: Listener>(
     while connections.try_join_next().is_some() {}
   }
 
-  tracing::info!("{label}: shutting down, draining connections");
+  tracing::debug!("{label}: shutting down, draining connections");
   cancel.cancel();
   serving.settings.stopping.trigger();
   upgrades.trigger();
@@ -295,7 +281,11 @@ impl Serving {
 
   async fn serve<S>(
     self: Arc<Self>,
-    #[cfg_attr(not(feature = "proxy-protocol"), allow(unused_mut))] mut io: S,
+    #[cfg_attr(
+      not(any(feature = "proxy-protocol", feature = "http2")),
+      allow(unused_mut)
+    )]
+    mut io: S,
     peer: Peer,
     #[cfg_attr(
       not(any(feature = "tls", feature = "proxy-protocol")),
@@ -307,6 +297,14 @@ impl Serving {
   {
     let result = match &self.protocol {
       Protocol::Http1 => self.plain(io, Wire::Http1, peer).await,
+      #[cfg(feature = "http2")]
+      Protocol::Http => match super::sniff_http(&mut io, &self.settings).await {
+        Some((wire, prefix)) => {
+          let io = super::sniff::Prefixed::new(prefix, io);
+          self.plain(io, wire, peer).await
+        }
+        None => return,
+      },
       #[cfg(feature = "http2")]
       Protocol::H2c => self.plain(io, Wire::H2, peer).await,
       #[cfg(feature = "tls")]
@@ -328,8 +326,7 @@ impl Serving {
               proxy,
             };
             let settings = &self.settings;
-            let sleep = tokio::time::sleep;
-            serve_http(io, Wire::Http1, peer, None, &self.router, settings, sleep).await
+            serve_http(io, Wire::Http1, peer, None, &self.router, settings).await
           }
           Ok(Err(err)) => {
             tracing::warn!("invalid PROXY protocol header from {proxy}: {err}");
@@ -357,8 +354,7 @@ impl Serving {
     if let Some(label) = &label {
       signal_tx::emit_connection_opened(label, false, None).await;
     }
-    let sleep = tokio::time::sleep;
-    let result = serve_http(io, wire, peer, None, &self.router, &self.settings, sleep).await;
+    let result = serve_http(io, wire, peer, None, &self.router, &self.settings).await;
     #[cfg(feature = "signals")]
     if let Some(label) = &label {
       signal_tx::emit_connection_closed(label, false, None).await;
@@ -406,17 +402,7 @@ impl Serving {
     if let Some(label) = &label {
       signal_tx::emit_connection_opened(label, true, None).await;
     }
-    let sleep = tokio::time::sleep;
-    let result = serve_http(
-      stream,
-      wire,
-      peer,
-      Some(tls),
-      &self.router,
-      &self.settings,
-      sleep,
-    )
-    .await;
+    let result = serve_http(stream, wire, peer, Some(tls), &self.router, &self.settings).await;
     #[cfg(feature = "signals")]
     if let Some(label) = &label {
       signal_tx::emit_connection_closed(label, true, None).await;

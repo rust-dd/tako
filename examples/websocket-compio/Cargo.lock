@@ -1883,7 +1883,6 @@ dependencies = [
  "tako-rs-macros",
  "tako-rs-plugins",
  "tako-rs-server",
- "tako-rs-server-pt",
  "tako-rs-streams",
 ]
 
@@ -2004,27 +2003,13 @@ dependencies = [
  "arc-swap",
  "bytes",
  "compio",
+ "core_affinity",
  "cyper-core",
  "futures-util",
  "http",
  "http-body",
  "pin-project-lite",
  "send_wrapper",
- "tako-rs-core",
- "tokio",
- "tokio-util",
- "tracing",
-]
-
-[[package]]
-name = "tako-rs-server-pt"
-version = "2.8.1"
-dependencies = [
- "bytes",
- "compio",
- "core_affinity",
- "cyper-core",
- "futures-util",
  "socket2",
  "tako-rs-core",
  "tokio",
@@ -2171,7 +2156,6 @@ dependencies = [
  "futures-core",
  "futures-io",
  "futures-sink",
- "futures-util",
  "pin-project-lite",
  "tokio",
 ]
@@ -2479,7 +2463,6 @@ dependencies = [
 name = "websocket-compio"
 version = "0.1.0"
 dependencies = [
- "compio",
  "tako-rs",
  "tracing",
 ]

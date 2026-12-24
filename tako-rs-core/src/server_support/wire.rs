@@ -123,9 +123,9 @@ impl Writer {
 
 /// A repeating timer on the runtime's sleep future. The timer holds its own waker, which
 /// marks the alarm before waking the connection, so a busy connection does not poll it.
-pub(crate) struct Tick<Z> {
+pub(crate) struct Tick {
   period: Duration,
-  timer: Pin<Box<Z>>,
+  timer: crate::rt::Sleep,
   alarm: Arc<Alarm>,
   waker: Waker,
   /// The connection's waker as the alarm last saw it.
@@ -152,12 +152,12 @@ impl Wake for Alarm {
   }
 }
 
-impl<Z: Future<Output = ()>> Tick<Z> {
-  pub(crate) fn new<T: Fn(Duration) -> Z>(period: Duration, sleep: &T) -> Self {
+impl Tick {
+  pub(crate) fn new(period: Duration) -> Self {
     let alarm = Arc::<Alarm>::default();
     Self {
       period,
-      timer: Box::pin(sleep(period)),
+      timer: crate::rt::sleep(period),
       waker: Waker::from(Arc::clone(&alarm)),
       alarm,
       task: None,
@@ -166,7 +166,7 @@ impl<Z: Future<Output = ()>> Tick<Z> {
   }
 
   /// Whether the period ended; the timer is armed again for the next one.
-  pub(crate) fn fired<T: Fn(Duration) -> Z>(&mut self, cx: &Context<'_>, sleep: &T) -> bool {
+  pub(crate) fn fired(&mut self, cx: &Context<'_>) -> bool {
     if !self
       .task
       .as_ref()
@@ -181,26 +181,26 @@ impl<Z: Future<Output = ()>> Tick<Z> {
     self.alarm.rung.store(false, Ordering::Relaxed);
     self.armed = true;
     let mut timer_cx = Context::from_waker(&self.waker);
-    if self.timer.as_mut().poll(&mut timer_cx).is_pending() {
+    if Pin::new(&mut self.timer).poll(&mut timer_cx).is_pending() {
       return false;
     }
-    self.timer = Box::pin(sleep(self.period));
-    let _ = self.timer.as_mut().poll(&mut timer_cx);
+    self.timer.reset(crate::rt::now() + self.period);
+    let _ = Pin::new(&mut self.timer).poll(&mut timer_cx);
     true
   }
 }
 
 /// An idle deadline checked on a half-timeout tick, so no request reads the clock.
-pub(crate) struct Idle<Z> {
-  tick: Tick<Z>,
+pub(crate) struct Idle {
+  tick: Tick,
   busy: bool,
   quiet_ticks: u8,
 }
 
-impl<Z: Future<Output = ()>> Idle<Z> {
-  pub(crate) fn new<T: Fn(Duration) -> Z>(timeout: Duration, sleep: &T) -> Self {
+impl Idle {
+  pub(crate) fn new(timeout: Duration) -> Self {
     Self {
-      tick: Tick::new(timeout / 2, sleep),
+      tick: Tick::new(timeout / 2),
       busy: false,
       quiet_ticks: 0,
     }
@@ -213,13 +213,8 @@ impl<Z: Future<Output = ()>> Idle<Z> {
 
   /// Whether the connection has been idle for 1 to 1.5 times the timeout: two quiet ticks in a
   /// row. `active` says whether work is still in progress.
-  pub(crate) fn expired<T: Fn(Duration) -> Z>(
-    &mut self,
-    cx: &Context<'_>,
-    sleep: &T,
-    active: bool,
-  ) -> bool {
-    while self.tick.fired(cx, sleep) {
+  pub(crate) fn expired(&mut self, cx: &Context<'_>, active: bool) -> bool {
+    while self.tick.fired(cx) {
       if self.busy || active {
         self.quiet_ticks = 0;
       } else {

@@ -63,7 +63,6 @@ vespera_core = { workspace = true, optional = true }
 [features]
 async-graphql = ["tako-rs/async-graphql", "dep:async-graphql", "dep:sha2"]
 compio = ["tako-rs/compio", "dep:compio", "dep:send_wrapper"]
-compio-tls = ["tako-rs/compio-tls", "compio", "tls", "dep:rustls"]
 metrics-prometheus = ["tako-rs/metrics-prometheus", "plugins", "signals"]
 metrics-opentelemetry = ["tako-rs/metrics-opentelemetry", "plugins", "signals"]
 graphiql = ["tako-rs/graphiql", "dep:async-graphql", "async-graphql/graphiql"]
