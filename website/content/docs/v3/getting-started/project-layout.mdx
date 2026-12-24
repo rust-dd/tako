@@ -24,13 +24,14 @@ matching feature in `tako-rs-extractors` and `tako-rs-core` together.
 
 ```toml
 [dependencies]
-tako-rs = "2"
+tako-rs = { git = "https://github.com/rust-dd/tako", branch = "v3" }
 ```
 
 A `tako::prelude` module bundles the types most handlers reach for — `Router`,
 `Responder`, `Request`, `Response`, `Method`, `StatusCode`, the common body /
-query / form / path extractors, and the middleware traits — so a single
-`use tako::prelude::*;` covers everyday code.
+query / form / path extractors, `Next`, and `IntoMiddleware` — so a single
+`use tako::prelude::*;` covers everyday code. Server types stay in
+`tako::server` and at the crate root (`tako::Server`, `tako::Backend`).
 
 ## The seven crates
 
@@ -39,24 +40,29 @@ query / form / path extractors, and the middleware traits — so a single
 | `tako-rs` | Umbrella re-export (`tako::*`), cargo feature surface, prelude, allocator hook | Always — this is your only direct dependency |
 | `tako-rs-core` | Router, handlers, middleware and plugin traits, body / request / response types, state, signals, queue, WebSocket, SSE, file streaming, static file serving, the HTTP/1.1 and HTTP/2 connection drivers, plus GraphQL / gRPC / OpenAPI helpers | Foundational — pulled in by everything |
 | `tako-rs-extractors` | Concrete request extractors: cookies, form, query, path, headers, JWT, multipart, simd-json, and more | Reading typed data out of requests |
-| `tako-rs-server` | HTTP/1.1, HTTP/2, HTTP/3, WebTransport, TLS, raw TCP / UDP / QUIC / Unix, PROXY protocol, plus compio variants | Binding listeners and serving transports |
-| `tako-rs-proto` | HTTP/1.1 and HTTP/2 protocol engines: parsing, framing, HPACK, flow control; no I/O | Never directly — the core's connection drivers use it |
+| `tako-rs-server` | The `Server` builder: thread-per-core and multi-threaded workers on Tokio or Compio, and every listener (HTTP/1.1, h2c, TLS, HTTP/3, WebTransport, PROXY protocol, raw TCP / UDP / QUIC / Unix) | Starting servers |
+| `tako-rs-proto` | Runtime-independent protocol engines: HTTP/1.1 and HTTP/2 parsing, framing, HPACK, flow control, and the PROXY protocol parser; no I/O | Never directly — the connection drivers use it |
 | `tako-rs-plugins` | Bundled middleware (auth, CSRF, sessions, …) and plugins (CORS, compression, rate limiting, idempotency, metrics) | Production middleware off the shelf |
 | `tako-rs-macros` | The `#[tako::route]` / `#[tako::get]` / `.post` / … attribute family | Declarative route registration with typed path slots |
+
+Two 2.x crates are gone in 3.0. `tako-rs-streams` folded into `tako-rs-core`,
+and `tako::sse`, `tako::file_stream` and `tako::r#static` keep their paths.
+`tako-rs-server-pt` folded into `tako-rs-server`, whose thread-per-core server is
+always built. See the [3.0 migration guide](/docs/v3/reference/migration-3-0#workspace).
 
 ## How the pieces fit
 
 `tako-rs-core` defines the framework primitives every other crate depends on:
 the `Router` that maps `(method, path)` to handlers, the `Request` / `Response`
-type aliases, the `Responder` trait for return values, and the `IntoMiddleware`
-trait for the middleware chain. The extractor, server, and plugins
+type aliases, the `Responder` trait for return values, and the `Middleware`
+trait and `Next` chain for middleware. The extractor, server, and plugins
 crates each layer concrete implementations on top of those traits, and the
 macros crate generates route registrations that plug into the same router.
 
-The `tako-rs-server` crate accepts connections on a listener, either on a
-shared Tokio runtime or on one current-thread worker per core; the core's
-HTTP/1.1 and HTTP/2 drivers then serve each connection on the `tako-rs-proto`
-engines and dispatch each request through the router.
+The `tako-rs-server` crate accepts connections on its listeners, either on one
+single-threaded runtime per core or on a shared work-stealing Tokio runtime; the
+core's HTTP/1.1 and HTTP/2 drivers then serve each connection on the
+`tako-rs-proto` engines and dispatch each request through the router.
 
 For the architecture-level view of how a request flows through these layers,
 see [Architecture](/docs/v3/concepts/architecture) and the

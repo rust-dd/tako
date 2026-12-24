@@ -15,10 +15,11 @@ names from `tako-rs-core`.
 
 ## The path of a request
 
-1. **Listener** — a `TcpListener` (or TLS / HTTP/2 / HTTP/3 / Unix listener)
-   accepts a connection.
-2. **Server** — `Server::spawn_http(listener, router)` drives the accept loop and
-   parses each request into a `Request` (`http::Request<TakoBody>`).
+1. **Listener** — a listener that `Server::builder().listen(..)` added, such as
+   `Http`, `Tls`, `H3` or an HTTP listener on a Unix socket, accepts a
+   connection on one of the server's workers.
+2. **Server** — the connection's HTTP/1.1, HTTP/2 or HTTP/3 driver parses each
+   request into a `Request` (`http::Request<TakoBody>`).
 3. **Router match** — `Router` looks up the `(Method, path)` pair against its
    `matchit`-backed table.
 4. **Middleware chain** — matched route and global middleware wrap the handler,
@@ -34,18 +35,24 @@ names from `tako-rs-core`.
 
 ## 1–2. Listener and server
 
-Start the listener through the server builder:
+Add the listener through the server builder:
 
 ```rust
-let listener = TcpListener::bind("127.0.0.1:8080").await?;
+use tako::server::Http1;
+use tako::{Backend, Method, Server};
+
 let mut router = Router::new();
 router.route(Method::GET, "/", hello_world);
-tako::Server::builder().build().spawn_http(listener, router)
-    .result().await.expect("HTTP server failed");
+Server::builder()
+  .thread_per_core(Backend::Tokio)
+  .listen(Http1, "127.0.0.1:8080")
+  .serve(router)?;
 ```
 
-`serve` builds a default `Server`, accepts connections, and turns each one into
-a `Request`. `Request` is an alias for `http::Request<TakoBody>`, where
+`serve` binds the socket on every worker, accepts connections, and turns each
+request into a `Request`. On a thread-per-core server the connection and all
+its requests stay on the worker that accepted it. See
+[Server](/docs/v3/server) for the other listeners and worker models. `Request` is an alias for `http::Request<TakoBody>`, where
 `TakoBody` is Tako's streaming body type — so the body can be read incrementally
 rather than fully buffered. The matching `Response` alias is
 `http::Response<TakoBody>`.
@@ -102,6 +109,12 @@ async fn show_user(Path(p): Path<UserPath>, State(db): State<Db>) -> impl Respon
   format!("user_id={}", p.id)
 }
 ```
+
+When every extractor of a handler can produce its value at once, as head-only
+extractors and a body that already arrived whole can, the handler extracts its
+arguments without awaiting and its future holds only the handler's own state.
+Extractors declare this with the `READY` constant of `FromRequest` and
+`FromRequestParts`.
 
 If an extractor fails — malformed JSON, a path parameter that does not
 deserialise — the error is shaped by the router's error handlers

@@ -14,10 +14,10 @@ test it, the style conventions the codebase follows, and the release flow.
 
 ## Building and testing
 
-Clone the repository and build the workspace:
+Clone the repository, check out the `v3` branch, and build the workspace:
 
 ```bash
-git clone https://github.com/rust-dd/tako
+git clone --branch v3 https://github.com/rust-dd/tako
 cargo build --workspace
 ```
 
@@ -79,7 +79,17 @@ scripts/check-workspace.sh clippy tokio-rich
 scripts/check-workspace.sh clippy all-features
 ```
 
-Each profile checks the workspace libraries, integration tests, and examples.
+Each profile checks the workspace libraries, their integration tests, and their
+example targets; the examples workspace builds in a CI job of its own.
+
+The `local-router` feature only compiles on nightly. CI runs Clippy with it on a
+pinned nightly, the one in `.github/workflows/ci.yml`; run the same check
+locally with that toolchain:
+
+```bash
+cargo +nightly-2026-11-11 clippy --workspace --no-deps --tests --examples \
+  --features "tako-rs/local-router,ws,sse,tls,http2,plugins,grpc,multipart,signals" -- -D warnings
+```
 
 ## Code style
 
@@ -95,9 +105,10 @@ A few conventions the codebase holds to:
   names carry the narration.
 - **Doc comments stay short.** A one-line summary plus an example covers most
   public items. Walls of doc text get skimmed and go stale.
-- **No `#[non_exhaustive]` marker.** The codebase does not annotate public types
-  with `#[non_exhaustive]`. Document source-breaking changes in the migration
-  guide, including added enum variants and required struct fields.
+- **`#[non_exhaustive]` is rare.** A few enums that are expected to grow, such
+  as `WorkerState` and `WorkerErrorKind`, carry it; most public types do not.
+  Document source-breaking changes in the migration guide, including added enum
+  variants and required struct fields.
 
 ## Commit messages
 
@@ -113,15 +124,16 @@ implementation detail.
 | Crate | Owns |
 |---|---|
 | `tako-rs` | Umbrella re-export, cargo feature surface, prelude, allocator hook |
-| `tako-rs-core` | Router, handlers, middleware/plugin traits, body/request/response types, state, signals, queue, WebSocket, SSE, file streaming, static files, HTTP/1.1 and HTTP/2 connection drivers, GraphQL / gRPC / OpenAPI helpers |
+| `tako-rs-core` | Router, handlers, middleware/plugin traits, body/request/response types, state, signals, queue, WebSocket, SSE, file streaming, static files, the runtime-neutral timers, HTTP/1.1 and HTTP/2 connection drivers, GraphQL / gRPC / OpenAPI helpers |
 | `tako-rs-extractors` | Concrete request extractors |
-| `tako-rs-server` | HTTP/1.1, HTTP/2, HTTP/3, WebTransport, TLS, raw TCP / UDP / QUIC / Unix, PROXY protocol, compio variants |
-| `tako-rs-proto` | HTTP/1.1 and HTTP/2 protocol engines, with no I/O |
+| `tako-rs-server` | The `Server` builder, its thread-per-core and multi-threaded workers on Tokio and Compio, and every listener: HTTP/1.1, h2c, TLS, HTTP/3, WebTransport, raw TCP / UDP / QUIC / Unix, PROXY protocol |
+| `tako-rs-proto` | HTTP/1.1, HTTP/2 and PROXY protocol engines, with no I/O |
 | `tako-rs-plugins` | Bundled middleware and plugins |
 | `tako-rs-macros` | The `#[tako::route]` / `#[tako::get]` attribute family |
 
-For more on what each crate owns, see [Project
-layout](/docs/v3/getting-started/project-layout).
+`tako-rs-streams` and `tako-rs-server-pt` are not part of 3.0: they folded into
+`tako-rs-core` and `tako-rs-server`. For more on what each crate owns, see
+[Project layout](/docs/v3/getting-started/project-layout).
 
 <Callout type="info">
 The unprefixed `tako-*` names on crates.io are owned by an unrelated party, so

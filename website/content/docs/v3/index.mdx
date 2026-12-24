@@ -14,6 +14,10 @@ surface covers HTTP/1.1, HTTP/2, HTTP/3, WebSocket, SSE, gRPC, TCP, UDP,
 Unix sockets, and WebTransport — with a shared routing, middleware, and
 observability model, running on **Tokio** or **Compio**.
 
+These pages document Tako 3.0, which is still in development on the `v3`
+branch. Coming from 2.x? Start with the
+[3.0 migration guide](/docs/v3/reference/migration-3-0).
+
 This site is the long-form companion to the in-source rustdoc. The
 rustdoc is the reference; this site is the *guide*. When the two disagree,
 the rustdoc wins for a single API; the site wins for the intent and the
@@ -32,9 +36,11 @@ tako-rs-core         routing, handlers, middleware, body/request types,
                      GraphQL / gRPC / OpenAPI helpers
 tako-rs-extractors   concrete request extractors (cookies, form, query,
                      path, JWT, multipart, simd-json, …)
-tako-rs-server       HTTP/1.1, HTTP/2, HTTP/3, WebTransport, TLS, raw
-                     TCP/UDP/QUIC/Unix, PROXY protocol, plus compio variants
-tako-rs-proto        HTTP/1.1 and HTTP/2 protocol engines, no I/O
+tako-rs-server       the Server builder: thread-per-core or multi-threaded
+                     workers on Tokio or Compio, and the HTTP/1.1, h2c, TLS,
+                     HTTP/3, WebTransport, PROXY, raw TCP/UDP/QUIC/Unix
+                     listeners
+tako-rs-proto        HTTP/1.1, HTTP/2 and PROXY protocol engines, no I/O
 tako-rs-plugins      bundled middleware (auth, CSRF, sessions, …) and plugins
                      (CORS, compression, rate limiting, idempotency, metrics)
 tako-rs-macros       the #[tako::route] / #[tako::get] attribute family
@@ -44,6 +50,8 @@ tako-rs-macros       the #[tako::route] / #[tako::get] attribute family
 
 - **New here?** [Quickstart](/docs/v3/getting-started/quickstart) — install,
   write a handler, and serve it, end-to-end.
+- **Starting a server?** [Server](/docs/v3/server) — the one builder for every
+  worker model, runtime, and listener.
 - **Need a specific transport?** Start at the
   [Transports overview](/docs/v3/transports) and pick the page for the
   protocol you need.
@@ -58,14 +66,14 @@ The left sidebar is grouped into:
 1. **Start here** — getting-started + concepts (architecture, the routing
    model, runtimes, feature flags). Read this once before diving into the
    catalog.
-2. **Transports** — one page per protocol: HTTP, HTTP/3, WebSocket,
-   WebTransport, SSE, gRPC, raw sockets, PROXY protocol.
-3. **Request handling** — routing, the extractor catalog, the middleware
-   catalog, and bundled plugins.
+2. **Transports** — the server builder, then one page per protocol: HTTP,
+   HTTP/3, WebSocket, WebTransport, SSE, gRPC, raw sockets, PROXY protocol.
+3. **Request handling** — routing, local routers, state, the extractor
+   catalog, the middleware catalog, and bundled plugins.
 4. **Primitives** — streams, queue, signals, observability.
 5. **Guides** — long-form tutorials, deployment, and the benchmark page.
-6. **Reference** — migration, API stability policy, the cargo feature
-   graph, and the docs.rs API link.
+6. **Reference** — the 3.0 migration guide, the cargo feature graph, and the
+   API reference.
 
 ## Who this is for
 

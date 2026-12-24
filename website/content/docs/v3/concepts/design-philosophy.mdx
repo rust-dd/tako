@@ -29,10 +29,12 @@ the request model does not change.
 ## One mental model, two runtimes
 
 The same framework style runs on **Tokio** or **Compio**, selected at build
-time to match the deployment constraint. Tokio gives you a multi-threaded
-work-stealing scheduler; Compio gives you single-threaded thread-per-core over
-io_uring / IOCP / kqueue. Handlers, extractors, and middleware are written once
-and work on either — only the I/O machinery underneath differs. See
+time to match the deployment constraint, and one server builder starts both.
+Tokio runs thread-per-core, one single-threaded runtime per core, or as one
+multi-threaded work-stealing scheduler; Compio runs thread-per-core over
+io_uring / IOCP / kqueue. Handlers, extractors, middleware, and timers
+(`tako::time`) are written once and work on either — only the I/O machinery
+underneath differs. See
 [Runtimes](/docs/v3/concepts/runtimes) for the trade-offs and the transport
 coverage on each.
 

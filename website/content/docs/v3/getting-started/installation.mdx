@@ -1,6 +1,6 @@
 ---
 title: Installation
-description: Add tako-rs to a Cargo project, pick the Tokio or Compio runtime, and opt into the feature flags your service needs.
+description: Add the unreleased tako 3.0 from the v3 branch to a Cargo project, pick the Tokio or Compio runtime, and opt into the feature flags you need.
 category: guide
 since: 2.0.0
 status: stable
@@ -9,29 +9,35 @@ crate: tako-rs
 
 # Installation
 
-Tako is published on crates.io as **`tako-rs`**. The package name is
-`tako-rs`; the crate you import is `tako`. Everything ships through this one
-umbrella — you never depend on the sub-crates directly.
+Tako is published on crates.io as **`tako-rs`**; the crate you import is
+`tako`. Everything ships through this one umbrella, so you never depend on the
+sub-crates directly.
 
 ## Add the dependency
 
+Tako 3.0 is not on crates.io yet. Until it ships, depend on the `v3` branch:
+
 ```toml
 [dependencies]
-tako-rs = "2"
-tokio = { version = "1", features = ["full"] }
+tako-rs = { git = "https://github.com/rust-dd/tako", branch = "v3" }
 anyhow = "1"
 ```
 
-`tokio` and `anyhow` are not required by Tako itself, but the default runtime
-is Tokio and the examples use `anyhow::Result` for `main`. With the default
-feature set you get HTTP/1.1, WebSocket, SSE, raw TCP/UDP, Unix sockets, and
-PROXY protocol on Tokio — no flags needed.
+`anyhow` is not required by Tako; the examples use `anyhow::Result` for `main`.
+Tako starts its own runtimes, so a plain `fn main` serves without a `tokio`
+dependency. Add `tokio` when your own code uses it, for example to run the
+server inside `#[tokio::main]`.
+
+The default build serves HTTP/1.1, raw TCP and Unix sockets on Tokio, with the
+core extractors, middleware and static files. HTTP/2, HTTP/3, TLS, WebSocket
+(`ws`), SSE (`sse`), UDP (`udp`), the PROXY protocol (`proxy-protocol`), gRPC
+and the bundled plugins are opt-in features.
 
 ## Toolchain
 
 Tako targets **Rust edition 2024** with an **MSRV of 1.95**. It relies on
-let-chains, async-fn-in-trait HRTB inference, and other edition-2024 features,
-so an older toolchain will not compile the crate.
+let-chains and other edition-2024 features, so an older toolchain does not
+compile it.
 
 ```toml
 # rust-toolchain.toml
@@ -39,31 +45,33 @@ so an older toolchain will not compile the crate.
 channel = "1.95"
 ```
 
-Tracking the latest stable Rust is recommended.
+The `local-router` feature is the exception: it needs a nightly compiler. See
+[Local routers](/docs/v3/local-router).
 
 ## Choosing a runtime
 
 Tako runs on two async runtimes, selected at build time:
 
-- **Tokio** (default) — multi-threaded, work-stealing scheduler with `Send`
-  futures end-to-end. This is what the standalone `Server` builder targets.
-- **Compio** (opt-in via the `compio` feature) — single-threaded
-  thread-per-core over io_uring / IOCP / kqueue, with `!Send` futures pinned to
-  their runtime thread.
+- **Tokio** (default): thread-per-core with one current-thread runtime per
+  worker, or one multi-threaded, work-stealing runtime.
+- **Compio** (the `compio` feature): thread-per-core over `io_uring`, IOCP or
+  kqueue.
 
 <Callout type="warn">
-You cannot enable both runtimes in one binary. `cargo build --all-features`
-does not produce a runnable binary. Pick one runtime per binary; if a
-deployment needs both, build separate binaries. See
-[Runtimes](/docs/v3/concepts/runtimes) for the full trade-off.
+One binary serves on one runtime. The `compio` feature replaces the Tokio
+backend instead of adding to it, so `cargo build --all-features` builds Compio.
+If a deployment needs both runtimes, build two binaries. See
+[Runtimes](/docs/v3/concepts/runtimes).
 </Callout>
 
 To build on Compio instead of Tokio:
 
 ```toml
 [dependencies]
-tako-rs = { version = "2", default-features = false, features = ["compio"] }
+tako-rs = { git = "https://github.com/rust-dd/tako", branch = "v3", features = ["compio"] }
 ```
+
+The server code then uses `Backend::Compio` instead of `Backend::Tokio`.
 
 ## Key feature flags
 
@@ -73,41 +81,37 @@ for most often:
 
 | Flag | Turns on |
 |---|---|
-| `http2` | HTTP/2 (h2c cleartext and ALPN-negotiated h2 over TLS) |
-| `http3` | HTTP/3 over QUIC |
-| `tls` | Server-side HTTPS via rustls |
+| `http2` | HTTP/2: h2c, the HTTP/2 side of the `Http` listener, and ALPN `h2` over TLS |
+| `http3` | HTTP/3 over QUIC, and raw QUIC listeners |
+| `tls` | TLS listeners via rustls, on either runtime |
 | `ws` | WebSocket upgrades, on either runtime |
+| `sse` | Server-Sent Events |
 | `grpc` | gRPC unary and streaming RPCs with protobuf |
 | `simd` | SIMD JSON parsing (`sonic-rs` + `simd-json`) |
 | `multipart` | `Multipart` / typed multipart body extractors |
-| `plugins` | Bundled middleware and plugins (CORS, compression, rate limiting, idempotency) |
+| `plugins` | Bundled plugins (CORS, compression, rate limiting, idempotency) |
 | `signals` | In-process pub/sub signal bus and lifecycle signals |
 | `file-stream` | File streaming, range requests, conditional GET |
 | `jemalloc` | Re-export `tako::Jemalloc`; your binary sets it as the global allocator |
-
-Compio has its own TLS flag, since TLS compiles differently on the two
-runtimes:
-
-| Flag | Turns on |
-|---|---|
-| `compio` | The Compio runtime (mutually exclusive with the Tokio path) |
-| `compio-tls` | TLS on Compio (implies `compio`) |
+| `compio` | The Compio runtime, in place of Tokio |
+| `local-router` | `Router::local()` for `!Send` handler futures; nightly only |
 
 Enable several at once:
 
 ```toml
 [dependencies]
-tako-rs = { version = "2", features = ["http2", "tls", "simd", "plugins"] }
+tako-rs = { git = "https://github.com/rust-dd/tako", branch = "v3", features = ["http2", "tls", "simd", "plugins"] }
 ```
 
-For the complete list — observability backends, OpenAPI integrations,
-validators, zero-copy extractors, and the combinations that do not compile —
-see the [feature reference](/docs/v3/reference/features).
+For the complete list, including observability backends, OpenAPI integrations,
+validators and zero-copy extractors, see the
+[feature reference](/docs/v3/reference/features).
 
 ## Next steps
 
-- [Quickstart](/docs/v3/getting-started/quickstart) — write and serve your first
+- [Quickstart](/docs/v3/getting-started/quickstart): write and serve your first
   handler.
-- [Project layout](/docs/v3/getting-started/project-layout) — what each workspace
+- [Server](/docs/v3/server): worker models, listeners and shutdown.
+- [Project layout](/docs/v3/getting-started/project-layout): what each workspace
   crate owns.
-- [Runtimes](/docs/v3/concepts/runtimes) — Tokio vs Compio in depth.
+- [Runtimes](/docs/v3/concepts/runtimes): Tokio and Compio in depth.

@@ -1,6 +1,6 @@
 ---
 title: Quickstart
-description: Add the tako-rs dependency, write a handler, register a GET route on Router, and start it with Server::builder and a TcpListener.
+description: Add the tako-rs dependency, write a handler, register a GET route on Router, and serve it with Server::builder on thread-per-core workers.
 category: tutorial
 since: 2.0.0
 status: stable
@@ -10,24 +10,24 @@ runtime: tokio
 
 # Quickstart
 
-This walks through installing Tako, writing your first handler, and running it
-on a local TCP listener. It mirrors the
-[`examples/hello-world`](https://github.com/rust-dd/tako/tree/main/examples/hello-world)
+This walks through installing Tako, writing your first handler, and serving it
+on a local port. It mirrors the
+[`examples/hello-world`](https://github.com/rust-dd/tako/tree/v3/examples/hello-world)
 crate in the repository.
 
 ## 1. Add the dependency
 
 ```toml
 [dependencies]
-tako-rs = "2"
-tokio = { version = "1", features = ["full"] }
+tako-rs = { git = "https://github.com/rust-dd/tako", branch = "v3" }
 anyhow = "1"
 ```
 
-The package is published as `tako-rs`; everything is re-exported under the
-`tako::*` path. The default feature set covers HTTP/1.1, raw TCP, and Unix
-sockets on Tokio; WebSocket (`ws`), SSE (`sse`), UDP (`udp`), PROXY protocol
-(`proxy-protocol`), HTTP/2, HTTP/3, and TLS are opt-in features. See
+Tako 3.0 is unreleased, so the dependency points at the `v3` branch. The package
+is `tako-rs`; everything is re-exported under the `tako::*` path. The default
+feature set covers HTTP/1.1, raw TCP, and Unix sockets on Tokio; WebSocket
+(`ws`), SSE (`sse`), UDP (`udp`), PROXY protocol (`proxy-protocol`), HTTP/2,
+HTTP/3, and TLS are opt-in features. See
 [Installation](/docs/v3/getting-started/installation) for the runtime choice and
 opt-in feature flags.
 
@@ -39,6 +39,12 @@ opt-in feature flags.
 
 ```bash
 cargo run
+```
+
+To run the example from a clone of the repository instead:
+
+```bash
+cargo run --manifest-path examples/Cargo.toml -p hello-world
 ```
 
 Then, in another terminal:
@@ -71,9 +77,22 @@ router.route(Method::GET, "/", hello_world);
 // equivalently: router.get("/", hello_world);
 ```
 
-`Server::builder().build().spawn_http(listener, router)` returns a server handle.
-Await `result()` to observe startup or serving errors, or call `shutdown(timeout)`
-to stop acceptance and drain active requests.
+`main` is a plain function, because the server builds its own runtimes:
+
+```rust
+Server::builder()
+  .thread_per_core(Backend::Tokio)
+  .listen(Http1, "127.0.0.1:8080")
+  .serve(router)?;
+```
+
+`thread_per_core(Backend::Tokio)` starts one single-threaded Tokio runtime per
+CPU. `listen(Http1, address)` adds an HTTP/1.1 listener; `Http` would also
+accept HTTP/2 with prior knowledge once the `http2` feature is on. `serve` binds
+the socket, so a port in use is an error right there, then blocks until Ctrl+C
+or SIGTERM and drains open connections. Use `start(router)` instead to get a
+`ServerHandle` and stop the server yourself. [Server](/docs/v3/server) covers
+the worker models, every listener, and shutdown.
 
 ## Adding extractors
 

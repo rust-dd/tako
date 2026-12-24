@@ -19,8 +19,8 @@ HTTP/2, HTTP/3, a raw TCP socket, or a Unix socket.
 
 | Layer | Crate | Responsibility |
 |---|---|---|
-| Transports | `tako-rs-server` | Accept connections, run each connection's protocol driver, hand each request to the router |
-| Protocol engines | `tako-rs-proto` | Parse and frame HTTP/1.1 and HTTP/2 without doing I/O |
+| Transports | `tako-rs-server` | Run the workers, accept connections on every listener, run each connection's protocol driver, hand each request to the router |
+| Protocol engines | `tako-rs-proto` | Parse and frame HTTP/1.1, HTTP/2 and the PROXY protocol without doing I/O |
 | Routing | `tako-rs-core` (`router`) | Match `(Method, path)` to a handler; run the middleware chain; answer `405` / fallback |
 | Middleware | `tako-rs-core` (`middleware`), `tako-rs-plugins` | Wrap the handler — auth, CORS, compression, rate limiting, metrics |
 | Extraction | `tako-rs-core` (`extractors`), `tako-rs-extractors` | Turn raw request parts into typed handler arguments |
@@ -45,9 +45,14 @@ A handful of types from `tako-rs-core` define the whole surface:
 - **`Responder`** converts a return value into a `Response`. Blanket impls
   cover `&str`, `String`, `Bytes`, `Json<T>`, `(StatusCode, T)`, `StatusCode`,
   and `Result<T, E>`.
-- **`IntoMiddleware`** plus the **`Next`** chain compose request processing.
+- **`Middleware`** plus the **`Next`** chain compose request processing.
   Middleware takes `(Request, Next)` and returns a `Response`; calling
   `next.run(req)` advances to the next middleware and eventually the handler.
+  A closure registers with `router.middleware(f)`, a type that implements
+  `Middleware` with `router.wrap(m)`.
+- **`Router<M>`** takes a mode. `Router` is the shared router, whose futures are
+  `Send`; `Router::local()` builds one whose futures need not be, for
+  thread-per-core servers (see [Local routers](/docs/v3/local-router)).
 
 ```rust
 use tako::middleware::Next;
@@ -70,19 +75,49 @@ independently nested routers carry different configuration.
 
 ## How transports plug in
 
-The server crates accept connections. `Server::spawn_http` builds a default
-`Server`, accepts connections on a `TcpListener`, and serves each one with tako's
-HTTP/1.1 driver, which parses requests with `tako-rs-proto` and dispatches them
-through the same `Router`. Other transports follow the identical shape through
-dedicated builder methods — `spawn_tls`, `spawn_h2c`, `spawn_h3`, `server_tcp`,
-`server_udp`, `server_unix`, and the compio variants — and HTTP/2 connections
-get tako's HTTP/2 driver; all of them drive the unchanged core router.
-WebTransport sessions start as CONNECT requests on the HTTP/3 server.
-WebSocket, SSE and file streaming live in `tako-rs-core` and hook into the same
-request flow.
+`tako-rs-server` accepts connections. One builder picks the worker model and
+runtime, and each `listen` call adds a listener:
+
+```rust
+use std::io;
+use std::net::SocketAddr;
+use tako::router::Router;
+use tako::server::{Http, Tcp};
+use tako::{Backend, Server, ServerError};
+use tokio::net::TcpStream;
+
+async fn raw(_stream: TcpStream, _peer: SocketAddr) -> io::Result<()> {
+  Ok(())
+}
+
+fn main() -> Result<(), ServerError> {
+  let mut router = Router::new();
+  router.get("/", || async { "hello" });
+
+  Server::builder()
+    .thread_per_core(Backend::Tokio)
+    .listen(Http, "0.0.0.0:8080")
+    .listen(Tcp(raw), "0.0.0.0:9000")
+    .serve(router)
+}
+```
+
+Each runtime has one accept loop, which every stream listener runs: TCP, TLS,
+Unix, vsock and the PROXY protocol for HTTP, and the raw TCP and Unix
+listeners. What
+a connection speaks after it is accepted is decided once: `Http1` gets tako's
+HTTP/1.1 driver, `H2c` the HTTP/2 driver, `Http` picks between them from the
+first bytes, and `Tls` from ALPN. Both drivers parse and frame with
+`tako-rs-proto` and dispatch each request through the same `Router`. `H3`
+listeners serve HTTP/3 through the same router, and WebTransport sessions start
+as CONNECT requests on them. Raw `Tcp`, `Udp`, `RawUnix` and `Quic` listeners
+hand connections or datagrams to their own handler instead, but share the
+server's configuration and shutdown. WebSocket, SSE and file streaming live in
+`tako-rs-core` and hook into the same request flow.
 
 This is the payoff of the layering: routing, middleware, extraction, and
 responses are written once and reused across every transport. To follow a
 single request through all of these layers in order, read the
-[request lifecycle](/docs/v3/concepts/request-lifecycle). For the crate-by-crate
-breakdown, see [project layout](/docs/v3/getting-started/project-layout).
+[request lifecycle](/docs/v3/concepts/request-lifecycle). For the builder
+itself, see [Server](/docs/v3/server); for the crate-by-crate breakdown, see
+[project layout](/docs/v3/getting-started/project-layout).

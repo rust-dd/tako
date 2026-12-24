@@ -18,7 +18,7 @@ places where the two differ.
 
 ## At a glance
 
-| Axum 0.8 | Tako 2.x |
+| Axum 0.8 | Tako 3.0 |
 | --- | --- |
 | `Router::new().route("/", get(h))` | `router.get("/", h)` |
 | `get(show).post(update)` | `router.get(p, show)`, `router.post(p, update)` |
@@ -27,11 +27,12 @@ places where the two differ.
 | `IntoResponse` | `Responder` |
 | `Router::with_state` | `router.with_state(value)` per type |
 | `middleware::from_fn` | `router.middleware(f)` |
-| `route_layer` | `route.middleware(f)` |
+| A `Layer` type | `impl Middleware<M>`, registered with `router.wrap(..)` |
+| `route_layer` | `route.middleware(f)`, `route.wrap(..)` |
 | `tower-http` layers | Bundled middleware and plugins |
 | `nest`, `fallback` | `router.nest`, `router.fallback` |
-| `axum::serve` | `Server::builder()` |
-| `with_graceful_shutdown` | `handle.shutdown_on_signal()` |
+| `axum::serve` | `Server::builder()...listen(Http, addr).serve(router)` |
+| `with_graceful_shutdown` | Built into `serve`; `ServerHandle` for manual control |
 | `WebSocketUpgrade` | `WebSocketUpgrade::new(req, handler)` |
 | `sse::Sse`, `Event` | `Sse::events`, `SseEvent` |
 | `ServiceExt::oneshot` | `router.dispatch(request)` |
@@ -41,11 +42,11 @@ places where the two differ.
 ```toml
 [dependencies]
 serde = { version = "1", features = ["derive"] }
-tako-rs = { version = "2.8", features = ["plugins", "ws", "sse"] }
-tokio = { version = "1", features = ["macros", "net", "rt-multi-thread"] }
+tako-rs = { git = "https://github.com/rust-dd/tako", branch = "v3", features = ["plugins", "ws", "sse"] }
 ```
 
-The package is `tako-rs` and the Rust import is `tako`. The crate named `tako` on
+Tako 3.0 is unreleased, so the dependency points at the `v3` branch. The
+package is `tako-rs` and the Rust import is `tako`. The crate named `tako` on
 crates.io is an unrelated project. Transports and integrations are Cargo
 features; the [feature reference](/docs/v3/reference/features) lists them all.
 
@@ -175,17 +176,20 @@ layers do not plug in. The common ones have bundled equivalents:
 | `tower-sessions` | `tako::middleware::session::SessionMiddleware` |
 | `tower_governor` | `tako::plugins::rate_limiter::RateLimiterBuilder` (`plugins`) |
 
-Plugins register with `router.plugin(...)`, and middleware structs convert with
-`.into_middleware()`:
+Plugins register with `router.plugin(...)`, and middleware structs with
+`router.wrap(...)`:
 
 ```rust
-use tako::middleware::{request_id::RequestId, IntoMiddleware};
+use tako::middleware::request_id::RequestId;
 use tako::plugins::{compression::CompressionBuilder, cors::CorsBuilder};
 
 router.plugin(CorsBuilder::new().build());
 router.plugin(CompressionBuilder::new().build());
-router.middleware(RequestId::new().into_middleware());
+router.wrap(RequestId::new());
 ```
+
+A middleware struct of your own implements `tako::middleware::Middleware`, the
+counterpart of a Tower `Layer`; see [Middleware](/docs/v3/middleware).
 
 Authentication (`BasicAuth`, `BearerAuth`, `ApiKeyAuth`, `JwtAuth`), CSRF, and
 security headers are covered in [Middleware](/docs/v3/middleware).
@@ -212,22 +216,44 @@ axum::serve(listener, app)
     .await?;
 ```
 
-Tako spawns the server and returns a handle:
+Tako's builder creates its own runtimes, so `main` stays synchronous:
 
 ```rust
-use tako::Server;
-use tokio::net::TcpListener;
+use tako::server::Http;
+use tako::{Backend, Server, ServerError};
 
-let listener = TcpListener::bind("0.0.0.0:8080").await?;
-let handle = Server::builder().build().try_spawn_http(listener, app)?;
-handle.shutdown_on_signal().await?;
+fn main() -> Result<(), ServerError> {
+    let app = build_router();
+    Server::builder()
+        .thread_per_core(Backend::Tokio)
+        .listen(Http, "0.0.0.0:8080")
+        .serve(app)
+}
 ```
 
-`shutdown_on_signal` waits for Ctrl+C or SIGTERM, then drains in-flight requests
-within the drain timeout. Use `handle.result().await?` to wait without handling
-signals. The same builder serves TLS, h2c, HTTP/3, and Unix sockets; see
-[Transports](/docs/v3/transports). Axum needs `axum-server` or a rustls acceptor for
-TLS and has no HTTP/3 server.
+`serve` waits for Ctrl+C or SIGTERM, then drains in-flight requests within the
+drain timeout. `thread_per_core` runs one single-threaded runtime per CPU, like
+Actix Web; `multi_threaded(Backend::Tokio)` runs one work-stealing runtime, as
+`axum::serve` does. To keep `#[tokio::main]`, with `tokio` and its `macros` and
+`rt-multi-thread` features in your dependencies, run the server on that runtime:
+
+```rust
+#[tokio::main]
+async fn main() -> Result<(), tako::ServerError> {
+    let app = build_router();
+    Server::builder()
+        .multi_threaded(Backend::Tokio)
+        .on_current_runtime()
+        .listen(Http, "0.0.0.0:8080")
+        .serve(app)
+        .await
+}
+```
+
+`start(app)` returns a `ServerHandle` instead, for shutting down on your own
+terms. Further `listen` calls add TLS, h2c, HTTP/3, and Unix sockets to the same
+server; see [Server](/docs/v3/server). Axum needs `axum-server` or a rustls
+acceptor for TLS and has no HTTP/3 server.
 
 ## WebSocket and SSE
 
@@ -288,5 +314,6 @@ assert_eq!(response.status(), StatusCode::OK);
 
 Tako also has pieces Axum does not ship: typed route macros such as
 `#[tako::get("/users/{id: u64}")]` (see [Routing](/docs/v3/routing)), background
-[queues](/docs/v3/queue), in-process [signals](/docs/v3/signals), and the
-[thread-per-core server](/docs/v3/deployment#thread-per-core).
+[queues](/docs/v3/queue), in-process [signals](/docs/v3/signals), the
+[thread-per-core server](/docs/v3/concepts/runtimes#thread-per-core), and
+[local routers](/docs/v3/local-router) for `!Send` handlers.
