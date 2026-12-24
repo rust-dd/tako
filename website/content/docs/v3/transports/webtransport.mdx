@@ -124,8 +124,8 @@ The session and its streams are `Send`, so the example above hands each stream t
 <Tab value="Compio">
 
 Serve the same router with `.thread_per_core(Backend::Compio)` and the `compio`
-feature. The session and its streams are `!Send` and stay on the connection's
-thread, so the session callback may be `!Send`; spawn per-stream work with
+feature. The session and its streams are `Send`, and the session callback runs
+on the connection's thread, so its future may be `!Send`; spawn per-stream work with
 `compio::runtime::spawn` and use the `futures::io` traits:
 
 ```rust
