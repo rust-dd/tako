@@ -148,7 +148,10 @@ impl Peer {
         tls,
       },
       #[cfg(unix)]
-      Self::Unix(peer) => ConnInfo::unix(peer.path.clone()),
+      Self::Unix(peer) => ConnInfo {
+        tls,
+        ..ConnInfo::unix(peer.path.clone())
+      },
       #[cfg(feature = "proxy-protocol")]
       Self::Proxy { header, proxy } => ConnInfo::tcp(header.source.unwrap_or(*proxy)),
       Self::Other(label) => ConnInfo {

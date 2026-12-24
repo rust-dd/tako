@@ -182,7 +182,8 @@ To serve your HTTP [`Router`](/docs/v3/routing) over a socket file instead of TC
 the typical "behind nginx or HAProxy on a local socket" deployment — give any HTTP
 listener (`Http`, `Http1`, `H2c`, `Tls`) a `Unix(path)` address. Handlers see the
 peer as a `UnixPeerAddr` in the request extensions, next to a `ConnInfo` whose
-transport is `Unix`:
+transport is `Unix`. Behind `Tls`, its `tls` field carries the ALPN, SNI and TLS
+version, as on TCP:
 
 ```rust
 use tako::router::Router;
