@@ -1,40 +1,66 @@
 use std::time::Duration;
 
-#[cfg(feature = "compio")]
-use tako_rs_server::CompioServer as Server;
-#[cfg(not(feature = "compio"))]
+use tako_rs_core::router::Router;
+use tako_rs_server::Backend;
+use tako_rs_server::Http1;
 use tako_rs_server::Server;
 use tako_rs_server::ServerConfig;
 use tako_rs_server::ServerConfigError;
+use tako_rs_server::ServerError;
+use tako_rs_server::ServerHandle;
+
+#[cfg(not(feature = "compio"))]
+const BACKEND: tako_rs_server::Tokio = Backend::Tokio;
+#[cfg(feature = "compio")]
+const BACKEND: tako_rs_server::Compio = Backend::Compio;
+
+/// Starts an HTTP/1 server on its own worker thread, so no runtime is needed.
+fn start(config: ServerConfig) -> Result<ServerHandle, ServerError> {
+  Server::builder()
+    .thread_per_core(BACKEND)
+    .workers(1)
+    .config(config)
+    .listen(Http1, "127.0.0.1:0")
+    .start(Router::new())
+}
+
+fn stop(handle: ServerHandle) {
+  handle.trigger();
+  handle.wait().unwrap();
+}
 
 #[test]
-fn fallible_builder_reports_the_invalid_field_without_a_runtime() {
+fn startup_reports_the_invalid_field_without_a_runtime() {
   for limit in [0, tokio::sync::Semaphore::MAX_PERMITS + 1] {
-    let error = Server::builder()
-      .config(ServerConfig {
-        max_connections: Some(limit),
-        ..ServerConfig::default()
-      })
-      .try_build()
-      .unwrap_err();
+    let error = start(ServerConfig {
+      max_connections: Some(limit),
+      ..ServerConfig::default()
+    })
+    .unwrap_err();
 
-    assert_eq!(error.field(), "max_connections");
+    assert_eq!(
+      error.downcast_ref::<ServerConfigError>().unwrap().field(),
+      "max_connections"
+    );
   }
 
-  Server::builder().try_build().unwrap();
+  stop(start(ServerConfig::default()).unwrap());
 }
 
 #[test]
 fn raw_startup_returns_typed_validation_errors_before_binding() {
   let error = Server::builder()
+    .thread_per_core(BACKEND)
     .config(ServerConfig {
       max_connections: Some(0),
       ..ServerConfig::default()
     })
-    .build()
-    .try_spawn_tcp_raw("invalid socket address", |_, _| Box::pin(async { Ok(()) }))
-    .err()
-    .unwrap();
+    .listen(
+      tako_rs_server::Tcp(|_, _| async { Ok(()) }),
+      "invalid socket address",
+    )
+    .start(Router::new())
+    .unwrap_err();
 
   assert_eq!(
     error.downcast_ref::<ServerConfigError>().unwrap().field(),
@@ -61,7 +87,7 @@ fn supported_limit_boundaries_and_immediate_timeout_policies_remain_valid() {
   };
 
   config.validate().unwrap();
-  Server::builder().config(config).try_build().unwrap();
+  stop(start(config).unwrap());
 }
 
 #[test]
@@ -77,7 +103,7 @@ fn explicit_protocol_throttling_policies_remain_valid() {
     };
 
     config.validate().unwrap();
-    Server::builder().config(config).try_build().unwrap();
+    stop(start(config).unwrap());
   }
 }
 

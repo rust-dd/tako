@@ -28,15 +28,17 @@ async fn exercise_router_sharing() {
   .with_single_cert(vec![certificate.clone()], key.into())
   .unwrap();
   tls.alpn_protocols = vec![b"h3".to_vec()];
-  let server = crate::server_h3::run::bind_endpoint(
-    "127.0.0.1:0",
-    Arc::new(tls),
+  let connections = crate::h3_common::endpoint::ConnectionConfig::for_listener(
+    &tls,
     &crate::ServerConfig::default(),
     #[cfg(feature = "http3-qlog")]
     None,
   )
-  .unwrap()
-  .endpoint;
+  .unwrap();
+  let socket = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+  let server = crate::server_h3::endpoint_on(socket, Arc::new(connections))
+    .unwrap()
+    .endpoint;
   let address = server.local_addr().unwrap();
 
   let (started, mut requests_started) = tokio::sync::mpsc::unbounded_channel();

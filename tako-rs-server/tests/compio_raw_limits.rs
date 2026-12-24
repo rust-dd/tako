@@ -4,8 +4,13 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use compio::io::AsyncRead;
-use tako_rs_server::CompioServer;
+use tako_rs_core::router::Router;
+use tako_rs_server::Backend;
+use tako_rs_server::Server;
+use tako_rs_server::ServerBuilder;
 use tako_rs_server::ServerConfig;
+use tako_rs_server::Tcp;
+use tako_rs_server::ThreadPerCore;
 
 #[test]
 fn compio_raw_tcp_waits_for_capacity_and_shutdown_cancels_the_active_handler() {
@@ -14,16 +19,20 @@ fn compio_raw_tcp_waits_for_capacity_and_shutdown_cancels_the_active_handler() {
     let release = Arc::new(tokio::sync::Semaphore::new(0));
     let handler_release = release.clone();
     let handle = limited_server()
-      .try_spawn_tcp_raw("127.0.0.1:0", move |stream, _| {
-        let started = started.clone();
-        let release = handler_release.clone();
-        Box::pin(async move {
-          started.send(()).unwrap();
-          release.acquire().await.unwrap().forget();
-          drop(stream);
-          Ok(())
-        })
-      })
+      .listen(
+        Tcp(move |stream, _| {
+          let started = started.clone();
+          let release = handler_release.clone();
+          async move {
+            started.send(()).unwrap();
+            release.acquire().await.unwrap().forget();
+            drop(stream);
+            Ok(())
+          }
+        }),
+        "127.0.0.1:0",
+      )
+      .start(Router::new())
       .unwrap();
     let address = handle.local_addr().unwrap();
 
@@ -61,8 +70,10 @@ fn compio_raw_unix_waits_for_capacity_and_shutdown_cancels_the_active_handler() 
     let (started, mut received) = tokio::sync::mpsc::unbounded_channel();
     let release = Arc::new(tokio::sync::Semaphore::new(0));
     let handler_release = release.clone();
-    let handle = limited_server()
-      .try_spawn_unix_raw(&path, move |stream, _| {
+    let stop = tokio_util::sync::CancellationToken::new();
+    let server = compio::runtime::spawn(tako_rs_server::server_unix::serve_unix_with_config(
+      path.clone(),
+      move |stream, _| {
         let started = started.clone();
         let release = handler_release.clone();
         Box::pin(async move {
@@ -71,11 +82,17 @@ fn compio_raw_unix_waits_for_capacity_and_shutdown_cancels_the_active_handler() 
           drop(stream);
           Ok(())
         })
-      })
-      .await
-      .unwrap();
+      },
+      stop.clone().cancelled_owned(),
+      limits(),
+    ));
 
-    let _first = std::os::unix::net::UnixStream::connect(&path).unwrap();
+    let _first = loop {
+      if let Ok(stream) = std::os::unix::net::UnixStream::connect(&path) {
+        break stream;
+      }
+      compio::time::sleep(Duration::from_millis(5)).await;
+    };
     receive(&mut received).await;
 
     let mut second = compio::net::UnixStream::connect(&path).await.unwrap();
@@ -88,9 +105,10 @@ fn compio_raw_unix_waits_for_capacity_and_shutdown_cancels_the_active_handler() 
     release.add_permits(1);
     receive(&mut received).await;
 
-    handle.trigger();
-    compio::time::timeout(Duration::from_secs(1), handle.result())
+    stop.cancel();
+    compio::time::timeout(Duration::from_secs(1), server)
       .await
+      .unwrap()
       .unwrap()
       .unwrap();
     let compio::BufResult(result, _) =
@@ -110,14 +128,18 @@ fn compio_raw_udp_drops_excess_datagrams_and_resumes_after_capacity_returns() {
     let release = Arc::new(tokio::sync::Semaphore::new(0));
     let handler_release = release.clone();
     let handle = limited_server()
-      .try_spawn_udp_raw("127.0.0.1:0", move |data, _, _| {
-        let started = started.clone();
-        let release = handler_release.clone();
-        Box::pin(async move {
-          started.send(data).unwrap();
-          release.acquire().await.unwrap().forget();
-        })
-      })
+      .listen(
+        tako_rs_server::Udp(move |data, _, _| {
+          let started = started.clone();
+          let release = handler_release.clone();
+          async move {
+            started.send(data).unwrap();
+            release.acquire().await.unwrap().forget();
+          }
+        }),
+        "127.0.0.1:0",
+      )
+      .start(Router::new())
       .unwrap();
     let address = handle.local_addr().unwrap();
     let socket = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
@@ -147,14 +169,19 @@ fn compio_raw_udp_drops_excess_datagrams_and_resumes_after_capacity_returns() {
   });
 }
 
-fn limited_server() -> CompioServer {
-  CompioServer::builder()
-    .config(ServerConfig {
-      max_connections: Some(1),
-      drain_timeout: Duration::from_millis(20),
-      ..ServerConfig::default()
-    })
-    .build()
+fn limits() -> ServerConfig {
+  ServerConfig {
+    max_connections: Some(1),
+    drain_timeout: Duration::from_millis(20),
+    ..ServerConfig::default()
+  }
+}
+
+fn limited_server() -> ServerBuilder<ThreadPerCore<tako_rs_server::Compio>> {
+  Server::builder()
+    .thread_per_core(Backend::Compio)
+    .workers(1)
+    .config(limits())
 }
 
 async fn receive<T>(receiver: &mut tokio::sync::mpsc::UnboundedReceiver<T>) -> T {

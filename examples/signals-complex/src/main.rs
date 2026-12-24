@@ -2,16 +2,18 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use anyhow::Result;
+use tako::Backend;
 use tako::Method;
+use tako::Server;
 use tako::extractors::state::State;
 use tako::responder::Responder;
 use tako::router::Router;
+use tako::server::Http1;
 use tako::signals::Signal;
 use tako::signals::SignalArbiter;
 use tako::signals::app_signals;
 use tako::signals::ids;
 use tako::types::BuildHasher;
-use tokio::net::TcpListener;
 use tokio::time::Duration;
 use tokio::time::sleep;
 
@@ -115,8 +117,6 @@ async fn route_with_signals(State(arbiter): State<SignalArbiter>) -> impl Respon
 async fn main() -> Result<()> {
   init_app_signals();
 
-  let listener = TcpListener::bind("127.0.0.1:8081").await?;
-
   let mut router = Router::new();
   init_router_signals(&mut router);
 
@@ -126,14 +126,11 @@ async fn main() -> Result<()> {
   router.route(Method::GET, "/hot-reload", trigger_hot_reload);
 
   // Let the server run; you can hit the endpoints from a browser or curl
-  tokio::spawn(async move {
-    tako::Server::builder()
-      .build()
-      .spawn_http(listener, router)
-      .result()
-      .await
-      .expect("HTTP server failed");
-  });
+  let _server = Server::builder()
+    .multi_threaded(Backend::Tokio)
+    .on_current_runtime()
+    .listen(Http1, "127.0.0.1:8081")
+    .start(router)?;
 
   // Keep the example alive for a bit for demonstration
   sleep(Duration::from_secs(300)).await;

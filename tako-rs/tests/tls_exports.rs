@@ -1,4 +1,4 @@
-#![cfg(any(feature = "tls", feature = "http3", feature = "compio-tls"))]
+#![cfg(any(feature = "tls", feature = "http3"))]
 
 // `TlsCert::with_client_auth` and the H3 config take these types, so `tako` must name them.
 #[test]

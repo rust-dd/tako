@@ -113,7 +113,7 @@ where
 {
   config.validate()?;
 
-  tracing::info!("Unix socket server listening on {}", path.display());
+  tracing::debug!("Unix socket server listening on {}", path.display());
 
   #[cfg(feature = "signals")]
   tako_rs_core::signals::transport::emit_server_started(&path.to_string_lossy(), "unix", false)
@@ -152,7 +152,7 @@ where
         }));
       }
       Either::Left(_) => {
-        tracing::info!(
+        tracing::debug!(
           "Unix socket server shutting down, draining {} connections",
           connections.len()
         );

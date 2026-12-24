@@ -15,6 +15,9 @@ use tokio::io::AsyncReadExt;
 use tokio::io::AsyncWrite;
 use tokio::io::AsyncWriteExt;
 
+#[path = "support/server.rs"]
+mod server;
+
 const UPGRADE: &[u8] =
   b"GET /upgrade HTTP/1.1\r\nHost: localhost\r\nConnection: upgrade\r\nUpgrade: test\r\n\r\n";
 const GET: &[u8] = b"GET / HTTP/1.1\r\nHost: localhost\r\n\r\n";
@@ -104,11 +107,10 @@ where
 async fn unix_upgrade_holds_its_connection_slot() {
   let path = std::env::temp_dir().join(format!("tako-upgrade-lease-{}.sock", std::process::id()));
   let _ = std::fs::remove_file(&path);
-  let handle = tako_rs_server::Server::builder()
+  let handle = server::builder()
     .config(one_connection())
-    .build()
-    .try_spawn_unix_http(path.clone(), router())
-    .await
+    .listen(tako_rs_server::Http1, tako_rs_server::Unix(path.clone()))
+    .start(router())
     .unwrap();
   let socket = path.clone();
   assert_upgrade_holds_the_only_slot(move || {
@@ -123,12 +125,12 @@ async fn unix_upgrade_holds_its_connection_slot() {
 #[cfg(feature = "proxy-protocol")]
 #[tokio::test]
 async fn proxy_protocol_upgrade_holds_its_connection_slot() {
-  let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-  let address = listener.local_addr().unwrap();
-  let handle = tako_rs_server::Server::builder()
+  let handle = server::builder()
     .config(one_connection())
-    .build()
-    .spawn_proxy_protocol(listener, router());
+    .listen(tako_rs_server::Proxy(tako_rs_server::Http1), "127.0.0.1:0")
+    .start(router())
+    .unwrap();
+  let address = handle.local_addr().unwrap();
   assert_upgrade_holds_the_only_slot(move || async move {
     let mut stream = tokio::net::TcpStream::connect(address).await.unwrap();
     stream
@@ -150,13 +152,15 @@ async fn tls_upgrade_holds_its_connection_slot() {
   let identity = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
   let cert = identity.cert.der().clone();
   let key = rustls::pki_types::PrivatePkcs8KeyDer::from(identity.signing_key.serialize_der());
-  let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-  let address = listener.local_addr().unwrap();
-  let handle = tako_rs_server::Server::builder()
+  let handle = server::builder()
     .config(one_connection())
-    .tls(tako_rs_server::TlsCert::der(vec![cert.clone()], key.into()))
-    .build()
-    .spawn_tls(listener, router());
+    .listen(
+      tako_rs_server::Tls(tako_rs_server::TlsCert::der(vec![cert.clone()], key.into())),
+      "127.0.0.1:0",
+    )
+    .start(router())
+    .unwrap();
+  let address = handle.local_addr().unwrap();
   let mut roots = rustls::RootCertStore::empty();
   roots.add(cert).unwrap();
   let client = rustls::ClientConfig::builder_with_provider(

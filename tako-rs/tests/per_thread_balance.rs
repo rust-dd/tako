@@ -1,20 +1,15 @@
 #![cfg(all(unix, not(feature = "compio")))]
 
 use std::collections::HashMap;
-use std::net::SocketAddr;
 use std::time::Duration;
 
-use tako::PerThreadConfig;
+use tako::Backend;
+use tako::Server;
 use tako::router::Router;
-use tako::spawn_per_thread;
+use tako::server::Http1;
 use tokio::io::AsyncReadExt;
 use tokio::io::AsyncWriteExt;
 use tokio::net::TcpStream;
-
-fn free_address() -> SocketAddr {
-  let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-  listener.local_addr().unwrap()
-}
 
 async fn served_by(stream: &mut TcpStream) -> String {
   stream
@@ -53,21 +48,14 @@ async fn keep_alive_connections_are_spread_evenly_across_workers() {
       .unwrap_or_default()
       .to_string()
   });
-  let address = free_address();
-  let (threads, shutdown) = spawn_per_thread(
-    &address.to_string(),
-    router,
-    PerThreadConfig {
-      workers: 4,
-      pin_to_core: false,
-      ..PerThreadConfig::default()
-    },
-  )
-  .unwrap();
-  tokio::time::timeout(Duration::from_secs(2), shutdown.wait_for_bind_outcome(4))
-    .await
-    .unwrap()
+  let handle = Server::builder()
+    .thread_per_core(Backend::Tokio)
+    .workers(4)
+    .pin_to_core(false)
+    .listen(Http1, "127.0.0.1:0")
+    .start(router)
     .unwrap();
+  let address = handle.local_addr().unwrap();
 
   let mut open = Vec::new();
   let mut per_worker = HashMap::<String, usize>::new();
@@ -83,12 +71,9 @@ async fn keep_alive_connections_are_spread_evenly_across_workers() {
   );
 
   drop(open);
-  shutdown.trigger();
-  tokio::task::spawn_blocking(move || {
-    for thread in threads {
-      thread.join().unwrap();
-    }
-  })
-  .await
-  .unwrap();
+  handle.trigger();
+  tokio::task::spawn_blocking(move || handle.wait())
+    .await
+    .unwrap()
+    .unwrap();
 }

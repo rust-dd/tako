@@ -1,6 +1,8 @@
 use anyhow::Result;
 use http::Method;
 use http::StatusCode;
+use tako::Backend;
+use tako::Server;
 use tako::extractors::FromRequest;
 use tako::extractors::multipart::InMemoryFile;
 use tako::extractors::multipart::TakoMultipart;
@@ -8,8 +10,8 @@ use tako::extractors::multipart::TakoTypedMultipart;
 use tako::extractors::multipart::UploadedFile;
 use tako::responder::Responder;
 use tako::router::Router;
+use tako::server::Http1;
 use tako::types::Request;
-use tokio::net::TcpListener;
 
 async fn upload_file(mut req: Request) -> impl Responder {
   #[derive(serde::Deserialize)]
@@ -106,10 +108,7 @@ async fn typed_text(mut req: Request) -> impl Responder {
   (StatusCode::OK, "typed text processed")
 }
 
-#[tokio::main]
-async fn main() -> Result<()> {
-  let listener = TcpListener::bind("127.0.0.1:8080").await?;
-
+fn main() -> Result<()> {
   let mut router = Router::new();
   router.route(Method::POST, "/upload_file", upload_file);
   router.route(Method::POST, "/upload_mem", upload_mem);
@@ -117,12 +116,10 @@ async fn main() -> Result<()> {
   router.route(Method::POST, "/raw_text", raw_text);
   router.route(Method::POST, "/typed_text", typed_text);
 
-  tako::Server::builder()
-    .build()
-    .spawn_http(listener, router)
-    .result()
-    .await
-    .expect("HTTP server failed");
+  Server::builder()
+    .thread_per_core(Backend::Tokio)
+    .listen(Http1, "127.0.0.1:8080")
+    .serve(router)?;
 
   Ok(())
 }

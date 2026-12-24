@@ -1,5 +1,6 @@
-//! Raw and HTTP servers on Unix domain sockets. A path starting with `@` names a Linux abstract
-//! socket, which skips the stale-file cleanup and the removal after shutdown.
+//! Raw servers on Unix domain sockets; for HTTP, `listen` on a [`Unix`](crate::Unix) address. A
+//! path starting with `@` names a Linux abstract socket, which skips the stale-file cleanup and
+//! the removal after shutdown.
 //!
 //! # Examples
 //!
@@ -34,27 +35,23 @@
 //! ## HTTP over Unix socket
 //! ```rust,no_run
 //! # #[cfg(not(feature = "compio"))]
-//! # async fn example() -> Result<(), tako::types::BoxError> {
-//! use tako::router::Router;
+//! # fn example() -> Result<(), tako::ServerError> {
+//! use tako::Backend;
 //! use tako::Server;
+//! use tako::router::Router;
+//! use tako::server::{Http1, Unix};
 //!
-//! let router = Router::new();
-//! let handle = Server::builder()
-//!     .build()
-//!     .try_spawn_unix_http("/tmp/tako-http.sock", router)
-//!     .await?;
-//! handle.result().await?;
-//! # Ok(())
+//! Server::builder()
+//!   .thread_per_core(Backend::Tokio)
+//!   .listen(Http1, Unix("/tmp/tako-http.sock"))
+//!   .serve(Router::new())
 //! # }
 //! # #[cfg(feature = "compio")]
-//! # async fn example() -> Result<(), tako::types::BoxError> {
-//! # let router = tako::router::Router::new();
-//! # let handle = tako::CompioServer::builder()
-//! #     .build()
-//! #     .try_spawn_unix_http("/tmp/tako-http.sock", router)
-//! #     .await?;
-//! # handle.result().await?;
-//! # Ok(())
+//! # fn example() -> Result<(), tako::ServerError> {
+//! # tako::Server::builder()
+//! #   .thread_per_core(tako::Backend::Compio)
+//! #   .listen(tako::server::Http1, tako::server::Unix("/tmp/tako-http.sock"))
+//! #   .serve(tako::router::Router::new())
 //! # }
 //! ```
 
@@ -66,8 +63,6 @@ mod raw;
 mod raw_compio;
 
 #[cfg(not(feature = "compio"))]
-pub(crate) use raw::run_listener;
-#[cfg(not(feature = "compio"))]
 pub use raw::serve_unix;
 #[cfg(not(feature = "compio"))]
 pub use raw::serve_unix_with_config;
@@ -75,8 +70,6 @@ pub use raw::serve_unix_with_config;
 pub use raw::serve_unix_with_shutdown;
 #[cfg(not(feature = "compio"))]
 pub use raw::serve_unix_with_shutdown_and_drain;
-#[cfg(feature = "compio")]
-pub(crate) use raw_compio::run_listener;
 #[cfg(feature = "compio")]
 pub use raw_compio::serve_unix;
 #[cfg(feature = "compio")]

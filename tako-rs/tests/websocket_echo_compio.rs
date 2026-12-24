@@ -6,8 +6,10 @@ use std::net::SocketAddr;
 use std::net::TcpStream;
 use std::time::Duration;
 
-use tako::CompioServer;
+use tako::Backend;
+use tako::Server;
 use tako::router::Router;
+use tako::server::Http1;
 use tako::types::Request;
 use tako::ws::WebSocketUpgrade;
 
@@ -145,11 +147,13 @@ fn exercise_lifecycle(address: SocketAddr) {
 #[test]
 fn echoes_on_the_compio_server() {
   compio::runtime::Runtime::new().unwrap().block_on(async {
-    let listener = compio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
-    let handle = CompioServer::builder()
-      .build()
-      .spawn_http(listener, router());
+    let handle = Server::builder()
+      .thread_per_core(Backend::Compio)
+      .workers(1)
+      .listen(Http1, "127.0.0.1:0")
+      .start(router())
+      .unwrap();
+    let address = handle.local_addr().unwrap();
     let client = std::thread::spawn(move || {
       exercise(address);
       exercise_lifecycle(address);

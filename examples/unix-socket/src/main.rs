@@ -1,9 +1,13 @@
 use anyhow::Result;
+use tako::Backend;
 use tako::Method;
+use tako::Server;
 use tako::middleware::IntoMiddleware;
 use tako::middleware::request_id::RequestId;
 use tako::responder::Responder;
 use tako::router::Router;
+use tako::server::Http1;
+use tako::server::Unix;
 use tako::server_unix::UnixPeerAddr;
 use tako::types::Request;
 
@@ -21,8 +25,7 @@ async fn health(_req: Request) -> impl Responder {
   (http::StatusCode::OK, "ok")
 }
 
-#[tokio::main]
-async fn main() -> Result<()> {
+fn main() -> Result<()> {
   tracing_subscriber::fmt::init();
 
   let socket_path = "/tmp/tako-example.sock";
@@ -41,12 +44,10 @@ async fn main() -> Result<()> {
   println!("Test with: curl --unix-socket {socket_path} http://localhost/");
   println!("           curl --unix-socket {socket_path} http://localhost/health");
 
-  tako::Server::builder()
-    .build()
-    .spawn_unix_http(socket_path, router)
-    .result()
-    .await
-    .expect("Unix HTTP server failed");
+  Server::builder()
+    .thread_per_core(Backend::Tokio)
+    .listen(Http1, Unix(socket_path))
+    .serve(router)?;
 
   Ok(())
 }

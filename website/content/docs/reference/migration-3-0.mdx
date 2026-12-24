@@ -14,9 +14,9 @@ runtime: both
 > crates.io release, and grows as work lands there. It covers moving from 2.8.x.
 
 Tako 3.0 serves HTTP/1.1 and HTTP/2 on its own protocol engines instead of
-hyper. Routers, handlers, extractors, middleware, plugins, and responders keep
-their API. Code needs changes only where it names hyper types or the removed
-server internals: custom upgrades, request body errors, `TakoBody::incoming`,
+hyper, and starts every server from one builder. Routers, handlers, extractors,
+middleware, plugins, and responders keep their API. Code needs changes where it
+starts a server, and where it names hyper types or the removed server internals: custom upgrades, request body errors, `TakoBody::incoming`,
 `ServerConfig::h2_max_pending_accept_reset_streams`, and
 `tako_rs_core::server_support`. From a release older than 2.8, apply the earlier
 guides first, up to [2.6](/docs/reference/migration-2-6), then the
@@ -27,16 +27,75 @@ guides first, up to [2.6](/docs/reference/migration-2-6), then the
 
 | Area | 2.8 | 3.0 |
 | --- | --- | --- |
+| Starting a server | `Server`, `CompioServer`, `serve_per_thread*` | `Server::builder()` |
 | HTTP/1.1 and HTTP/2 | hyper | tako's engines in `tako-rs-proto` |
 | Upgrades | `hyper::upgrade` | `tako::upgrade` |
 | Wrapping another body | `TakoBody::incoming` for hyper bodies | `TakoBody::new` |
 | Request body errors | `hyper::Error` | `tako::body::BodyAborted` |
 | `h2_max_pending_accept_reset_streams` | `ServerConfig` field | removed |
 | `header_read_timeout` | HTTP/1 header deadline | idle deadline for HTTP/1.1 and HTTP/2 |
-| Per-thread workers on Compio | HTTP/1.1 | HTTP/1.1, h2c, and TLS |
+| Thread-per-core on Compio | HTTP/1.1 | every listener kind but vsock |
 | Thread-per-core server | `tako-rs-server-pt`, `per-thread` feature | always built into `tako-rs-server` |
 | Timers on either runtime | none | `tako::time` |
 | gzip and DEFLATE | flate2 on miniz_oxide | flate2 on zlib-rs |
+
+## One server builder
+
+`Server::builder()` replaces `Server::builder().build().spawn_*`,
+`CompioServer`, the per-thread `serve_per_thread*` and `spawn_per_thread*`
+functions, and the raw `serve_tcp*`, `serve_udp*`, `serve_tls*` and `serve_h3*`
+functions. Pick a worker model and a runtime, then add listeners:
+
+```rust
+use tako::server::{Http1, Tls, H3};
+use tako::{Backend, Server};
+
+Server::builder()
+    .thread_per_core(Backend::Tokio) // or Backend::Compio
+    .workers(8)
+    .listen(Http1, "0.0.0.0:8080")
+    .listen(Tls(cert.clone()), "0.0.0.0:8443")
+    .listen(H3(cert), "0.0.0.0:8443")
+    .serve(router)?;
+```
+
+- `thread_per_core(backend)` runs one single-threaded runtime per worker, each
+  with its own `SO_REUSEPORT` socket for every listener. `multi_threaded(Backend::Tokio)`
+  runs one work-stealing runtime; `multi_threaded(Backend::Compio)` does not
+  compile, because Compio has no work-stealing mode.
+- Every `listen` adds a listener with the same router and shutdown. Protocols are
+  `Http1`, `H2c`, `Tls(cert)`, `H3(cert)`, `Proxy(Http1)`, `Tcp(handler)` and
+  `Udp(handler)` in `tako::server`; addresses are `"host:port"`, a
+  `SocketAddr`, `Unix(path)`, `Vsock { cid, port }`, or a bound
+  `std::net::TcpListener`.
+- `start(router)` binds every socket before it returns, so a port in use is an
+  error there, and returns a `ServerHandle`. `serve(router)` also waits for
+  Ctrl+C or SIGTERM and drains.
+- The multi-threaded server builds its own runtime. Inside `#[tokio::main]`, add
+  `.on_current_runtime()`; `serve` is then async.
+
+| 2.8 | 3.0 |
+| --- | --- |
+| `Server::builder().build().spawn_http(listener, router)` | `.multi_threaded(Backend::Tokio).on_current_runtime().listen(Http1, addr).start(router)?` |
+| `spawn_h2c`, `spawn_tls`, `spawn_h3` with `.tls(cert)` | `.listen(H2c, addr)`, `.listen(Tls(cert), addr)`, `.listen(H3(cert), addr)` |
+| `spawn_unix_http(path, router)` | `.listen(Http1, Unix(path))` |
+| `spawn_proxy_protocol(listener, router)` | `.listen(Proxy(Http1), addr)` |
+| `spawn_tcp_raw`, `serve_tcp`, `spawn_udp_raw`, `serve_udp` | `.listen(Tcp(handler), addr)`, `.listen(Udp(handler), addr)` |
+| `CompioServer::builder().build().spawn_*` | `.thread_per_core(Backend::Compio)` |
+| `serve_per_thread(addr, router, PerThreadConfig { .. })` | `.thread_per_core(Backend::Tokio).workers(n).listen(Http1, addr).serve(router)` |
+| `serve_per_thread_h2c`, `serve_per_thread_tls` | `.listen(H2c, addr)`, `.listen(Tls(cert), addr)` |
+| `PerThreadConfig::{workers, pin_to_core, backlog, balance_connections}` | builder methods of the same names |
+| `PerThreadConfig::{drain_timeout, header_read_timeout, max_connections}` | `ServerConfig` fields, through `.config(config)` |
+| `PerThreadHandle`, `PerThreadReadiness` | `ServerHandle`: `workers()`, `result()`, `wait()` |
+| `PerThreadError`, `PerThreadErrorKind` | `tako::server::WorkerError`, `WorkerErrorKind`, inside `ServerError` |
+| `serve_tls_with_rustls_config(listener, router, config, ..)`, custom ALPN | `.listen(Tls(TlsCert::rustls(config)), addr)`, which uses the config unchanged |
+| `bind_with_port_fallback(addr).await` returning a Tokio listener | `bind_with_port_fallback(addr)` returning a `std::net::TcpListener`, passed to `listen` |
+
+With thread-per-core, `ServerConfig::max_connections` holds per worker and per
+listener. Readiness is gone: binding happens in `start`, and a worker that fails
+to start makes `start` return its error. The first worker failure stops the
+others and is what `ServerHandle::result` returns. The raw Unix-socket helpers
+`server_unix::serve_unix*` keep their API.
 
 ## hyper leaves the serving path
 
@@ -135,7 +194,7 @@ stream is reset with `NO_ERROR`.
 - `h2_max_pending_accept_reset_streams` is removed. It tuned hyper's accept
   queue; tako's HTTP/2 engine applies its own
   [rapid-reset budget](#http2). Delete the field from struct literals.
-- `header_read_timeout`, on `ServerConfig` and `PerThreadConfig`, is the idle
+- `ServerConfig::header_read_timeout` is the idle
   deadline of every HTTP/1.1 and HTTP/2 connection. A connection without a
   request in flight closes after 1 to 1.5 times the timeout. On HTTP/1.1 that
   includes a client still sending its request head; on HTTP/2, one that never
@@ -211,14 +270,13 @@ Idle connections and keep-alive PINGs follow `header_read_timeout` and
 Graceful shutdown sends `GOAWAY(NO_ERROR)` and lets open streams finish.
 WebSocket over HTTP/2 (RFC 8441) is still not supported.
 
-## Per-thread workers on Compio
+## Thread-per-core on Compio
 
-With the `compio` feature, `serve_per_thread_h2c`, `serve_per_thread_tls`,
-`spawn_per_thread_h2c_supervised`, and `spawn_per_thread_tls_supervised` exist as
-on Tokio. Compio workers serve HTTP/1.1 with WebSocket upgrades, h2c with the
-`http2` feature, and TLS with the `tls` feature, where ALPN `h2` gets HTTP/2
-and any other protocol gets HTTP/1.1. The TLS handshake deadline is 10 s on both
-runtimes. Compio workers still do not balance connections between workers. See
+`thread_per_core(Backend::Compio)` workers serve every listener kind the Tokio
+workers do except vsock: HTTP/1.1 with WebSocket upgrades, h2c, TLS where ALPN
+`h2` gets HTTP/2, HTTP/3, the PROXY protocol, raw TCP and UDP, and Unix sockets.
+The TLS handshake deadline is `ServerConfig::tls_handshake_timeout` on both
+runtimes. Compio workers do not balance connections between workers. See
 [Thread-per-core](/docs/concepts/runtimes#thread-per-core).
 
 ## Timers on either runtime
@@ -295,5 +353,5 @@ and `dispatch_with_info` remain.
 `tako-rs-server-pt` is gone: the thread-per-core server is part of
 `tako-rs-server` and always built, so the `per-thread` and `per-thread-compio`
 features are removed. Drop `per-thread` from your features; replace
-`per-thread-compio` with `compio`. The re-exports under `tako::` keep their
-names.
+`per-thread-compio` with `compio`. The `compio-tls` feature is gone too: TLS on
+Compio is `compio` plus `tls`.

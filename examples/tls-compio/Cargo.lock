@@ -720,15 +720,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "42703706b716c37f96a77aea830392ad231f44c9e9a67872fa5548707e11b11c"
 
 [[package]]
-name = "futures-channel"
-version = "0.3.32"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "07bbe89c50d7a535e539b8c17bc0b49bdb77747034daa8087407d655f3f7cc1d"
-dependencies = [
- "futures-core",
-]
-
-[[package]]
 name = "futures-core"
 version = "0.3.32"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -975,32 +966,9 @@ version = "1.8.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2ab2d4f250c3d7b1c9fcdff1cece94ea4e2dfbec68614f7b87cb205f24ca9d11"
 dependencies = [
- "atomic-waker",
- "bytes",
- "futures-channel",
- "futures-core",
- "http",
- "http-body",
- "httparse",
- "httpdate",
- "itoa",
- "pin-project-lite",
- "pin-utils",
- "smallvec",
- "tokio",
-]
-
-[[package]]
-name = "hyper-util"
-version = "0.1.20"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "96547c2556ec9d12fb1578c4eaf448b04993e7fb79cbaad930a656880a6bdfa0"
-dependencies = [
  "bytes",
  "http",
  "http-body",
- "hyper",
- "pin-project-lite",
  "tokio",
 ]
 
@@ -1968,7 +1936,6 @@ dependencies = [
  "tako-rs-macros",
  "tako-rs-plugins",
  "tako-rs-server",
- "tako-rs-server-pt",
  "tako-rs-streams",
 ]
 
@@ -1986,7 +1953,7 @@ dependencies = [
  "http",
  "http-body",
  "http-body-util",
- "hyper",
+ "httpdate",
  "linkme",
  "matchit",
  "mime",
@@ -1999,8 +1966,10 @@ dependencies = [
  "serde",
  "serde_json",
  "smallvec",
+ "tako-rs-proto",
  "thread_local",
  "tokio",
+ "tokio-util",
  "tracing",
 ]
 
@@ -2070,6 +2039,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "tako-rs-proto"
+version = "2.8.1"
+dependencies = [
+ "bytes",
+ "httparse",
+]
+
+[[package]]
 name = "tako-rs-server"
 version = "2.8.1"
 dependencies = [
@@ -2077,36 +2054,18 @@ dependencies = [
  "arc-swap",
  "bytes",
  "compio",
+ "core_affinity",
  "cyper-core",
  "futures-util",
  "http",
  "http-body",
- "hyper",
- "hyper-util",
  "pin-project-lite",
  "rustls",
  "send_wrapper",
- "tako-rs-core",
- "tokio",
- "tokio-rustls",
- "tokio-util",
- "tracing",
-]
-
-[[package]]
-name = "tako-rs-server-pt"
-version = "2.8.1"
-dependencies = [
- "bytes",
- "compio",
- "core_affinity",
- "cyper-core",
- "futures-util",
- "hyper",
- "hyper-util",
  "socket2",
  "tako-rs-core",
  "tokio",
+ "tokio-rustls",
  "tokio-util",
  "tracing",
 ]
@@ -2218,7 +2177,6 @@ name = "tls-compio"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "compio",
  "http",
  "tako-rs",
 ]
@@ -2270,7 +2228,6 @@ dependencies = [
  "futures-core",
  "futures-io",
  "futures-sink",
- "futures-util",
  "pin-project-lite",
  "tokio",
 ]

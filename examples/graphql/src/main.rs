@@ -8,14 +8,16 @@ use async_graphql::Schema;
 use async_graphql::Subscription;
 use async_graphql::futures_util::Stream;
 use async_graphql::futures_util::stream;
+use tako::Backend;
 use tako::Method;
+use tako::Server;
 use tako::graphql::GraphQLRequest;
 use tako::graphql::GraphQLResponse;
 use tako::graphql::GraphQLSubscription;
 use tako::graphql::graphiql;
 use tako::router::Router;
+use tako::server::Http1;
 use tako::types::Request as TakoRequest;
-use tokio::net::TcpListener;
 
 struct QueryRoot;
 
@@ -38,10 +40,7 @@ impl SubscriptionRoot {
   }
 }
 
-#[tokio::main]
-async fn main() -> Result<()> {
-  let listener = TcpListener::bind("127.0.0.1:8080").await?;
-
+fn main() -> Result<()> {
   let schema = Schema::build(QueryRoot, EmptyMutation, SubscriptionRoot).finish();
 
   let mut router = Router::new();
@@ -76,11 +75,9 @@ async fn main() -> Result<()> {
   println!("Subscriptions (WS): ws://127.0.0.1:8080/ws");
   println!("GraphiQL UI: http://127.0.0.1:8080/graphiql");
 
-  tako::Server::builder()
-    .build()
-    .spawn_http(listener, router)
-    .result()
-    .await
-    .expect("HTTP server failed");
+  Server::builder()
+    .thread_per_core(Backend::Tokio)
+    .listen(Http1, "127.0.0.1:8080")
+    .serve(router)?;
   Ok(())
 }

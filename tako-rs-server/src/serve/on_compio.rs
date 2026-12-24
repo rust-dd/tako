@@ -72,14 +72,23 @@ impl Listener for compio::net::TcpListener {
 pub(crate) struct UnixSocket {
   inner: compio::net::UnixListener,
   path: PathBuf,
+  /// Whether this copy removes the socket file after shutdown.
+  owner: bool,
 }
 
 #[cfg(unix)]
 impl UnixSocket {
-  /// Binds `path`, replacing a stale socket file; `@`-prefixed paths are Linux abstract names.
-  pub(crate) fn bind(path: PathBuf) -> io::Result<Self> {
-    let inner = compio::net::UnixListener::from_std(crate::unix_path::bind_listener(&path)?)?;
-    Ok(Self { inner, path })
+  /// Takes a bound listener; must run inside the compio runtime that drives it.
+  pub(crate) fn from_std(
+    listener: std::os::unix::net::UnixListener,
+    path: PathBuf,
+    owner: bool,
+  ) -> io::Result<Self> {
+    Ok(Self {
+      inner: compio::net::UnixListener::from_std(listener)?,
+      path,
+      owner,
+    })
   }
 }
 
@@ -104,40 +113,10 @@ impl Listener for UnixSocket {
   }
 
   fn finish(&self) {
-    if !crate::unix_path::is_abstract_path(&self.path) {
+    if self.owner && !crate::unix_path::is_abstract_path(&self.path) {
       let _ = std::fs::remove_file(&self.path);
     }
   }
-}
-
-/// Validates `config`, sets the router up, and serves `listener` on the current runtime.
-pub(crate) async fn run<L>(
-  listener: L,
-  router: Router,
-  protocol: Protocol,
-  stop: impl Future<Output = ()>,
-  config: ServerConfig,
-  upgrades: UpgradeSupervisor,
-) -> Result<(), BoxError>
-where
-  L: Listener,
-  <L::Stream as Splittable>::ReadHalf: AsyncRead + Unpin,
-  <L::Stream as Splittable>::WriteHalf: AsyncWrite + Unpin,
-{
-  config.validate()?;
-  #[cfg(feature = "tako-tracing")]
-  tako_rs_core::tracing::init_tracing();
-  #[cfg(feature = "plugins")]
-  router.setup_plugins_once()?;
-  accept_loop(
-    listener,
-    Arc::new(router),
-    protocol,
-    &config,
-    stop,
-    upgrades,
-  )
-  .await
 }
 
 /// Serves `listener` until `stop` resolves, then drains for at most `config.drain_timeout`.
@@ -211,7 +190,7 @@ where
     while connections.next().now_or_never().flatten().is_some() {}
   }
 
-  tracing::info!("{label}: shutting down, draining connections");
+  tracing::debug!("{label}: shutting down, draining connections");
   cancel.cancel();
   serving.settings.stopping.trigger();
   upgrades.trigger();

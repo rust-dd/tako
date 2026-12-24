@@ -9,10 +9,14 @@ use rcgen::CertificateParams;
 use rcgen::KeyPair;
 use sha2::Digest;
 use sha2::Sha256;
+use tako::Backend;
 use tako::Method;
+use tako::Server;
 use tako::TlsCert;
 use tako::body::TakoBody;
 use tako::router::Router;
+use tako::server::H3;
+use tako::server::Http1;
 use tako::types::BoxError;
 use tako::types::Response;
 use tako::webtransport::WebTransport;
@@ -62,7 +66,7 @@ fn certificate() -> Result<(TlsCert, Vec<u8>), BoxError> {
 #[tokio::main]
 async fn main() -> Result<(), BoxError> {
   let (tls, hash) = certificate()?;
-  let hash: Vec<String> = hash.iter().map(u8::to_string).collect();
+  let hash = hash.iter().map(u8::to_string).collect::<Vec<_>>();
   let page = include_str!("index.html").replace("CERT_HASH", &hash.join(","));
 
   let mut pages = Router::new();
@@ -79,14 +83,16 @@ async fn main() -> Result<(), BoxError> {
 
   // Browsers load pages over HTTP/3 only from a trusted certificate, so the
   // page comes over HTTP/1.1; `127.0.0.1` still counts as a secure context.
-  let listener = tokio::net::TcpListener::bind("127.0.0.1:3000").await?;
-  let page_server = tako::Server::builder()
-    .build()
-    .try_spawn_http(listener, pages)?;
-  let webtransport = tako::Server::builder()
-    .tls(tls)
-    .build()
-    .try_spawn_h3("127.0.0.1:4433", sessions)?;
+  let page_server = Server::builder()
+    .multi_threaded(Backend::Tokio)
+    .on_current_runtime()
+    .listen(Http1, "127.0.0.1:3000")
+    .start(pages)?;
+  let webtransport = Server::builder()
+    .multi_threaded(Backend::Tokio)
+    .on_current_runtime()
+    .listen(H3(tls), "127.0.0.1:4433")
+    .start(sessions)?;
 
   println!("open http://127.0.0.1:3000");
   tokio::select! {

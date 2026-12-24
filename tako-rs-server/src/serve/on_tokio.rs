@@ -72,17 +72,22 @@ impl Listener for TcpListener {
 pub(crate) struct UnixSocket {
   inner: tokio::net::UnixListener,
   path: PathBuf,
+  /// Whether this copy removes the socket file after shutdown.
+  owner: bool,
 }
 
 #[cfg(unix)]
 impl UnixSocket {
-  /// Binds `path`, replacing a stale socket file; `@`-prefixed paths are Linux abstract names.
-  pub(crate) fn bind(path: PathBuf) -> io::Result<Self> {
-    let listener = crate::unix_path::bind_listener(&path)?;
-    listener.set_nonblocking(true)?;
+  /// Takes a bound, non-blocking listener; must run inside a Tokio runtime.
+  pub(crate) fn from_std(
+    listener: std::os::unix::net::UnixListener,
+    path: PathBuf,
+    owner: bool,
+  ) -> io::Result<Self> {
     Ok(Self {
       inner: tokio::net::UnixListener::from_std(listener)?,
       path,
+      owner,
     })
   }
 }
@@ -109,7 +114,7 @@ impl Listener for UnixSocket {
   }
 
   fn finish(&self) {
-    if !crate::unix_path::is_abstract_path(&self.path) {
+    if self.owner && !crate::unix_path::is_abstract_path(&self.path) {
       let _ = std::fs::remove_file(&self.path);
     }
   }
@@ -145,33 +150,6 @@ pub(crate) enum Spawn {
   Shared,
   /// On the current thread's `LocalSet`, as a per-core worker does.
   Local,
-}
-
-/// Validates `config`, sets the router up, and serves `listener` on the shared runtime.
-pub(crate) async fn run<L: Listener>(
-  listener: L,
-  router: tako_rs_core::router::Router,
-  protocol: Protocol,
-  stop: impl Future<Output = ()>,
-  config: ServerConfig,
-  upgrades: UpgradeSupervisor,
-) -> Result<(), BoxError> {
-  config.validate()?;
-  #[cfg(feature = "tako-tracing")]
-  tako_rs_core::tracing::init_tracing();
-  #[cfg(feature = "plugins")]
-  router.setup_plugins_once()?;
-  let router = Arc::new(router);
-  accept_loop(
-    listener,
-    router,
-    protocol,
-    &config,
-    stop,
-    upgrades,
-    Spawn::Shared,
-  )
-  .await
 }
 
 /// Serves `listener` until `stop` resolves, then drains for at most `config.drain_timeout`.
@@ -242,7 +220,7 @@ pub(crate) async fn accept_loop<L: Listener>(
     while connections.try_join_next().is_some() {}
   }
 
-  tracing::info!("{label}: shutting down, draining connections");
+  tracing::debug!("{label}: shutting down, draining connections");
   cancel.cancel();
   serving.settings.stopping.trigger();
   upgrades.trigger();

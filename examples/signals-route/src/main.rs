@@ -1,14 +1,16 @@
 use std::collections::HashMap;
 
 use anyhow::Result;
+use tako::Backend;
 use tako::Method;
+use tako::Server;
 use tako::extractors::state::State;
 use tako::responder::Responder;
 use tako::router::Router;
+use tako::server::Http1;
 use tako::signals::Signal;
 use tako::signals::SignalArbiter;
 use tako::types::BuildHasher;
-use tokio::net::TcpListener;
 
 async fn route_handler(State(bus): State<SignalArbiter>) -> impl Responder {
   let mut meta: HashMap<String, String, BuildHasher> = HashMap::with_hasher(BuildHasher::default());
@@ -35,21 +37,16 @@ fn init_route_signals(router: &mut Router) {
   });
 }
 
-#[tokio::main]
-async fn main() -> Result<()> {
-  let listener = TcpListener::bind("127.0.0.1:8080").await?;
-
+fn main() -> Result<()> {
   let mut router = Router::new();
   init_route_signals(&mut router);
 
   router.route(Method::GET, "/route", route_handler);
 
-  tako::Server::builder()
-    .build()
-    .spawn_http(listener, router)
-    .result()
-    .await
-    .expect("HTTP server failed");
+  Server::builder()
+    .thread_per_core(Backend::Tokio)
+    .listen(Http1, "127.0.0.1:8080")
+    .serve(router)?;
 
   Ok(())
 }
