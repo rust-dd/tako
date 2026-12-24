@@ -46,7 +46,6 @@ cargo metadata --format-version 1 --no-deps \
 | Feature | Description | Gates |
 |---|---|---|
 | `compio` | Switch the server to the `compio` runtime (io_uring / IOCP / kqueue). Mutually exclusive with the tokio path at build time. | `tako-rs-core/compio`, `tako-rs-extractors/compio`, `tako-rs-server/compio`, `tako-rs-plugins/compio` |
-| `compio-tls` | TLS on compio. Implies `compio`. | `compio`, `tako-rs-server/compio-tls`, `tako-rs-core/compio-tls` |
 
 See [Runtime compatibility](/docs/concepts/runtimes) for the tokio vs compio
 trade-offs.
@@ -113,7 +112,7 @@ trade-offs.
 signals, queues, and per-thread workers. h2c is available through `http2`,
 WebTransport through `webtransport`, HTTP/3 and raw QUIC through `http3`, PROXY
 protocol through `proxy-protocol`, Unix sockets on
-every unix target, and TLS with ALPN HTTP/2 through `compio-tls` plus `http2`.
+every unix target, and TLS with ALPN HTTP/2 through `compio` plus `tls` and `http2`.
 
 `http2` turns on tako's own HTTP/2 engine on both runtimes, and HTTP/1.1 runs on
 tako's own engine in every build. No tako crate depends on hyper. It still
