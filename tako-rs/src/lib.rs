@@ -97,6 +97,7 @@ pub mod server {
   #[cfg(feature = "http3")]
   pub use tako_rs_server::H3;
   pub use tako_rs_server::H3Congestion;
+  pub use tako_rs_server::Http;
   pub use tako_rs_server::Http1;
   pub use tako_rs_server::IntoAddress;
   pub use tako_rs_server::Listen;

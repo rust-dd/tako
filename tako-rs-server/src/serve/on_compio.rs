@@ -257,6 +257,16 @@ impl Serving {
     let result = match &self.protocol {
       Protocol::Http1 => self.plain(stream, Wire::Http1, peer, permit).await,
       #[cfg(feature = "http2")]
+      Protocol::Http => {
+        let mut io = Leased::new(HyperStream::new_plain(stream).compat(), permit);
+        let Some((wire, prefix)) = super::sniff_http(&mut io, &self.settings).await else {
+          return;
+        };
+        self
+          .served(super::sniff::Prefixed::new(prefix, io), wire, peer)
+          .await
+      }
+      #[cfg(feature = "http2")]
       Protocol::H2c => self.plain(stream, Wire::H2, peer, permit).await,
       #[cfg(feature = "tls")]
       Protocol::Tls(_) => self.tls(stream, peer, permit, &cancel).await,
@@ -319,13 +329,21 @@ impl Serving {
     S::ReadHalf: AsyncRead + Unpin,
     S::WriteHalf: AsyncWrite + Unpin,
   {
+    let io = Leased::new(HyperStream::new_plain(stream).compat(), permit);
+    self.served(io, wire, peer).await
+  }
+
+  /// Serves cleartext HTTP on a connection already adapted to Tokio's I/O traits.
+  async fn served<S>(&self, io: S, wire: Wire, peer: Peer) -> io::Result<()>
+  where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
+  {
     #[cfg(feature = "signals")]
     let label = peer.signal_label();
     #[cfg(feature = "signals")]
     if let Some(label) = &label {
       signal_tx::emit_connection_opened(label, false, None).await;
     }
-    let io = Leased::new(HyperStream::new_plain(stream).compat(), permit);
     let sleep = compio::time::sleep;
     let result = serve_http(io, wire, peer, None, &self.router, &self.settings, sleep).await;
     #[cfg(feature = "signals")]

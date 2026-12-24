@@ -40,6 +40,8 @@ use crate::proxy_protocol::ProxyHeader;
 pub(crate) mod on_compio;
 #[cfg(not(feature = "compio"))]
 pub(crate) mod on_tokio;
+#[cfg(feature = "http2")]
+pub(crate) mod sniff;
 
 /// What a listener speaks on every connection it accepts.
 #[derive(Clone)]
@@ -47,6 +49,9 @@ pub(crate) enum Protocol {
   Http1,
   #[cfg(feature = "http2")]
   H2c,
+  /// HTTP/2 when a connection opens with its preface, HTTP/1.1 otherwise.
+  #[cfg(feature = "http2")]
+  Http,
   /// HTTP/2 when ALPN picks `h2`, HTTP/1.1 otherwise.
   #[cfg(feature = "tls")]
   Tls(Arc<rustls::ServerConfig>),
@@ -61,6 +66,8 @@ impl Protocol {
       Self::Http1 => "HTTP/1.1",
       #[cfg(feature = "http2")]
       Self::H2c => "h2c",
+      #[cfg(feature = "http2")]
+      Self::Http => "HTTP/1.1 and h2c",
       #[cfg(feature = "tls")]
       Self::Tls(_) => "TLS",
       #[cfg(feature = "proxy-protocol")]
@@ -214,6 +221,22 @@ impl Settings {
       tls_handshake_timeout: config.tls_handshake_timeout,
     }
   }
+}
+
+/// Reads a connection's first bytes within the header read deadline to pick HTTP/1.1 or h2c;
+/// `None` when the client sent nothing in time or the read failed.
+#[cfg(feature = "http2")]
+pub(crate) async fn sniff_http<S>(io: &mut S, settings: &Settings) -> Option<(Wire, bytes::Bytes)>
+where
+  S: AsyncRead + Unpin,
+{
+  let sniffed = match settings.h1.idle_timeout {
+    Some(deadline) => tako_rs_core::rt::timeout(deadline, sniff::sniff(io))
+      .await
+      .ok()?,
+    None => sniff::sniff(io).await,
+  };
+  sniffed.ok()
 }
 
 /// Serves HTTP on an accepted, handshaken connection; `sleep` is the runtime's timer.

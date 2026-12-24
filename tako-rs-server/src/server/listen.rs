@@ -27,6 +27,11 @@ pub struct Http1;
 #[derive(Debug, Clone, Copy)]
 pub struct H2c;
 
+/// Cleartext HTTP/1.1 and HTTP/2 on one port: a connection opening with the HTTP/2 preface gets
+/// HTTP/2, any other HTTP/1.1. Without the `http2` feature it is [`Http1`].
+#[derive(Debug, Clone, Copy)]
+pub struct Http;
+
 /// TLS: ALPN `h2` gets HTTP/2 with the `http2` feature, anything else HTTP/1.1.
 #[cfg(feature = "tls")]
 #[derive(Clone)]
@@ -105,6 +110,10 @@ macro_rules! listen_for_every_runtime {
 listen_for_every_runtime!(Http1 => |_| Spec(Kind::Http(Protocol::Http1)));
 #[cfg(feature = "http2")]
 listen_for_every_runtime!(H2c => |_| Spec(Kind::Http(Protocol::H2c)));
+#[cfg(feature = "http2")]
+listen_for_every_runtime!(Http => |_| Spec(Kind::Http(Protocol::Http)));
+#[cfg(not(feature = "http2"))]
+listen_for_every_runtime!(Http => |_| Spec(Kind::Http(Protocol::Http1)));
 #[cfg(feature = "tls")]
 listen_for_every_runtime!(Tls => |tls: Tls| Spec(Kind::Tls(tls.0)));
 #[cfg(feature = "http3")]

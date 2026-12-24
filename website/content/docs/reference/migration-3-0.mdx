@@ -47,13 +47,13 @@ functions, and the raw `serve_tcp*`, `serve_udp*`, `serve_tls*` and `serve_h3*`
 functions. Pick a worker model and a runtime, then add listeners:
 
 ```rust
-use tako::server::{Http1, Tls, H3};
+use tako::server::{Http, Tls, H3};
 use tako::{Backend, Server};
 
 Server::builder()
     .thread_per_core(Backend::Tokio) // or Backend::Compio
     .workers(8)
-    .listen(Http1, "0.0.0.0:8080")
+    .listen(Http, "0.0.0.0:8080")
     .listen(Tls(cert.clone()), "0.0.0.0:8443")
     .listen(H3(cert), "0.0.0.0:8443")
     .serve(router)?;
@@ -64,6 +64,7 @@ Server::builder()
   runs one work-stealing runtime; `multi_threaded(Backend::Compio)` does not
   compile, because Compio has no work-stealing mode.
 - Every `listen` adds a listener with the same router and shutdown. Protocols are
+  `Http` (HTTP/1.1, and HTTP/2 for a connection that opens with its preface),
   `Http1`, `H2c`, `Tls(cert)`, `H3(cert)`, `Proxy(Http1)`, `Tcp(handler)` and
   `Udp(handler)` in `tako::server`; addresses are `"host:port"`, a
   `SocketAddr`, `Unix(path)`, `Vsock { cid, port }`, or a bound

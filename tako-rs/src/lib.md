@@ -15,7 +15,7 @@ tako-rs = "2.8"
 ```rust,no_run
 # #[cfg(not(feature = "compio"))]
 # mod quickstart {
-use tako::{router::Router, server::Http1, Backend, Server, ServerError};
+use tako::{router::Router, server::Http, Backend, Server, ServerError};
 
 fn main() -> Result<(), ServerError> {
     let mut router = Router::new();
@@ -23,27 +23,28 @@ fn main() -> Result<(), ServerError> {
 
     Server::builder()
         .thread_per_core(Backend::Tokio)
-        .listen(Http1, "127.0.0.1:8080")
+        .listen(Http, "127.0.0.1:8080")
         .serve(router)
 }
 # }
 # fn main() {}
 ```
 
-`serve` blocks until Ctrl+C or SIGTERM and then drains. Every listener of one server
+`Http` serves HTTP/1.1 and, with the `http2` feature, HTTP/2 with prior knowledge on one
+port. `serve` blocks until Ctrl+C or SIGTERM and then drains. Every listener of one server
 shares its router and shutdown, so one server can speak HTTP/1.1, TLS and HTTP/3 on
 three addresses:
 
 ```rust,no_run
 # #[cfg(all(feature = "tls", feature = "http3", not(feature = "compio")))]
 # fn run(router: tako::router::Router, cert: tako::TlsCert) -> Result<(), tako::ServerError> {
-use tako::server::{Http1, Tls, H3};
+use tako::server::{Http, Tls, H3};
 use tako::{Backend, Server};
 
 let handle = Server::builder()
     .thread_per_core(Backend::Tokio)
     .workers(8)
-    .listen(Http1, "0.0.0.0:8080")
+    .listen(Http, "0.0.0.0:8080")
     .listen(Tls(cert.clone()), "0.0.0.0:8443")
     .listen(H3(cert), "0.0.0.0:8443")
     .start(router)?;

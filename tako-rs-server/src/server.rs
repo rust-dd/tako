@@ -57,6 +57,7 @@ pub use listen::Address;
 pub use listen::H2c;
 #[cfg(feature = "http3")]
 pub use listen::H3;
+pub use listen::Http;
 pub use listen::Http1;
 pub use listen::IntoAddress;
 pub use listen::Listen;

@@ -273,7 +273,11 @@ impl Serving {
 
   async fn serve<S>(
     self: Arc<Self>,
-    #[cfg_attr(not(feature = "proxy-protocol"), allow(unused_mut))] mut io: S,
+    #[cfg_attr(
+      not(any(feature = "proxy-protocol", feature = "http2")),
+      allow(unused_mut)
+    )]
+    mut io: S,
     peer: Peer,
     #[cfg_attr(
       not(any(feature = "tls", feature = "proxy-protocol")),
@@ -285,6 +289,14 @@ impl Serving {
   {
     let result = match &self.protocol {
       Protocol::Http1 => self.plain(io, Wire::Http1, peer).await,
+      #[cfg(feature = "http2")]
+      Protocol::Http => match super::sniff_http(&mut io, &self.settings).await {
+        Some((wire, prefix)) => {
+          let io = super::sniff::Prefixed::new(prefix, io);
+          self.plain(io, wire, peer).await
+        }
+        None => return,
+      },
       #[cfg(feature = "http2")]
       Protocol::H2c => self.plain(io, Wire::H2, peer).await,
       #[cfg(feature = "tls")]
