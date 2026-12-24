@@ -5088,6 +5088,7 @@ dependencies = [
  "socket2",
  "tako-rs",
  "tako-rs-core",
+ "tako-rs-proto",
  "tokio",
  "tokio-rustls",
  "tokio-util",
