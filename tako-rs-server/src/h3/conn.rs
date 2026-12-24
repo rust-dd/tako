@@ -1,9 +1,7 @@
-use std::collections::HashMap;
-use std::hash::BuildHasherDefault;
-use std::hash::Hasher;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::task::Context;
+#[cfg(feature = "webtransport")]
 use std::time::Duration;
 use std::time::Instant;
 
@@ -27,34 +25,14 @@ use tako_rs_proto::h3::conn::Connection as Engine;
 use tako_rs_proto::h3::conn::Event;
 use tako_rs_proto::h3::conn::UniStream;
 
-use super::Settings;
-use super::Task;
+use super::Http3;
 use super::handlers::Handlers;
 use super::request::Exchange;
 use super::varint;
-use super::wake::Ready;
-
-/// Streams by ID: peers cannot pick colliding IDs, as each new one must be the next.
-pub(super) type StreamMap<V> = HashMap<StreamId, V, BuildHasherDefault<IdHasher>>;
-
-#[derive(Default)]
-pub(super) struct IdHasher(u64);
-
-impl Hasher for IdHasher {
-  fn finish(&self) -> u64 {
-    self.0
-  }
-
-  fn write(&mut self, bytes: &[u8]) {
-    for &byte in bytes {
-      self.0 = (self.0 ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3);
-    }
-  }
-
-  fn write_u64(&mut self, id: u64) {
-    self.0 = id.wrapping_mul(0x9e37_79b9_7f4a_7c15);
-  }
-}
+use crate::quic::Io;
+use crate::quic::Ready;
+use crate::quic::StreamMap;
+use crate::quic::Task;
 
 /// What a connection's streams share.
 pub(super) struct Core<M: Mode> {
@@ -71,7 +49,7 @@ pub(super) struct Core<M: Mode> {
   pub(super) offered: bool,
 }
 
-/// Driver state a connection borrows while it handles its events.
+/// Driver and application state a connection borrows while it handles its events.
 pub(super) struct Ctx<'a, 'b, M: Mode> {
   pub(super) key: usize,
   pub(super) now: Instant,
@@ -84,6 +62,20 @@ pub(super) struct Ctx<'a, 'b, M: Mode> {
     allow(dead_code)
   )]
   pub(super) tasks: &'a mut FuturesUnordered<Task>,
+}
+
+impl<'a, 'b, M: Mode> Ctx<'a, 'b, M> {
+  fn new(app: &'a mut Http3<M>, io: &'a mut Io<'_, 'b>) -> Self {
+    Self {
+      key: io.key,
+      now: io.now,
+      cx: io.cx,
+      handlers: &mut app.handlers,
+      scratch: &mut app.scratch,
+      ready: io.ready,
+      tasks: io.tasks,
+    }
+  }
 }
 
 /// Buffers every connection of a driver reuses.
@@ -103,7 +95,7 @@ pub(super) struct Scratch {
 pub(super) enum Stream {
   Request(Exchange),
   #[cfg(feature = "webtransport")]
-  Wt(super::wt::WtStream),
+  Wt(crate::quic::stream::Pump),
 }
 
 impl Stream {
@@ -123,23 +115,14 @@ impl Stream {
   }
 }
 
-#[allow(
-  clippy::struct_excessive_bools,
-  reason = "driver bookkeeping, the two ends of its life and the signals state are independent"
-)]
-pub(super) struct Conn<M: Mode> {
+pub(crate) struct Conn<M: Mode> {
   pub(super) core: Core<M>,
   pub(super) streams: StreamMap<Stream>,
   pub(super) uni: StreamMap<UniStream>,
   pub(super) control: Option<StreamId>,
   pub(super) control_out: Vec<Bytes>,
-  /// The deadline this connection has in the driver's timer set.
-  pub(super) timer: Option<Instant>,
-  pub(super) dirty: bool,
   /// Closed by either side: its streams are gone and it only drains.
   pub(super) closed: bool,
-  /// QUIC is done with it.
-  pub(super) drained: bool,
   #[cfg(feature = "webtransport")]
   pub(super) session: Option<super::wt::Session>,
   #[cfg(feature = "webtransport")]
@@ -149,19 +132,13 @@ pub(super) struct Conn<M: Mode> {
 }
 
 impl<M: Mode> Conn<M> {
-  pub(super) fn new(
-    quic: quinn_proto::Connection,
-    router: &Arc<Router<M>>,
-    settings: &Settings,
-  ) -> Self {
+  pub(super) fn new(quic: quinn_proto::Connection, app: &Http3<M>) -> Self {
     let peer = quic.remote_address();
-    #[cfg(not(feature = "webtransport"))]
-    let _: Duration = settings.goaway_grace;
     Self {
       core: Core {
         quic,
-        h3: Engine::new(settings.engine),
-        router: connection_router(router),
+        h3: Engine::new(app.engine),
+        router: connection_router(&app.router),
         info: info(peer, None),
         #[cfg(feature = "webtransport")]
         offered: false,
@@ -170,28 +147,14 @@ impl<M: Mode> Conn<M> {
       uni: StreamMap::default(),
       control: None,
       control_out: Vec::new(),
-      timer: None,
-      dirty: false,
       closed: false,
-      drained: false,
       #[cfg(feature = "webtransport")]
       session: None,
       #[cfg(feature = "webtransport")]
-      grace: settings.goaway_grace,
+      grace: app.goaway_grace,
       #[cfg(feature = "signals")]
       opened: false,
     }
-  }
-
-  /// Handles every event QUIC has for this connection.
-  pub(super) fn process(&mut self, ctx: &mut Ctx<'_, '_, M>) {
-    while let Some(event) = self.core.quic.poll() {
-      if let Err(code) = self.event(event, ctx) {
-        self.close(code, ctx.now);
-      }
-    }
-    #[cfg(feature = "webtransport")]
-    self.drive_session(ctx);
   }
 
   fn event(&mut self, event: QuicEvent, ctx: &mut Ctx<'_, '_, M>) -> Result<(), Code> {
@@ -213,7 +176,7 @@ impl<M: Mode> Conn<M> {
       QuicEvent::Connected => {
         self.open_control();
         #[cfg(feature = "signals")]
-        self.signal(true, ctx);
+        self.signal(true, ctx.tasks);
       }
       QuicEvent::ConnectionLost { .. } => self.shut(),
       QuicEvent::Stream(StreamEvent::Opened { dir: Dir::Bi }) => {
@@ -335,57 +298,15 @@ impl<M: Mode> Conn<M> {
     }
   }
 
-  /// The waker of stream `id` fired.
-  pub(super) fn wake(&mut self, id: StreamId, ctx: &mut Ctx<'_, '_, M>) {
-    if let Err(code) = self.on_stream(id, ctx, |x, core, ctx| x.wake(core, id, ctx)) {
-      self.close(code, ctx.now);
-    }
-    #[cfg(feature = "webtransport")]
-    if self
-      .session
-      .as_ref()
-      .is_some_and(|session| session.connect == id)
-    {
-      self.drive_session(ctx);
-    }
-  }
-
-  /// The handler of stream `id` returned.
-  pub(super) fn respond(&mut self, id: StreamId, response: Response, ctx: &mut Ctx<'_, '_, M>) {
-    let _ = self.on_stream(id, ctx, |x, core, ctx| {
-      x.respond(core, id, response, ctx);
-      Ok(())
-    });
-  }
-
   /// A handler or a response is still in progress, or response bytes are not acknowledged
   /// yet: closing drops what QUIC has not delivered.
-  pub(super) fn is_busy(&mut self) -> bool {
+  fn is_busy(&mut self) -> bool {
     let control = usize::from(self.control.is_some());
     self.streams.values().any(|stream| match stream {
       Stream::Request(exchange) => exchange.is_busy(),
       #[cfg(feature = "webtransport")]
       Stream::Wt(_) => true,
     }) || self.core.quic.streams().send_streams() > control
-  }
-
-  /// The next deadline: QUIC's, or that of a session's end.
-  pub(super) fn deadline(&mut self) -> Option<Instant> {
-    let quic = self.core.quic.poll_timeout();
-    #[cfg(feature = "webtransport")]
-    if let Some(at) = self.session.as_ref().and_then(super::wt::Session::deadline) {
-      return Some(quic.map_or(at, |quic| quic.min(at)));
-    }
-    quic
-  }
-
-  /// QUIC drained it and nothing of it still runs.
-  pub(super) fn is_finished(&self) -> bool {
-    #[cfg(feature = "webtransport")]
-    if self.session.is_some() {
-      return false;
-    }
-    self.drained
   }
 
   /// Closes the connection with `code` and drops every stream.
@@ -408,20 +329,88 @@ impl<M: Mode> Conn<M> {
   }
 
   #[cfg(feature = "signals")]
-  pub(super) fn signal(&mut self, opened: bool, ctx: &mut Ctx<'_, '_, M>) {
-    use tako_rs_core::signals::transport as signal_tx;
-    if self.opened == opened {
-      return;
-    }
-    self.opened = opened;
-    let peer = self.core.quic.remote_address().to_string();
-    ctx.tasks.push(Box::pin(async move {
-      if opened {
-        signal_tx::emit_connection_opened(&peer, true, Some("h3")).await;
-      } else {
-        signal_tx::emit_connection_closed(&peer, true, Some("h3")).await;
+  fn signal(&mut self, opened: bool, tasks: &mut FuturesUnordered<Task>) {
+    let peer = self.core.quic.remote_address();
+    crate::quic::signal(tasks, &mut self.opened, peer, opened, "h3");
+  }
+}
+
+impl<M: Mode> crate::quic::Conn<Http3<M>> for Conn<M> {
+  fn quic(&mut self) -> &mut quinn_proto::Connection {
+    &mut self.core.quic
+  }
+
+  fn process(&mut self, app: &mut Http3<M>, io: &mut Io<'_, '_>) {
+    let mut ctx = Ctx::new(app, io);
+    while let Some(event) = self.core.quic.poll() {
+      if let Err(code) = self.event(event, &mut ctx) {
+        self.close(code, ctx.now);
       }
-    }));
+    }
+    #[cfg(feature = "webtransport")]
+    self.drive_session(&mut ctx);
+  }
+
+  fn wake(&mut self, id: Option<StreamId>, app: &mut Http3<M>, io: &mut Io<'_, '_>) {
+    let Some(id) = id else {
+      return;
+    };
+    let mut ctx = Ctx::new(app, io);
+    if let Err(code) = self.on_stream(id, &mut ctx, |x, core, ctx| x.wake(core, id, ctx)) {
+      self.close(code, ctx.now);
+    }
+    #[cfg(feature = "webtransport")]
+    if self
+      .session
+      .as_ref()
+      .is_some_and(|session| session.connect == id)
+    {
+      self.drive_session(&mut ctx);
+    }
+  }
+
+  /// The handler of stream `id` returned.
+  fn done(&mut self, done: (StreamId, Response), app: &mut Http3<M>, io: &mut Io<'_, '_>) {
+    let (id, response) = done;
+    let mut ctx = Ctx::new(app, io);
+    let _ = self.on_stream(id, &mut ctx, |x, core, ctx| {
+      x.respond(core, id, response, ctx);
+      Ok(())
+    });
+  }
+
+  /// That of a session's end.
+  fn deadline(&mut self) -> Option<Instant> {
+    #[cfg(feature = "webtransport")]
+    return self.session.as_ref().and_then(super::wt::Session::deadline);
+    #[cfg(not(feature = "webtransport"))]
+    None
+  }
+
+  fn is_running(&self) -> bool {
+    #[cfg(feature = "webtransport")]
+    return self.session.is_some();
+    #[cfg(not(feature = "webtransport"))]
+    false
+  }
+
+  fn go_away(&mut self) {
+    self.send_goaway();
+  }
+
+  fn drain(&mut self, expired: bool, now: Instant) -> bool {
+    if self.closed || (!expired && self.is_busy()) {
+      return false;
+    }
+    self.close(Code::H3_NO_ERROR, now);
+    true
+  }
+
+  fn finish(&mut self, io: &mut Io<'_, '_>) {
+    #[cfg(feature = "signals")]
+    self.signal(false, io.tasks);
+    #[cfg(not(feature = "signals"))]
+    let _ = io;
   }
 }
 

@@ -126,7 +126,7 @@ impl<M: Mode> Conn<M> {
 
   /// Starts a graceful close: GOAWAY, after which new requests are rejected, and the end of a
   /// WebTransport session.
-  pub(super) fn go_away(&mut self) {
+  pub(super) fn send_goaway(&mut self) {
     if self.closed {
       return;
     }

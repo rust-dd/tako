@@ -78,9 +78,14 @@ pub(crate) fn bind_tcp_group(
   Ok(sockets)
 }
 
-/// A bound UDP socket; with `reuse_port`, other workers can bind the same address.
+/// A bound UDP socket with `buffer`-byte kernel buffers, if given; with `reuse_port`, other
+/// workers can bind the same address.
 #[cfg(any(feature = "http3", feature = "udp"))]
-pub(crate) fn bind_udp(addr: SocketAddr, reuse_port: bool) -> io::Result<std::net::UdpSocket> {
+fn bind_udp(
+  addr: SocketAddr,
+  reuse_port: bool,
+  buffer: Option<usize>,
+) -> io::Result<std::net::UdpSocket> {
   let socket = Socket::new(Domain::for_address(addr), Type::DGRAM, Some(Protocol::UDP))?;
   #[cfg(unix)]
   if reuse_port {
@@ -88,6 +93,11 @@ pub(crate) fn bind_udp(addr: SocketAddr, reuse_port: bool) -> io::Result<std::ne
   }
   #[cfg(not(unix))]
   let _ = reuse_port;
+  if let Some(size) = buffer {
+    // A kernel that refuses the size keeps its own, which `check_buffers` reports.
+    let _ = socket.set_recv_buffer_size(size);
+    let _ = socket.set_send_buffer_size(size);
+  }
   socket.set_nonblocking(true)?;
   socket.bind(&addr.into())?;
   Ok(socket.into())
@@ -98,12 +108,38 @@ pub(crate) fn bind_udp(addr: SocketAddr, reuse_port: bool) -> io::Result<std::ne
 pub(crate) fn bind_udp_group(
   addr: SocketAddr,
   workers: usize,
+  buffer: Option<usize>,
 ) -> io::Result<Vec<std::net::UdpSocket>> {
-  let first = bind_udp(addr, workers > 1)?;
+  let first = bind_udp(addr, workers > 1, buffer)?;
   let shared = first.local_addr()?;
+  if let Some(size) = buffer {
+    check_buffers(&first, size);
+  }
   let mut sockets = vec![first];
   for _ in 1..workers {
-    sockets.push(bind_udp(shared, true)?);
+    sockets.push(bind_udp(shared, true, buffer)?);
   }
   Ok(sockets)
+}
+
+/// Warns when the kernel gave `socket` smaller buffers than `size`, which drops datagrams under
+/// load.
+#[cfg(any(feature = "http3", feature = "udp"))]
+fn check_buffers(socket: &std::net::UdpSocket, size: usize) {
+  let socket = socket2::SockRef::from(socket);
+  // Linux keeps twice the size asked for, the half on top for its bookkeeping.
+  let want = if cfg!(target_os = "linux") {
+    size.saturating_mul(2)
+  } else {
+    size
+  };
+  let recv = socket.recv_buffer_size().unwrap_or(0);
+  let send = socket.send_buffer_size().unwrap_or(0);
+  if recv < want || send < want {
+    tracing::warn!(
+      "UDP socket buffers are {recv} bytes to receive and {send} to send, below the {size} of \
+       h3_socket_buffer; raise the system limit (net.core.rmem_max and net.core.wmem_max on \
+       Linux) or lower h3_socket_buffer"
+    );
+  }
 }

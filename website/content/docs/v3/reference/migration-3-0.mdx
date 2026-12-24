@@ -31,7 +31,7 @@ guides first, up to [2.6](/docs/v2/reference/migration-2-6), then the
 | --- | --- | --- |
 | Starting a server | `Server`, `CompioServer`, `serve_per_thread*` | `Server::builder()` |
 | HTTP/1.1 and HTTP/2 | hyper | tako's engines in `tako-rs-proto` |
-| HTTP/3 and WebTransport | quinn and the h3 crate | tako's HTTP/3 engine and driver over quinn-proto |
+| HTTP/3, WebTransport and raw QUIC | quinn, compio-quic and the h3 crate | tako's HTTP/3 engine and QUIC driver over quinn-proto |
 | Upgrades | `hyper::upgrade` | `tako::upgrade` |
 | Wrapping another body | `TakoBody::incoming` for hyper bodies | `TakoBody::new` |
 | Request body errors | `hyper::Error` | `tako::body::BodyAborted` |
@@ -91,7 +91,7 @@ Server::builder()
 | `spawn_proxy_protocol(listener, router)` | `.listen(Proxy(Http1), addr)` |
 | `spawn_tcp_raw`, `serve_tcp`, `spawn_udp_raw`, `serve_udp` | `.listen(Tcp(handler), addr)`, `.listen(Udp(handler), addr)` |
 | `server_unix::serve_unix*` | `.listen(RawUnix(handler), Unix(path))`; the handler gets a `UnixPeerAddr` on both runtimes, and the server removes the socket file after shutdown |
-| `webtransport::serve_webtransport*(addr, cert, key, handler)` | `.listen(Quic(TlsCert::pem_paths(cert, key), handler), addr)` with the `http3` feature; the handler takes `tako::server::RawQuicSession` on both runtimes and returns an unboxed future, sessions get `drain_timeout` on shutdown, and 0-RTT data is refused |
+| `webtransport::serve_webtransport*(addr, cert, key, handler)` | `.listen(Quic(TlsCert::pem_paths(cert, key), handler), addr)` with the `http3` feature; the handler takes `tako::server::RawQuicSession`, whose streams and errors are tako's own types, on both runtimes and returns an unboxed future, sessions get `drain_timeout` on shutdown, and 0-RTT data is refused |
 | `CompioServer::builder().build().spawn_*` | `.thread_per_core(Backend::Compio)` |
 | `serve_per_thread(addr, router, PerThreadConfig { .. })` | `.thread_per_core(Backend::Tokio).workers(n).listen(Http1, addr).serve(router)` |
 | `serve_per_thread_h2c`, `serve_per_thread_tls` | `.listen(H2c, addr)`, `.listen(Tls(cert), addr)` |
@@ -402,15 +402,29 @@ WebSocket over HTTP/2 (RFC 8441) is still not supported.
 
 `H3` listeners and WebTransport run on tako's HTTP/3 engine in `tako-rs-proto`,
 driven over quinn-proto by one driver per UDP socket that polls handlers in
-place. The public API keeps its names; what changes:
+place. Raw `Quic` listeners run on the same driver. The public API keeps its
+names; what changes:
 
 - `tako::webtransport::SessionId` is tako's own type, with `TryFrom<u64>` and
   `Into<u64>`, instead of the h3 crate's.
+- `BidiStream`, `SendStream` and `RecvStream` moved from `tako::webtransport` to
+  `tako::server`, as WebTransport and raw QUIC sessions share them. A refused
+  WebTransport datagram is a `DatagramError` inside the `BoxError`.
+- `RawQuicSession` uses tako's types instead of quinn's and compio-quic's:
+  `accept_bi` and `open_bi` return a `BidiStream` to `split()`, `accept_uni` a
+  `RecvStream`, `open_uni` a `SendStream`, errors are a `QuicError`, and
+  `send_datagram` returns a `DatagramError`. `connection()` is gone; the session
+  is `Clone` and `closed()` resolves with why it ended.
+- When a raw QUIC handler returns, its connection closes once the data written
+  to its streams is delivered, or after `h3_goaway_grace`.
+- HTTP/3 and raw QUIC sockets get 2 MiB kernel buffers, set by
+  `ServerConfig::h3_socket_buffer`.
 - A local router can serve HTTP/3 and WebTransport on a thread-per-core server.
-- A `multi_threaded` server binds one `SO_REUSEPORT` socket per worker thread on
-  Linux.
+- A `multi_threaded` server binds one `SO_REUSEPORT` socket per worker thread
+  for each `H3` and `Quic` listener on Linux.
 - At `max_connections`, a new connection is refused at once instead of waiting
-  for a slot, and no new connection is accepted once shutdown starts.
+  for a slot, and no new connection is accepted once shutdown starts; both hold
+  for raw QUIC too.
 - An `H3` listener allows at least 3 client unidirectional streams.
 - `ConnInfo` carries the SNI on HTTP/3 too.
 - WebTransport sessions and streams are `Send` on Compio as well.
