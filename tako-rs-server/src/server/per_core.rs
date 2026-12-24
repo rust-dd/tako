@@ -3,6 +3,8 @@
 use std::io;
 use std::sync::Arc;
 
+use tako_rs_core::router::AnyRouter;
+use tako_rs_core::router::Mode as RouterMode;
 use tako_rs_core::router::Router;
 
 use super::ServerBuilder;
@@ -16,6 +18,7 @@ use super::handle::Supervisor;
 use super::listen::Address;
 use super::listen::Spec;
 use super::run::Context;
+use crate::serve::mode::ServeMode;
 
 /// Thread-per-core settings and listeners on runtime `B`.
 pub struct ThreadPerCore<B: Runtime> {
@@ -73,10 +76,10 @@ impl<B: Runtime> ServerBuilder<ThreadPerCore<B>> {
   }
 
   /// Splits the server into its parts, validating the worker settings.
-  fn into_parts(
+  fn into_parts<M: ServeMode>(
     self,
-    router: Router,
-  ) -> Result<(ThreadPerCore<B>, super::Prepared<B>), ServerError> {
+    router: Router<M>,
+  ) -> Result<(ThreadPerCore<B>, super::Prepared<B, M>), ServerError> {
     let Self { mut mode, common } = self;
     let invalid = |message| ServerError::from(io::Error::new(io::ErrorKind::InvalidInput, message));
     if mode.workers == 0 {
@@ -100,12 +103,30 @@ impl ServerBuilder<ThreadPerCore<super::backend::Tokio>> {
     self
   }
 
-  /// Binds every listener, starts the workers, and returns once they run.
+  /// Binds every listener, starts the workers, and returns once they run; a local router's
+  /// futures stay on the worker that started them.
   ///
   /// # Errors
   ///
   /// An invalid configuration, a router setup failure, or a socket that could not bind.
-  pub fn start(self, router: Router) -> Result<ServerHandle, ServerError> {
+  pub fn start<M: RouterMode>(self, router: Router<M>) -> Result<ServerHandle, ServerError> {
+    match M::into_any(router) {
+      AnyRouter::Shared(router) => self.start_with(router),
+      #[cfg(feature = "local-router")]
+      AnyRouter::Local(router) => self.start_with(router),
+    }
+  }
+
+  /// [`Self::start`], then blocks until Ctrl+C, SIGTERM or a worker failure, and drains.
+  ///
+  /// # Errors
+  ///
+  /// A startup error, or the first worker failure.
+  pub fn serve<M: RouterMode>(self, router: Router<M>) -> Result<(), ServerError> {
+    super::serve_until_signal(self.start(router)?)
+  }
+
+  fn start_with<M: ServeMode>(self, router: Router<M>) -> Result<ServerHandle, ServerError> {
     let (mode, super::Prepared { ctx, bound, addrs }) = self.into_parts(router)?;
     if !mode.balance_connections {
       super::socket::warn_reuseport_platform_once();
@@ -142,25 +163,34 @@ impl ServerBuilder<ThreadPerCore<super::backend::Tokio>> {
     let handle = ServerHandle::new(supervisor, addrs, drain, threads);
     started.map(|()| handle)
   }
+}
+
+#[cfg(feature = "compio")]
+impl ServerBuilder<ThreadPerCore<super::backend::Compio>> {
+  /// Binds every listener, starts the workers, and returns once they run; a local router's
+  /// futures stay on the worker that started them.
+  ///
+  /// # Errors
+  ///
+  /// An invalid configuration, a router setup failure, or a socket that could not bind.
+  pub fn start<M: RouterMode>(self, router: Router<M>) -> Result<ServerHandle, ServerError> {
+    match M::into_any(router) {
+      AnyRouter::Shared(router) => self.start_with(router),
+      #[cfg(feature = "local-router")]
+      AnyRouter::Local(router) => self.start_with(router),
+    }
+  }
 
   /// [`Self::start`], then blocks until Ctrl+C, SIGTERM or a worker failure, and drains.
   ///
   /// # Errors
   ///
   /// A startup error, or the first worker failure.
-  pub fn serve(self, router: Router) -> Result<(), ServerError> {
+  pub fn serve<M: RouterMode>(self, router: Router<M>) -> Result<(), ServerError> {
     super::serve_until_signal(self.start(router)?)
   }
-}
 
-#[cfg(feature = "compio")]
-impl ServerBuilder<ThreadPerCore<super::backend::Compio>> {
-  /// Binds every listener, starts the workers, and returns once they run.
-  ///
-  /// # Errors
-  ///
-  /// An invalid configuration, a router setup failure, or a socket that could not bind.
-  pub fn start(self, router: Router) -> Result<ServerHandle, ServerError> {
+  fn start_with<M: ServeMode>(self, router: Router<M>) -> Result<ServerHandle, ServerError> {
     let (mode, super::Prepared { ctx, bound, addrs }) = self.into_parts(router)?;
     super::socket::warn_reuseport_platform_once();
     let mut workers = split(bound, mode.workers, |_| {
@@ -184,15 +214,6 @@ impl ServerBuilder<ThreadPerCore<super::backend::Compio>> {
     tracing::info!("tako listening on {addrs:?} with {} workers", mode.workers);
     let handle = ServerHandle::new(supervisor, addrs, drain, threads);
     started.map(|()| handle)
-  }
-
-  /// [`Self::start`], then blocks until Ctrl+C, SIGTERM or a worker failure, and drains.
-  ///
-  /// # Errors
-  ///
-  /// A startup error, or the first worker failure.
-  pub fn serve(self, router: Router) -> Result<(), ServerError> {
-    super::serve_until_signal(self.start(router)?)
   }
 }
 
@@ -237,10 +258,10 @@ fn spawn_worker(
 }
 
 #[cfg(not(feature = "compio"))]
-fn worker_tokio(
+fn worker_tokio<M: ServeMode>(
   id: usize,
   listeners: Vec<WorkerListener<super::backend::Tokio, super::balance::WorkerBalance>>,
-  ctx: Context,
+  ctx: Context<M>,
   supervisor: &Arc<Supervisor>,
 ) -> Result<(), WorkerError> {
   let runtime = tokio::runtime::Builder::new_current_thread()
@@ -249,6 +270,7 @@ fn worker_tokio(
     .map_err(|error| WorkerError::new(id, WorkerErrorKind::Startup, error))?;
   let local = tokio::task::LocalSet::new();
   local.block_on(&runtime, async move {
+    M::enter_worker();
     supervisor.running(id);
     let upgrades = tako_rs_core::server_support::UpgradeSupervisor::new(ctx.upgrades.clone());
     let mut tasks = tokio::task::JoinSet::new();
@@ -305,10 +327,10 @@ async fn drive(
 }
 
 #[cfg(feature = "compio")]
-fn worker_compio(
+fn worker_compio<M: ServeMode>(
   id: usize,
   listeners: Vec<WorkerListener<super::backend::Compio, ()>>,
-  ctx: Context,
+  ctx: Context<M>,
   supervisor: &Arc<Supervisor>,
 ) -> Result<(), WorkerError> {
   use futures_util::StreamExt;
@@ -318,6 +340,7 @@ fn worker_compio(
     .build()
     .map_err(|error| WorkerError::new(id, WorkerErrorKind::Startup, error))?;
   runtime.block_on(async move {
+    M::enter_worker();
     supervisor.running(id);
     let upgrades = tako_rs_core::server_support::UpgradeSupervisor::new(ctx.upgrades.clone());
     let mut tasks = futures_util::stream::FuturesUnordered::new();

@@ -151,6 +151,18 @@ pub(crate) enum Spawn {
   Local,
 }
 
+impl Spawn {
+  pub(crate) fn run<F>(self, connections: &mut JoinSet<()>, connection: F)
+  where
+    F: Future<Output = ()> + Send + 'static,
+  {
+    match self {
+      Self::Shared => connections.spawn(connection),
+      Self::Local => connections.spawn_local(connection),
+    };
+  }
+}
+
 /// What the accept loop does with each connection: serve HTTP on it or call a raw handler.
 pub(crate) trait Serving<S>: Send + Sync + 'static {
   /// What the listener speaks, for its startup log.
@@ -162,14 +174,14 @@ pub(crate) trait Serving<S>: Send + Sync + 'static {
     false
   }
 
-  /// Serves one connection and holds `lease` until it ends.
-  fn serve<G: Send + 'static>(
+  /// Spawns the task serving one connection, which holds `lease` until it ends.
+  fn start<G: Send + 'static>(
     &self,
-    stream: S,
-    peer: Peer,
-    lease: G,
+    connections: &mut JoinSet<()>,
+    spawn: Spawn,
+    connection: (S, Peer, G),
     cancel: &CancellationToken,
-  ) -> impl Future<Output = ()> + Send + 'static;
+  );
 
   /// Asks every open connection to close gracefully.
   fn stop(&self) {}
@@ -196,21 +208,21 @@ impl Serving<TcpStream> for RawTcp {
     "raw TCP"
   }
 
-  fn serve<G: Send + 'static>(
+  fn start<G: Send + 'static>(
     &self,
-    stream: TcpStream,
-    peer: Peer,
-    lease: G,
+    connections: &mut JoinSet<()>,
+    spawn: Spawn,
+    (stream, peer, lease): (TcpStream, Peer, G),
     _: &CancellationToken,
-  ) -> impl Future<Output = ()> + Send + 'static {
+  ) {
     let handler = Arc::clone(&self.0);
-    async move {
+    spawn.run(connections, async move {
       let _lease = lease;
       let Peer::Tcp(addr) = peer else { return };
       if let Err(err) = handler(stream, addr).await {
         tracing::error!("TCP connection error from {addr}: {err}");
       }
-    }
+    });
   }
 }
 
@@ -220,21 +232,21 @@ impl Serving<tokio::net::UnixStream> for RawUnix {
     "raw Unix"
   }
 
-  fn serve<G: Send + 'static>(
+  fn start<G: Send + 'static>(
     &self,
-    stream: tokio::net::UnixStream,
-    peer: Peer,
-    lease: G,
+    connections: &mut JoinSet<()>,
+    spawn: Spawn,
+    (stream, peer, lease): (tokio::net::UnixStream, Peer, G),
     _: &CancellationToken,
-  ) -> impl Future<Output = ()> + Send + 'static {
+  ) {
     let handler = Arc::clone(&self.0);
-    async move {
+    spawn.run(connections, async move {
       let _lease = lease;
       let Peer::Unix(peer) = peer else { return };
       if let Err(err) = handler(stream, peer).await {
         tracing::error!("Unix socket connection error: {err}");
       }
-    }
+    });
   }
 }
 
@@ -297,11 +309,8 @@ where
       None => None,
     };
 
-    let connection = serving.serve(stream, peer, (guard, permit), &cancel);
-    match spawn {
-      Spawn::Shared => connections.spawn(connection),
-      Spawn::Local => connections.spawn_local(connection),
-    };
+    let connection = (stream, peer, (guard, permit));
+    serving.start(&mut connections, spawn, connection, &cancel);
     while connections.try_join_next().is_some() {}
   }
 

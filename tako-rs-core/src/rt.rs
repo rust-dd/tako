@@ -46,6 +46,17 @@ pub fn spawn(future: impl Future<Output = ()> + Send + 'static) {
   tokio::spawn(future);
 }
 
+#[cfg(feature = "local-router")]
+thread_local! {
+  static LOCAL_WORKER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Marks the calling thread as a thread-per-core worker of a local router.
+#[cfg(feature = "local-router")]
+pub fn enter_local_worker() {
+  LOCAL_WORKER.with(|worker| worker.set(true));
+}
+
 /// A timer on the caller's runtime. Compio's timer is `!Send`, but it only ever runs on the
 /// thread that made it, so this wrapper is `Send` for code that must be.
 pub struct Sleep(Inner);
