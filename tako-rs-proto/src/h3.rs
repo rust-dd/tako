@@ -3,6 +3,7 @@
 
 mod code;
 pub mod frame;
+pub mod qpack;
 pub mod varint;
 
 pub use code::Code;

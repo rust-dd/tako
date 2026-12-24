@@ -139,3 +139,32 @@ pub(crate) fn decode(src: &[u8], out: &mut BytesMut) -> Result<(), InvalidHuffma
   }
   if accept { Ok(()) } else { Err(InvalidHuffman) }
 }
+
+static CODES: [u32; 257] = codes();
+
+/// Bytes the Huffman code of `src` takes, padding included.
+pub(crate) fn encoded_len(src: &[u8]) -> usize {
+  let bits = src
+    .iter()
+    .map(|&byte| usize::from(LENGTHS[usize::from(byte)]))
+    .sum::<usize>();
+  bits.div_ceil(8)
+}
+
+/// Appends the Huffman code of `src`, padded to a byte with the most significant bits of EOS.
+pub(crate) fn encode(src: &[u8], out: &mut BytesMut) {
+  let mut acc = 0u64;
+  let mut bits = 0;
+  for &byte in src {
+    let len = u32::from(LENGTHS[usize::from(byte)]);
+    acc = (acc << len) | u64::from(CODES[usize::from(byte)]);
+    bits += len;
+    while bits >= 8 {
+      bits -= 8;
+      out.put_u8((acc >> bits) as u8);
+    }
+  }
+  if bits > 0 {
+    out.put_u8(((acc << (8 - bits)) | (0xff >> bits)) as u8);
+  }
+}
