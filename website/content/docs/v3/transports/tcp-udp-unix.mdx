@@ -182,7 +182,8 @@ To serve your HTTP [`Router`](/docs/v3/routing) over a socket file instead of TC
 the typical "behind nginx or HAProxy on a local socket" deployment — give any HTTP
 listener (`Http`, `Http1`, `H2c`, `Tls`) a `Unix(path)` address. Handlers see the
 peer as a `UnixPeerAddr` in the request extensions, next to a `ConnInfo` whose
-transport is `Unix`:
+transport is `Unix`. Behind `Tls`, its `tls` field carries the ALPN, SNI and TLS
+version, as on TCP:
 
 ```rust
 use tako::router::Router;
@@ -246,7 +247,9 @@ other listener; with `thread_per_core`, limits hold per worker.
   same setting caps active datagram handlers, and excess datagrams are dropped
   without a queue.
 - An `accept` error such as `EMFILE` backs off along `accept_backoff` (5 ms
-  doubling to 1 s by default) and the listener keeps serving.
+  doubling to 1 s by default) and the listener keeps serving. A UDP receive
+  error such as `ENOBUFS` or a queued ICMP `ECONNREFUSED` backs off the same
+  way; the listener ends only when its socket is gone.
 - On shutdown the listener stops accepting and gives running handlers
   `drain_timeout` to finish, then drops them with a warning.
 

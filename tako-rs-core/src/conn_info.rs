@@ -45,7 +45,7 @@ pub enum Transport {
 }
 
 /// TLS-specific connection metadata. Populated when the connection terminated
-/// TLS at the server (TCP+TLS or HTTP/3); `None` for cleartext transports.
+/// TLS at the server (TLS over TCP or a Unix socket, or HTTP/3); `None` for cleartext transports.
 #[derive(Debug, Clone, Default)]
 pub struct TlsInfo {
   /// Negotiated ALPN protocol (e.g. `b"h2"`, `b"http/1.1"`, `b"h3"`).

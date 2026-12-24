@@ -14,7 +14,7 @@
 - **Typed handlers** — ordinary async functions, typed request extractors, and flexible response types.
 - **Beyond HTTP** — add WebSockets, event streams, gRPC, or raw socket services as your application grows.
 - **Your choice of runtime** — Tokio or Compio; every transport runs on both.
-- **Thread-per-core when you need it** — the `per-thread` server runs HTTP/1.1, HTTP/2, TLS, and HTTP/3 with one current-thread runtime per core.
+- **Thread-per-core when you need it** — `thread_per_core` runs HTTP/1.1, HTTP/2, TLS, and HTTP/3 with one current-thread runtime per core; `multi_threaded` runs one work-stealing Tokio runtime.
 - **Room to tune** — opt into SIMD JSON, zero-copy extractors, compression, or jemalloc when your workload calls for them.
 
 ## Quick start
@@ -25,31 +25,28 @@ Add these dependencies to your `Cargo.toml`:
 
 ```toml
 [dependencies]
-tako-rs = "2.8"
-tokio = { version = "1", features = ["macros", "net", "rt-multi-thread"] }
+tako-rs = { git = "https://github.com/rust-dd/tako", branch = "v3" }
 ```
 
-Then create `src/main.rs`. The package is `tako-rs`; the Rust import is `tako`.
+Tako 3.0 is unreleased, so the dependency points at the `v3` branch. Then
+create `src/main.rs`. The package is `tako-rs`; the Rust import is `tako`.
 
 ```rust
-use tako::{router::Router, types::BoxError, Server};
-use tokio::net::TcpListener;
+use tako::{router::Router, server::Http1, Backend, Server, ServerError};
 
-#[tokio::main]
-async fn main() -> Result<(), BoxError> {
+fn main() -> Result<(), ServerError> {
     let mut router = Router::new();
     router.get("/", || async { "Hello, Tako!" });
 
-    let listener = TcpListener::bind("127.0.0.1:8080").await?;
     Server::builder()
-        .build()
-        .try_spawn_http(listener, router)?
-        .result()
-        .await?;
-
-    Ok(())
+        .thread_per_core(Backend::Tokio)
+        .listen(Http1, "127.0.0.1:8080")
+        .serve(router)
 }
 ```
+
+`main` is a plain function because the server builds its own runtimes, one per
+core. `serve` blocks until Ctrl+C or SIGTERM, then drains open connections.
 
 Start it with `cargo run`, then visit <http://127.0.0.1:8080> or run:
 
@@ -57,10 +54,10 @@ Start it with `cargo run`, then visit <http://127.0.0.1:8080> or run:
 curl http://127.0.0.1:8080/
 ```
 
-Continue with the [Quickstart guide](https://tako.rust-dd.com/docs/getting-started/quickstart)
+Continue with the [Quickstart guide](https://tako.rust-dd.com/docs/v3/getting-started/quickstart)
 or explore the [runnable examples](./examples). Coming from Axum? The
-[Axum guide](https://tako.rust-dd.com/docs/getting-started/coming-from-axum) maps
-each building block, and the [comparison](https://tako.rust-dd.com/docs/concepts/comparison)
+[Axum guide](https://tako.rust-dd.com/docs/v3/getting-started/coming-from-axum) maps
+each building block, and the [comparison](https://tako.rust-dd.com/docs/v3/concepts/comparison)
 covers when to pick Tako, Axum, or Actix Web.
 
 ## At a glance
@@ -73,18 +70,18 @@ covers when to pick Tako, Axum, or Actix Web.
 | Integrations | GraphQL, gRPC (unary and streaming), OpenAPI, Prometheus, OpenTelemetry, queues, signals |
 
 The default setup uses Tokio and includes HTTP/1.1. Enable additional protocols
-and integrations through [Cargo features](https://tako.rust-dd.com/docs/reference/features).
-See the [runtime compatibility guide](https://tako.rust-dd.com/docs/concepts/runtimes)
+and integrations through [Cargo features](https://tako.rust-dd.com/docs/v3/reference/features).
+See the [runtime compatibility guide](https://tako.rust-dd.com/docs/v3/concepts/runtimes)
 for transport support on Tokio and Compio.
 
 For HTTP/3 and WebTransport diagnostics, enable `http3-qlog` and configure
-`.h3_qlog_dir(...)` on either server builder. See the
-[qlog guide](https://tako.rust-dd.com/docs/transports/http3#quic-diagnostics-with-qlog)
+`.h3_qlog_dir(...)` on the server builder. See the
+[qlog guide](https://tako.rust-dd.com/docs/v3/transports/http3#quic-diagnostics-with-qlog)
 for per-connection trace files and output limits.
 
 Moving to 3.0? The unreleased `v3` branch serves HTTP/1.1 and HTTP/2 on tako's
 own engines instead of hyper. The draft
-[3.0 migration guide](https://tako.rust-dd.com/docs/reference/migration-3-0)
+[3.0 migration guide](https://tako.rust-dd.com/docs/v3/reference/migration-3-0)
 lists what changes.
 
 Upgrading to 2.8? Compression now prefers gzip at level 1, `ServeDir` keeps

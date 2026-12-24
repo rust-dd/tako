@@ -281,9 +281,9 @@ router.wrap(AltSvc::new(HeaderValue::from_static("clear")));
 
 The advertised endpoint must already run and serve the same origin; the
 middleware does not start a QUIC listener. A server with an `H3` listener does
-not need it: it already adds `Alt-Svc` to the responses of its `Tls` listeners,
-and that header replaces the middleware's. Use `AltSvc` when another process or
-a load balancer serves HTTP/3. See [Server](/docs/v3/server#alt-svc).
+not need it: it already adds `Alt-Svc` to the responses of its `Tls` listeners
+that carry none. Use `AltSvc` when another process or a load balancer serves
+HTTP/3. See [Server](/docs/v3/server#alt-svc).
 
 See the [middleware model](/docs/v3/middleware) for how plugins fit into the
 chain, and [Plugins](/docs/v3/plugins) for the plugin-vs-middleware distinction.

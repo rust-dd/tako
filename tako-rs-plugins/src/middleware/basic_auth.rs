@@ -5,11 +5,12 @@
 //!
 //! ```rust
 //! use tako::middleware::basic_auth::BasicAuth;
-//! use tako::middleware::IntoMiddleware;
+//! use tako::router::Router;
 //!
 //! // Single user.
 //! let auth = BasicAuth::single("admin", "password");
-//! let mw = auth.into_middleware();
+//! let router = Router::new();
+//! router.wrap(auth);
 //!
 //! // Multiple users with custom realm.
 //! let multi = BasicAuth::multiple([

@@ -66,7 +66,8 @@ pub struct ServerConfig {
   /// Deadline for the client's TLS handshake, 10 s by default, so a stalled one (TLS slowloris)
   /// cannot hold a `max_connections` slot.
   pub tls_handshake_timeout: Duration,
-  /// Backoff schedule for `accept()` errors such as EMFILE.
+  /// Backoff schedule for `accept()` errors such as EMFILE, and for UDP receive errors such as
+  /// ENOBUFS that leave the socket open.
   pub accept_backoff: AcceptBackoff,
 }
 
@@ -95,8 +96,8 @@ impl Default for ServerConfig {
   }
 }
 
-/// Exponential backoff for accept loops, whose errors (e.g. `EMFILE`) are transient rather than
-/// fatal to the listener.
+/// Exponential backoff for accept and UDP receive loops, whose errors (e.g. `EMFILE`) are transient
+/// rather than fatal to the listener.
 #[derive(Debug, Clone, Copy)]
 pub struct AcceptBackoff {
   current: Duration,

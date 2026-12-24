@@ -88,8 +88,8 @@ fn main() -> Result<(), ServerError> {
 ```
 
 The responses of the `Tls` listener then carry `Alt-Svc: h3=":8443"; ma=86400`,
-naming the bound UDP port of the first `H3` listener, and replace any `Alt-Svc` a
-handler set. See [Alt-Svc](/docs/v3/server#alt-svc).
+naming the bound UDP port of the first `H3` listener, unless a handler or
+middleware set its own. See [Alt-Svc](/docs/v3/server#alt-svc).
 
 An `H3` listener always offers the ALPN protocol `h3` and accepts no 0-RTT early
 data. Every `TlsCert` variant works: PEM paths, DER, a resolver, mutual TLS, or a
