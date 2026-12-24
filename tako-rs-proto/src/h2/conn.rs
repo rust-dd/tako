@@ -189,10 +189,13 @@ impl Connection {
 
   /// The buffer the adapter reads socket bytes into before calling [`Self::process`].
   /// Takes back a request's field list once its fields are moved out, so the next request
-  /// head is decoded without allocating one.
+  /// head is decoded without allocating one. One batch opens at most the concurrent stream
+  /// limit of streams, so that many lists are kept.
   pub fn recycle_fields(&mut self, mut fields: Vec<crate::h2::hpack::Field>) {
     fields.clear();
-    if self.spare_fields.len() < 8 && fields.capacity() <= 64 {
+    if self.spare_fields.len() < self.config.max_concurrent_streams as usize
+      && fields.capacity() <= 64
+    {
       self.spare_fields.push(fields);
     }
   }
