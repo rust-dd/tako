@@ -215,6 +215,9 @@ impl Semantics {
         }
       } else if name.eq_ignore_ascii_case(b"host") {
         hosts += 1;
+        if !value.trim_ascii().iter().copied().all(is_authority_byte) {
+          return Err(Error::Malformed);
+        }
       } else if name.eq_ignore_ascii_case(b"connection") {
         for option in tokens(value) {
           close |= option.eq_ignore_ascii_case(b"close");
@@ -227,8 +230,8 @@ impl Semantics {
         expect_continue = value.trim_ascii().eq_ignore_ascii_case(b"100-continue");
       }
     }
-    // A missing Host is tolerated as it was before; two of them make the authority ambiguous.
-    if hosts > 1 {
+    // RFC 9112, section 3.2: an HTTP/1.1 request carries exactly one Host field.
+    if hosts > 1 || (hosts == 0 && version == Version::Http11) {
       return Err(Error::Malformed);
     }
     let framing = match (chunked, length) {
@@ -254,6 +257,11 @@ fn tokens(value: &[u8]) -> impl Iterator<Item = &[u8]> {
     .split(|&byte| byte == b',')
     .map(<[u8]>::trim_ascii)
     .filter(|part| !part.is_empty())
+}
+
+/// A byte `uri-host [":" port]` may hold (RFC 3986, section 3.2.2): no userinfo, path or space.
+fn is_authority_byte(byte: u8) -> bool {
+  byte.is_ascii_alphanumeric() || b"-._~%!$&'()*+,;=:[]".contains(&byte)
 }
 
 fn parse_length(value: &[u8]) -> Result<u64, Error> {
