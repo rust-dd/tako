@@ -25,10 +25,6 @@ use super::on_tokio::HttpServing;
 use super::on_tokio::Spawn;
 
 pub(crate) trait ServeMode: Mode {
-  /// Whether the router's futures may move between threads, as HTTP/3 listeners need.
-  #[cfg_attr(not(feature = "http3"), allow(dead_code))]
-  const SHARED: bool;
-
   /// Marks the calling thread as a worker of this router.
   fn enter_worker() {}
 
@@ -46,8 +42,6 @@ pub(crate) trait ServeMode: Mode {
 }
 
 impl ServeMode for Shared {
-  const SHARED: bool = true;
-
   #[cfg(not(feature = "compio"))]
   fn spawn_http<S, G>(
     serving: &Arc<HttpServing<Self>>,
@@ -66,8 +60,6 @@ impl ServeMode for Shared {
 
 #[cfg(local_router)]
 impl ServeMode for Local {
-  const SHARED: bool = false;
-
   fn enter_worker() {
     tako_rs_core::rt::enter_local_worker();
   }

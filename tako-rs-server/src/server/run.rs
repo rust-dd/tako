@@ -66,11 +66,6 @@ fn mismatch() -> BoxError {
   "listener and socket kinds do not match".into()
 }
 
-#[cfg(feature = "http3")]
-pub(super) fn local_h3() -> BoxError {
-  "HTTP/3 listeners serve shared routers only".into()
-}
-
 /// Serves `socket` on Tokio until `stop` resolves.
 #[cfg(not(feature = "compio"))]
 pub(crate) async fn on_tokio<M: ServeMode>(

@@ -190,14 +190,6 @@ fn prepare<B: Runtime, M: ServeMode>(
   router: Router<M>,
 ) -> Result<Prepared<B, M>, ServerError> {
   common.config.validate()?;
-  #[cfg(feature = "http3")]
-  if !M::SHARED
-    && listeners
-      .iter()
-      .any(|(spec, _)| matches!(spec.0, listen::Kind::H3(_)))
-  {
-    return Err(ServerError::from(run::local_h3()));
-  }
   #[cfg(feature = "tako-tracing")]
   tako_rs_core::tracing::init_tracing();
   #[cfg(feature = "plugins")]
