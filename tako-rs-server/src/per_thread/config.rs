@@ -14,8 +14,8 @@ pub struct PerThreadConfig {
   pub backlog: i32,
   /// How long each worker waits for in-flight connections after shutdown before dropping them.
   pub drain_timeout: Duration,
-  /// How long a connection may go without a complete request head; `None` disables it. Checked
-  /// every half deadline, so an idle connection closes after 1 to 1.5 times this.
+  /// Idle deadline of HTTP/1.1 and HTTP/2 connections with no request in flight, partial heads
+  /// included: they close after 1 to 1.5 times this; `None` or zero disables it.
   pub header_read_timeout: Option<Duration>,
   /// Concurrent connections per worker, `None` for no cap; an upgraded connection such as a
   /// WebSocket counts until its socket closes.
@@ -36,7 +36,8 @@ impl PerThreadConfig {
     }
   }
 
-  /// Rejects invalid counts and deadlines. Zero timeouts expire immediately and are valid.
+  /// Rejects invalid counts and deadlines. A zero drain timeout expires at once and a zero
+  /// header read timeout disables that deadline; both are valid.
   pub fn validate(&self) -> std::io::Result<()> {
     let invalid = |message| std::io::Error::new(std::io::ErrorKind::InvalidInput, message);
 
