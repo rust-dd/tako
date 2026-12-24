@@ -50,8 +50,6 @@ use std::net::SocketAddr;
 use tako_rs_core::conn_info::ConnInfo;
 
 mod header;
-#[cfg(not(feature = "compio"))]
-pub(crate) mod listener;
 mod v1;
 mod v2;
 

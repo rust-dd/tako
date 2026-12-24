@@ -1,4 +1,4 @@
-#![cfg(all(feature = "per-thread", feature = "ws"))]
+#![cfg(feature = "ws")]
 
 use std::time::Duration;
 

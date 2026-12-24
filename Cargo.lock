@@ -4901,7 +4901,6 @@ dependencies = [
  "tako-rs-macros",
  "tako-rs-plugins",
  "tako-rs-server",
- "tako-rs-server-pt",
  "tako-rs-streams",
  "tikv-jemallocator",
  "tokio",
@@ -5065,6 +5064,7 @@ dependencies = [
  "arc-swap",
  "bytes",
  "compio",
+ "core_affinity",
  "crc32c",
  "cyper-core",
  "futures-util",
@@ -5094,27 +5094,6 @@ dependencies = [
  "tokio-vsock",
  "tracing",
  "wtransport",
-]
-
-[[package]]
-name = "tako-rs-server-pt"
-version = "2.8.1"
-dependencies = [
- "bytes",
- "compio",
- "core_affinity",
- "cyper-core",
- "futures-util",
- "hyper",
- "hyper-util",
- "rustls",
- "socket2",
- "tako-rs",
- "tako-rs-core",
- "tokio",
- "tokio-rustls",
- "tokio-util",
- "tracing",
 ]
 
 [[package]]
@@ -5350,7 +5329,6 @@ dependencies = [
  "futures-core",
  "futures-io",
  "futures-sink",
- "futures-util",
  "libc",
  "pin-project-lite",
  "tokio",

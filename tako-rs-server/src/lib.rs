@@ -11,8 +11,7 @@ pub use config::H3Congestion;
 pub use config::ServerConfig;
 pub use config::ServerConfigError;
 
-#[cfg(not(feature = "compio"))]
-mod server;
+mod serve;
 
 mod builder;
 #[cfg(feature = "tls")]
@@ -61,15 +60,14 @@ pub mod server_h3;
 
 pub mod server_tcp;
 
-#[cfg(all(feature = "http2", not(feature = "compio")))]
-mod server_h2c;
-
 #[cfg(feature = "udp")]
 #[cfg_attr(docsrs, doc(cfg(feature = "udp")))]
 pub mod server_udp;
 
 #[cfg(unix)]
 pub mod server_unix;
+
+pub mod per_thread;
 
 #[cfg(feature = "proxy-protocol")]
 #[cfg_attr(docsrs, doc(cfg(feature = "proxy-protocol")))]
@@ -78,9 +76,6 @@ pub mod proxy_protocol;
 #[cfg(feature = "socket-activation")]
 #[cfg_attr(docsrs, doc(cfg(feature = "socket-activation")))]
 pub mod socket_activation;
-
-#[cfg(all(target_os = "linux", feature = "vsock", not(feature = "compio")))]
-mod server_vsock;
 
 mod bind;
 pub use bind::bind_with_port_fallback;

@@ -116,9 +116,10 @@ impl Server {
     let (handle, signal) = make_handle(self.config.drain_timeout, Some(listener.local_addr()?));
     spawn_done(
       &handle,
-      crate::server::run(
+      crate::serve::on_tokio::run(
         listener,
         router,
+        crate::serve::Protocol::Http1,
         signal,
         self.config.clone(),
         handle.upgrade_supervisor(),
@@ -149,7 +150,14 @@ impl Server {
     let (handle, signal) = make_handle(self.config.drain_timeout, Some(listener.local_addr()?));
     spawn_done(
       &handle,
-      crate::server_h2c::run(listener, router, signal, self.config.clone()),
+      crate::serve::on_tokio::run(
+        listener,
+        router,
+        crate::serve::Protocol::H2c,
+        signal,
+        self.config.clone(),
+        handle.upgrade_supervisor(),
+      ),
     );
     Ok(handle)
   }
@@ -181,11 +189,11 @@ impl Server {
     let (handle, signal) = make_handle(self.config.drain_timeout, Some(listener.local_addr()?));
     spawn_done(
       &handle,
-      crate::server_tls::run_supervised(
+      crate::serve::on_tokio::run(
         listener,
         router,
-        tls,
-        Some(signal),
+        crate::serve::Protocol::Tls(tls),
+        signal,
         self.config.clone(),
         handle.upgrade_supervisor(),
       ),
@@ -288,13 +296,16 @@ impl Server {
     let (handle, signal) = make_handle(config.drain_timeout, None);
     let upgrades = handle.upgrade_supervisor();
     spawn_done(&handle, async move {
-      crate::server_unix::http::run_http(&path, router, signal, config, upgrades).await
+      let listener = crate::serve::on_tokio::UnixSocket::bind(path)?;
+      let protocol = crate::serve::Protocol::Http1;
+      crate::serve::on_tokio::run(listener, router, protocol, signal, config, upgrades).await
     });
     handle
   }
 
   /// Binds the Unix socket and validates plugins before starting HTTP.
   #[cfg(unix)]
+  #[allow(clippy::unused_async_trait_impl, reason = "binding is synchronous now")]
   pub async fn try_spawn_unix_http(
     &self,
     path: impl Into<PathBuf>,
@@ -305,13 +316,13 @@ impl Server {
     let path = path.into();
     #[cfg(feature = "plugins")]
     router.setup_plugins_once()?;
-    let listener = crate::server_unix::listener::bind_unix_listener(&path).await?;
+    let listener = crate::serve::on_tokio::UnixSocket::bind(path)?;
     let config = self.config.clone();
     let (handle, signal) = make_handle(config.drain_timeout, None);
     let upgrades = handle.upgrade_supervisor();
     spawn_done(&handle, async move {
-      crate::server_unix::http::run_listener(listener, &path, router, signal, config, upgrades)
-        .await
+      let protocol = crate::serve::Protocol::Http1;
+      crate::serve::on_tokio::run(listener, router, protocol, signal, config, upgrades).await
     });
     Ok(handle)
   }
@@ -341,11 +352,10 @@ impl Server {
     let (handle, signal) = make_handle(config.drain_timeout, None);
     spawn_done(
       &handle,
-      crate::server_vsock::run_listener(
+      crate::serve::on_tokio::run(
         listener,
-        cid,
-        port,
         router,
+        crate::serve::Protocol::Http1,
         signal,
         config,
         handle.upgrade_supervisor(),
@@ -376,9 +386,10 @@ impl Server {
     let (handle, signal) = make_handle(self.config.drain_timeout, Some(listener.local_addr()?));
     spawn_done(
       &handle,
-      crate::proxy_protocol::listener::run_proxy_http(
+      crate::serve::on_tokio::run(
         listener,
         router,
+        crate::serve::Protocol::ProxyHttp1,
         signal,
         self.config.clone(),
         handle.upgrade_supervisor(),

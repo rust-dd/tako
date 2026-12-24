@@ -1,4 +1,4 @@
-#![cfg(all(feature = "per-thread", feature = "plugins", not(feature = "compio")))]
+#![cfg(all(feature = "plugins", not(feature = "compio")))]
 
 use std::sync::Arc;
 use std::sync::Condvar;

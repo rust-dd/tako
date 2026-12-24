@@ -1,10 +1,8 @@
-#![cfg_attr(docsrs, feature(doc_cfg))]
-
 //! Thread-per-core HTTP/1 server: every worker thread runs its own `SO_REUSEPORT` listener on a
 //! Tokio current-thread runtime, or compio with `compio`, and all workers share one router.
 //!
 //! ```no_run
-//! use tako_rs_server_pt::{PerThreadConfig, serve_per_thread};
+//! use tako_rs_server::per_thread::{PerThreadConfig, serve_per_thread};
 //! use tako_rs_core::router::Router;
 //!
 //! fn main() -> std::io::Result<()> {
@@ -22,18 +20,13 @@
 //! [`spawn_per_thread_supervised`] returns a [`PerThreadHandle`] for readiness, shutdown,
 //! and worker failure reporting.
 
+mod affinity;
 #[cfg(not(feature = "compio"))]
 mod balance;
 mod config;
-#[cfg(not(feature = "compio"))]
-mod conn;
-#[cfg(feature = "compio")]
-mod conn_compio;
 mod error;
 mod handle;
 mod listener;
-mod options;
-mod protocol;
 mod readiness;
 mod shutdown;
 #[cfg(not(feature = "compio"))]
@@ -50,18 +43,18 @@ use std::str::FromStr;
 
 use tako_rs_core::router::Router;
 
-pub use crate::config::PerThreadConfig;
-pub use crate::error::PerThreadError;
-pub use crate::error::PerThreadErrorKind;
-pub use crate::handle::PerThreadHandle;
-use crate::protocol::Protocol;
-pub use crate::readiness::PerThreadReadiness;
-pub use crate::readiness::PerThreadWorkerState;
-pub use crate::shutdown::PerThreadShutdown;
+pub use crate::per_thread::config::PerThreadConfig;
+pub use crate::per_thread::error::PerThreadError;
+pub use crate::per_thread::error::PerThreadErrorKind;
+pub use crate::per_thread::handle::PerThreadHandle;
+pub use crate::per_thread::readiness::PerThreadReadiness;
+pub use crate::per_thread::readiness::PerThreadWorkerState;
+pub use crate::per_thread::shutdown::PerThreadShutdown;
 #[cfg(not(feature = "compio"))]
-use crate::worker::worker_main as run_worker;
+use crate::per_thread::worker::worker_main as run_worker;
 #[cfg(feature = "compio")]
-use crate::worker_compio::worker_main_compio as run_worker;
+use crate::per_thread::worker_compio::worker_main_compio as run_worker;
+use crate::serve::Protocol;
 
 /// Runs until Ctrl+C, SIGTERM or worker failure, then drains and reports the terminal result.
 pub fn serve_per_thread(addr: &str, router: Router, cfg: PerThreadConfig) -> io::Result<()> {

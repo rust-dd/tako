@@ -13,7 +13,7 @@ The umbrella crate `tako-rs` is the public entry point. Sub-crate
 features are reached through it — for example, `tako-rs/multipart`
 turns on `tako-rs-extractors/multipart` and `tako-rs-core/multipart`
 together. You should never need to depend on `tako-rs-core`,
-`tako-rs-extractors`, `tako-rs-server`, `tako-rs-server-pt`, `tako-rs-streams`,
+`tako-rs-extractors`, `tako-rs-server`, `tako-rs-streams`,
 or `tako-rs-plugins` directly.
 
 To inspect the current shape locally:
@@ -45,10 +45,8 @@ cargo metadata --format-version 1 --no-deps \
 
 | Feature | Description | Gates |
 |---|---|---|
-| `compio` | Switch the server to the `compio` runtime (io_uring / IOCP / kqueue). Mutually exclusive with the tokio path at build time. | `tako-rs-core/compio`, `tako-rs-server/compio`, `tako-rs-streams/compio`, `tako-rs-plugins/compio`, `tako-rs-server-pt?/compio` |
+| `compio` | Switch the server to the `compio` runtime (io_uring / IOCP / kqueue). Mutually exclusive with the tokio path at build time. | `tako-rs-core/compio`, `tako-rs-server/compio`, `tako-rs-streams/compio`, `tako-rs-plugins/compio` |
 | `compio-tls` | TLS on compio. Implies `compio`. | `compio`, `tako-rs-server/compio-tls`, `tako-rs-core/compio-tls` |
-| `per-thread` | Thread-per-core HTTP/1; Tokio by default, Compio when `compio` is selected. | `dep:tako-rs-server-pt` |
-| `per-thread-compio` | Thread-per-core on Compio. Implies `per-thread` and `compio` throughout the workspace. | `per-thread`, `compio`, `tako-rs-server-pt/compio` |
 
 See [Runtime compatibility](/docs/concepts/runtimes) for the tokio vs compio
 trade-offs.
@@ -57,8 +55,8 @@ trade-offs.
 
 | Feature | Description | Gates |
 |---|---|---|
-| `plugins` | Bundled middleware and plugins (CORS, compression, rate limiting, idempotency). | `tako-rs-core/plugins`, `tako-rs-plugins/plugins`, `tako-rs-server/plugins`, `tako-rs-server-pt?/plugins` |
-| `signals` | In-process pub/sub bus, queue lifecycle signals, transport signals. | `tako-rs-core/signals`, `tako-rs-server/signals`, `tako-rs-plugins/signals`, `tako-rs-server-pt?/signals` |
+| `plugins` | Bundled middleware and plugins (CORS, compression, rate limiting, idempotency). | `tako-rs-core/plugins`, `tako-rs-plugins/plugins`, `tako-rs-server/plugins` |
+| `signals` | In-process pub/sub bus, queue lifecycle signals, transport signals. | `tako-rs-core/signals`, `tako-rs-server/signals`, `tako-rs-plugins/signals` |
 | `ip-filter` | `IpFilter` middleware. | `tako-rs-plugins/ip-filter` |
 | `hmac-signature` | `HmacSignature` middleware. | `tako-rs-plugins/hmac-signature` |
 | `json-schema` | `JsonSchema` request-validation middleware. | `tako-rs-plugins/json-schema` |

@@ -8,7 +8,7 @@ name = "bench-pt"
 path = "src/main.rs"
 
 [features]
-compio = ["tako-rs/per-thread-compio"]
+compio = ["tako-rs/compio"]
 
 [dependencies]
 tako-rs = { workspace = true }
@@ -22,5 +22,5 @@ codegen-units = 1
 [workspace]
 
 [workspace.dependencies]
-tako-rs = { path = "../../tako-rs", features = ["per-thread"] }
+tako-rs = { path = "../../tako-rs" }
 tokio = { version = "1", features = ["full"] }

@@ -108,7 +108,7 @@ async fn echoes_on_the_multi_thread_server() {
   handle.shutdown(Duration::from_secs(1)).await;
 }
 
-#[cfg(all(unix, feature = "per-thread"))]
+#[cfg(unix)]
 #[tokio::test]
 async fn echoes_on_the_per_thread_server() {
   let address = std::net::TcpListener::bind("127.0.0.1:0")

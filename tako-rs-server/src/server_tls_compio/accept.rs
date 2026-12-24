@@ -1,35 +1,15 @@
-//! Compio TLS accept loop: handshake, HTTP/1.1 or HTTP/2 by ALPN, graceful shutdown and draining.
+//! Compio TLS HTTP: HTTP/1.1 or HTTP/2 by ALPN on the shared compio accept loop.
 
 use std::future::Future;
 use std::sync::Arc;
 
 use compio::net::TcpListener;
-use compio::tls::TlsAcceptor;
-use cyper_core::HyperStream;
-use futures_util::FutureExt;
-use futures_util::StreamExt;
-use futures_util::future::Either;
-use futures_util::stream::FuturesUnordered;
 use rustls::ServerConfig as RustlsServerConfig;
-use tako_rs_core::conn_info::ConnInfo;
-use tako_rs_core::conn_info::TlsInfo;
 use tako_rs_core::router::Router;
-use tako_rs_core::server_support::Leased;
-use tako_rs_core::server_support::ShutdownSignal;
 use tako_rs_core::server_support::UpgradeSupervisor;
-use tako_rs_core::server_support::serve_h1_with;
-#[cfg(feature = "http2")]
-use tako_rs_core::server_support::serve_h2_with;
-#[cfg(feature = "signals")]
-use tako_rs_core::signals::transport as signal_tx;
 use tako_rs_core::types::BoxError;
-use tokio_util::compat::FuturesAsyncReadCompatExt;
-use tokio_util::sync::CancellationToken;
 
 use crate::ServerConfig;
-use crate::h1_settings::h1_options;
-#[cfg(feature = "http2")]
-use crate::h2_settings::h2_options;
 
 /// Serves TLS HTTP with a prebuilt rustls config; a given `signal` starts the drain.
 pub async fn run_with_config(
@@ -58,212 +38,12 @@ pub(crate) async fn run_supervised(
   config: ServerConfig,
   upgrades: UpgradeSupervisor,
 ) -> Result<(), BoxError> {
-  config.validate()?;
-
-  #[cfg(feature = "tako-tracing")]
-  tako_rs_core::tracing::init_tracing();
-
-  let acceptor = TlsAcceptor::from(tls_config);
-  let router = Arc::new(router);
-
-  #[cfg(feature = "plugins")]
-  router.setup_plugins_once()?;
-
-  let addr_str = listener.local_addr()?.to_string();
-
-  #[cfg(feature = "signals")]
-  signal_tx::emit_server_started(&addr_str, "tcp", true).await;
-
-  tracing::info!("Tako TLS listening on {}", addr_str);
-
-  let mut connections = FuturesUnordered::new();
-  let drain_timeout = config.drain_timeout;
-  let tls_handshake_timeout = config.tls_handshake_timeout;
-  let h1 = h1_options(&config, Some(upgrades.registry()));
-  #[cfg(feature = "http2")]
-  let h2 = h2_options(&config);
-
-  let max_conn_semaphore = config
-    .max_connections
-    .map(|n| Arc::new(tokio::sync::Semaphore::new(n)));
-
-  let mut accept_backoff = config.accept_backoff;
-
-  let cancel = CancellationToken::new();
-
-  let stopping = Arc::new(ShutdownSignal::default());
-  let signal = signal.map(|s| Box::pin(s));
-  let mut signal_fused = std::pin::pin!(async {
-    if let Some(s) = signal {
-      s.await;
-    } else {
-      std::future::pending::<()>().await;
+  let stop = async move {
+    match signal {
+      Some(signal) => signal.await,
+      None => std::future::pending().await,
     }
-  });
-
-  loop {
-    let accept = std::pin::pin!(listener.accept());
-    match futures_util::future::select(accept, signal_fused.as_mut()).await {
-      Either::Left((result, _)) => {
-        let (stream, addr) = match result {
-          Ok(v) => {
-            accept_backoff.reset();
-            v
-          }
-          Err(err) => {
-            tracing::warn!("compio TLS accept failed: {err}; backing off");
-            let d = accept_backoff.current_and_grow();
-
-            let sleep = std::pin::pin!(compio::time::sleep(d));
-            match futures_util::future::select(sleep, signal_fused.as_mut()).await {
-              Either::Left(((), _)) => continue,
-              Either::Right(_) => {
-                cancel.cancel();
-                break;
-              }
-            }
-          }
-        };
-
-        let permit = if let Some(sem) = max_conn_semaphore.as_ref() {
-          let acquire = std::pin::pin!(sem.clone().acquire_owned());
-          match futures_util::future::select(acquire, signal_fused.as_mut()).await {
-            Either::Left((Ok(p), _)) => Some(p),
-            Either::Left((Err(_), _)) => continue,
-            Either::Right(_) => {
-              cancel.cancel();
-              break;
-            }
-          }
-        } else {
-          None
-        };
-
-        let acceptor = acceptor.clone();
-        let router = router.clone();
-
-        let conn_cancel = cancel.clone();
-
-        let stopping = Arc::clone(&stopping);
-        let options = h1.clone();
-
-        connections.push(compio::runtime::spawn(async move {
-          let handshake_deadline = std::pin::pin!(compio::time::sleep(tls_handshake_timeout));
-          let shutdown_wait = std::pin::pin!(conn_cancel.cancelled());
-          let deadline_or_shutdown = std::pin::pin!(futures_util::future::select(
-            handshake_deadline,
-            shutdown_wait
-          ));
-          let accept_fut = std::pin::pin!(acceptor.accept(stream));
-          let tls_stream =
-            match futures_util::future::select(accept_fut, deadline_or_shutdown).await {
-              Either::Left((Ok(s), _)) => s,
-              Either::Left((Err(e), _)) => {
-                tracing::debug!("TLS error: {e}");
-                return;
-              }
-              Either::Right((Either::Left(_), _)) => {
-                tracing::warn!("TLS handshake timeout after {tls_handshake_timeout:?} from {addr}");
-                return;
-              }
-              Either::Right((Either::Right(_), _)) => {
-                tracing::debug!("TLS handshake aborted by shutdown from {addr}");
-                return;
-              }
-            };
-
-          #[cfg(feature = "signals")]
-          signal_tx::emit_connection_opened(&addr.to_string(), true, None).await;
-
-          let alpn_proto = tls_stream
-            .negotiated_alpn()
-            .map(|alpn| bytes::Bytes::copy_from_slice(&alpn));
-          let is_h2 = matches!(alpn_proto.as_deref(), Some(b"h2"));
-
-          let conn_info = if is_h2 {
-            ConnInfo::h2_tls(
-              addr,
-              TlsInfo {
-                alpn: alpn_proto.clone(),
-                sni: None,
-                version: None,
-              },
-            )
-          } else {
-            ConnInfo::h1_tls(
-              addr,
-              TlsInfo {
-                alpn: alpn_proto.clone(),
-                sni: None,
-                version: None,
-              },
-            )
-          };
-
-          #[cfg(feature = "http2")]
-          if is_h2 {
-            let io = Leased::new(HyperStream::new_tls(tls_stream).compat(), permit);
-            let stopping = Arc::clone(&stopping);
-            if let Err(e) =
-              serve_h2_with(io, &router, conn_info, h2, stopping, compio::time::sleep).await
-            {
-              tracing::debug!("HTTP/2 error: {e}");
-            }
-
-            #[cfg(feature = "signals")]
-            signal_tx::emit_connection_closed(&addr.to_string(), true, None).await;
-
-            return;
-          }
-
-          let io = Leased::new(HyperStream::new_tls(tls_stream).compat(), permit);
-          let stopping = Arc::clone(&stopping);
-          if let Err(e) = serve_h1_with(
-            io,
-            &router,
-            conn_info,
-            options,
-            stopping,
-            compio::time::sleep,
-          )
-          .await
-          {
-            tracing::debug!("TLS HTTP/1.1 connection failed: {e}");
-          }
-
-          #[cfg(feature = "signals")]
-          signal_tx::emit_connection_closed(&addr.to_string(), true, None).await;
-        }));
-        while connections.next().now_or_never().flatten().is_some() {}
-      }
-      Either::Right(_) => {
-        cancel.cancel();
-        tracing::info!("Shutdown signal received, draining TLS connections...");
-        break;
-      }
-    }
-  }
-
-  cancel.cancel();
-  stopping.trigger();
-  upgrades.trigger();
-  if compio::time::timeout(drain_timeout, async {
-    while connections.next().await.is_some() {}
-    upgrades.join().await;
-  })
-  .await
-  .is_err()
-  {
-    tracing::warn!("drain timeout exceeded; cancelling remaining connections");
-    upgrades.abort();
-    for connection in connections {
-      connection.cancel().await;
-    }
-    upgrades.join().await;
-  }
-
-  tracing::info!("TLS server shut down gracefully");
-  #[cfg(feature = "signals")]
-  signal_tx::emit_server_stopped(&addr_str, "tcp", true).await;
-  Ok(())
+  };
+  let protocol = crate::serve::Protocol::Tls(tls_config);
+  crate::serve::on_compio::run(listener, router, protocol, stop, config, upgrades).await
 }

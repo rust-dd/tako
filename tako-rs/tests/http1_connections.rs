@@ -116,7 +116,7 @@ where
   test(address).await;
   handle.shutdown(Duration::from_secs(1)).await;
 
-  #[cfg(all(unix, feature = "per-thread"))]
+  #[cfg(unix)]
   {
     let address = std::net::TcpListener::bind("127.0.0.1:0")
       .unwrap()
