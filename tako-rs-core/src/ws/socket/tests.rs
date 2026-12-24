@@ -13,16 +13,16 @@ use super::WebSocket;
 use crate::ws::Error;
 use crate::ws::Message;
 use crate::ws::ProtocolError;
-use crate::ws::runtime::Shared;
-use crate::ws::runtime::lock;
-use crate::ws::runtime::shared;
 use crate::ws::testing::BINARY;
 use crate::ws::testing::CONTINUE_END;
 use crate::ws::testing::Counts;
 use crate::ws::testing::PING;
+use crate::ws::testing::Shared;
 use crate::ws::testing::TEXT;
 use crate::ws::testing::TEXT_START;
 use crate::ws::testing::client_frame;
+use crate::ws::testing::lock;
+use crate::ws::testing::shared;
 use crate::ws::testing::upgraded_pair;
 
 async fn socket(capacity: usize) -> (WebSocket, DuplexStream, Counts, Shared<Core>) {
@@ -108,7 +108,7 @@ async fn zero_write_threshold_still_answers_pings() {
     ..Config::default()
   };
   let core = shared(Core::new(upgraded, config));
-  let mut ws = WebSocket::new(core);
+  let mut ws = WebSocket::<crate::router::Shared>::new(core);
   client.write_all(&client_frame(PING, b"p")).await.unwrap();
   assert!(ws.recv().await.unwrap().unwrap().is_ping());
   ws.flush().await.unwrap();

@@ -22,7 +22,7 @@ mod sealed {
 pub trait Locality: sealed::Sealed + Sized + Send + Sync + 'static {
   /// State a session's handles share with its driver.
   #[doc(hidden)]
-  type Cell<T>: Clone;
+  type Cell<T>: Clone + Unpin;
   #[doc(hidden)]
   type Guard<'a, T: 'a>: DerefMut<Target = T>;
   #[doc(hidden)]
