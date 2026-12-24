@@ -105,6 +105,10 @@ impl RequestHead {
       Some(1) => Version::Http11,
       _ => return Err(Error::Version),
     };
+    // RFC 9112, section 3.2: the target is ASCII; httparse lets bytes above 0x7F through.
+    if !request.path.unwrap_or_default().is_ascii() {
+      return Err(Error::Malformed);
+    }
     let base = buf.as_ptr() as usize;
     // The head is under 4 GiB, checked above, so the offsets fit.
     let span = |part: &[u8]| {
