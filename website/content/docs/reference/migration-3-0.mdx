@@ -34,6 +34,7 @@ guides first, up to [2.6](/docs/reference/migration-2-6), then the
 | `h2_max_pending_accept_reset_streams` | `ServerConfig` field | removed |
 | `header_read_timeout` | HTTP/1 header deadline | idle deadline for HTTP/1.1 and HTTP/2 |
 | Per-thread workers on Compio | HTTP/1.1 | HTTP/1.1, h2c, and TLS |
+| Thread-per-core server | `tako-rs-server-pt`, `per-thread` feature | always built into `tako-rs-server` |
 | Timers on either runtime | none | `tako::time` |
 | gzip and DEFLATE | flate2 on miniz_oxide | flate2 on zlib-rs |
 
@@ -212,7 +213,7 @@ WebSocket over HTTP/2 (RFC 8441) is still not supported.
 
 ## Per-thread workers on Compio
 
-With `per-thread-compio`, `serve_per_thread_h2c`, `serve_per_thread_tls`,
+With the `compio` feature, `serve_per_thread_h2c`, `serve_per_thread_tls`,
 `spawn_per_thread_h2c_supervised`, and `spawn_per_thread_tls_supervised` exist as
 on Tokio. Compio workers serve HTTP/1.1 with WebSocket upgrades, h2c with the
 `http2` feature, and TLS with the `tls` feature, where ALPN `h2` gets HTTP/2
@@ -290,3 +291,9 @@ and `dispatch_with_info` remain.
 
 `tako-rs-proto` joins the workspace and is published with it. It depends on
 `bytes` and `httparse` only. Applications do not depend on it directly.
+
+`tako-rs-server-pt` is gone: the thread-per-core server is part of
+`tako-rs-server` and always built, so the `per-thread` and `per-thread-compio`
+features are removed. Drop `per-thread` from your features; replace
+`per-thread-compio` with `compio`. The re-exports under `tako::` keep their
+names.
