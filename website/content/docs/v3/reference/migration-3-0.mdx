@@ -38,6 +38,7 @@ guides first, up to [2.6](/docs/v2/reference/migration-2-6), then the
 | `h2_max_pending_accept_reset_streams` | `ServerConfig` field | removed |
 | `header_read_timeout` | HTTP/1 header deadline | idle deadline for HTTP/1.1 and HTTP/2 |
 | PROXY v2 CRC32C mismatch | logged; `crc32c_verified` is `Some(false)` | header rejected; `crc32c_verified` is a `bool` |
+| PROXY v2 TLV past the end of the header | skipped | header rejected |
 | Thread-per-core on Compio | HTTP/1.1 | every listener kind but vsock |
 | Thread-per-core server | `tako-rs-server-pt`, `per-thread` feature | always built into `tako-rs-server` |
 | SSE, file streaming, static files | `tako-rs-streams` | `tako-rs-core` |

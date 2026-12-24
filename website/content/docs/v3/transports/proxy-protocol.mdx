@@ -112,6 +112,10 @@ malformed one: the listener closes the connection, and `read_proxy_protocol`
 returns an `InvalidData` error. `crc32c_verified` is `true` when the header carried
 the checksum, and `false` when it had none (it is optional) or is a v1 header.
 
+A TLV whose length runs past the end of the header, a trailing piece shorter than a
+TLV's 3-byte type and length, and an SSL sub-TLV that runs past its `PP2_TYPE_SSL`
+container reject the header the same way.
+
 <Callout type="warn">
 The checksum only catches corruption: a proxy that can forge the header can forge
 its checksum too, so accept PROXY headers only from trusted proxies. The advertised

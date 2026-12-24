@@ -2,6 +2,8 @@
 
 use std::net::SocketAddr;
 
+use super::Error;
+
 /// PROXY protocol version.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProxyVersion {
@@ -116,15 +118,23 @@ impl ProxyHeader {
   }
 }
 
+/// Splits the TLV at the front of `buf` into its type, value and the bytes after it.
+pub(super) fn next_tlv(buf: &[u8]) -> Result<(u8, &[u8], &[u8]), Error> {
+  let [kind, high, low, rest @ ..] = buf else {
+    return Err(Error::V2Tlv);
+  };
+  let len = u16::from_be_bytes([*high, *low]) as usize;
+  if rest.len() < len {
+    return Err(Error::V2Tlv);
+  }
+  let (value, rest) = rest.split_at(len);
+  Ok((*kind, value, rest))
+}
+
 /// Walks a PROXY v2 TLV byte stream and applies each entry to a [`ProxyHeader`].
-pub(crate) fn apply_tlvs(header: &mut ProxyHeader, mut buf: &[u8]) {
-  while buf.len() >= 3 {
-    let kind = buf[0];
-    let len = u16::from_be_bytes([buf[1], buf[2]]) as usize;
-    if buf.len() < 3 + len {
-      break;
-    }
-    let value = &buf[3..3 + len];
+pub(crate) fn apply_tlvs(header: &mut ProxyHeader, mut buf: &[u8]) -> Result<(), Error> {
+  while !buf.is_empty() {
+    let (kind, value, rest) = next_tlv(buf)?;
     match kind {
       PP2_TYPE_ALPN => header.alpn = Some(value.to_vec()),
       PP2_TYPE_AUTHORITY => {
@@ -147,13 +157,8 @@ pub(crate) fn apply_tlvs(header: &mut ProxyHeader, mut buf: &[u8]) {
             ..Default::default()
           };
           let mut sub = &value[5..];
-          while sub.len() >= 3 {
-            let sk = sub[0];
-            let slen = u16::from_be_bytes([sub[1], sub[2]]) as usize;
-            if sub.len() < 3 + slen {
-              break;
-            }
-            let sval = &sub[3..3 + slen];
+          while !sub.is_empty() {
+            let (sk, sval, rest) = next_tlv(sub)?;
             match sk {
               PP2_SUBTYPE_SSL_VERSION => {
                 tls.version = std::str::from_utf8(sval).ok().map(str::to_string);
@@ -172,7 +177,7 @@ pub(crate) fn apply_tlvs(header: &mut ProxyHeader, mut buf: &[u8]) {
               }
               _ => {}
             }
-            sub = &sub[3 + slen..];
+            sub = rest;
           }
           header.tls = Some(tls);
         }
@@ -185,6 +190,7 @@ pub(crate) fn apply_tlvs(header: &mut ProxyHeader, mut buf: &[u8]) {
       kind,
       value: value.to_vec(),
     });
-    buf = &buf[3 + len..];
+    buf = rest;
   }
+  Ok(())
 }
