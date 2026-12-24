@@ -40,6 +40,8 @@
 //! }
 //! ```
 
+mod plain;
+
 use http::StatusCode;
 use http::request::Parts;
 use serde::de::DeserializeOwned;
@@ -97,7 +99,7 @@ where
   T: DeserializeOwned,
 {
   fn extract_from_query_string(query_string: Option<&str>) -> Result<Query<T>, QueryError> {
-    match serde_urlencoded::from_str::<T>(query_string.unwrap_or("")) {
+    match plain::from_str::<T>(query_string.unwrap_or("")) {
       Ok(query) => Ok(Query(query)),
       Err(_) if query_string.is_none() => Err(QueryError::MissingQueryString),
       Err(e) => Err(QueryError::DeserializationError(e.to_string())),
