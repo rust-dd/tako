@@ -93,10 +93,11 @@ and its requests stay on the core that accepted it. That avoids cross-thread
 wakeups and work stealing, and it is what the fastest results on the
 [benchmarks](/docs/v3/benchmarks) page use.
 
-- Tokio workers hand a new connection to the least busy worker when their own
-  is ahead (`balance_connections`, on by default). That evens out
+- Workers hand a new connection to the least busy worker when their own is
+  ahead (`balance_connections`, on by default, on both runtimes). That evens out
   `SO_REUSEPORT` on kernels such as macOS's that send every connection to one
-  socket. Compio workers do not balance, so on macOS run them with one worker.
+  socket. Compio on Windows cannot move a socket between workers, so it does
+  not balance there.
 - `.pin_to_core(true)` pins worker N to the Nth CPU the process may use. It is
   off by default.
 - Every worker serves the same router. A worker failure stops the others, and

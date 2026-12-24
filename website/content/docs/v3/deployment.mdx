@@ -62,9 +62,9 @@ includes cgroup quotas in containers on Linux. Pinning is off by default
 because a pinned worker cannot leave a core that another process keeps busy.
 
 Kernel load balancing with `SO_REUSEPORT` is meant for Linux. On macOS, where
-the kernel sends every connection to one socket, Tokio workers still share the
-load through `balance_connections`; Compio workers do not balance, so run them
-with one worker there. See
+the kernel sends every connection to one socket, workers still share the load
+through `balance_connections` on both runtimes. Compio on Windows cannot move a
+socket to another worker, so run it with one worker there. See
 [Thread-per-core](/docs/v3/concepts/runtimes#thread-per-core) for how the model
 differs from the multi-threaded one.
 
