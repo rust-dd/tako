@@ -133,10 +133,9 @@ This umbrella crate stitches together the workspace sub-crates:
   `OpenAPI` helpers
 - `tako-rs-extractors`: concrete request extractors (cookies, form, query,
   path, JWT, multipart, SIMD JSON, …)
-- `tako-rs-server`: HTTP/1, TLS, HTTP/3, WebTransport, raw TCP, UDP, and Unix
-  sockets, PROXY protocol, plus the Compio variants
-- `tako-rs-streams`: SSE, file streaming, static file serving, and raw QUIC
-  sessions
+- `tako-rs-server`: HTTP/1, TLS, HTTP/3, WebTransport, raw TCP, UDP, QUIC, and
+  Unix sockets, PROXY protocol, plus the Compio variants
+- `tako-rs-streams`: SSE, file streaming, and static file serving
 - `tako-rs-plugins`: built-in middleware (auth, CSRF, sessions, …) and plugins
   (CORS, compression, rate limiting, idempotency, metrics)
 

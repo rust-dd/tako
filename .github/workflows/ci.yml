@@ -144,7 +144,7 @@ jobs:
       - name: Standalone crate doctests
         run: |
           set -euo pipefail
-          for crate in tako-rs-core tako-rs-extractors tako-rs-plugins tako-rs-server tako-rs-server-pt tako-rs-streams; do
+          for crate in tako-rs-core tako-rs-extractors tako-rs-plugins tako-rs-proto tako-rs-server tako-rs-streams; do
             cargo test -p "$crate" --all-features --doc
           done
 
@@ -179,24 +179,27 @@ jobs:
     runs-on: ubuntu-latest
     env:
       RUSTFLAGS: ""
-      # Reuse dependencies across the standalone example workspaces.
-      CARGO_TARGET_DIR: ${{ github.workspace }}/target
+      # bench-ntex has its own lockfile but shares the examples target.
+      CARGO_TARGET_DIR: ${{ github.workspace }}/examples/target
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
           key: examples
-      - name: Build every example
+          workspaces: examples
+      - name: Build the examples workspace
+        working-directory: examples
+        run: cargo build --workspace
+      - name: Build the compio examples
+        working-directory: examples
         run: |
           set -euo pipefail
-          # `examples/*` are excluded from the workspace, so iterate manifest by
-          # manifest. Failures in any single example fail the job.
-          for manifest in examples/*/Cargo.toml; do
-            echo "::group::Building ${manifest}"
-            cargo build --release --manifest-path "${manifest}"
-            echo "::endgroup::"
+          for example in autobahn-echo-compio bench-pt hello-world-compio streams-compio tls-compio websocket-compio; do
+            cargo build -p "${example}" --features compio
           done
+      - name: Build bench-ntex
+        run: cargo build --manifest-path examples/bench-ntex/Cargo.toml
 
   bench-build:
     name: bench compile check
@@ -234,6 +237,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: autobahn-${{ matrix.example }}
+          workspaces: examples
       - name: Run Autobahn fuzzingclient
         run: ci/autobahn/run.sh ${{ matrix.example }}
       - uses: actions/upload-artifact@v7

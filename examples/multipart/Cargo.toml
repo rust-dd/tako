@@ -4,9 +4,7 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
-anyhow = "1.0.98"
-http = "1.3.1"
-serde = "1.0.219"
-tako-rs = { path = "../../tako-rs", features = ["multipart"] }
-
-[workspace]
+anyhow = { workspace = true }
+http = { workspace = true }
+serde = { workspace = true }
+tako-rs = { workspace = true, features = ["multipart"] }

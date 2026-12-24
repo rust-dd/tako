@@ -53,73 +53,36 @@
 //! # }
 //! ```
 
+use std::io;
 use std::net::SocketAddr;
+use std::ops::ControlFlow;
 
 use tako_rs_core::conn_info::ConnInfo;
-
-mod header;
-mod v1;
-mod v2;
-
-pub use header::ProxyHeader;
-pub use header::ProxyTlsInfo;
-pub use header::ProxyTlv;
-pub use header::ProxyTransport;
-pub use header::ProxyVersion;
-
-/// PROXY protocol v2 binary signature (12 bytes).
-const PROXY_V2_SIG: [u8; 12] = *b"\r\n\r\n\0\r\nQUIT\n";
-
-/// Header version announced by the first 12 bytes on the wire.
-enum Signature {
-  V1,
-  V2,
-}
-
-fn signature(sig: &[u8; 12]) -> std::io::Result<Signature> {
-  if *sig == PROXY_V2_SIG {
-    Ok(Signature::V2)
-  } else if sig.starts_with(b"PROXY ") {
-    Ok(Signature::V1)
-  } else {
-    Err(std::io::Error::new(
-      std::io::ErrorKind::InvalidData,
-      "invalid PROXY protocol header: unrecognized signature",
-    ))
-  }
-}
+use tako_rs_proto::proxy::Parsed;
+pub use tako_rs_proto::proxy::ProxyHeader;
+pub use tako_rs_proto::proxy::ProxyTlsInfo;
+pub use tako_rs_proto::proxy::ProxyTlv;
+pub use tako_rs_proto::proxy::ProxyTransport;
+pub use tako_rs_proto::proxy::ProxyVersion;
 
 /// Reads a v1 or v2 header and leaves the stream at the first byte after it; an unrecognized or
 /// malformed header is an `InvalidData` error.
 #[cfg(not(feature = "compio"))]
 pub async fn read_proxy_protocol<R: tokio::io::AsyncReadExt + Unpin>(
   reader: &mut R,
-) -> std::io::Result<ProxyHeader> {
-  let mut sig = [0u8; 12];
-  reader.read_exact(&mut sig).await?;
-
-  match signature(&sig)? {
-    Signature::V2 => {
-      let mut hdr = [0u8; 4];
-      reader.read_exact(&mut hdr).await?;
-      let mut addr_buf = vec![0u8; v2::address_len(&hdr)?];
-      if !addr_buf.is_empty() {
-        reader.read_exact(&mut addr_buf).await?;
-      }
-      Ok(v2::parse_v2(&sig, &hdr, &addr_buf))
-    }
-    Signature::V1 => {
-      // Byte by byte, so nothing past the CRLF is consumed from the stream.
-      let mut line = Vec::from(&sig[..]);
-      loop {
-        let mut byte = [0u8; 1];
-        reader.read_exact(&mut byte).await?;
-        line.push(byte[0]);
-        if v1::line_complete(&line)? {
-          break;
-        }
-      }
-      v1::parse_v1(&line)
+) -> io::Result<ProxyHeader> {
+  let mut buf = Vec::new();
+  loop {
+    let needed = match next(&buf)? {
+      ControlFlow::Break(header) => return Ok(header),
+      ControlFlow::Continue(needed) => needed,
+    };
+    let start = buf.len();
+    buf.resize(start + needed, 0);
+    let read = reader.read(&mut buf[start..]).await?;
+    buf.truncate(start + read);
+    if read == 0 {
+      return Err(io::ErrorKind::UnexpectedEof.into());
     }
   }
 }
@@ -129,49 +92,39 @@ pub async fn read_proxy_protocol<R: tokio::io::AsyncReadExt + Unpin>(
 #[cfg(feature = "compio")]
 pub async fn read_proxy_protocol<R: compio::io::AsyncRead>(
   reader: &mut R,
-) -> std::io::Result<ProxyHeader> {
-  let sig: [u8; 12] = read_exact_compio(reader, vec![0u8; 12])
-    .await?
-    .try_into()
-    .expect("read_exact fills the 12-byte signature");
+) -> io::Result<ProxyHeader> {
+  use compio::buf::IntoInner;
+  use compio::buf::IoBuf;
 
-  match signature(&sig)? {
-    Signature::V2 => {
-      let hdr: [u8; 4] = read_exact_compio(reader, vec![0u8; 4])
-        .await?
-        .try_into()
-        .expect("read_exact fills the 4-byte header");
-      let addr_len = v2::address_len(&hdr)?;
-      let addr_buf = if addr_len == 0 {
-        Vec::new()
-      } else {
-        read_exact_compio(reader, vec![0u8; addr_len]).await?
-      };
-      Ok(v2::parse_v2(&sig, &hdr, &addr_buf))
-    }
-    Signature::V1 => {
-      // Byte by byte, so nothing past the CRLF is consumed from the stream.
-      let mut line = Vec::from(&sig[..]);
-      let mut byte = vec![0u8; 1];
-      loop {
-        byte = read_exact_compio(reader, byte).await?;
-        line.push(byte[0]);
-        if v1::line_complete(&line)? {
-          break;
-        }
-      }
-      v1::parse_v1(&line)
+  let mut buf = Vec::new();
+  loop {
+    let needed = match next(&buf)? {
+      ControlFlow::Break(header) => return Ok(header),
+      ControlFlow::Continue(needed) => needed,
+    };
+    let start = buf.len();
+    buf.reserve(needed);
+    let compio::BufResult(read, slice) = reader.read(buf.slice(start..start + needed)).await;
+    buf = slice.into_inner();
+    if read? == 0 {
+      return Err(io::ErrorKind::UnexpectedEof.into());
     }
   }
 }
 
-#[cfg(feature = "compio")]
-async fn read_exact_compio<R: compio::io::AsyncRead>(
-  reader: &mut R,
-  buf: Vec<u8>,
-) -> std::io::Result<Vec<u8>> {
-  let compio::BufResult(result, buf) = compio::io::AsyncReadExt::read_exact(reader, buf).await;
-  result.map(|()| buf)
+/// Parses the bytes read so far: the header, or how many more bytes to read without passing it.
+fn next(buf: &[u8]) -> io::Result<ControlFlow<ProxyHeader, usize>> {
+  match tako_rs_proto::proxy::parse(buf) {
+    Parsed::Incomplete { needed } => Ok(ControlFlow::Continue(needed)),
+    Parsed::Header(header, consumed) => {
+      debug_assert_eq!(consumed, buf.len(), "reads never pass the parser's hint");
+      if header.crc32c_verified == Some(false) {
+        tracing::warn!("PROXY v2 CRC32C mismatch — header may be corrupt or spoofed");
+      }
+      Ok(ControlFlow::Break(header))
+    }
+    Parsed::Invalid(err) => Err(io::Error::new(io::ErrorKind::InvalidData, err)),
+  }
 }
 
 /// Replaces client-supplied `Forwarded` and `X-Forwarded-*` headers, which a client could spoof,
