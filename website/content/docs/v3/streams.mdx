@@ -52,10 +52,8 @@ fn main() -> Result<(), ServerError> {
 }
 ```
 
-`tako::time::sleep` runs on the runtime of the worker that serves the request.
-With the `compio` feature its timers are `!Send`, while `Sse` needs a `Send`
-stream, so on Compio produce timed events in a task spawned on the Compio
-runtime and stream them out of a channel. See
+`tako::time::sleep` runs on the runtime of the worker that serves the request,
+and its timers are `Send`, so they drive an `Sse` stream on both runtimes. See
 [Runtimes](/docs/v3/concepts/runtimes#timers-on-either-runtime).
 
 For structured SSE with `event:`, `id:`, and `retry:` fields, use
@@ -92,8 +90,8 @@ async fn ws_echo(req: Request) -> impl Responder {
 Enable `ws`; together with `compio` it runs on Compio. Configure subprotocols,
 frame and message limits, buffer sizes, allowed origins, and the upgrade timeout
 on the builder. tako answers pings and the closing handshake; permessage-deflate
-is not provided. On a [local router](/docs/v3/local-router),
-`LocalWebSocketUpgrade` takes a session handler that need not be `Send`.
+is not provided. `WebSocketUpgrade::new_local` takes a session handler that
+need not be `Send`.
 
 See [WebSocket transport](/docs/v3/transports/websocket) for the full transport reference.
 

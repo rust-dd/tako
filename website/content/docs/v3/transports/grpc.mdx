@@ -253,9 +253,8 @@ async fn slow_count(deadline: Option<GrpcDeadline>, req: GrpcRequest<Number>) ->
 ```
 
 In a unary handler, bound the work with `deadline.remaining()`, for example with
-`tako::time::timeout`. Reply streams must be `Send`, and with the `compio`
-feature `tako::time` timers are `!Send`, so a reply stream on Compio cannot
-wait on them. Parsing is overflow-safe: an absurdly large value is
+`tako::time::timeout`. Reply streams must be `Send`, as `tako::time` timers
+are on both runtimes. Parsing is overflow-safe: an absurdly large value is
 treated as "no deadline" rather than panicking. The first call to
 `read_grpc_deadline(&mut req)` or either deadline extractor stores the absolute
 deadline in the request extensions. Repeated request or parts extraction,
