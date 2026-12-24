@@ -25,6 +25,17 @@ fn on_compio() -> bool {
   compio::runtime::Runtime::try_with_current(|_| ()).is_ok()
 }
 
+/// The current time on the caller's runtime clock: Tokio's, so paused test time holds, or
+/// the system clock.
+#[must_use]
+pub fn now() -> Instant {
+  #[cfg(feature = "compio")]
+  if on_compio() {
+    return Instant::now();
+  }
+  tokio::time::Instant::now().into_std()
+}
+
 /// Runs `future` to completion in the background.
 pub fn spawn(future: impl Future<Output = ()> + Send + 'static) {
   #[cfg(feature = "compio")]

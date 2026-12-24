@@ -16,13 +16,13 @@ pub(super) struct KeepAliveTimer {
 impl KeepAliveTimer {
   pub(super) fn new(period: Duration) -> Self {
     Self {
-      deadline: Instant::now() + period,
+      deadline: tako_rs_core::rt::now() + period,
       sleep: None,
     }
   }
 
   pub(super) fn reset(&mut self, period: Duration) {
-    self.deadline = Instant::now() + period;
+    self.deadline = tako_rs_core::rt::now() + period;
     if let Some(sleep) = self.sleep.as_mut() {
       sleep.reset(self.deadline);
     }
