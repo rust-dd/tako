@@ -1,6 +1,5 @@
 //! HTTP/2 on tako's own engine: one task per connection, every stream polled inside it.
 
-use std::collections::HashMap;
 use std::future::Future;
 use std::io;
 use std::pin::Pin;
@@ -23,6 +22,7 @@ use tako_rs_proto::h2::Reason;
 use tako_rs_proto::h2::conn::Config;
 use tako_rs_proto::h2::conn::Connection;
 use tako_rs_proto::h2::conn::Event;
+use tako_rs_proto::h2::conn::StreamMap;
 use tokio::io::AsyncRead;
 use tokio::io::AsyncWrite;
 
@@ -139,8 +139,8 @@ struct Driver<S, M, F, T, Z> {
   events: Vec<Event>,
   /// Handlers that did not finish on their first poll.
   handlers: FuturesUnordered<Tagged<Pin<Box<F>>>>,
-  aborts: HashMap<u32, AbortHandle>,
-  uploads: HashMap<u32, BodySender>,
+  aborts: StreamMap<AbortHandle>,
+  uploads: StreamMap<BodySender>,
   bodies: Vec<(u32, TakoBody)>,
   writer: Writer,
   chunks: Vec<Bytes>,
@@ -168,8 +168,8 @@ where
       start,
       events: Vec::new(),
       handlers: FuturesUnordered::new(),
-      aborts: HashMap::new(),
-      uploads: HashMap::new(),
+      aborts: StreamMap::default(),
+      uploads: StreamMap::default(),
       bodies: Vec::new(),
       writer: Writer::default(),
       chunks: Vec::new(),

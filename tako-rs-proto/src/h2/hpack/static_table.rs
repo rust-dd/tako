@@ -65,16 +65,75 @@ pub(crate) const STATIC: [(&[u8], &[u8]); 61] = [
 
 /// The static index of an exact match, or else of the first entry with this name.
 pub(crate) fn find(name: &[u8], value: &[u8]) -> Option<(usize, bool)> {
-  let mut name_only = None;
-  for (i, &(n, v)) in STATIC.iter().enumerate() {
-    if n == name {
-      if v == value {
-        return Some((i + 1, true));
-      }
-      name_only.get_or_insert(i + 1);
-    } else if name_only.is_some() {
+  let first = first_index(name)?;
+  // Entries sharing a name are adjacent; only the pseudo-fields and one other have values.
+  for (offset, &(entry, known)) in STATIC[first - 1..].iter().enumerate() {
+    if entry != name {
       break;
     }
+    if known == value {
+      return Some((first + offset, true));
+    }
   }
-  name_only.map(|i| (i, false))
+  Some((first, false))
+}
+
+/// A match on the name compiles to a branch on its length and one comparison per candidate.
+fn first_index(name: &[u8]) -> Option<usize> {
+  let index = match name {
+    b":authority" => 1,
+    b":method" => 2,
+    b":path" => 4,
+    b":scheme" => 6,
+    b":status" => 8,
+    b"accept-charset" => 15,
+    b"accept-encoding" => 16,
+    b"accept-language" => 17,
+    b"accept-ranges" => 18,
+    b"accept" => 19,
+    b"access-control-allow-origin" => 20,
+    b"age" => 21,
+    b"allow" => 22,
+    b"authorization" => 23,
+    b"cache-control" => 24,
+    b"content-disposition" => 25,
+    b"content-encoding" => 26,
+    b"content-language" => 27,
+    b"content-length" => 28,
+    b"content-location" => 29,
+    b"content-range" => 30,
+    b"content-type" => 31,
+    b"cookie" => 32,
+    b"date" => 33,
+    b"etag" => 34,
+    b"expect" => 35,
+    b"expires" => 36,
+    b"from" => 37,
+    b"host" => 38,
+    b"if-match" => 39,
+    b"if-modified-since" => 40,
+    b"if-none-match" => 41,
+    b"if-range" => 42,
+    b"if-unmodified-since" => 43,
+    b"last-modified" => 44,
+    b"link" => 45,
+    b"location" => 46,
+    b"max-forwards" => 47,
+    b"proxy-authenticate" => 48,
+    b"proxy-authorization" => 49,
+    b"range" => 50,
+    b"referer" => 51,
+    b"refresh" => 52,
+    b"retry-after" => 53,
+    b"server" => 54,
+    b"set-cookie" => 55,
+    b"strict-transport-security" => 56,
+    b"transfer-encoding" => 57,
+    b"user-agent" => 58,
+    b"vary" => 59,
+    b"via" => 60,
+    b"www-authenticate" => 61,
+    _ => return None,
+  };
+  Some(index)
 }
