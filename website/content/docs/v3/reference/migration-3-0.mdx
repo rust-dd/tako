@@ -1,0 +1,495 @@
+---
+title: Migrating to 3.0
+description: Draft guide for the unreleased v3 branch, with one server builder, tako's own HTTP/1.1 and HTTP/2 engines, local routers, and named middleware.
+category: reference
+since: 3.0.0
+status: experimental
+crate: tako-rs
+runtime: both
+---
+
+# Migrating to 3.0
+
+> **Status:** draft. This guide describes the unreleased `v3` branch, not a
+> crates.io release, and grows as work lands there. It covers moving from 2.8.x.
+
+Tako 3.0 serves HTTP/1.1 and HTTP/2 on its own protocol engines instead of
+hyper, and starts every server from one builder. Routers, handlers, extractors,
+middleware, plugins, and responders keep their API; routers gain a mode, and
+middleware a trait that works for both modes. Code needs changes where it
+starts a server, and where it names hyper types or the removed server
+internals: custom upgrades, request body errors, `TakoBody::incoming`,
+`ServerConfig::h2_max_pending_accept_reset_streams`, and
+`tako_rs_core::server_support`. From a release older than 2.8, apply the earlier
+guides first, up to [2.6](/docs/v2/reference/migration-2-6), then the
+[2.7](https://github.com/rust-dd/tako/releases/tag/v2.7.0) and
+[2.8](https://github.com/rust-dd/tako/releases/tag/v2.8.0) release notes.
+
+## At a glance
+
+| Area | 2.8 | 3.0 |
+| --- | --- | --- |
+| Starting a server | `Server`, `CompioServer`, `serve_per_thread*` | `Server::builder()` |
+| HTTP/1.1 and HTTP/2 | hyper | tako's engines in `tako-rs-proto` |
+| Upgrades | `hyper::upgrade` | `tako::upgrade` |
+| Wrapping another body | `TakoBody::incoming` for hyper bodies | `TakoBody::new` |
+| Request body errors | `hyper::Error` | `tako::body::BodyAborted` |
+| `h2_max_pending_accept_reset_streams` | `ServerConfig` field | removed |
+| `header_read_timeout` | HTTP/1 header deadline | idle deadline for HTTP/1.1 and HTTP/2 |
+| Thread-per-core on Compio | HTTP/1.1 | every listener kind but vsock |
+| Thread-per-core server | `tako-rs-server-pt`, `per-thread` feature | always built into `tako-rs-server` |
+| SSE, file streaming, static files | `tako-rs-streams` | `tako-rs-core` |
+| Timers on either runtime | none | `tako::time` |
+| `!Send` handler futures | not possible | `Router::local()` on nightly, with the `local-router` feature |
+| Named middleware | `IntoMiddleware` | `Middleware<M>` and `router.wrap(..)`; `IntoMiddleware` keeps working |
+| Socket activation | `ListenFds` returns Tokio sockets | `ListenFds` returns std sockets for `listen` |
+| gzip and DEFLATE | flate2 on miniz_oxide | flate2 on zlib-rs |
+
+## One server builder
+
+`Server::builder()` replaces `Server::builder().build().spawn_*`,
+`CompioServer`, the per-thread `serve_per_thread*` and `spawn_per_thread*`
+functions, and the raw `serve_tcp*`, `serve_udp*`, `serve_tls*` and `serve_h3*`
+functions. Pick a worker model and a runtime, then add listeners:
+
+```rust
+use tako::server::{Http, Tls, H3};
+use tako::{Backend, Server};
+
+Server::builder()
+    .thread_per_core(Backend::Tokio) // or Backend::Compio
+    .workers(8)
+    .listen(Http, "0.0.0.0:8080")
+    .listen(Tls(cert.clone()), "0.0.0.0:8443")
+    .listen(H3(cert), "0.0.0.0:8443")
+    .serve(router)?;
+```
+
+- `thread_per_core(backend)` runs one single-threaded runtime per worker, each
+  with its own `SO_REUSEPORT` socket for every listener. `multi_threaded(Backend::Tokio)`
+  runs one work-stealing runtime; `multi_threaded(Backend::Compio)` does not
+  compile, because Compio has no work-stealing mode.
+- Every `listen` adds a listener with the same router and shutdown. Protocols are
+  `Http` (HTTP/1.1, and HTTP/2 for a connection that opens with its preface),
+  `Http1`, `H2c`, `Tls(cert)`, `H3(cert)`, `Proxy(Http1)`, `Tcp(handler)` and
+  `Udp(handler)` in `tako::server`; addresses are `"host:port"`, a
+  `SocketAddr`, `Unix(path)`, `Vsock { cid, port }`, or a bound
+  `std::net::TcpListener`.
+- `start(router)` binds every socket before it returns, so a port in use is an
+  error there, and returns a `ServerHandle`. `serve(router)` also waits for
+  Ctrl+C or SIGTERM and drains.
+- The multi-threaded server builds its own runtime. Inside `#[tokio::main]`, add
+  `.on_current_runtime()`; `serve` is then async.
+
+| 2.8 | 3.0 |
+| --- | --- |
+| `Server::builder().build().spawn_http(listener, router)` | `.multi_threaded(Backend::Tokio).on_current_runtime().listen(Http1, addr).start(router)?` |
+| `spawn_h2c`, `spawn_tls`, `spawn_h3` with `.tls(cert)` | `.listen(H2c, addr)`, `.listen(Tls(cert), addr)`, `.listen(H3(cert), addr)` |
+| `spawn_unix_http(path, router)` | `.listen(Http1, Unix(path))` |
+| `spawn_proxy_protocol(listener, router)` | `.listen(Proxy(Http1), addr)` |
+| `spawn_tcp_raw`, `serve_tcp`, `spawn_udp_raw`, `serve_udp` | `.listen(Tcp(handler), addr)`, `.listen(Udp(handler), addr)` |
+| `server_unix::serve_unix*` | `.listen(RawUnix(handler), Unix(path))`; the handler gets a `UnixPeerAddr` on both runtimes, and the server removes the socket file after shutdown |
+| `webtransport::serve_webtransport*(addr, cert, key, handler)` | `.listen(Quic(TlsCert::pem_paths(cert, key), handler), addr)` with the `http3` feature; the handler takes `tako::server::RawQuicSession` on both runtimes and returns an unboxed future, sessions get `drain_timeout` on shutdown, and 0-RTT data is refused |
+| `CompioServer::builder().build().spawn_*` | `.thread_per_core(Backend::Compio)` |
+| `serve_per_thread(addr, router, PerThreadConfig { .. })` | `.thread_per_core(Backend::Tokio).workers(n).listen(Http1, addr).serve(router)` |
+| `serve_per_thread_h2c`, `serve_per_thread_tls` | `.listen(H2c, addr)`, `.listen(Tls(cert), addr)` |
+| `PerThreadConfig::{workers, pin_to_core, backlog, balance_connections}` | builder methods of the same names |
+| `PerThreadConfig::{drain_timeout, header_read_timeout, max_connections}` | `ServerConfig` fields, through `.config(config)` |
+| `PerThreadHandle`, `PerThreadReadiness` | `ServerHandle`: `workers()`, `result()`, `wait()` |
+| `PerThreadError`, `PerThreadErrorKind` | `tako::server::WorkerError`, `WorkerErrorKind`, inside `ServerError` |
+| `serve_tls_with_rustls_config(listener, router, config, ..)`, custom ALPN | `.listen(Tls(TlsCert::rustls(config)), addr)`, which uses the config unchanged |
+| `bind_with_port_fallback(addr).await` returning a Tokio listener | `bind_with_port_fallback(addr)` returning a `std::net::TcpListener`, passed to `listen` |
+| `ListenFds::tcp_listener(i)`, `unix_listener(i)` returning Tokio listeners | the same methods returning `std::net::TcpListener` and `std::os::unix::net::UnixListener`, passed to `listen` |
+
+With thread-per-core, `ServerConfig::max_connections` holds per worker and per
+listener. Readiness is gone: binding happens in `start`, and a worker that fails
+to start makes `start` return its error. The first worker failure stops the
+others and is what `ServerHandle::result` returns.
+
+With an `H3` listener, the server's TLS listeners add
+`Alt-Svc: h3=":<port>"; ma=86400` to their responses, so the
+`AltSvc::h3(port, ..)` middleware is no longer needed for that. The
+[Server](/docs/v3/server) page covers the builder, every listener and address,
+and `ServerHandle`.
+
+**2.8**
+
+```rust
+#[tokio::main]
+async fn main() -> Result<(), tako::types::BoxError> {
+    let listener = tokio::net::TcpListener::bind("0.0.0.0:8080").await?;
+    tako::Server::builder()
+        .build()
+        .try_spawn_http(listener, router())?
+        .result()
+        .await?;
+    Ok(())
+}
+```
+
+**3.0**
+
+```rust
+use tako::server::Http;
+use tako::{Backend, Server, ServerError};
+
+fn main() -> Result<(), ServerError> {
+    Server::builder()
+        .thread_per_core(Backend::Tokio)
+        .listen(Http, "0.0.0.0:8080")
+        .serve(router())
+}
+```
+
+To keep `#[tokio::main]`, use
+`.multi_threaded(Backend::Tokio).on_current_runtime()` and `.serve(router).await`.
+
+## Local routers
+
+Routers take a mode: `Router<M: Mode = Shared>`. `Router` still names the shared
+router, so existing code compiles unchanged, and `Route<M>`, `Next<M>`,
+`BoxMiddleware<M>` and `TakoPlugin<M>` default to `Shared` too.
+
+The `local-router` feature adds `Local` and `Router::local()`. A local router's
+handler and middleware futures need not be `Send`, so they may hold an `Rc`
+across an `.await`. The feature needs a nightly compiler; on stable it builds
+the shared router only, with a cargo warning.
+
+- Only thread-per-core servers run a local router:
+  `thread_per_core(..).serve(router)` takes a router of either mode, while
+  `multi_threaded(..)` takes `Router` only, so a local router there is a compile
+  error.
+- HTTP/3 and WebTransport serve shared routers only; a local router on a server
+  with an `H3` listener fails at `start`.
+- A handler closure still cannot capture an `Rc`: the router is built once and
+  shared by the workers. Keep per-worker state in a thread local or inside the
+  future.
+- `tako::ws::LocalWebSocketUpgrade` runs a `!Send` WebSocket session on the
+  worker. `WebSocketUpgrade` is unchanged.
+
+See [Local routers](/docs/v3/local-router).
+
+## Named middleware
+
+The `Middleware<M>` trait is new. A named middleware implements it once for both
+router modes and is registered with `router.wrap(..)` or `route.wrap(..)`:
+
+```rust
+use std::future::Future;
+use tako::middleware::{Middleware, Next};
+use tako::router::{Mode, Router};
+use tako::types::{Request, Response};
+
+struct Tag(&'static str);
+
+impl<M: Mode> Middleware<M> for Tag {
+    fn call(&self, req: Request, next: Next<M>) -> impl Future<Output = Response> + 'static {
+        let tag = self.0;
+        async move {
+            let mut response = next.run(req).await;
+            response.headers_mut().insert("x-tag", tag.parse().unwrap());
+            response
+        }
+    }
+}
+
+let router = Router::new();
+router.wrap(Tag("v1"));
+```
+
+The future must not borrow `self`; clone what it needs before the `async`
+block. Every middleware in `tako::middleware` implements it, so
+`router.wrap(AccessLog::new())` works. Nothing breaks:
+
+- A blanket impl gives every `Middleware` an `IntoMiddleware` impl, so
+  `router.middleware(AccessLog::new().into_middleware())` compiles as before.
+- Custom `IntoMiddleware` impls and closure middleware keep working.
+- `Csrf`, `JwtAuth`, `SessionMiddleware` and `IdempotencyPlugin` stay
+  configuration types; registering one builds its `CsrfLayer`, `JwtLayer`,
+  `SessionLayer` or `IdempotencyLayer`.
+- The CORS, compression, rate-limiter and idempotency plugins implement
+  `TakoPlugin<M>` for both modes.
+
+See [Middleware](/docs/v3/middleware#named-middleware).
+
+## Extractors
+
+`FromRequest` and `FromRequestParts` gain `const READY: Ready`, which defaults
+to `Ready::Never`; custom extractors need no change. An extractor that sets
+`Ready::Always`, or `Ready::IfBuffered` for one that needs the buffered body,
+lets the handler extract its arguments without boxing a future. The built-in
+extractors set it.
+
+## hyper leaves the serving path
+
+Every HTTP/1.1 and HTTP/2 listener runs on tako's connection drivers: the
+multi-thread Tokio server over TCP, TLS, Unix sockets, vsock, and PROXY
+protocol, the per-thread workers, and the Compio servers. The drivers parse and
+frame both protocols with `tako-rs-proto`, a new internal crate that does no
+I/O. Keep depending on `tako-rs`; the umbrella pulls the new crate in.
+
+No tako crate depends on hyper or h2. With the default features, and with every
+Tokio feature except `metrics-opentelemetry`, hyper is absent from the
+dependency graph. It still arrives through `cyper-core`, the Compio stream
+adapter, when `compio` is on, and through the OTLP exporter's HTTP client with
+`metrics-opentelemetry`; neither serves requests. The h2 crate is absent with
+every feature set.
+
+## Upgrades
+
+`tako::upgrade` replaces `hyper::upgrade`. `upgrade::on(&mut req)` takes the
+`OnUpgrade` handle out of the request. It returns `None` unless the request came
+over HTTP/1.x with both a `Connection: upgrade` token and an `Upgrade` field;
+HTTP/2 and HTTP/3 requests never carry one. The handle resolves to an
+`Upgraded` connection once the `101` response head is written, or to
+`UpgradeFailed` when the response is not `101` or the connection closes first.
+`Upgraded` implements Tokio's `AsyncRead` and `AsyncWrite`, so the `TokioIo`
+wrapper goes away. Bytes the client sent after its request head are read first.
+
+**2.8**
+
+```rust
+let on_upgrade = hyper::upgrade::on(&mut req);
+tokio::spawn(async move {
+  if let Ok(upgraded) = on_upgrade.await {
+    let mut io = hyper_util::rt::TokioIo::new(upgraded);
+    // ...
+  }
+});
+```
+
+**3.0**
+
+```rust
+use tako::StatusCode;
+use tako::header::{self, HeaderValue};
+use tako::responder::Responder;
+use tako::types::{Request, Response};
+
+async fn echo(mut req: Request) -> Response {
+  let Some(on_upgrade) = tako::upgrade::on(&mut req) else {
+    return StatusCode::UPGRADE_REQUIRED.into_response();
+  };
+  tokio::spawn(async move {
+    if let Ok(io) = on_upgrade.await {
+      let (mut reader, mut writer) = tokio::io::split(io);
+      let _ = tokio::io::copy(&mut reader, &mut writer).await;
+    }
+  });
+  (
+    StatusCode::SWITCHING_PROTOCOLS,
+    [
+      (header::CONNECTION, HeaderValue::from_static("upgrade")),
+      (header::UPGRADE, HeaderValue::from_static("echo")),
+    ],
+    (),
+  )
+    .into_response()
+}
+```
+
+On Compio, spawn the task with `compio::runtime::spawn(...).detach()`. A `101`
+response that nobody takes the connection for, because the request did not ask
+for an upgrade or its handle was dropped, closes the connection after the
+response. `WebSocketUpgrade` and GraphQL subscriptions use `tako::upgrade`
+internally; their code does not change.
+
+## Request bodies
+
+`TakoBody::incoming` is removed together with hyper's body type. Wrap any other
+`http_body::Body` with `TakoBody::new`, which boxes it.
+
+HTTP/1.1 and HTTP/2 requests carry a body that the connection fills as data
+arrives. When the connection or stream ends before the body does, the read fails
+with `tako::body::BodyAborted` inside the `BoxError`, where 2.8 returned a
+`hyper::Error`. Downcast body errors to `BodyAborted` instead.
+
+On HTTP/1.1 the connection stops reading while 256 KiB of request body waits
+unread. When the handler drops a body unread, up to 256 KiB of the rest is
+skipped so the connection stays open; a longer body closes it after the
+response. A request with a body and `Expect: 100-continue` gets `100 Continue`
+as soon as its head is read. On HTTP/2 an unread body is received and dropped;
+once the response is sent and the stream's flow-control window is used up, the
+stream is reset with `NO_ERROR`.
+
+## ServerConfig
+
+- `h2_max_pending_accept_reset_streams` is removed. It tuned hyper's accept
+  queue; tako's HTTP/2 engine applies its own
+  [rapid-reset budget](#http2). Delete the field from struct literals.
+- `ServerConfig::header_read_timeout` is the idle
+  deadline of every HTTP/1.1 and HTTP/2 connection. A connection without a
+  request in flight closes after 1 to 1.5 times the timeout. On HTTP/1.1 that
+  includes a client still sending its request head; on HTTP/2, one that never
+  sends its preface, and the connection gets `GOAWAY(NO_ERROR)`. An open HTTP/2
+  stream keeps the connection up; keep-alive PINGs do not. Raise the timeout, or
+  set it to `None`, for clients that hold idle HTTP/2 connections open.
+- A zero `header_read_timeout` or `h2_keep_alive_interval` turns that timer off,
+  like `None`.
+- `h2_keep_alive_interval` works on both runtimes: a PING goes out each
+  interval, and a PING still unanswered at the next one closes the connection.
+
+## HTTP/1.1
+
+Tako reads request heads with `httparse` and applies the framing rules of
+RFC 9112. A head it cannot serve gets one of these responses, and the connection
+closes:
+
+| Status | Cause |
+| --- | --- |
+| `400` | A malformed request line or field; a method, target, or field name the `http` crate rejects; `Content-Length` together with `Transfer-Encoding`; `Content-Length` values that differ or are not plain digits; `chunked` that is not the last coding or appears twice; `Transfer-Encoding` on HTTP/1.0; more than one `Host` |
+| `431` | More than 100 fields, or a head longer than 64 KiB |
+| `501` | A transfer coding other than `chunked` |
+| `505` | A version other than HTTP/1.0 and HTTP/1.1 |
+
+A request without `Host` is accepted, as in 2.8. In a chunked body, each chunk
+line must end in CRLF, since a bare LF is a request-smuggling vector; chunk
+extensions are ignored, a chunk-size line may be 4 KiB, and the trailers 16 KiB.
+A malformed chunked body fails the handler's body read and closes the
+connection. Request trailers that do not parse are dropped. `ServerConfig` does
+not change these limits.
+
+Requests are answered one at a time, in order. The responses to pipelined
+requests already in the read buffer, up to 64 at a time, are written together.
+Reading pauses while 256 KiB of responses wait for the socket.
+
+Responses carry `Content-Length` when the handler set one or the body's length
+is known. Otherwise HTTP/1.1 sends the body chunked, which also carries
+trailers, and HTTP/1.0 delimits it by closing the connection. A
+`Transfer-Encoding` the handler set is replaced by this choice. HEAD responses
+carry the `Content-Length` the body would have had, when it is known; `1xx` and
+`204` responses carry none. An HTTP/1.1 connection stays open unless the client
+or the handler sends `Connection: close`, or `ServerConfig::keep_alive` is
+`false`; an HTTP/1.0 connection stays open only with `Connection: keep-alive`.
+Graceful shutdown finishes the request in flight, then closes the connection.
+When a streamed response body fails, the connection closes and the client sees
+the body cut short.
+
+HTTP/1.1 and HTTP/2 connections close with FIN instead of RST. After the last
+response or GOAWAY, the server shuts down its write side and drops further input
+until the client closes, stays quiet for 200 ms, or 2 s pass, so a client does
+not see `ECONNRESET` right after a graceful close.
+
+## HTTP/2
+
+Tako's HTTP/2 engine serves h2c and TLS with ALPN `h2` on both runtimes. It
+passes h2spec 2.6.0: 146 of 146 tests, and 147 of 147 in strict mode, over h2c
+and TLS.
+
+- A stream beyond `h2_max_concurrent_streams` is refused with
+  `RST_STREAM(REFUSED_STREAM)`.
+- A header list larger than `h2_max_header_list_size` gets `431` on its stream.
+- A field value with a control byte other than HTAB, or with DEL, resets the
+  stream as malformed.
+
+These floods close the connection with `GOAWAY(ENHANCE_YOUR_CALM)`:
+
+- a header block that grows past twice `h2_max_header_list_size` across its
+  CONTINUATION frames;
+- client resets of streams whose response is still going, beyond twice
+  `h2_max_concurrent_streams` or 100, whichever is larger; each stream that
+  completes earns one back;
+- more than 100 empty DATA frames that do not end their stream;
+- more than 1,000 PING and SETTINGS frames received before tako writes their
+  acknowledgements.
+
+Idle connections and keep-alive PINGs follow `header_read_timeout` and
+`h2_keep_alive_interval`, described under [ServerConfig](#serverconfig).
+Graceful shutdown sends `GOAWAY(NO_ERROR)` and lets open streams finish.
+WebSocket over HTTP/2 (RFC 8441) is still not supported.
+
+## Thread-per-core on Compio
+
+`thread_per_core(Backend::Compio)` workers serve every listener kind the Tokio
+workers do except vsock: HTTP/1.1 with WebSocket upgrades, h2c, TLS where ALPN
+`h2` gets HTTP/2, HTTP/3, the PROXY protocol, raw TCP and UDP, and Unix sockets.
+The TLS handshake deadline is `ServerConfig::tls_handshake_timeout` on both
+runtimes. Compio workers do not balance connections between workers. See
+[Thread-per-core](/docs/v3/concepts/runtimes#thread-per-core).
+
+## Timers on either runtime
+
+`tako::time` is new: `sleep`, `sleep_until`, `timeout`, and `now`, and the
+`Sleep`, `Timeout`, and `Elapsed` types; `Sleep::reset` moves a deadline. A
+timer runs on the runtime of the thread that creates it, Compio's on a Compio
+runtime thread and Tokio's otherwise. `now()` reads Tokio's clock on Tokio, so
+paused test time applies, and the system clock on Compio.
+
+With the `compio` feature, `Sleep` and `Timeout` are `!Send`, like Compio's own
+timers; without it they are `Send`. Handlers of a shared router return `Send`
+futures on both runtimes, so with `compio` use these timers in WebSocket
+handlers, in local routers, and in tasks spawned on the Compio runtime. See
+[Runtimes](/docs/v3/concepts/runtimes#timers-on-either-runtime).
+
+```rust
+use std::time::Duration;
+use tako::responder::Responder;
+use tako::types::Request;
+use tako::ws::{Message, WebSocketUpgrade};
+
+async fn ticker(req: Request) -> impl Responder {
+  WebSocketUpgrade::new(req, |mut ws| async move {
+    for count in 0u64.. {
+      if ws.send(Message::text(format!("tick {count}"))).await.is_err() {
+        break;
+      }
+      tako::time::sleep(Duration::from_secs(1)).await;
+    }
+  })
+}
+```
+
+## WebSocket and GraphQL subscriptions
+
+`WebSocketUpgrade` code does not change. On Compio a WebSocket handler may
+still be `!Send`: it runs on the connection's thread and may hold Compio's
+owned-buffer I/O types. GraphQL subscriptions over WebSocket stay Tokio-only.
+
+## Compression
+
+gzip and DEFLATE responses use flate2 on the zlib-rs backend instead of
+miniz_oxide; both are pure Rust. At the same level the compressed bytes can
+differ from 2.8 and decode to the same body. The compression API and its
+defaults do not change.
+
+## Custom servers on `tako-rs-core`
+
+`tako_rs_core::server_support` is the doc-hidden module the server crates build
+on; the `tako` umbrella does not re-export it. Code that served connections with
+it changes as follows:
+
+| Removed | Use instead |
+| --- | --- |
+| `ConnCtx`, `ConnActivity`, `tcp_service` | `serve_connection`, which serves a whole connection and tracks its activity itself |
+| `ConnDriver`, `ConnectionTimer` | `H1Options::idle_timeout` and `H2Options::idle_timeout` |
+| `Http1Io` | Nothing: `serve_connection` takes any Tokio `AsyncRead + AsyncWrite + Unpin + Send + 'static` stream |
+| `http_service`, `http_service_with_upgrades` | `serve_connection` with `Http::Http1` or `Http::Http2`; `respond` starts one request on a router |
+| `UpgradeRegistry::attach` | `H1Options::upgrades` |
+
+`serve_connection(io, http, stopping, start)` serves one connection: `http` is
+`Http::Http1(options)` or, with the `http2` feature, `Http::Http2(options)`, and
+`start` answers each request. Timers run on the calling thread's runtime, Tokio
+or Compio. To answer with a router, pass
+`move |req| respond(Arc::clone(&router), req, &info)`, with `router` from
+`connection_router`, which gives the connection its own reference count.
+`Graceful`, `ShutdownSignal`, `Leased`, `UpgradeRegistry`, `UpgradeSupervisor`,
+and `dispatch_with_info` remain.
+
+## Workspace
+
+`tako-rs-proto` joins the workspace and is published with it. It depends on
+`bytes` and `httparse` only. Applications do not depend on it directly.
+
+`tako-rs-server-pt` is gone: the thread-per-core server is part of
+`tako-rs-server` and always built, so the `per-thread` and `per-thread-compio`
+features are removed. Drop `per-thread` from your features; replace
+`per-thread-compio` with `compio`. The `compio-tls` feature is gone too: TLS on
+Compio is `compio` plus `tls`.
+
+`tako-rs-streams` is folded into `tako-rs-core`, which now holds SSE, file
+streaming and static file serving behind the same `sse` and `file-stream`
+features. The old crate is no longer published and will be deprecated on
+crates.io. Applications using `tako-rs` change nothing: `tako::sse`,
+`tako::file_stream` and `tako::r#static` keep their paths, and every feature
+keeps its name. Code that depends on `tako-rs-streams` directly switches to
+`tako-rs-core`, so `tako_rs_streams::sse` becomes `tako_rs_core::sse`.

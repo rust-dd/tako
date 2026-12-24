@@ -9,10 +9,7 @@ const config = {
     optimizePackageImports: ['fumadocs-ui', 'fumadocs-core'],
   },
   async rewrites() {
-    return [
-      { source: '/docs.mdx', destination: '/llms.mdx/docs' },
-      { source: '/docs/:path*.mdx', destination: '/llms.mdx/docs/:path*' },
-    ];
+    return [{ source: '/docs/:path*.mdx', destination: '/llms.mdx/docs/:path*' }];
   },
 };
 

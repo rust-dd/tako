@@ -1,0 +1,229 @@
+---
+title: Deployment
+description: Run tako in production with thread-per-core or multi-threaded workers, graceful shutdown, socket activation, and behind a load balancer.
+category: guide
+since: 2.0.0
+status: stable
+crate: tako-rs
+---
+
+# Deployment
+
+Every deployment starts from the same builder; only the worker model, the
+listeners and the configuration change. A production server usually looks like
+this:
+
+```rust
+use std::time::Duration;
+use tako::router::Router;
+use tako::server::Http;
+use tako::{Backend, Server, ServerConfig, ServerError};
+
+fn main() -> Result<(), ServerError> {
+  let mut router = Router::new();
+  router.get("/", || async { "hi" });
+
+  Server::builder()
+    .thread_per_core(Backend::Tokio)
+    .config(ServerConfig {
+      drain_timeout: Duration::from_secs(30),
+      max_connections: Some(50_000),
+      ..ServerConfig::default()
+    })
+    .listen(Http, "0.0.0.0:8080")
+    .serve(router)
+}
+```
+
+`serve` binds every socket before it serves, waits for Ctrl+C or SIGTERM, then
+stops accepting and drains open connections for up to `drain_timeout`.
+`max_connections` holds per listener and, thread-per-core, per worker.
+[Server](/docs/v3/server) lists every builder setting and
+[`ServerConfig`](/docs/v3/server#configuration) field.
+
+## Thread-per-core
+
+`thread_per_core(Backend::Tokio)` runs one current-thread Tokio runtime per
+worker, and `thread_per_core(Backend::Compio)` one Compio runtime, on
+`io_uring` (Linux), IOCP (Windows) or kqueue (macOS), with the `compio`
+feature. Each worker binds its own `SO_REUSEPORT` socket for every listener,
+so the kernel spreads connections across workers, and a connection never
+leaves the worker that accepted it. This is the shape to start with.
+
+| Setting | Default | When to change it |
+| --- | --- | --- |
+| `.workers(n)` | The number of logical CPUs | Leave cores to other processes on a shared machine, or match a container's CPU quota |
+| `.pin_to_core(true)` | Off | When the server has the machine to itself; worker N then stays on the Nth CPU the process may use, which keeps its caches warm |
+| `.balance_connections(false)` | On, Tokio only | Rarely; balancing hands a new connection to the least busy worker when the kernel sends too many to one socket |
+| `.backlog(n)` | 1024 | Bursty accept rates; also raise `net.core.somaxconn` |
+
+`std::thread::available_parallelism` counts the CPUs the process may use, which
+includes cgroup quotas in containers on Linux. Pinning is off by default
+because a pinned worker cannot leave a core that another process keeps busy.
+
+Kernel load balancing with `SO_REUSEPORT` is meant for Linux. On macOS, where
+the kernel sends every connection to one socket, Tokio workers still share the
+load through `balance_connections`; Compio workers do not balance, so run them
+with one worker there. See
+[Thread-per-core](/docs/v3/concepts/runtimes#thread-per-core) for how the model
+differs from the multi-threaded one.
+
+## Multi-threaded
+
+`multi_threaded(Backend::Tokio)` runs every listener on one work-stealing Tokio
+runtime. Prefer it when handlers block for long stretches or vary widely in
+cost, when the server lives inside an existing Tokio application
+(`.on_current_runtime()`), or for vsock listeners.
+
+Consider jemalloc as the global allocator when handlers allocate. On a
+work-stealing runtime, connection tasks move between threads, so memory is
+often freed on a different thread than the one that allocated it, a pattern
+jemalloc usually handles better than the system allocator. Enable the
+`jemalloc` feature and declare:
+
+```rust
+#[global_allocator]
+static GLOBAL: tako::Jemalloc = tako::Jemalloc;
+```
+
+A hello-world request does not allocate, so the
+[benchmarks](/docs/v3/benchmarks) show no gain there; measure your own
+handlers.
+
+## Graceful shutdown
+
+`serve` handles Ctrl+C and SIGTERM itself. For other triggers, such as an admin
+command or a supervisor message, use `start` and the `ServerHandle` it returns.
+This server stops when a line arrives on stdin:
+
+```rust
+use std::sync::mpsc;
+use tako::router::Router;
+use tako::server::Http;
+use tako::{Backend, Server, ServerError};
+
+fn main() -> Result<(), ServerError> {
+  let handle = Server::builder()
+    .thread_per_core(Backend::Tokio)
+    .listen(Http, "0.0.0.0:8080")
+    .start(Router::new())?;
+
+  let (stop, stopped) = mpsc::channel();
+  std::thread::spawn(move || {
+    let mut line = String::new();
+    let _ = std::io::stdin().read_line(&mut line);
+    let _ = stop.send(());
+  });
+  let _ = stopped.recv();
+
+  handle.trigger();
+  handle.wait()
+}
+```
+
+`trigger` stops accepting and starts the drain; `wait` blocks until every
+worker stopped and returns the first worker failure. Connections still open
+after `drain_timeout` are dropped. HTTP/2 connections get `GOAWAY` and finish
+their open streams; HTTP/1.1 connections finish the request in flight, and
+HTTP/3 streams get `h3_goaway_grace`. A worker that fails stops the whole
+server, so a supervisor such as systemd or Kubernetes can restart it.
+
+`start` returns only once every worker runs, so there is no separate readiness
+state: a server that `start` returned is ready. `ServerHandle::workers()`
+reports each worker as `Starting`, `Running`, `Stopped` or `Failed`.
+
+## Containers and systemd
+
+- Run one server process per container and let the orchestrator restart it.
+  Kubernetes sends SIGTERM before killing a pod; keep `drain_timeout` below the
+  pod's `terminationGracePeriodSeconds`.
+- Set `.workers(n)` to the CPU limit when the runtime reports more CPUs than
+  the container may use.
+- Under systemd, `Restart=on-failure` restarts a server whose worker failed, and
+  `KillSignal=SIGTERM` (the default) triggers the drain.
+
+### Socket activation
+
+With the `socket-activation` feature, `tako::socket_activation::ListenFds`
+takes the sockets that systemd, s6 or catflap passed in (`LISTEN_FDS` and
+`LISTEN_PID`, or their equivalents). Each one is a std listener that `listen`
+takes as its address, so the same binary also runs without activation:
+
+```rust
+use tako::router::Router;
+use tako::server::Http;
+use tako::socket_activation::ListenFds;
+use tako::{Backend, Server};
+
+fn main() -> anyhow::Result<()> {
+  let mut fds = ListenFds::from_env();
+  let listener = match fds.tcp_listener(0)? {
+    Some(listener) => listener,
+    None => std::net::TcpListener::bind("0.0.0.0:8080")?,
+  };
+
+  Server::builder()
+    .thread_per_core(Backend::Tokio)
+    .listen(Http, listener)
+    .serve(Router::new())?;
+  Ok(())
+}
+```
+
+```ini
+# app.socket
+[Socket]
+ListenStream=8080
+
+[Install]
+WantedBy=sockets.target
+```
+
+Every worker accepts from the inherited socket. `unix_listener(i)` takes an
+inherited Unix socket the same way. HTTP/3, QUIC and UDP listeners bind their
+own address; see [Socket activation](/docs/v3/server#socket-activation).
+
+## Behind a load balancer
+
+L4 proxies that prepend a PROXY v1 or v2 header (HAProxy, AWS NLB, fly.io
+edges) connect to a `Proxy(Http1)` listener, with the `proxy-protocol`
+feature. The parser reads v2 TLVs and checks their CRC32C. The listener drops
+client-sent `Forwarded` and `X-Forwarded-*` headers and sets `Forwarded` and the
+connection's peer address from the PROXY header, so handlers see the real
+client. See [PROXY protocol](/docs/v3/transports/proxy-protocol) and
+[`examples/proxy-protocol`](https://github.com/rust-dd/tako/tree/v3/examples/proxy-protocol).
+
+L7 HTTP/2 proxies (Envoy, Nginx) that terminate TLS and forward cleartext h2c
+upstream connect to an `H2c` listener, or to `Http`, which takes HTTP/1.1 and
+h2c on one port. See [HTTP](/docs/v3/transports/http).
+
+```rust
+use tako::router::Router;
+use tako::server::{Http, Http1, Proxy};
+use tako::{Backend, Server, ServerError};
+
+fn main() -> Result<(), ServerError> {
+  Server::builder()
+    .thread_per_core(Backend::Tokio)
+    .listen(Proxy(Http1), "0.0.0.0:8080")
+    .listen(Http, "127.0.0.1:8081")
+    .serve(Router::new())
+}
+```
+
+## Router ownership
+
+The workers share one router through an `Arc`, and each worker keeps its own
+copy of the middleware chain. Graceful shutdown stops accepting, drains active
+work within `drain_timeout`, then drops what still runs. There is no API to
+swap the router of a running server; `ROUTER_HOT_RELOAD` is reserved for
+explicit application signals.
+
+## Related
+
+- [Server](/docs/v3/server): every builder setting, listener and address.
+- [Transports](/docs/v3/transports): per-protocol guides.
+- [Observability](/docs/v3/observability): request IDs, access logs, metrics,
+  traces.
+- [Runtimes](/docs/v3/concepts/runtimes): Tokio, Compio, and the two worker
+  models.

@@ -1,0 +1,70 @@
+---
+title: Project layout
+description: The seven-crate tako workspace — what the tako-rs umbrella re-exports and which sub-crate owns each part of the framework.
+category: concept
+since: 2.0.0
+status: stable
+---
+
+# Project layout
+
+Tako is a Cargo workspace of seven crates. Application code depends on a single
+one — the `tako-rs` umbrella — and reaches everything else through the
+`tako::*` path. The remaining six crates are the internal building blocks;
+you rarely name them directly.
+
+## The umbrella crate
+
+`tako-rs` (imported as `tako`) re-exports every public type from the sub-crates
+at its original path. A handler imports `tako::router::Router`,
+`tako::responder::Responder`, `tako::extractors::json::Json`, and so on —
+regardless of which sub-crate actually defines each item. The umbrella also
+owns the cargo features: a feature like `tako-rs/multipart` turns on the
+matching feature in `tako-rs-extractors` and `tako-rs-core` together.
+
+```toml
+[dependencies]
+tako-rs = { git = "https://github.com/rust-dd/tako", branch = "v3" }
+```
+
+A `tako::prelude` module bundles the types most handlers reach for — `Router`,
+`Responder`, `Request`, `Response`, `Method`, `StatusCode`, the common body /
+query / form / path extractors, `Next`, and `IntoMiddleware` — so a single
+`use tako::prelude::*;` covers everyday code. Server types stay in
+`tako::server` and at the crate root (`tako::Server`, `tako::Backend`).
+
+## The seven crates
+
+| Crate | Owns | Reach for it when |
+|---|---|---|
+| `tako-rs` | Umbrella re-export (`tako::*`), cargo feature surface, prelude, allocator hook | Always — this is your only direct dependency |
+| `tako-rs-core` | Router, handlers, middleware and plugin traits, body / request / response types, state, signals, queue, WebSocket, SSE, file streaming, static file serving, the HTTP/1.1 and HTTP/2 connection drivers, plus GraphQL / gRPC / OpenAPI helpers | Foundational — pulled in by everything |
+| `tako-rs-extractors` | Concrete request extractors: cookies, form, query, path, headers, JWT, multipart, simd-json, and more | Reading typed data out of requests |
+| `tako-rs-server` | The `Server` builder: thread-per-core and multi-threaded workers on Tokio or Compio, and every listener (HTTP/1.1, h2c, TLS, HTTP/3, WebTransport, PROXY protocol, raw TCP / UDP / QUIC / Unix) | Starting servers |
+| `tako-rs-proto` | Runtime-independent protocol engines: HTTP/1.1 and HTTP/2 parsing, framing, HPACK, flow control, and the PROXY protocol parser; no I/O | Never directly — the connection drivers use it |
+| `tako-rs-plugins` | Bundled middleware (auth, CSRF, sessions, …) and plugins (CORS, compression, rate limiting, idempotency, metrics) | Production middleware off the shelf |
+| `tako-rs-macros` | The `#[tako::route]` / `#[tako::get]` / `.post` / … attribute family | Declarative route registration with typed path slots |
+
+Two 2.x crates are gone in 3.0. `tako-rs-streams` folded into `tako-rs-core`,
+and `tako::sse`, `tako::file_stream` and `tako::r#static` keep their paths.
+`tako-rs-server-pt` folded into `tako-rs-server`, whose thread-per-core server is
+always built. See the [3.0 migration guide](/docs/v3/reference/migration-3-0#workspace).
+
+## How the pieces fit
+
+`tako-rs-core` defines the framework primitives every other crate depends on:
+the `Router` that maps `(method, path)` to handlers, the `Request` / `Response`
+type aliases, the `Responder` trait for return values, and the `Middleware`
+trait and `Next` chain for middleware. The extractor, server, and plugins
+crates each layer concrete implementations on top of those traits, and the
+macros crate generates route registrations that plug into the same router.
+
+The `tako-rs-server` crate accepts connections on its listeners, either on one
+single-threaded runtime per core or on a shared work-stealing Tokio runtime; the
+core's HTTP/1.1 and HTTP/2 drivers then serve each connection on the
+`tako-rs-proto` engines and dispatch each request through the router.
+
+For the architecture-level view of how a request flows through these layers,
+see [Architecture](/docs/v3/concepts/architecture) and the
+[request lifecycle](/docs/v3/concepts/request-lifecycle). For the cargo feature
+that each crate exposes, see the [feature reference](/docs/v3/reference/features).

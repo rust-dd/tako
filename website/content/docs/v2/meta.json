@@ -1,0 +1,31 @@
+{
+  "title": "Tako 2.8",
+  "description": "Current release",
+  "root": true,
+  "pages": [
+    "index",
+    "---Start here---",
+    "getting-started",
+    "concepts",
+    "---Transports---",
+    "transports",
+    "---Request handling---",
+    "routing",
+    "state",
+    "extractors",
+    "middleware",
+    "plugins",
+    "---Primitives---",
+    "streams",
+    "queue",
+    "signals",
+    "observability",
+    "---Guides---",
+    "tutorials",
+    "deployment",
+    "benchmarks",
+    "---Reference---",
+    "reference",
+    "contributing"
+  ]
+}

@@ -1,0 +1,289 @@
+---
+title: Traffic
+description: Rate limiting, CORS, response compression, idempotency-key de-duplication, and Alt-Svc advertisement for Tako.
+category: middleware
+crate: tako-rs-plugins
+since: 2.0.0
+status: stable
+features: [plugins]
+---
+
+# Traffic
+
+The traffic-shaping entries — rate limiter, CORS, compression, and idempotency
+— implement `TakoPlugin` and are
+registered with `Router::plugin` (global) or `Route::plugin` (per-route)
+to install their middleware. Idempotency can also be registered with
+`route.wrap(..)` for explicit ordering after authentication. All four require
+the `plugins` feature; compression's zstd path additionally needs `zstd`. The
+[`AltSvc`](#alt-svc) middleware needs no feature.
+
+```toml
+[dependencies]
+tako-rs = { git = "https://github.com/rust-dd/tako", branch = "v3", features = ["plugins"] }
+```
+
+Each plugin implements `TakoPlugin<M>` for both router modes, so it also works
+on a [local router](/docs/v3/local-router).
+
+## Rate limiter
+
+`plugins::rate_limiter::RateLimiterBuilder` builds a token-bucket (default) or
+GCRA limiter. The default key is the peer IP; `key_fn` composes per-route,
+per-tenant, or per-user buckets. It emits the IETF `RateLimit-Limit`,
+`RateLimit-Remaining`, `RateLimit-Reset`, and `Retry-After` headers.
+
+```rust
+use tako::plugins::rate_limiter::{Algorithm, RateLimiterBuilder, UnkeyedBehavior};
+
+let limiter = RateLimiterBuilder::new()
+  .requests_per_second(100)
+  .algorithm(Algorithm::TokenBucket)    // or Algorithm::Gcra
+  .on_unkeyed(UnkeyedBehavior::Reject)  // requests with no discoverable IP (or Allow)
+  .build();
+
+router.plugin(limiter);
+```
+
+`requests_per_second(n)` and `requests_per_minute(n)` are shorthands over the
+lower-level `max_requests` / `refill_rate` / `refill_interval_ms` knobs.
+
+<Callout type="warn">
+  `build()` panics on a zero `max_requests`, `refill_rate`, or
+  `refill_interval_ms` — a zero rate or cap would silently deny every request
+  or poison the GCRA arithmetic, so it is rejected at startup. For a hard
+  throttle use a deliberately tiny rate with a long interval.
+</Callout>
+
+## CORS
+
+`plugins::cors::CorsBuilder` handles preflight `OPTIONS` requests, validates
+origins, and adds the CORS response headers. Apply it router-wide or to a
+specific route for a tighter policy.
+
+```rust
+use http::Method;
+use tako::plugins::cors::CorsBuilder;
+
+let cors = CorsBuilder::new()
+  .allow_origin("https://app.example.com")
+  .allow_methods(&[Method::GET, Method::POST, Method::PUT])
+  .allow_headers(&[http::header::CONTENT_TYPE])
+  .allow_credentials(true)
+  .max_age_secs(86_400)
+  .build();
+
+router.plugin(cors);
+```
+
+Origin matching can also use `allow_origin_suffix(suffix)` or
+`allow_origin_predicate(closure)` for dynamic decisions, and
+`allow_private_network(true)` opts into the Private Network Access preflight.
+`try_build()` returns a `Result` instead of panicking on an invalid config
+(for example credentialed wildcards).
+
+## Compression
+
+`plugins::compression::CompressionBuilder` negotiates response compression from
+the client `Accept-Encoding` header. gzip, brotli, and deflate are available by
+default; zstd requires the `zstd` feature. Compression is applied selectively
+by content type, response size, and status.
+
+```rust
+use tako::plugins::compression::CompressionBuilder;
+
+let compression = CompressionBuilder::new()
+  .enable_gzip(true)
+  .enable_brotli(true)
+  .enable_deflate(true)
+  .enable_stream(true)        // compress streaming bodies
+  .min_size(1024)             // skip bodies smaller than this
+  .brotli_level(9)
+  .build();
+
+router.plugin(compression);
+```
+
+Per-algorithm levels are set with `gzip_level`, `brotli_level`,
+`deflate_level`, and `zstd_level`; gzip defaults to 1, Brotli to 3, DEFLATE to 5
+and zstd to 3. The highest `Accept-Encoding` q-value wins; equal ones prefer
+gzip, then Brotli, DEFLATE and zstd, since gzip is the cheapest to produce per
+request. Precompressed `.br` sidecars served by `ServeDir` are not affected. `content_types(policy)` controls which MIME
+types are compressed, and `protect_sensitive(true)` skips compression on
+responses that could be vulnerable to compression side-channels.
+
+<Callout type="warn">
+  `enable_zstd(true)` only has an effect when the crate is built with the
+  `zstd` feature; without it the zstd path is compiled out. See the
+  [feature reference](/docs/v3/reference/features).
+</Callout>
+
+## Idempotency
+
+`plugins::idempotency::IdempotencyBuilder` implements server-side idempotency
+for configured methods (default `POST`), keyed by a caller-supplied header
+(default `Idempotency-Key`) and a trusted authenticated identity. Retries for
+the same identity replay a cached response within the TTL; other principals
+and tenants have independent operations, even when their keys match.
+
+<Callout type="warn">
+  A keyed request now requires an `IdempotencyIdentity` extension by default.
+  Missing or empty identities return `401 Unauthorized` before the cache or
+  handler runs. The plugin does not infer identity from credentials, cookies,
+  or tenant headers. Existing public endpoints must explicitly opt into
+  `anonymous()`; authenticated endpoints must supply trusted identity.
+</Callout>
+
+After verifying credentials and authorizing the operation, authentication
+middleware can insert
+`IdempotencyIdentity::new(user_id).tenant(tenant_id)` into request extensions.
+Use a stable principal identifier so refreshing credentials preserves retries.
+Include the authenticated tenant whenever operations belong to a tenant.
+
+Use `identity_fn` to adapt an existing application identity type instead:
+
+```rust
+use tako::plugins::idempotency::{IdempotencyBuilder, IdempotencyIdentity, Scope};
+
+#[derive(Clone)]
+struct AuthenticatedUser {
+  id: String,
+  tenant_id: String,
+}
+
+let idempotency = IdempotencyBuilder::new()
+  .identity_fn(|request| {
+    request.extensions().get::<AuthenticatedUser>().map(|user| {
+      IdempotencyIdentity::new(user.id.clone()).tenant(user.tenant_id.clone())
+    })
+  })
+  .ttl_secs(3_600)
+  .scope(Scope::MethodAndPath)
+  .coalesce_inflight(true)
+  .verify_payload(true)
+  .build();
+
+router.plugin(idempotency);
+```
+
+The extractor must read identity established by earlier authentication and
+authorization middleware. Returning `None` or an empty principal or tenant
+returns `401`; it never falls back to anonymous scope or another identity
+source. Both `Scope::KeyOnly` and `Scope::MethodAndPath` include identity.
+
+Run authentication and authorization before every cache lookup, including
+retries, so revoked access cannot receive an earlier response. Use
+`router.plugin(idempotency)` only when every required check executes before
+that router's cache layer. Route plugins are prepended to route middleware,
+regardless of the order of the plugin and middleware builder calls.
+
+<Callout type="warn">
+  `Router::nest` wraps the child's global middleware into route middleware.
+  A route plugin or an ancestor router's cache can therefore run before the
+  child's authentication or authorization checks. An identity inserted by the
+  parent does not prove that the child has authorized the current request.
+  Keep the cache after all required checks; a missing-identity rejection cannot
+  catch this ordering mistake when an earlier layer has already supplied identity.
+</Callout>
+
+For per-route checks, register idempotency with `wrap` after the checks so the
+order is explicit. Given your `authenticate_and_authorize` middleware and
+`charge` handler:
+
+```rust
+router
+  .post("/charge", charge)
+  .middleware(authenticate_and_authorize)
+  .wrap(IdempotencyBuilder::new().build());
+```
+
+`wrap` turns the `IdempotencyPlugin` into an `IdempotencyLayer`. The 2.x form
+`.middleware(IdempotencyBuilder::new().build().into_middleware())` still
+compiles on the shared `Router`.
+
+The authentication and authorization middleware then runs on initial requests,
+cache replays, and requests waiting for an operation already in progress.
+
+For a nested router with parent authentication and child authorization, put
+idempotency on the child's route with `wrap`. The child's middleware then runs
+before the cache even after nesting:
+
+```rust
+use tako::router::Router;
+
+let mut api = Router::new();
+api.middleware(authorize_charge);
+api
+  .post("/charge", charge)
+  .wrap(IdempotencyBuilder::new().build());
+
+let mut root = Router::new();
+root.middleware(authenticate);
+root.nest("/api", api);
+```
+
+Any additional route authorization must also precede the idempotency middleware.
+Keep ancestor routers free of an earlier idempotency layer for these operations.
+
+For a public operation whose response can be shared by all callers, explicitly
+select a common anonymous scope:
+
+```rust
+let public_idempotency = IdempotencyBuilder::new().anonymous().build();
+```
+
+`anonymous()` intentionally ignores authenticated identity. Its entries are
+separate from authenticated entries, even when the backend store is shared.
+
+Behavior:
+
+- The first request with a new key in its identity scope is processed and its
+  cacheable response stored.
+- Concurrent requests with the same identity and key wait for completion and
+  receive the cached result.
+- Replays within the TTL return the cached result immediately.
+- Reusing a key with a *different* payload returns `409 Conflict` (when
+  `verify_payload` is on).
+
+Bodies are buffered to compute a stable signature and to cache the response;
+`max_request_body_bytes` and `max_cached_body_bytes` bound that buffering.
+Unknown-length, oversized, and trailer-bearing responses pass through uncached.
+Storage is in-memory with periodic TTL cleanup, or a shared `IdempotencyStore`
+supplied through `store(...)`. Store keys hash the identity and request scope
+with unambiguous field boundaries; the store API is unchanged.
+
+When migrating a shared cache, retire legacy writers and use a fresh backend
+namespace, or drain outstanding retries before clearing the old namespace.
+The new key prefix alone does not isolate legacy `KeyOnly` entries: old callers
+could supply any literal key, including a new-format key. Legacy responses have
+no trusted identity binding and must not be replayed into authenticated scope.
+Preserve business-level deduplication during the cutover, or let the previous
+retry window drain before switching; removing old records cannot preserve their
+idempotency guarantees for requests still being retried.
+
+## Alt-Svc
+
+`middleware::alt_svc::AltSvc` adds an `Alt-Svc` header to HTTP/1.1 and HTTP/2
+responses, so browsers can move to an HTTP/3 endpoint. HTTP/3 responses are
+left alone, and a response that already carries `Alt-Svc` keeps its own value.
+
+```rust
+use std::time::Duration;
+use tako::header::HeaderValue;
+use tako::middleware::alt_svc::AltSvc;
+
+// h3=":443"; ma=86400
+router.wrap(AltSvc::h3(443, Duration::from_secs(86_400)));
+
+// Any other value, such as `clear` to drop cached alternatives.
+router.wrap(AltSvc::new(HeaderValue::from_static("clear")));
+```
+
+The advertised endpoint must already run and serve the same origin; the
+middleware does not start a QUIC listener. A server with an `H3` listener does
+not need it: it already adds `Alt-Svc` to the responses of its `Tls` listeners,
+and that header replaces the middleware's. Use `AltSvc` when another process or
+a load balancer serves HTTP/3. See [Server](/docs/v3/server#alt-svc).
+
+See the [middleware model](/docs/v3/middleware) for how plugins fit into the
+chain, and [Plugins](/docs/v3/plugins) for the plugin-vs-middleware distinction.

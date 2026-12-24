@@ -1,0 +1,88 @@
+---
+title: Using Tako with AI assistants
+description: Point coding agents at the Tako 3.0 llms.txt and Markdown docs, and give them project rules so they write code for the unreleased v3 branch.
+category: guide
+since: 2.2.0
+status: stable
+---
+
+# Using Tako with AI assistants
+
+Tako is younger than the Rust frameworks most language models learned from, so
+coding assistants tend to write Axum code, call APIs that do not exist, or add
+the wrong crate. Tako 3.0 also changes how servers start, and models trained on
+2.x code write the removed `spawn_*` calls. Give them the 3.0 docs and a few
+project rules and they write working code for the `v3` branch.
+
+## Machine-readable docs
+
+| URL | Contents |
+| --- | --- |
+| [`/v3/llms.txt`](/v3/llms.txt) | Index of every 3.0 docs page with a one-line summary, in the [llms.txt](https://llmstxt.org) format |
+| [`/v3/llms-full.txt`](/v3/llms-full.txt) | The whole 3.0 guide as one Markdown file, with the runnable examples inlined |
+| `/docs/v3/<page>.mdx` | Any 3.0 page as Markdown, for example [`/docs/v3/routing.mdx`](https://tako.rust-dd.com/docs/v3/routing.mdx) |
+| `cargo doc --open` | The rustdoc API reference, built from your checkout of the `v3` branch |
+
+[`/llms.txt`](/llms.txt) and [`/llms-full.txt`](/llms-full.txt) cover the current
+release, 2.8, and [docs.rs](https://docs.rs/tako-rs/latest/tako/) has the released
+crate only, so point agents that write 3.0 code at the `/v3/` files.
+
+Docs pages also return Markdown when a request prefers it with
+`Accept: text/markdown`, and every page has a **Copy Markdown** button plus
+links that open the page in ChatGPT, Claude, or Cursor.
+
+## Context7
+
+[Context7](https://context7.com/rust-dd/tako) indexes the Tako docs and examples
+under the library ID `/rust-dd/tako`. Its index can lag behind the `v3` branch, so
+prefer the `/v3/` files above for 3.0 code. With the Context7 MCP server installed,
+add "use library /rust-dd/tako" to a prompt to pull those docs in. The
+crate named `tako` on crates.io belongs to a different project, so pick the
+`rust-dd` entry.
+
+## Project rules
+
+Paste these rules into `AGENTS.md`, `CLAUDE.md`, or a Cursor rule file in any
+project that uses Tako:
+
+```md
+## Tako (Rust web framework)
+
+- Depend on `tako-rs` and import it as `tako`. Never add the crate named
+  `tako`; it is an unrelated project. Tako 3.0 is unreleased, so use
+  `tako-rs = { git = "https://github.com/rust-dd/tako", branch = "v3" }`.
+- Target Tako 3.0. Register routes on a mutable router
+  (`let mut router = Router::new(); router.get("/", handler);`) and start
+  servers from a plain `fn main` with one builder:
+  `Server::builder().thread_per_core(Backend::Tokio).listen(Http, "0.0.0.0:8080").serve(router)?`.
+  Listener protocols (`Http`, `Http1`, `H2c`, `Tls`, `H3`, `Proxy`, `Tcp`,
+  `Udp`, `RawUnix`, `Quic`) and addresses (`Unix`, `Vsock`) live in
+  `tako::server`. Inside `#[tokio::main]`, use
+  `.multi_threaded(Backend::Tokio).on_current_runtime()` and
+  `.serve(router).await`. The 2.x `spawn_*`, `serve_*` and `CompioServer` APIs
+  are gone.
+- Handlers are async functions. Extractors live in `tako::extractors::*`
+  (`Path`, `Query`, `Json`, `State`, `HeaderMap`), and responses implement
+  `tako::responder::Responder`, not `IntoResponse`. Only the last handler
+  argument may consume the body.
+- Transports and integrations are Cargo features: `http2`, `http3`, `tls`,
+  `ws`, `sse`, `grpc`, `plugins`, `compio`. Enable the feature before using its
+  module. With `compio`, use `Backend::Compio`; there is no Tokio backend then.
+- Use `tako::time::{sleep, timeout}` instead of `tokio::time` in handlers,
+  middleware and plugins; they run on either runtime.
+- Tako is not Tower-compatible. Use `router.middleware(...)`,
+  `router.wrap(...)` with a `tako::middleware::Middleware` type, and the bundled
+  plugins instead of `tower-http` layers.
+- Docs: https://tako.rust-dd.com/v3/llms.txt and
+  https://tako.rust-dd.com/v3/llms-full.txt
+```
+
+## Checking generated code
+
+- Run `cargo check` with the features the code uses; a missing feature shows up
+  as an unresolved import.
+- Compare against the runnable crates in
+  [`examples/`](https://github.com/rust-dd/tako/tree/v3/examples) of the `v3`
+  branch, one per transport and integration.
+- Porting from Axum? [Coming from Axum](/docs/v3/getting-started/coming-from-axum)
+  maps each building block.
