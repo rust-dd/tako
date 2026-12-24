@@ -187,7 +187,8 @@ impl Semantics {
     let mut expect_continue = false;
     for (name, value) in fields {
       if name.eq_ignore_ascii_case(b"content-length") {
-        for part in tokens(value) {
+        // Not a list rule: an empty value or element is invalid, not skipped.
+        for part in value.split(|&byte| byte == b',').map(<[u8]>::trim_ascii) {
           let parsed = parse_length(part)?;
           if length.replace(parsed).is_some_and(|seen| seen != parsed) {
             return Err(Error::Malformed);
