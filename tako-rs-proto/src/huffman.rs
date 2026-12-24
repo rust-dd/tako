@@ -1,10 +1,14 @@
+//! The Huffman code HPACK and QPACK share (RFC 7541, Appendix B; RFC 9204, section 4.1.2).
+
 use bytes::BufMut;
 use bytes::BytesMut;
 
-use super::DecodeError;
+/// The input is not a valid Huffman string: an EOS symbol, or padding that is too long or not
+/// all ones.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct InvalidHuffman;
 
-/// Code lengths of the HPACK Huffman code (RFC 7541, Appendix B), symbol 256 being EOS. The
-/// code is canonical, so the lengths alone define it.
+/// Code lengths, symbol 256 being EOS. The code is canonical, so the lengths alone define it.
 const LENGTHS: [u8; 257] = [
   13, 23, 28, 28, 28, 28, 28, 28, 28, 24, 30, 28, 28, 30, 28, 28, 28, 28, 28, 28, 28, 28, 30, 28,
   28, 28, 28, 28, 28, 28, 28, 28, 6, 10, 10, 12, 13, 6, 8, 11, 10, 10, 8, 11, 8, 6, 6, 6, 5, 5, 5,
@@ -116,7 +120,7 @@ const fn transitions() -> [u32; 256 * 16] {
 static TRANSITIONS: [u32; 256 * 16] = transitions();
 
 /// Appends the Huffman-decoded `src` to `out`.
-pub(super) fn decode(src: &[u8], out: &mut BytesMut) -> Result<(), DecodeError> {
+pub(crate) fn decode(src: &[u8], out: &mut BytesMut) -> Result<(), InvalidHuffman> {
   out.reserve(src.len() * 8 / 5 + 1);
   let mut state = 0;
   let mut accept = true;
@@ -124,7 +128,7 @@ pub(super) fn decode(src: &[u8], out: &mut BytesMut) -> Result<(), DecodeError> 
     for nibble in [byte >> 4, byte & 0xf] {
       let entry = TRANSITIONS[state * 16 + nibble as usize];
       if entry & FAIL != 0 {
-        return Err(DecodeError::Huffman);
+        return Err(InvalidHuffman);
       }
       if entry & EMIT != 0 {
         out.put_u8((entry >> 8) as u8);
@@ -133,9 +137,34 @@ pub(super) fn decode(src: &[u8], out: &mut BytesMut) -> Result<(), DecodeError> 
       accept = entry & ACCEPT != 0;
     }
   }
-  if accept {
-    Ok(())
-  } else {
-    Err(DecodeError::Huffman)
+  if accept { Ok(()) } else { Err(InvalidHuffman) }
+}
+
+static CODES: [u32; 257] = codes();
+
+/// Bytes the Huffman code of `src` takes, padding included.
+pub(crate) fn encoded_len(src: &[u8]) -> usize {
+  let bits = src
+    .iter()
+    .map(|&byte| usize::from(LENGTHS[usize::from(byte)]))
+    .sum::<usize>();
+  bits.div_ceil(8)
+}
+
+/// Appends the Huffman code of `src`, padded to a byte with the most significant bits of EOS.
+pub(crate) fn encode(src: &[u8], out: &mut BytesMut) {
+  let mut acc = 0u64;
+  let mut bits = 0;
+  for &byte in src {
+    let len = u32::from(LENGTHS[usize::from(byte)]);
+    acc = (acc << len) | u64::from(CODES[usize::from(byte)]);
+    bits += len;
+    while bits >= 8 {
+      bits -= 8;
+      out.put_u8((acc >> bits) as u8);
+    }
+  }
+  if bits > 0 {
+    out.put_u8(((acc << (8 - bits)) | (0xff >> bits)) as u8);
   }
 }
