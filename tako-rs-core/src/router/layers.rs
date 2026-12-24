@@ -4,10 +4,13 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
+use super::IntoBoxFuture;
+use super::Mode;
 use super::Router;
 use crate::handler::BoxHandler;
-use crate::handler::Handler;
+use crate::handler::RouteHandler;
 use crate::middleware::Next;
+use crate::middleware::Storable;
 use crate::responder::Responder;
 use crate::types::BoxMiddleware;
 use crate::types::Request;
@@ -20,7 +23,7 @@ pub type ErrorHandler = Arc<dyn Fn(Response) -> Response + Send + Sync + 'static
 pub type ErrorHandlerWithParts =
   Arc<dyn Fn(&http::request::Parts, Response) -> Response + Send + Sync>;
 
-impl Router {
+impl<M: Mode> Router<M> {
   /// Installs a request-aware formatter for client and server error responses.
   /// Request metadata is cloned only when this handler is configured.
   pub fn error_handler_with_parts(
@@ -53,9 +56,9 @@ impl Router {
   /// Adds middleware with a mutable receiver for chaining builder methods.
   pub fn layer<F, Fut, R>(&mut self, f: F) -> &mut Self
   where
-    F: Fn(Request, Next) -> Fut + Clone + Send + Sync + 'static,
-    Fut: std::future::Future<Output = R> + Send + 'static,
-    R: Responder + Send + 'static,
+    F: Fn(Request, Next<M>) -> Fut + Clone + Send + Sync + 'static,
+    Fut: std::future::Future<Output = R> + IntoBoxFuture<M>,
+    R: Responder + 'static,
   {
     self.middleware(f);
     self
@@ -91,15 +94,20 @@ impl Router {
   /// ```
   pub fn middleware<F, Fut, R>(&self, f: F) -> &Self
   where
-    F: Fn(Request, Next) -> Fut + Clone + Send + Sync + 'static,
-    Fut: std::future::Future<Output = R> + Send + 'static,
-    R: Responder + Send + 'static,
+    F: Fn(Request, Next<M>) -> Fut + Clone + Send + Sync + 'static,
+    Fut: std::future::Future<Output = R> + IntoBoxFuture<M>,
+    R: Responder + 'static,
   {
-    let mw: BoxMiddleware = Arc::new(move |req, next| {
-      let fut = f(req, next);
-      Box::pin(async move { fut.await.into_response() })
-    });
+    self.push_middleware(Arc::new(move |req, next| f(req, next).into_box()))
+  }
 
+  /// Adds a named [`Middleware`](crate::middleware::Middleware), as [`Router::middleware`]
+  /// adds a closure.
+  pub fn wrap<W: Storable<M>>(&self, middleware: W) -> &Self {
+    self.push_middleware(middleware.into_boxed())
+  }
+
+  fn push_middleware(&self, mw: BoxMiddleware<M>) -> &Self {
     // `rcu` retries on a concurrent update, so no registration is lost.
     self.middlewares.rcu(move |current| {
       let mut next = Vec::with_capacity(current.len() + 1);
@@ -107,6 +115,7 @@ impl Router {
       next.push(mw.clone());
       Arc::new(next)
     });
+    self.middleware_version.bump();
     self.has_global_middleware.store(true, Ordering::Release);
     self
   }
@@ -127,10 +136,11 @@ impl Router {
   pub fn fallback<F, Fut, R>(&mut self, handler: F) -> &mut Self
   where
     F: Fn(Request) -> Fut + Clone + Send + Sync + 'static,
-    Fut: std::future::Future<Output = R> + Send + 'static,
-    R: Responder + Send + 'static,
+    Fut: std::future::Future<Output = R> + 'static,
+    R: Responder + 'static,
+    F: RouteHandler<(Request,), M>,
   {
-    self.fallback = Some(BoxHandler::new::<F, (Request,)>(handler));
+    self.fallback = Some(BoxHandler::from_handler::<F, (Request,)>(handler));
     self
   }
 
@@ -153,9 +163,9 @@ impl Router {
   /// ```
   pub fn fallback_with_extractors<H, T>(&mut self, handler: H) -> &mut Self
   where
-    H: Handler<T> + Clone + 'static,
+    H: RouteHandler<T, M>,
   {
-    self.fallback = Some(BoxHandler::new::<H, T>(handler));
+    self.fallback = Some(BoxHandler::from_handler::<H, T>(handler));
     self
   }
 
@@ -195,10 +205,11 @@ impl Router {
   pub fn timeout_fallback<F, Fut, R>(&mut self, handler: F) -> &mut Self
   where
     F: Fn(Request) -> Fut + Clone + Send + Sync + 'static,
-    Fut: std::future::Future<Output = R> + Send + 'static,
-    R: Responder + Send + 'static,
+    Fut: std::future::Future<Output = R> + 'static,
+    R: Responder + 'static,
+    F: RouteHandler<(Request,), M>,
   {
-    self.timeout_fallback = Some(BoxHandler::new::<F, (Request,)>(handler));
+    self.timeout_fallback = Some(BoxHandler::from_handler::<F, (Request,)>(handler));
     self
   }
 

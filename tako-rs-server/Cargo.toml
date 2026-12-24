@@ -60,6 +60,8 @@ http3-qlog = ["tako-rs/http3-qlog", "http3", "quinn/qlog", "compio?/qlog"]
 # W3C WebTransport sessions on the HTTP/3 server, on either runtime.
 webtransport = ["tako-rs/webtransport", "http3", "dep:h3-datagram", "h3/i-implement-a-third-party-backend-and-opt-into-breaking-changes", "h3-quinn/datagram"]
 compio = ["tako-rs/compio", "dep:compio", "dep:cyper-core", "dep:send_wrapper", "tako-rs-core/compio"]
+# Thread-per-core workers run `Router<Local>`; nightly only.
+local-router = ["tako-rs/local-router", "tako-rs-core/local-router"]
 # Forwarded so cfg-gated PROXY-protocol code can compile when plugins is enabled.
 # Also activates `tako-core/plugins` so `Router::setup_plugins_once` is available
 # in the compio server bootstrap.

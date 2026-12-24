@@ -11,6 +11,7 @@ use compio::io::util::Splittable;
 use cyper_core::HyperStream;
 #[cfg(any(feature = "tls", feature = "proxy-protocol"))]
 use futures_util::future::Either;
+use tako_rs_core::router::Mode;
 use tako_rs_core::router::Router;
 use tako_rs_core::server_support::Leased;
 use tako_rs_core::server_support::UpgradeSupervisor;
@@ -30,8 +31,8 @@ use crate::serve::Wire;
 use crate::serve::serve_http;
 
 /// What every HTTP connection of one listener shares.
-pub(crate) struct HttpServing {
-  router: Arc<Router>,
+pub(crate) struct HttpServing<M: Mode> {
+  router: Arc<Router<M>>,
   protocol: Protocol,
   settings: Settings,
   #[cfg(feature = "tls")]
@@ -39,7 +40,7 @@ pub(crate) struct HttpServing {
   upgrades: UpgradeSupervisor,
 }
 
-impl<S> Serving<S> for Rc<HttpServing>
+impl<S, M: Mode> Serving<S> for Rc<HttpServing<M>>
 where
   S: Splittable + AsyncRead + AsyncWrite + 'static,
   S::ReadHalf: AsyncRead + Unpin,
@@ -78,8 +79,8 @@ where
   }
 }
 
-impl HttpServing {
-  pub(crate) fn new(service: Service, config: &ServerConfig) -> Self {
+impl<M: Mode> HttpServing<M> {
+  pub(crate) fn new(service: Service<M>, config: &ServerConfig) -> Self {
     let Service {
       router,
       protocol,

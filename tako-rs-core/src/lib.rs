@@ -1,4 +1,5 @@
 #![cfg_attr(docsrs, feature(doc_cfg))]
+#![cfg_attr(local_router, feature(return_type_notation))]
 // Extractor impls spell out `-> impl Future + Send`; an `async fn` would not promise `Send`.
 #![allow(clippy::manual_async_fn)]
 

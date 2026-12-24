@@ -113,7 +113,22 @@ where
     self
   }
 
-  fn accept(self) -> (Response, Option<Session<H>>) {
+  /// The same upgrade, running `handler` instead.
+  #[cfg(local_router)]
+  pub(super) fn with_handler<H2, Fut2>(self, handler: H2) -> WebSocketUpgrade<H2, Fut2> {
+    WebSocketUpgrade {
+      request: self.request,
+      handler,
+      protocols: self.protocols,
+      allowed_origins: self.allowed_origins,
+      config: self.config,
+      upgrade_timeout: self.upgrade_timeout,
+      max_lifetime: self.max_lifetime,
+      _future: PhantomData,
+    }
+  }
+
+  pub(super) fn accept(self) -> (Response, Option<Session<H>>) {
     if !self.config.is_valid() {
       tracing::error!(config = ?self.config, "invalid WebSocket buffer configuration");
       return (
@@ -181,7 +196,7 @@ where
   }
 }
 
-struct Session<H> {
+pub(super) struct Session<H> {
   on_upgrade: OnUpgrade,
   handler: H,
   config: Config,
@@ -191,7 +206,7 @@ struct Session<H> {
 }
 
 impl<H> Session<H> {
-  async fn run<Fut>(mut self)
+  pub(super) async fn run<Fut>(mut self)
   where
     H: FnOnce(WebSocket) -> Fut,
     Fut: Future<Output = ()>,

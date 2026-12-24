@@ -24,11 +24,12 @@
 use std::sync::Arc;
 
 use bytes::Bytes;
-use futures_util::future::BoxFuture;
 use http_body_util::combinators::UnsyncBoxBody;
 
 use crate::body::TakoBody;
 use crate::middleware::Next;
+use crate::router::Mode;
+use crate::router::Shared;
 
 /// HTTP request type with streaming body support (hyper-independent).
 pub type Request = http::Request<TakoBody>;
@@ -45,7 +46,8 @@ pub type BoxBody = UnsyncBoxBody<Bytes, BoxError>;
 pub type BoxError = Box<dyn std::error::Error + Send + Sync>;
 
 /// Boxed middleware function type for dynamic middleware composition.
-pub type BoxMiddleware = Arc<dyn Fn(Request, Next) -> BoxFuture<'static, Response> + Send + Sync>;
+pub type BoxMiddleware<M = Shared> =
+  Arc<dyn Fn(Request, Next<M>) -> <M as Mode>::BoxFuture + Send + Sync>;
 
 #[cfg(feature = "ahash")]
 pub type BuildHasher = ahash::RandomState;

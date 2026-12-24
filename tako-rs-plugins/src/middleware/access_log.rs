@@ -2,14 +2,14 @@
 //! `request_id` is set only when [`RequestId`](super::request_id::RequestId) runs first.
 
 use std::future::Future;
-use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Instant;
 
 use tako_rs_core::conn_info::ConnInfo;
 use tako_rs_core::conn_info::PeerAddr;
-use tako_rs_core::middleware::IntoMiddleware;
+use tako_rs_core::middleware::Middleware;
 use tako_rs_core::middleware::Next;
+use tako_rs_core::router::Mode;
 use tako_rs_core::types::Request;
 use tako_rs_core::types::Response;
 
@@ -78,43 +78,33 @@ fn peer_label(info: &ConnInfo) -> String {
   }
 }
 
-impl IntoMiddleware for AccessLog {
-  fn into_middleware(
-    self,
-  ) -> impl Fn(Request, Next) -> Pin<Box<dyn Future<Output = Response> + Send + 'static>>
-  + Clone
-  + Send
-  + Sync
-  + 'static {
-    let sink = self.sink;
+impl<M: Mode> Middleware<M> for AccessLog {
+  fn call(&self, req: Request, next: Next<M>) -> impl Future<Output = Response> + 'static {
+    let sink = self.sink.clone();
+    async move {
+      let started = Instant::now();
+      let method = req.method().to_string();
+      let path = req.uri().path().to_string();
+      let version = format!("{:?}", req.version());
+      let request_id = req
+        .extensions()
+        .get::<RequestIdValue>()
+        .map(|v| v.0.clone());
+      let peer = req.extensions().get::<ConnInfo>().map(peer_label);
 
-    move |req: Request, next: Next| {
-      let sink = sink.clone();
-      Box::pin(async move {
-        let started = Instant::now();
-        let method = req.method().to_string();
-        let path = req.uri().path().to_string();
-        let version = format!("{:?}", req.version());
-        let request_id = req
-          .extensions()
-          .get::<RequestIdValue>()
-          .map(|v| v.0.clone());
-        let peer = req.extensions().get::<ConnInfo>().map(peer_label);
-
-        let resp = next.run(req).await;
-        let elapsed = started.elapsed();
-        let rec = AccessRecord {
-          method,
-          path,
-          version,
-          status: resp.status().as_u16(),
-          duration_us: elapsed.as_micros().min(u128::from(u64::MAX)) as u64,
-          request_id,
-          peer,
-        };
-        sink(rec);
-        resp
-      })
+      let resp = next.run(req).await;
+      let elapsed = started.elapsed();
+      let rec = AccessRecord {
+        method,
+        path,
+        version,
+        status: resp.status().as_u16(),
+        duration_us: elapsed.as_micros().min(u128::from(u64::MAX)) as u64,
+        request_id,
+        peer,
+      };
+      sink(rec);
+      resp
     }
   }
 }
