@@ -40,7 +40,12 @@ async fn idle_http1_shutdown_finishes_promptly_and_releases_router_state() {
       .unwrap();
   let connection = tokio::spawn(connection);
   client
-    .send_request(http::Request::new(TakoBody::empty()))
+    .send_request(
+      http::Request::builder()
+        .header("host", "localhost")
+        .body(TakoBody::empty())
+        .unwrap(),
+    )
     .await
     .unwrap()
     .into_body()
