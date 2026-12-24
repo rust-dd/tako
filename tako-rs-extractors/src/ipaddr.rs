@@ -33,6 +33,7 @@ use tako_rs_core::conn_info::PeerAddr;
 use tako_rs_core::extractors::Entries;
 use tako_rs_core::extractors::FromRequest;
 use tako_rs_core::extractors::FromRequestParts;
+use tako_rs_core::extractors::Ready;
 use tako_rs_core::responder::Responder;
 use tako_rs_core::types::Request;
 
@@ -264,7 +265,7 @@ impl From<IpAddr> for StdIpAddr {
 impl<'a> FromRequest<'a> for IpAddr {
   type Error = IpAddrError;
   const ENTRIES: Entries = Entries::CONN.union(Entries::STATE);
-  const READY: bool = true;
+  const READY: Ready = Ready::Always;
 
   fn from_request(
     req: &'a mut Request,
@@ -276,7 +277,7 @@ impl<'a> FromRequest<'a> for IpAddr {
 impl<'a> FromRequestParts<'a> for IpAddr {
   type Error = IpAddrError;
   const ENTRIES: Entries = Entries::CONN.union(Entries::STATE);
-  const READY: bool = true;
+  const READY: Ready = Ready::Always;
 
   fn from_request_parts(
     parts: &'a mut Parts,

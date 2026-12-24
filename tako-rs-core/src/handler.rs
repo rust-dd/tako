@@ -39,6 +39,7 @@ pub(crate) use self::future::HandlerFuture;
 use crate::extractors::Entries;
 use crate::extractors::FromRequest;
 use crate::extractors::FromRequestParts;
+use crate::extractors::Ready;
 use crate::responder::FrameworkGenerated;
 use crate::responder::Responder;
 use crate::types::Request;
@@ -132,7 +133,7 @@ where
 trait Extract: Sized + Send {
   type Error: Responder;
   const ENTRIES: Entries;
-  const READY: bool;
+  const READY: Ready;
   fn extract(req: &mut Request) -> impl Future<Output = Result<Self, Self::Error>> + Send;
 }
 
@@ -144,7 +145,7 @@ where
 {
   type Error = E;
   const ENTRIES: Entries = <T as FromRequest<'static>>::ENTRIES;
-  const READY: bool = <T as FromRequest<'static>>::READY;
+  const READY: Ready = <T as FromRequest<'static>>::READY;
   fn extract(req: &mut Request) -> impl Future<Output = Result<Self, E>> + Send {
     T::from_request(req)
   }
@@ -153,7 +154,7 @@ where
 trait ExtractParts: Sized + Send {
   type Error: Responder;
   const ENTRIES: Entries;
-  const READY: bool;
+  const READY: Ready;
   fn extract(
     parts: &mut http::request::Parts,
   ) -> impl Future<Output = Result<Self, Self::Error>> + Send;
@@ -167,19 +168,19 @@ where
 {
   type Error = E;
   const ENTRIES: Entries = <T as FromRequestParts<'static>>::ENTRIES;
-  const READY: bool = <T as FromRequestParts<'static>>::READY;
+  const READY: Ready = <T as FromRequestParts<'static>>::READY;
   fn extract(parts: &mut http::request::Parts) -> impl Future<Output = Result<Self, E>> + Send {
     T::from_request_parts(parts)
   }
 }
 
-/// The value of an extractor that promised [`FromRequest::READY`], or the response instead.
+/// The value of an extractor ready for this request, or the response instead.
 fn now<T, E: Responder>(extract: impl Future<Output = Result<T, E>>) -> Result<T, HandlerFuture> {
   let response = match extract.now_or_never() {
     Some(Ok(value)) => return Ok(value),
     Some(Err(error)) => error.into_response(),
     None => {
-      tracing::error!("an extractor promised READY but its future is pending");
+      tracing::error!("an extractor claimed to be ready but its future is pending");
       FrameworkGenerated::mark(StatusCode::INTERNAL_SERVER_ERROR.into_response())
     }
   };
@@ -217,7 +218,10 @@ macro_rules! impl_handler {
         .union(<$Last as Extract>::ENTRIES);
 
       fn call(self, req: Request) -> impl Future<Output = Response> + Send + 'static {
-        if !($(<$Part as ExtractParts>::READY &&)* <$Last as Extract>::READY) {
+        let buffered = req.body().is_buffered();
+        let ready = $(<$Part as ExtractParts>::READY.now(buffered) &&)*
+          <$Last as Extract>::READY.now(buffered);
+        if !ready {
           return HandlerFuture::new(async move {
             #[allow(unused_mut)]
             let (mut parts, body) = req.into_parts();

@@ -8,6 +8,7 @@ use http_body_util::Limited;
 
 use super::FromRequest;
 use crate::extractors::Entries;
+use crate::extractors::Ready;
 use crate::responder::Responder;
 use crate::types::Request;
 use crate::types::Response;
@@ -92,6 +93,7 @@ pub async fn collect_body(req: &mut Request) -> Result<Bytes, BodyReadError> {
 impl<'a> FromRequest<'a> for Bytes {
   type Error = BodyReadError;
   const ENTRIES: Entries = Entries::BODY_LIMIT;
+  const READY: Ready = Ready::IfBuffered;
 
   fn from_request(
     req: &'a mut Request,
@@ -103,6 +105,7 @@ impl<'a> FromRequest<'a> for Bytes {
 impl<'a> FromRequest<'a> for String {
   type Error = BodyReadError;
   const ENTRIES: Entries = Entries::BODY_LIMIT;
+  const READY: Ready = Ready::IfBuffered;
 
   async fn from_request(req: &'a mut Request) -> Result<Self, Self::Error> {
     String::from_utf8(collect_body(req).await?.to_vec()).map_err(|_| BodyReadError::InvalidUtf8)
@@ -111,7 +114,7 @@ impl<'a> FromRequest<'a> for String {
 
 impl<'a> FromRequest<'a> for Request {
   type Error = std::convert::Infallible;
-  const READY: bool = true;
+  const READY: Ready = Ready::Always;
 
   fn from_request(
     req: &'a mut Request,

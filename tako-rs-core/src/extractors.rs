@@ -45,6 +45,27 @@ pub mod params;
 pub mod range;
 pub mod typed_params;
 
+/// When an extractor's future completes on its first poll. A handler whose extractors all do
+/// for the request at hand extracts at once and keeps no request in its future.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Ready {
+  /// It may wait, so the handler awaits it.
+  Never,
+  Always,
+  /// Once the whole request body has arrived, as for a body extractor.
+  IfBuffered,
+}
+
+impl Ready {
+  pub(crate) const fn now(self, buffered: bool) -> bool {
+    match self {
+      Self::Never => false,
+      Self::Always => true,
+      Self::IfBuffered => buffered,
+    }
+  }
+}
+
 /// Request extensions the router provides; a route without middleware attaches only those
 /// its handler's extractors list in `ENTRIES`, the full pipeline all of them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -116,9 +137,9 @@ pub trait FromRequest<'a>: Sized {
   /// an entry left out is missing on routes without middleware.
   const ENTRIES: Entries = Entries::ALL;
 
-  /// Promises that the future of `from_request` completes on its first poll; a handler whose
-  /// extractors all promise it extracts at once and keeps no request in its future.
-  const READY: bool = false;
+  /// When the future of `from_request` completes on its first poll; an extractor that claims it
+  /// and then waits answers 500.
+  const READY: Ready = Ready::Never;
 
   fn from_request(
     req: &'a mut crate::types::Request,
@@ -157,9 +178,9 @@ pub trait FromRequestParts<'a>: Sized {
   /// an entry left out is missing on routes without middleware.
   const ENTRIES: Entries = Entries::ALL;
 
-  /// Promises that the future of `from_request_parts` completes on its first poll, as
-  /// [`FromRequest::READY`] does.
-  const READY: bool = false;
+  /// When the future of `from_request_parts` completes on its first poll, as for
+  /// [`FromRequest::READY`].
+  const READY: Ready = Ready::Never;
 
   fn from_request_parts(
     parts: &'a mut Parts,
@@ -200,7 +221,7 @@ where
 {
   type Error = E;
   const ENTRIES: Entries = <T as FromRequestParts<'static>>::ENTRIES;
-  const READY: bool = <T as FromRequestParts<'static>>::READY;
+  const READY: Ready = <T as FromRequestParts<'static>>::READY;
 
   fn from_request(
     req: &'a mut crate::types::Request,

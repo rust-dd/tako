@@ -48,6 +48,7 @@ use serde::de::DeserializeOwned;
 use tako_rs_core::extractors::Entries;
 use tako_rs_core::extractors::FromRequest;
 use tako_rs_core::extractors::FromRequestParts;
+use tako_rs_core::extractors::Ready;
 use tako_rs_core::responder::Responder;
 use tako_rs_core::types::Request;
 
@@ -113,7 +114,7 @@ where
 {
   type Error = QueryError;
   const ENTRIES: Entries = Entries::NONE;
-  const READY: bool = true;
+  const READY: Ready = Ready::Always;
 
   fn from_request(
     req: &'a mut Request,
@@ -128,7 +129,7 @@ where
 {
   type Error = QueryError;
   const ENTRIES: Entries = Entries::NONE;
-  const READY: bool = true;
+  const READY: Ready = Ready::Always;
 
   fn from_request_parts(
     parts: &'a mut Parts,

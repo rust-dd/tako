@@ -23,6 +23,7 @@ use http::request::Parts;
 use sha2::Sha256;
 use tako_rs_core::extractors::FromRequest;
 use tako_rs_core::extractors::FromRequestParts;
+use tako_rs_core::extractors::Ready;
 use tako_rs_core::responder::Responder;
 use tako_rs_core::types::Request;
 
@@ -190,7 +191,7 @@ impl CookieKeyExpansion {
 
 impl<'a> FromRequest<'a> for CookieKeyExpansion {
   type Error = CookieKeyExpansionError;
-  const READY: bool = true;
+  const READY: Ready = Ready::Always;
 
   fn from_request(
     req: &'a mut Request,
@@ -201,7 +202,7 @@ impl<'a> FromRequest<'a> for CookieKeyExpansion {
 
 impl<'a> FromRequestParts<'a> for CookieKeyExpansion {
   type Error = CookieKeyExpansionError;
-  const READY: bool = true;
+  const READY: Ready = Ready::Always;
 
   fn from_request_parts(
     parts: &'a mut Parts,

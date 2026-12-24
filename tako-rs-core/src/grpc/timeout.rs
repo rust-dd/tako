@@ -12,6 +12,7 @@ use http::request::Parts;
 
 use crate::extractors::FromRequest;
 use crate::extractors::FromRequestParts;
+use crate::extractors::Ready;
 use crate::types::Request;
 
 /// The client's `grpc-timeout` as an instant; extract it as `Option<GrpcDeadline>` and pass it
@@ -70,7 +71,7 @@ fn deadline_from(headers: &HeaderMap, extensions: &Extensions) -> Option<GrpcDea
 
 impl<'a> FromRequestParts<'a> for Option<GrpcDeadline> {
   type Error = Infallible;
-  const READY: bool = true;
+  const READY: Ready = Ready::Always;
 
   fn from_request_parts(
     parts: &'a mut Parts,
@@ -85,7 +86,7 @@ impl<'a> FromRequestParts<'a> for Option<GrpcDeadline> {
 
 impl<'a> FromRequest<'a> for Option<GrpcDeadline> {
   type Error = Infallible;
-  const READY: bool = true;
+  const READY: Ready = Ready::Always;
 
   fn from_request(
     req: &'a mut Request,

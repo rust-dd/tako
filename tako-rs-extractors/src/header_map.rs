@@ -26,6 +26,7 @@ use http::request::Parts;
 use tako_rs_core::extractors::Entries;
 use tako_rs_core::extractors::FromRequest;
 use tako_rs_core::extractors::FromRequestParts;
+use tako_rs_core::extractors::Ready;
 use tako_rs_core::types::Request;
 
 /// The request headers, cloned.
@@ -57,7 +58,7 @@ pub struct HeaderMap(pub http::HeaderMap);
 impl<'a> FromRequest<'a> for HeaderMap {
   type Error = Infallible;
   const ENTRIES: Entries = Entries::NONE;
-  const READY: bool = true;
+  const READY: Ready = Ready::Always;
 
   fn from_request(
     req: &'a mut Request,
@@ -69,7 +70,7 @@ impl<'a> FromRequest<'a> for HeaderMap {
 impl<'a> FromRequestParts<'a> for HeaderMap {
   type Error = Infallible;
   const ENTRIES: Entries = Entries::NONE;
-  const READY: bool = true;
+  const READY: Ready = Ready::Always;
 
   fn from_request_parts(
     parts: &'a mut Parts,

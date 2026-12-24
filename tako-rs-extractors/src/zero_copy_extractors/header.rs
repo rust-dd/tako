@@ -6,6 +6,7 @@ use http::StatusCode;
 use http::request::Parts;
 use tako_rs_core::extractors::FromRequest;
 use tako_rs_core::extractors::FromRequestParts;
+use tako_rs_core::extractors::Ready;
 use tako_rs_core::responder::Responder;
 
 /// A header name and its borrowed value, if present.
@@ -52,7 +53,7 @@ pub struct AuthorizationBorrowed<'a>(pub &'a HeaderValue);
 
 impl<'a> FromRequest<'a> for AuthorizationBorrowed<'a> {
   type Error = MissingHeader;
-  const READY: bool = true;
+  const READY: Ready = Ready::Always;
 
   fn from_request(
     req: &'a mut tako_rs_core::types::Request,
@@ -69,7 +70,7 @@ impl<'a> FromRequest<'a> for AuthorizationBorrowed<'a> {
 
 impl<'a> FromRequestParts<'a> for AuthorizationBorrowed<'a> {
   type Error = MissingHeader;
-  const READY: bool = true;
+  const READY: Ready = Ready::Always;
 
   fn from_request_parts(
     parts: &'a mut Parts,
@@ -88,7 +89,7 @@ pub struct AuthorizationOptBorrowed<'a>(pub Option<&'a HeaderValue>);
 
 impl<'a> FromRequest<'a> for AuthorizationOptBorrowed<'a> {
   type Error = std::convert::Infallible;
-  const READY: bool = true;
+  const READY: Ready = Ready::Always;
 
   fn from_request(
     req: &'a mut tako_rs_core::types::Request,
@@ -101,7 +102,7 @@ impl<'a> FromRequest<'a> for AuthorizationOptBorrowed<'a> {
 
 impl<'a> FromRequestParts<'a> for AuthorizationOptBorrowed<'a> {
   type Error = std::convert::Infallible;
-  const READY: bool = true;
+  const READY: Ready = Ready::Always;
 
   fn from_request_parts(
     parts: &'a mut Parts,

@@ -166,13 +166,14 @@ use tako::StatusCode;
 use tako::extractors::Entries;
 use tako::extractors::FromRequestParts;
 use tako::extractors::FromRequestViaParts;
+use tako::extractors::Ready;
 
 struct RequestId(String);
 
 impl<'a> FromRequestParts<'a> for RequestId {
   type Error = StatusCode;
   const ENTRIES: Entries = Entries::NONE;
-  const READY: bool = true;
+  const READY: Ready = Ready::Always;
 
   async fn from_request_parts(parts: &'a mut Parts) -> Result<Self, Self::Error> {
     parts
@@ -189,10 +190,12 @@ impl FromRequestViaParts for RequestId {}
 
 A type that also implements `FromRequest` by hand skips `FromRequestViaParts`.
 
-`READY` promises that the future completes on its first poll, as this one does,
-since it never awaits. When every extractor of a handler sets it, the handler
-extracts its arguments at once and its future is not boxed. It defaults to
-`false`; an extractor that sets it and then returns `Pending` gets a 500.
+`READY` says when the future completes on its first poll: `Ready::Always`, as
+for this one, which never awaits; `Ready::IfBuffered`, once the whole request
+body has arrived, as for the body extractors; or `Ready::Never`, the default.
+When every extractor of a handler is ready for the request at hand, the handler
+extracts its arguments at once and its future is not boxed. An extractor that
+claims to be ready and then returns `Pending` gets a 500.
 
 The router can attach these entries to a request's extensions:
 

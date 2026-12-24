@@ -28,6 +28,7 @@ use http::request::Parts;
 use tako_rs_core::extractors::Entries;
 use tako_rs_core::extractors::FromRequest;
 use tako_rs_core::extractors::FromRequestParts;
+use tako_rs_core::extractors::Ready;
 use tako_rs_core::responder::Responder;
 use tako_rs_core::types::Request;
 
@@ -104,7 +105,7 @@ where
 {
   type Error = ValidatedError<<T as FromRequest<'a>>::Error>;
   const ENTRIES: Entries = <T as FromRequest<'a>>::ENTRIES;
-  const READY: bool = <T as FromRequest<'a>>::READY;
+  const READY: Ready = <T as FromRequest<'a>>::READY;
 
   fn from_request(
     req: &'a mut Request,
@@ -124,7 +125,7 @@ where
 {
   type Error = ValidatedError<<T as FromRequestParts<'a>>::Error>;
   const ENTRIES: Entries = <T as FromRequestParts<'a>>::ENTRIES;
-  const READY: bool = <T as FromRequestParts<'a>>::READY;
+  const READY: Ready = <T as FromRequestParts<'a>>::READY;
 
   fn from_request_parts(
     parts: &'a mut Parts,
@@ -152,7 +153,7 @@ where
 {
   type Error = ValidatedError<<T as FromRequest<'a>>::Error>;
   const ENTRIES: Entries = <T as FromRequest<'a>>::ENTRIES;
-  const READY: bool = <T as FromRequest<'a>>::READY;
+  const READY: Ready = <T as FromRequest<'a>>::READY;
 
   fn from_request(
     req: &'a mut Request,
@@ -173,7 +174,7 @@ where
 {
   type Error = ValidatedError<<T as FromRequestParts<'a>>::Error>;
   const ENTRIES: Entries = <T as FromRequestParts<'a>>::ENTRIES;
-  const READY: bool = <T as FromRequestParts<'a>>::READY;
+  const READY: Ready = <T as FromRequestParts<'a>>::READY;
 
   fn from_request_parts(
     parts: &'a mut Parts,

@@ -24,6 +24,7 @@ use super::timeout::DeadlineTimer;
 use super::timeout::GrpcDeadline;
 use crate::body::TakoBody;
 use crate::extractors::FromRequest;
+use crate::extractors::Ready;
 use crate::responder::Responder;
 use crate::types::Request;
 use crate::types::Response;
@@ -170,7 +171,7 @@ where
   T: Message + Default + Send + 'static,
 {
   type Error = GrpcError;
-  const READY: bool = true;
+  const READY: Ready = Ready::Always;
 
   fn from_request(
     req: &'a mut Request,
@@ -225,7 +226,7 @@ where
   Resp: Message + Send + 'static,
 {
   type Error = GrpcError;
-  const READY: bool = true;
+  const READY: Ready = Ready::Always;
 
   fn from_request(
     req: &'a mut Request,

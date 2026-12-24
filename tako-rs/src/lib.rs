@@ -157,6 +157,7 @@ pub mod extractors {
   pub use tako_rs_core::extractors::FromRequest;
   pub use tako_rs_core::extractors::FromRequestParts;
   pub use tako_rs_core::extractors::FromRequestViaParts;
+  pub use tako_rs_core::extractors::Ready;
   pub use tako_rs_core::extractors::body;
   pub use tako_rs_core::extractors::json;
   pub use tako_rs_core::extractors::params;
@@ -277,6 +278,7 @@ pub mod prelude {
   pub use tako_rs_core::extractors::FromRequest;
   pub use tako_rs_core::extractors::FromRequestParts;
   pub use tako_rs_core::extractors::FromRequestViaParts;
+  pub use tako_rs_core::extractors::Ready;
   pub use tako_rs_core::extractors::json::Json;
   pub use tako_rs_core::extractors::params::Params;
   pub use tako_rs_core::middleware::IntoMiddleware;

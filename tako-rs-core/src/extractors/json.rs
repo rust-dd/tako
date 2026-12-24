@@ -41,6 +41,7 @@ use serde::de::DeserializeOwned;
 use crate::body::TakoBody;
 use crate::extractors::Entries;
 use crate::extractors::FromRequest;
+use crate::extractors::Ready;
 use crate::extractors::body::collect_body;
 use crate::extractors::is_json_content_type;
 use crate::responder::Responder;
@@ -138,6 +139,7 @@ where
 {
   type Error = JsonError;
   const ENTRIES: Entries = Entries::BODY_LIMIT.union(Entries::SIMD_JSON);
+  const READY: Ready = Ready::IfBuffered;
 
   /// Requires a JSON `Content-Type` and a non-empty body.
   fn from_request(

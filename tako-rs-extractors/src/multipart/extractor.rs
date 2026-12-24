@@ -5,6 +5,7 @@ use serde::de::DeserializeOwned;
 use serde_json::Map;
 use serde_json::Value;
 use tako_rs_core::extractors::FromRequest;
+use tako_rs_core::extractors::Ready;
 use tako_rs_core::extractors::body::BodyLimit;
 use tako_rs_core::types::Request;
 
@@ -55,7 +56,7 @@ impl<'a> TakoMultipart<'a> {
 
 impl<'a> FromRequest<'a> for TakoMultipart<'a> {
   type Error = MultipartError;
-  const READY: bool = true;
+  const READY: Ready = Ready::Always;
 
   fn from_request(
     req: &'a mut Request,
