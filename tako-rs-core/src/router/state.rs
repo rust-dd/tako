@@ -3,6 +3,7 @@
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
+use super::Mode;
 use super::Router;
 use crate::router_state::RouterState;
 #[cfg(feature = "signals")]
@@ -10,7 +11,7 @@ use crate::signals::Signal;
 #[cfg(feature = "signals")]
 use crate::signals::SignalArbiter;
 
-impl Router {
+impl<M: Mode> Router<M> {
   /// Stores `value` as this router's `T`, replacing an earlier one; `State<T>` reads it
   /// before falling back to the process-global [`get_state`](crate::state::get_state).
   ///

@@ -18,13 +18,15 @@ use crate::handler::BoxHandler;
 use crate::openapi::RouteOpenApi;
 #[cfg(feature = "plugins")]
 use crate::plugins::TakoPlugin;
+use crate::router::Mode;
+use crate::router::Shared;
 #[cfg(feature = "signals")]
 use crate::signals::SignalArbiter;
 use crate::types::BoxMiddleware;
 
 /// A registered route; chain its methods off the `Arc<Route>` that registration returns.
 #[doc(alias = "route")]
-pub struct Route {
+pub struct Route<M: Mode = Shared> {
   /// The full registered path, including any scope or nest prefix.
   pub path: Arc<str>,
   /// Per-thread copies of `path` handed out as `MatchedPath`, so concurrent
@@ -32,14 +34,14 @@ pub struct Route {
   matched_paths: ThreadLocal<Arc<str>>,
   pub(crate) parameter_keys: Vec<Arc<str>>,
   pub method: Method,
-  pub(crate) handler: BoxHandler,
+  pub(crate) handler: BoxHandler<M>,
   /// Every change must also set `has_middleware`, which dispatch checks to skip the chain.
-  pub(crate) middlewares: ArcSwap<Vec<BoxMiddleware>>,
+  pub(crate) middlewares: ArcSwap<Vec<BoxMiddleware<M>>>,
   pub(crate) has_middleware: AtomicBool,
   /// Whether trailing slash redirection is enabled.
   pub tsr: bool,
   #[cfg(feature = "plugins")]
-  pub(crate) plugins: RwLock<Vec<Arc<dyn TakoPlugin>>>,
+  pub(crate) plugins: RwLock<Vec<Arc<dyn TakoPlugin<M>>>>,
   /// Publishes plugin middleware before concurrent requests can proceed.
   #[cfg(feature = "plugins")]
   pub(crate) plugins_initialized: OnceLock<Result<(), String>>,
@@ -54,12 +56,17 @@ pub struct Route {
   /// Route-level SIMD JSON dispatch mode (set once at registration, lock-free reads).
   pub(crate) simd_json_mode: OnceLock<SimdJsonMode>,
   pub(crate) scoped_state: Option<Arc<crate::router_state::RouterState>>,
-  pub(crate) scoped_timeout: Option<Arc<crate::router::Router>>,
+  pub(crate) scoped_timeout: Option<Arc<crate::router::Router<M>>>,
   pub(crate) body_limit: Option<crate::extractors::body::BodyLimit>,
 }
 
-impl Route {
-  pub(crate) fn new(path: String, method: Method, handler: BoxHandler, tsr: Option<bool>) -> Self {
+impl<M: Mode> Route<M> {
+  pub(crate) fn new(
+    path: String,
+    method: Method,
+    handler: BoxHandler<M>,
+    tsr: Option<bool>,
+  ) -> Self {
     Self {
       parameter_keys: parameter_keys(&path),
       path: path.into(),
@@ -92,7 +99,7 @@ impl Route {
   }
 
   /// Copies the route under `new_path`; plugins are shared and their middleware is not added twice.
-  pub(crate) fn cloned_with_path(&self, new_path: String) -> Arc<Route> {
+  pub(crate) fn cloned_with_path(&self, new_path: String) -> Arc<Self> {
     let cloned = Self {
       parameter_keys: parameter_keys(&new_path),
       path: new_path.into(),

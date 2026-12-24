@@ -81,6 +81,8 @@ vespera = ["tako-rs-core/vespera"]
 tako-tracing = ["tako-rs-core/tako-tracing", "tako-rs-server/tako-tracing"]
 zstd = ["tako-rs-plugins/zstd", "tako-rs-core/zstd", "plugins"]
 jemalloc = ["dep:tikv-jemallocator"]
+# Thread-per-core servers run `Router::local()`, whose futures need not be `Send`; nightly only.
+local-router = ["tako-rs-core/local-router", "tako-rs-plugins/local-router", "tako-rs-server/local-router"]
 ip-filter = ["tako-rs-plugins/ip-filter"]
 hmac-signature = ["tako-rs-plugins/hmac-signature"]
 json-schema = ["tako-rs-plugins/json-schema"]

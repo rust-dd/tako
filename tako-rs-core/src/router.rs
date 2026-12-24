@@ -30,6 +30,7 @@ mod fast_path;
 mod introspection;
 mod layers;
 mod method_map;
+mod mode;
 mod mounting;
 #[cfg(all(test, feature = "plugins"))]
 mod plugin_tests;
@@ -44,4 +45,14 @@ pub use definition::Router;
 pub(crate) use fast_path::Dispatch;
 pub use layers::ErrorHandler;
 pub use layers::ErrorHandlerWithParts;
+#[doc(hidden)]
+pub use mode::AnyRouter;
+pub use mode::IntoBoxFuture;
+#[cfg(feature = "local-router")]
+pub use mode::Local;
+#[doc(hidden)]
+pub use mode::MaybeSend;
+pub use mode::Mode;
+pub(crate) use mode::Responding;
+pub use mode::Shared;
 pub use mounting::TAKO_ROUTES;

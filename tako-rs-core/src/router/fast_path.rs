@@ -8,6 +8,7 @@ use std::sync::atomic::Ordering;
 use http::Extensions;
 use http::Method;
 
+use super::Mode;
 use super::Router;
 use crate::conn_info::ConnInfo;
 use crate::extractors::Entries;
@@ -23,24 +24,24 @@ use crate::types::Request;
 /// How [`Router::begin`] handled a request.
 // Matched at once on the stack; boxing would allocate on every full-pipeline request.
 #[allow(clippy::large_enum_variant)]
-pub(crate) enum Dispatch {
+pub(crate) enum Dispatch<M: Mode = super::Shared> {
   /// The matched route's handler is running; the future yields its response.
-  Handler(HandlerFuture),
+  Handler(HandlerFuture<M::Kind>),
   /// The request needs middleware, a timeout, a response hook, or a fallback;
   /// finish it with [`Router::dispatch_full`].
   Full(Request),
 }
 
-impl Router {
+impl<M: Mode> Router<M> {
   /// Starts the handler at once when no middleware, timeout, guard, signal or error hook
   /// applies; with `peer` set, a plain route gets only the entries its extractors list.
-  pub(crate) fn begin(&self, req: Request, peer: Option<SocketAddr>) -> Dispatch {
+  pub(crate) fn begin(&self, req: Request, peer: Option<SocketAddr>) -> Dispatch<M> {
     let info = peer.map(ConnInfo::tcp);
     self.begin_with_info(req, info.as_ref())
   }
 
   /// Attaches transport metadata only when the handler or full pipeline can read it.
-  pub(crate) fn begin_with_info(&self, req: Request, info: Option<&ConnInfo>) -> Dispatch {
+  pub(crate) fn begin_with_info(&self, req: Request, info: Option<&ConnInfo>) -> Dispatch<M> {
     if req.method() == Method::HEAD || !self.serves_plain_routes() {
       return Dispatch::Full(with_info(req, info));
     }
@@ -52,7 +53,7 @@ impl Router {
     else {
       return Dispatch::Full(with_info(Request::from_parts(parts, body), info));
     };
-    let route: &Route = matched.value;
+    let route: &Route<M> = matched.value;
     if !self.is_plain(route) {
       return Dispatch::Full(with_info(Request::from_parts(parts, body), info));
     }
@@ -78,7 +79,7 @@ impl Router {
   fn attach_listed(
     &self,
     extensions: &mut Extensions,
-    route: &Route,
+    route: &Route<M>,
     params: &matchit::Params<'_, '_>,
     info: Option<&ConnInfo>,
     needs: Entries,
@@ -139,7 +140,7 @@ impl Router {
       && self.error_handler_with_parts.is_none()
   }
 
-  fn is_plain(&self, route: &Route) -> bool {
+  fn is_plain(&self, route: &Route<M>) -> bool {
     #[cfg(feature = "plugins")]
     if route.setup_plugins_once().is_err() {
       return false;
@@ -160,7 +161,7 @@ impl Router {
 
   /// Sets the state and body-limit entries for `route`, or for an unmatched request;
   /// a recycled map never carries router state, since recycling drops it.
-  pub(super) fn set_route_entries(&self, extensions: &mut Extensions, route: Option<&Route>) {
+  pub(super) fn set_route_entries(&self, extensions: &mut Extensions, route: Option<&Route<M>>) {
     if let Some(state) = self.state_for(route) {
       set_state(extensions, state);
     }
@@ -177,8 +178,8 @@ impl Router {
   }
 }
 
-impl Router {
-  fn state_for<'r>(&'r self, route: Option<&'r Route>) -> Option<&'r Arc<RouterState>> {
+impl<M: Mode> Router<M> {
+  fn state_for<'r>(&'r self, route: Option<&'r Route<M>>) -> Option<&'r Arc<RouterState>> {
     route
       .and_then(|route| route.scoped_state.as_ref())
       .or_else(|| {
@@ -255,9 +256,9 @@ fn drop_unset(extensions: &mut Extensions, set: Entries) {
 }
 
 /// Stores the matched parameters, reusing a recycled entry and its strings.
-pub(super) fn set_params(
+pub(super) fn set_params<M: Mode>(
   extensions: &mut Extensions,
-  route: &Route,
+  route: &Route<M>,
   params: &matchit::Params<'_, '_>,
 ) {
   if params.is_empty() {
@@ -280,7 +281,7 @@ pub(super) fn set_params(
 }
 
 /// Points the request's `MatchedPath` at `route`, reusing a recycled entry.
-pub(super) fn set_matched_path(extensions: &mut Extensions, route: &Route) {
+pub(super) fn set_matched_path<M: Mode>(extensions: &mut Extensions, route: &Route<M>) {
   match extensions.get_mut::<MatchedPath>() {
     Some(current) if *current.0 == *route.path => {}
     Some(current) => current.0 = route.matched_path(),
@@ -296,7 +297,7 @@ pub(super) fn clear_route_entries(extensions: &mut Extensions) {
   extensions.remove::<PathParams>();
 }
 
-fn route_key(route: &Route, key: &str) -> Arc<str> {
+fn route_key<M: Mode>(route: &Route<M>, key: &str) -> Arc<str> {
   route
     .parameter_keys
     .iter()

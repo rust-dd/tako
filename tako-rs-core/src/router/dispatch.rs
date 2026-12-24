@@ -10,6 +10,7 @@ use http_body::Body;
 use smallvec::SmallVec;
 
 use super::Dispatch;
+use super::Mode;
 use super::Router;
 use super::fast_path::clear_route_entries;
 use super::fast_path::set_matched_path;
@@ -28,12 +29,12 @@ pub(crate) fn empty_status_response(status: StatusCode) -> Response {
   crate::responder::FrameworkGenerated::mark(resp)
 }
 
-impl Router {
+impl<M: Mode> Router<M> {
   /// Runs `endpoint` behind the global middleware, so it also covers redirects, 405s and 404s.
-  pub(super) async fn run_with_global_middlewares_for_endpoint(
+  pub(crate) async fn run_with_global_middlewares_for_endpoint(
     &self,
     req: Request,
-    endpoint: BoxHandler,
+    endpoint: BoxHandler<M>,
   ) -> Response {
     if self.has_global_middleware.load(Ordering::Acquire) {
       Next {
@@ -147,7 +148,7 @@ impl Router {
   async fn dispatch_endpoint(
     &self,
     req: Request,
-    route: Option<&Route>,
+    route: Option<&Route<M>>,
     is_head: bool,
   ) -> Response {
     if let Some(route) = route {
@@ -225,7 +226,10 @@ impl Router {
         };
 
         self
-          .run_with_global_middlewares_for_endpoint(req, BoxHandler::new::<_, (Request,)>(handler))
+          .run_with_global_middlewares_for_endpoint(
+            req,
+            BoxHandler::from_send::<_, (Request,)>(handler),
+          )
           .await
       } else {
         // RFC 9110: a path routed only for other methods gets 405 with `Allow`, not 404.
@@ -246,7 +250,7 @@ impl Router {
           self
             .run_with_global_middlewares_for_endpoint(
               req,
-              BoxHandler::new::<_, (Request,)>(handler),
+              BoxHandler::from_send::<_, (Request,)>(handler),
             )
             .await
         } else if let Some(handler) = &self.fallback {
@@ -259,7 +263,7 @@ impl Router {
           self
             .run_with_global_middlewares_for_endpoint(
               req,
-              BoxHandler::new::<_, (Request,)>(handler),
+              BoxHandler::from_send::<_, (Request,)>(handler),
             )
             .await
         }
@@ -330,7 +334,7 @@ impl Router {
   }
 
   /// Answers 505 when the request's HTTP version differs from the route's guard.
-  fn enforce_protocol_guard(route: &Route, req: &Request) -> Option<Response> {
+  fn enforce_protocol_guard(route: &Route<M>, req: &Request) -> Option<Response> {
     if let Some(guard) = route.protocol_guard()
       && guard != req.version()
     {

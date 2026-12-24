@@ -29,6 +29,7 @@ pub use upgrades::UpgradeRegistry;
 pub(crate) use upgrades::UpgradeSession;
 pub use upgrades::UpgradeSupervisor;
 
+use crate::router::Mode;
 use crate::router::Router;
 
 /// What a connection speaks, with its settings.
@@ -80,7 +81,7 @@ where
 /// Gives one connection its own handle to the router, so per-request clones bump this count
 /// instead of the router's, whose cache line every worker thread would contend on.
 #[must_use]
-pub fn connection_router(router: &Arc<Router>) -> Arc<Arc<Router>> {
+pub fn connection_router<M: Mode>(router: &Arc<Router<M>>) -> Arc<Arc<Router<M>>> {
   Arc::new(Arc::clone(router))
 }
 

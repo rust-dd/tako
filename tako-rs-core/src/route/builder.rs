@@ -7,9 +7,12 @@ use std::time::Duration;
 use super::Route;
 use crate::extractors::json::SimdJsonMode;
 use crate::middleware::Next;
+use crate::middleware::Storable;
 #[cfg(feature = "plugins")]
 use crate::plugins::TakoPlugin;
 use crate::responder::Responder;
+use crate::router::IntoBoxFuture;
+use crate::router::Mode;
 #[cfg(feature = "signals")]
 use crate::signals::Signal;
 #[cfg(feature = "signals")]
@@ -17,20 +20,24 @@ use crate::signals::SignalArbiter;
 use crate::types::BoxMiddleware;
 use crate::types::Request;
 
-impl Route {
+impl<M: Mode> Route<M> {
   /// Adds middleware that runs after the router's global middleware.
   pub fn middleware<F, Fut, R>(&self, f: F) -> &Self
   where
-    F: Fn(Request, Next) -> Fut + Clone + Send + Sync + 'static,
-    Fut: std::future::Future<Output = R> + Send + 'static,
-    R: Responder + Send + 'static,
+    F: Fn(Request, Next<M>) -> Fut + Clone + Send + Sync + 'static,
+    Fut: std::future::Future<Output = R> + IntoBoxFuture<M>,
+    R: Responder + 'static,
   {
-    let mw: BoxMiddleware = Arc::new(move |req, next| {
-      let fut = f(req, next);
+    self.push_middleware(Arc::new(move |req, next| f(req, next).into_box()))
+  }
 
-      Box::pin(async move { fut.await.into_response() })
-    });
+  /// Adds a named [`Middleware`](crate::middleware::Middleware), as [`Route::middleware`] adds
+  /// a closure.
+  pub fn wrap<W: Storable<M>>(&self, middleware: W) -> &Self {
+    self.push_middleware(middleware.into_boxed())
+  }
 
+  fn push_middleware(&self, mw: BoxMiddleware<M>) -> &Self {
     // `rcu` retries on a concurrent update, so no registration is lost.
     self.middlewares.rcu(move |current| {
       let mut next = Vec::with_capacity(current.len() + 1);
@@ -73,7 +80,7 @@ impl Route {
   #[cfg_attr(docsrs, doc(cfg(feature = "plugins")))]
   pub fn plugin<P>(&self, plugin: P) -> &Self
   where
-    P: TakoPlugin + Clone + Send + Sync + 'static,
+    P: TakoPlugin<M> + Clone + Send + Sync + 'static,
   {
     self.plugins.write().push(Arc::new(plugin));
     self
@@ -86,7 +93,7 @@ impl Route {
     self
       .plugins_initialized
       .get_or_init(|| {
-        let mini_router = crate::router::Router::new();
+        let mini_router = crate::router::Router::<M>::empty();
 
         let plugins = self.plugins.read();
         for plugin in plugins.iter() {
