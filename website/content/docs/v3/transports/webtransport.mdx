@@ -19,22 +19,24 @@ enables `http3`.
 
 ```toml
 [dependencies]
-tako-rs = { version = "2", features = ["webtransport"] }
+tako-rs = { git = "https://github.com/rust-dd/tako", branch = "v3", features = ["webtransport"] }
 ```
 
 ## Accepting sessions
 
-A session starts as an HTTP/3 extended CONNECT request. It goes through the
-router like any other request, so path matching, extractors, and middleware such
-as authentication run first. Register a `CONNECT` route whose handler takes the
+A session starts as an HTTP/3 extended CONNECT request on an
+[`H3` listener](/docs/v3/transports/http3). It goes through the router like any
+other request, so path matching, extractors, and middleware such as
+authentication run first. Register a `CONNECT` route whose handler takes the
 `WebTransport` extractor and returns `on_session`:
 
 ```rust
 use tako::Method;
-use tako::TlsCert;
 use tako::router::Router;
-use tako::types::{BoxError, Response};
+use tako::server::H3;
+use tako::types::Response;
 use tako::webtransport::{WebTransport, WebTransportSession};
+use tako::{Backend, Server, ServerError, TlsCert};
 use tokio::io::AsyncWriteExt;
 
 async fn echo(wt: WebTransport) -> Response {
@@ -49,18 +51,14 @@ async fn echo(wt: WebTransport) -> Response {
   })
 }
 
-#[tokio::main]
-async fn main() -> Result<(), BoxError> {
+fn main() -> Result<(), ServerError> {
   let mut router = Router::new();
   router.route(Method::CONNECT, "/echo", echo);
 
-  tako::Server::builder()
-    .tls(TlsCert::pem_paths("cert.pem", "key.pem"))
-    .build()
-    .try_spawn_h3("0.0.0.0:4433", router)?
-    .result()
-    .await?;
-  Ok(())
+  Server::builder()
+    .thread_per_core(Backend::Tokio)
+    .listen(H3(TlsCert::pem_paths("cert.pem", "key.pem")), "0.0.0.0:4433")
+    .serve(router)
 }
 ```
 
@@ -125,9 +123,10 @@ The session and its streams are `Send`, so the example above hands each stream t
 </Tab>
 <Tab value="Compio">
 
-Serve the same router with `CompioServer::builder()` and `try_spawn_h3`. The
-session and its streams are `!Send` and stay on the connection's thread, so spawn
-per-stream work with `compio::runtime::spawn` and use the `futures::io` traits:
+Serve the same router with `.thread_per_core(Backend::Compio)` and the `compio`
+feature. The session and its streams are `!Send` and stay on the connection's
+thread, so the session callback may be `!Send`; spawn per-stream work with
+`compio::runtime::spawn` and use the `futures::io` traits:
 
 ```rust
 use futures_util::io::AsyncWriteExt;
@@ -173,27 +172,54 @@ The certificate must be an ECDSA P-256 certificate valid for at most 14 days.
 
 The `Quic(cert, handler)` listener in `tako::server` is a separate, lower-level
 transport. It binds a plain QUIC endpoint on a UDP address and hands each
-connection to your handler as a `RawQuicSession`, with no HTTP/3 or WebTransport
-handshake. Browsers cannot connect to it; use it for private QUIC tunnels between
-peers you control. It runs on both runtimes and needs the `http3` feature.
+connection to your handler as a `tako::server::RawQuicSession`, with no HTTP/3 or
+WebTransport handshake. Browsers cannot connect to it; use it for private QUIC
+tunnels between peers you control. It runs on both runtimes and needs the
+`http3` feature, not `webtransport`.
+
+```rust
+use tako::router::Router;
+use tako::server::{Quic, RawQuicSession};
+use tako::{Backend, Server, ServerError, TlsCert};
+
+async fn session(session: RawQuicSession) {
+  while let Ok(datagram) = session.read_datagram().await {
+    let _ = session.send_datagram(datagram);
+  }
+}
+
+fn main() -> Result<(), ServerError> {
+  Server::builder()
+    .thread_per_core(Backend::Tokio)
+    .listen(Quic(TlsCert::pem_paths("cert.pem", "key.pem"), session), "[::]:4433")
+    .serve(Router::new())
+}
+```
+
+The handler is an `Fn(RawQuicSession)` returning a future of `()`; on Tokio the
+future must be `Send`, on Compio it need not be. A `Quic` listener can sit next
+to HTTP listeners on the same server, sharing its shutdown and limits.
 
 <RustExample path="examples/raw-quic/src/main.rs" />
 
-`RawQuicSession` wraps the runtime's QUIC connection, a `quinn::Connection` on
-Tokio and a `compio::quic::Connection` on Compio, and exposes its stream and
-datagram surface directly:
+`RawQuicSession` exposes the connection's streams and datagrams:
 
 | Method | Purpose |
 |---|---|
 | `remote_address()` | Peer socket address. |
-| `accept_bi()` | Accept an incoming bidirectional stream (`SendStream`, `RecvStream`). |
-| `accept_uni()` | Accept an incoming unidirectional stream (`RecvStream`). |
-| `open_bi()` | Open a new bidirectional stream. |
-| `open_uni()` | Open a new unidirectional stream. |
+| `accept_bi()` | Accept an incoming bidirectional stream, as a send and a receive half. |
+| `accept_uni()` | Accept an incoming unidirectional stream. |
+| `open_bi()` | Open a new bidirectional stream once the peer's stream limit allows one. |
+| `open_uni()` | Open a new unidirectional stream once the peer's stream limit allows one. |
 | `read_datagram()` | Read an unreliable datagram. |
 | `send_datagram(bytes)` | Send an unreliable datagram. |
 | `close(code, reason)` | Close the session with a QUIC error code. |
-| `connection()` | Borrow the underlying connection for advanced use. |
+| `connection()` | Borrow the underlying QUIC connection for advanced use. |
+
+The stream, error and connection types come from the runtime's QUIC
+implementation, so they differ between Tokio and Compio; code that uses
+`connection()` or names those types is runtime-specific, and those types may
+still change before 3.0 ships.
 
 The listener shares the server's shutdown: it stops accepting, gives open
 sessions `ServerConfig::drain_timeout` to end, then closes the rest. Its QUIC
@@ -206,4 +232,5 @@ setting it keeps.
 ## Related
 
 - [HTTP/3](/docs/v3/transports/http3): the QUIC transport WebTransport runs on.
+- [Server](/docs/v3/server#listeners): the `H3` and `Quic` listeners next to the others.
 - [Feature flags](/docs/v3/reference/features): the `webtransport` feature.

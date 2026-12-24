@@ -12,15 +12,19 @@ features: [ws]
 # WebSocket
 
 WebSocket is not a separate listener: it lives inside an HTTP handler on an
-HTTP/1.1 listener, optionally over TLS. `WebSocketUpgrade::new(req, handler)`
-answers the RFC 6455 handshake and runs `handler` on the upgraded connection.
-Enable the `ws` feature; together with `compio` the same API runs on Compio.
+`Http`, `Http1` or `Tls` listener that negotiated HTTP/1.1.
+`WebSocketUpgrade::new(req, handler)` answers the RFC 6455 handshake and runs
+`handler` on the upgraded connection. Enable the `ws` feature; one
+implementation serves both runtimes.
 
 ```rust
 use tako::Method;
 use tako::responder::Responder;
+use tako::router::Router;
+use tako::server::Http1;
 use tako::types::Request;
 use tako::ws::WebSocketUpgrade;
+use tako::{Backend, Server, ServerError};
 
 async fn ws_echo(req: Request) -> impl Responder {
   WebSocketUpgrade::new(req, |mut ws| async move {
@@ -32,14 +36,14 @@ async fn ws_echo(req: Request) -> impl Responder {
   })
 }
 
-#[tokio::main]
-async fn main() {
-  let listener = tokio::net::TcpListener::bind("127.0.0.1:8080")
-    .await
-    .unwrap();
-  let mut router = tako::router::Router::new();
+fn main() -> Result<(), ServerError> {
+  let mut router = Router::new();
   router.route(Method::GET, "/ws/echo", ws_echo);
-  tako::Server::builder().build().spawn_http(listener, router).result().await.unwrap();
+
+  Server::builder()
+    .thread_per_core(Backend::Tokio)
+    .listen(Http1, "127.0.0.1:8080")
+    .serve(router)
 }
 ```
 
@@ -74,8 +78,8 @@ connection with code 1000. A handler that panics closes it with 1011.
 
 ## Server shutdown
 
-WebSocket sessions participate in the listener's shutdown on both runtimes,
-including per-thread workers and GraphQL subscriptions. Once draining starts,
+WebSocket sessions participate in the listener's shutdown on both runtimes and
+every worker model, GraphQL subscriptions included. Once draining starts,
 new upgrades return HTTP 503 and existing sessions send close code 1001.
 HTTP connections and WebSocket sessions share the configured drain deadline.
 
@@ -87,39 +91,23 @@ handles report a closed connection.
 
 ## Compio
 
-With the `compio` and `ws` features the same code runs on Compio. `WebSocket` is
-then `!Send`, and the handler runs on the connection's thread, so it may hold
-Compio's owned-buffer I/O types. `tako::time::sleep`, `sleep_until` and `timeout`
-run on either runtime.
-
-```rust
-use tako::Method;
-use tako::responder::Responder;
-use tako::types::Request;
-use tako::ws::WebSocketUpgrade;
-
-async fn ws_echo(req: Request) -> impl Responder {
-  WebSocketUpgrade::new(req, |mut ws| async move {
-    while let Some(Ok(message)) = ws.recv().await {
-      if (message.is_text() || message.is_binary()) && ws.send(message).await.is_err() {
-        break;
-      }
-    }
-  })
-}
-
-#[compio::main]
-async fn main() {
-  let listener = compio::net::TcpListener::bind("127.0.0.1:8080")
-    .await
-    .unwrap();
-  let mut router = tako::router::Router::new();
-  router.route(Method::GET, "/ws/echo", ws_echo);
-  tako::CompioServer::builder().build().spawn_http(listener, router).result().await.unwrap();
-}
-```
+With the `compio` and `ws` features, the same handler runs on Compio: only the
+backend changes, to `.thread_per_core(Backend::Compio)`. `WebSocket` is then
+`!Send`, and the session handler runs on the connection's thread, so it may be
+`!Send` and hold Compio's owned-buffer I/O types. Use `tako::time::sleep`,
+`sleep_until` and `timeout` for timers in a session; they run on either runtime.
+See [Timers on either runtime](/docs/v3/concepts/runtimes#timers-on-either-runtime).
 
 <RustExample path="examples/websocket-compio/src/main.rs" />
+
+## `!Send` sessions on a local router
+
+On Tokio, a `WebSocketUpgrade` session handler must be `Send`. With the nightly
+`local-router` feature, `tako::ws::LocalWebSocketUpgrade` is an extractor whose
+session handler may be `!Send` and runs on the thread-per-core worker that
+accepted the upgrade. Its value is `!Send`, so a handler that uses it compiles
+only on a `Router::local()`. It has the same configuration methods as
+`WebSocketUpgrade`. See [Local routers](/docs/v3/local-router#websocket-sessions).
 
 ## Configuration
 
@@ -139,16 +127,18 @@ handler runs:
 
 ```rust
 use std::time::Duration;
+use tako::responder::Responder;
+use tako::types::Request;
 use tako::ws::WebSocketUpgrade;
 
-# fn _doc(req: tako::types::Request) -> impl tako::responder::Responder {
-WebSocketUpgrade::new(req, |ws| async move { /* ... */ })
-  .protocols(["chat", "superchat"])
-  .max_message_size(1 << 20)
-  .allowed_origins(["https://app.example.com"])
-  .upgrade_timeout(Duration::from_secs(10))
-  .max_lifetime(Duration::from_secs(3600))
-# }
+async fn chat(req: Request) -> impl Responder {
+  WebSocketUpgrade::new(req, |_ws| async move {})
+    .protocols(["chat", "superchat"])
+    .max_message_size(1 << 20)
+    .allowed_origins(["https://app.example.com"])
+    .upgrade_timeout(Duration::from_secs(10))
+    .max_lifetime(Duration::from_secs(3600))
+}
 ```
 
 Pings are answered while the handler reads. To detect idle peers, send your own
@@ -157,8 +147,10 @@ detect idle peers.
 
 ## TLS listeners
 
-`examples/websocket-tls` serves wss on a TLS listener. Upgrades negotiate
-HTTP/1.1; HTTP/2 Extended CONNECT (RFC 8441) is not supported. Invalid upgrade
+For `wss://`, register the same handler on a router served by a `Tls(cert)`
+listener; `examples/websocket-tls` does that with
+`.listen(Tls(TlsCert::pem_paths("cert.pem", "key.pem")), addr)`. Upgrades
+negotiate HTTP/1.1; HTTP/2 Extended CONNECT (RFC 8441) is not supported. Invalid upgrade
 methods return 405, unsupported WebSocket versions return 426 with
 `Sec-WebSocket-Version: 13`, and malformed handshake headers or keys return 400.
 
@@ -166,5 +158,6 @@ methods return 405, unsupported WebSocket versions return 426 with
 
 - [Routing](/docs/v3/routing) — registering the upgrade handler as a route.
 - [HTTP](/docs/v3/transports/http) — the listeners WebSocket rides on.
+- [Local routers](/docs/v3/local-router) — `!Send` handlers and `LocalWebSocketUpgrade`.
 - [Streams](/docs/v3/streams) — SSE and other streaming responses.
 - [Feature flags](/docs/v3/reference/features) — the `ws` feature.

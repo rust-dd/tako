@@ -8,85 +8,81 @@ status: stable
 
 # Transports
 
-Tako runs the same `Router` across many transports. A single `ServerConfig`
-flows into every one of them, so header read timeouts, keep-alive, drain
-timeout, max connections, H2 caps, H3 caps, and the PROXY read timeout are all
-sourced from one struct. You pick which transport a listener serves at spawn
-time — the routing, middleware, and observability model does not change.
+Tako runs the same `Router` across many transports. Each transport is a
+listener protocol on the one [server builder](/docs/v3/server): you add a
+`.listen(protocol, address)` call per transport, and every listener shares the
+router, the `ServerConfig` and the shutdown. Header read timeouts, keep-alive,
+drain timeout, max connections, HTTP/2 and HTTP/3 caps, and the PROXY read
+timeout all come from that one struct.
 
 ## Transport matrix
 
-| Transport | Tokio | Compio | Feature flag |
-|---|---|---|---|
-| HTTP/1.1 | yes | yes | *default* |
-| HTTP/2 | yes | yes | `http2` |
-| HTTP/3 (QUIC) | yes | yes | `http3` |
-| TLS (rustls) | yes | yes | `tls` / `compio-tls` |
-| WebSocket | yes | yes | `ws` |
-| WebTransport | yes | yes | `webtransport` |
-| SSE | yes | yes | `sse` |
-| gRPC (unary and streaming) | yes | yes | `grpc` |
-| Raw TCP | yes | yes | *default* |
-| Raw UDP | yes | yes | `udp` |
-| Raw QUIC | yes | yes | `http3` |
-| Unix sockets | yes | yes | *default* (unix only) |
-| PROXY protocol v1/v2 | yes | yes | `proxy-protocol` |
+| Transport | Listener or API | Tokio | Compio | Feature flag |
+|---|---|---|---|---|
+| HTTP/1.1 | `Http`, `Http1` | yes | yes | *default* |
+| HTTP/2 cleartext (h2c) | `Http`, `H2c` | yes | yes | `http2` |
+| TLS (rustls), HTTP/2 via ALPN | `Tls(cert)` | yes | yes | `tls` (+ `http2`) |
+| HTTP/3 (QUIC) | `H3(cert)` | yes | yes | `http3` |
+| WebSocket | `WebSocketUpgrade` in a handler | yes | yes | `ws` |
+| WebTransport | `WebTransport` in a handler on `H3` | yes | yes | `webtransport` |
+| SSE | `Sse` responder | yes | yes | `sse` |
+| gRPC (unary and streaming) | handlers on `H2c` or `Tls` | yes | yes | `grpc` + `http2` |
+| Raw TCP | `Tcp(handler)` | yes | yes | *default* |
+| Raw UDP | `Udp(handler)` | yes | yes | `udp` |
+| Raw QUIC | `Quic(cert, handler)` | yes | yes | `http3` |
+| Unix sockets | any HTTP listener on `Unix(path)`, or `RawUnix(handler)` | yes | yes | *default* (Unix only) |
+| PROXY protocol v1/v2 | `Proxy(Http1)` | yes | yes | `proxy-protocol` |
 
-Every transport runs on both runtimes: HTTP/2 over TLS, cleartext h2c, HTTP/3,
-WebTransport, raw TCP/UDP/QUIC, Unix sockets, PROXY protocol, gRPC handlers,
-WebSocket, and SSE. See [Runtimes](/docs/v3/concepts/runtimes) and the
+Every transport runs on both runtimes. The listener protocols live in
+`tako::server`. On Compio, TLS needs `compio` plus `tls`. See
+[Runtimes](/docs/v3/concepts/runtimes) and the
 [feature reference](/docs/v3/reference/features).
 
 ## How transports attach to a server
 
-Use `Server::builder()` on Tokio or `CompioServer::builder()` on Compio.
-The `try_spawn_*` methods validate configuration before returning a handle;
-`handle.result().await` reports asynchronous startup and serving errors. Both
-return `ServerError`, which implements `std::error::Error`, so `?` converts it
-into `anyhow`, `eyre`, or your own error type.
-`shutdown(timeout).await` stops acceptance and bounds the drain. Raw socket
-and per-thread servers keep their own helper functions.
+Pick a worker model, add one listener per transport, then `serve` or `start`.
+`start` binds every socket, loads every certificate and returns a
+`ServerHandle`; `serve` also waits for Ctrl+C or SIGTERM and drains.
 
 ```rust
 use std::time::Duration;
-use tako::{Server, ServerConfig};
 use tako::router::Router;
-use tokio::net::TcpListener;
+use tako::server::{Http, Tls};
+use tako::{Backend, Server, ServerConfig, ServerError, TlsCert};
 
-#[tokio::main]
-async fn main() -> Result<(), tako::types::BoxError> {
-  let listener = TcpListener::bind("127.0.0.1:8080").await?;
+fn main() -> Result<(), ServerError> {
   let mut router = Router::new();
   router.route(tako::Method::GET, "/", || async { "hi" });
 
-  let server = Server::builder()
+  Server::builder()
+    .thread_per_core(Backend::Tokio)
     .config(ServerConfig {
       drain_timeout: Duration::from_secs(30),
       max_connections: Some(10_000),
       ..ServerConfig::default()
     })
-    .build();
-
-  let handle = server.try_spawn_http(listener, router)?;
-  tako::shutdown_signal().await?;
-  handle.shutdown(Duration::from_secs(30)).await;
-  Ok(())
+    .listen(Http, "0.0.0.0:8080")
+    .listen(Tls(TlsCert::pem_paths("cert.pem", "key.pem")), "0.0.0.0:8443")
+    .serve(router)
 }
 ```
 
-The handle is runtime-agnostic — both `Server` (tokio) and `CompioServer`
-(compio) return the same `ServerHandle` type.
+`ServerError` implements `std::error::Error`, so `?` converts it into `anyhow`,
+`eyre`, or your own error type. A port in use or a certificate that does not
+load is an error from `serve` or `start`, before any request is served. The
+[Server](/docs/v3/server) page covers worker models, addresses, `ServerHandle`
+and every `ServerConfig` field.
 
 ## Per-transport pages
 
 - [HTTP](/docs/v3/transports/http) — HTTP/1.1, HTTP/2 cleartext (h2c), and HTTP/2
   over TLS via ALPN.
 - [HTTP/3](/docs/v3/transports/http3) — HTTP/3 over QUIC on either runtime; TLS required.
-- [WebSocket](/docs/v3/transports/websocket) — RFC-6455 upgrade inside an HTTP
+- [WebSocket](/docs/v3/transports/websocket) — RFC 6455 upgrade inside an HTTP
   handler, on both runtimes.
 - [WebTransport](/docs/v3/transports/webtransport) — W3C WebTransport sessions on the
-  HTTP/3 server, reachable from browsers; requires the `webtransport` feature.
-- [SSE](/docs/v3/streams) — Server-Sent Events; see the Streams primitives.
+  HTTP/3 server, reachable from browsers, plus raw QUIC listeners.
+- [SSE](/docs/v3/transports/sse) — Server-Sent Events from any HTTP handler.
 - [gRPC](/docs/v3/transports/grpc) — unary and streaming RPCs with protobuf.
 - [TCP / UDP / Unix](/docs/v3/transports/tcp-udp-unix) — raw byte transports and
   Unix domain sockets.
@@ -96,14 +92,16 @@ The handle is runtime-agnostic — both `Server` (tokio) and `CompioServer`
 ## WebSocket, SSE, and the HTTP handler
 
 WebSocket and SSE live inside HTTP handlers. `WebSocketUpgrade::new(req, handler)`
-performs an HTTP/1.1 Upgrade; it works over plain HTTP/1.1 and TLS negotiated as HTTP/1.1.
-HTTP/2 Extended CONNECT is not implemented. `tako::sse::Sse` wraps a stream in a
-`text/event-stream` response and can use any supported HTTP transport.
+performs an HTTP/1.1 Upgrade; it works on `Http`, `Http1` and on `Tls` connections
+that negotiated HTTP/1.1. HTTP/2 Extended CONNECT is not implemented.
+`tako::sse::Sse` wraps a stream in a `text/event-stream` response and works on
+any HTTP listener.
 
 ## Raw transports
 
-`spawn_tcp_raw` / `tako::server_tcp::serve_tcp` and `spawn_udp_raw` /
-`tako::server_udp::serve_udp` skip the HTTP layer entirely. The handler closure
-receives each accepted stream (TCP) or datagram (UDP), so you can implement a
-custom line protocol, relay, or proxy. These do not use a `Router`. See
-[TCP / UDP / Unix](/docs/v3/transports/tcp-udp-unix).
+`Tcp(handler)`, `Udp(handler)`, `RawUnix(handler)` and `Quic(cert, handler)` skip
+the HTTP layer. The handler receives each accepted stream, datagram or QUIC
+connection, so you can implement a custom line protocol, relay, or proxy. They do
+not use the router, but they share the server's limits and shutdown. See
+[TCP / UDP / Unix](/docs/v3/transports/tcp-udp-unix) and
+[raw QUIC](/docs/v3/transports/webtransport#raw-quic-sessions).

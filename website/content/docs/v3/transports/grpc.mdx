@@ -15,12 +15,13 @@ Tako serves gRPC by treating each method as a normal HTTP route. There is no
 separate gRPC server: a gRPC handler is an ordinary async function registered on
 the same [`Router`](/docs/v3/routing) as your REST endpoints. All four RPC shapes are
 supported: unary, server streaming, client streaming, and bidirectional. The
-helpers live in `tako-rs-core` behind `grpc` and work on either runtime. Use an
-HTTP/2 listener: h2c or TLS on either runtime (TLS on Compio needs `compio-tls`).
+helpers live in `tako-rs-core` behind `grpc` and work on either runtime. Serve
+them on an HTTP/2 listener: `H2c`, `Http`, or `Tls(cert)` with ALPN `h2`
+(TLS on Compio is `compio` plus `tls`).
 
 ```toml
 [dependencies]
-tako-rs = { version = "2", features = ["grpc", "http2"] }
+tako-rs = { git = "https://github.com/rust-dd/tako", branch = "v3", features = ["grpc", "http2"] }
 prost = "0.14"
 futures-util = "0.3"
 ```
@@ -195,57 +196,29 @@ survives the trip.
 
 A gRPC method maps to `POST /<package>.<Service>/<Method>`. Register it like any
 other route. gRPC requires HTTP/2 on the wire, so enable the `http2` feature and
-serve over a transport that negotiates h2: `try_spawn_h2c` for cleartext behind a
-proxy, or TLS with ALPN (see [HTTP](/docs/v3/transports/http)):
-
-<Tabs items={['Tokio','Compio']}>
-<Tab value="Tokio">
+serve on a listener that speaks it: `H2c` for cleartext behind a proxy, `Http` to
+accept HTTP/1.1 on the same port too, or `Tls(cert)`, whose ALPN offers `h2`
+(see [HTTP](/docs/v3/transports/http)):
 
 ```rust
 use tako::Method;
 use tako::router::Router;
-use tako::types::BoxError;
+use tako::server::H2c;
+use tako::{Backend, Server, ServerError};
 
-#[tokio::main]
-async fn main() -> Result<(), BoxError> {
+fn main() -> Result<(), ServerError> {
   let mut router = Router::new();
   router.route(Method::POST, "/grpc.Greeter/SayHello", say_hello);
 
-  let listener = tokio::net::TcpListener::bind("127.0.0.1:8080").await?;
-  tako::Server::builder()
-    .build()
-    .try_spawn_h2c(listener, router)?
-    .result()
-    .await?;
-  Ok(())
+  Server::builder()
+    .thread_per_core(Backend::Tokio)
+    .listen(H2c, "127.0.0.1:50051")
+    .serve(router)
 }
 ```
 
-</Tab>
-<Tab value="Compio">
-
-```rust
-use tako::Method;
-use tako::router::Router;
-use tako::types::BoxError;
-
-#[compio::main]
-async fn main() -> Result<(), BoxError> {
-  let mut router = Router::new();
-  router.route(Method::POST, "/grpc.Greeter/SayHello", say_hello);
-
-  let listener = compio::net::TcpListener::bind("127.0.0.1:8080").await?;
-  tako::CompioServer::builder()
-    .build()
-    .try_spawn_h2c(listener, router)?
-    .result()
-    .await?;
-  Ok(())
-}
-```
-
-</Tab>
-</Tabs>
+On Compio, enable `compio` and write `Backend::Compio`; the handlers do not
+change.
 
 <Callout type="info">
 The path string is the gRPC contract — it must be the exact
@@ -272,7 +245,7 @@ async fn slow_count(deadline: Option<GrpcDeadline>, req: GrpcRequest<Number>) ->
     if value > last {
       return None;
     }
-    tokio::time::sleep(Duration::from_millis(200)).await;
+    tako::time::sleep(Duration::from_millis(200)).await;
     Some((Ok(Number { value }), value + 1))
   });
   GrpcServerStream::new(numbers).with_deadline(deadline)
@@ -280,7 +253,9 @@ async fn slow_count(deadline: Option<GrpcDeadline>, req: GrpcRequest<Number>) ->
 ```
 
 In a unary handler, bound the work with `deadline.remaining()`, for example with
-`tokio::time::timeout`. Parsing is overflow-safe: an absurdly large value is
+`tako::time::timeout`. Reply streams must be `Send`, and with the `compio`
+feature `tako::time` timers are `!Send`, so a reply stream on Compio cannot
+wait on them. Parsing is overflow-safe: an absurdly large value is
 treated as "no deadline" rather than panicking. The first call to
 `read_grpc_deadline(&mut req)` or either deadline extractor stores the absolute
 deadline in the request extensions. Repeated request or parts extraction,

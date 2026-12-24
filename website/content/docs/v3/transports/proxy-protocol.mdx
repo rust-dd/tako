@@ -24,17 +24,19 @@ both runtimes.
 
 ## Serving with PROXY protocol
 
-`try_spawn_proxy_protocol` serves your [`Router`](/docs/v3/routing) exactly like
-[`try_spawn_http`](/docs/v3/transports/http), but reads and strips the PROXY header on
-each connection before dispatching. A handler that reports what the server
-recovered:
+The `Proxy(Http1)` listener serves your [`Router`](/docs/v3/routing) like an
+[`Http1`](/docs/v3/transports/http) listener, but reads and strips the PROXY header
+on each connection before the first request. A handler that reports what the
+server recovered:
 
 ```rust
 use tako::Method;
 use tako::proxy_protocol::ProxyHeader;
 use tako::responder::Responder;
 use tako::router::Router;
-use tako::types::{BoxError, Request};
+use tako::server::{Http1, Proxy};
+use tako::types::Request;
+use tako::{Backend, Server, ServerError};
 
 async fn handler(req: Request) -> impl Responder {
   let real_addr = req
@@ -51,48 +53,26 @@ async fn handler(req: Request) -> impl Responder {
 
   format!("Real client: {real_addr}\nPROXY header: {proxy_info}\n")
 }
-```
 
-Serve it on either runtime:
-
-<Tabs items={['Tokio','Compio']}>
-<Tab value="Tokio">
-
-```rust
-#[tokio::main]
-async fn main() -> Result<(), BoxError> {
-  let listener = tokio::net::TcpListener::bind("127.0.0.1:8080").await?;
+fn main() -> Result<(), ServerError> {
   let mut router = Router::new();
   router.route(Method::GET, "/", handler);
 
-  let handle = tako::Server::builder()
-    .build()
-    .try_spawn_proxy_protocol(listener, router)?;
-  handle.result().await?;
-  Ok(())
+  Server::builder()
+    .thread_per_core(Backend::Tokio)
+    .listen(Proxy(Http1), "127.0.0.1:8080")
+    .serve(router)
 }
 ```
 
-</Tab>
-<Tab value="Compio">
+On Compio, enable `compio` and write `Backend::Compio`; the handler does not
+change. `Proxy` wraps `Http1` only, and needs a TCP address: a `"host:port"`, a
+`SocketAddr`, or a bound `std::net::TcpListener`. A connection whose first bytes
+are not a valid v1 or v2 header is closed. Put the PROXY listener on its own port
+and let only the load balancer reach it; other listeners of the same server can
+serve direct clients.
 
-```rust
-#[compio::main]
-async fn main() -> Result<(), BoxError> {
-  let listener = compio::net::TcpListener::bind("127.0.0.1:8080").await?;
-  let mut router = Router::new();
-  router.route(Method::GET, "/", handler);
-
-  let handle = tako::CompioServer::builder()
-    .build()
-    .try_spawn_proxy_protocol(listener, router)?;
-  handle.result().await?;
-  Ok(())
-}
-```
-
-</Tab>
-</Tabs>
+<RustExample path="examples/proxy-protocol/src/main.rs" />
 
 ## What handlers see
 
@@ -141,43 +121,49 @@ per-connection allocation.
 </Callout>
 
 <Callout type="info">
-The PROXY header is parsed under a `proxy_read_timeout` (from
-[`ServerConfig`](/docs/v3/concepts/runtimes)) so a client that connects but never
-sends the header cannot pin a worker task forever.
+The PROXY header is read under `ServerConfig::proxy_read_timeout` (10 s by
+default), so a client that connects but never sends the header cannot hold a
+connection slot forever. The reader never takes bytes past the header, and a v1
+line longer than the 107 bytes the specification allows is rejected.
 </Callout>
 
 ## Manual parsing on raw TCP
 
 If you are running a custom protocol over [raw TCP](/docs/v3/transports/tcp-udp-unix)
-rather than HTTP, call `tako::proxy_protocol::read_proxy_protocol(&mut stream)`
-yourself. It consumes the header and leaves the stream positioned at the start of
-your protocol data. The same code compiles on Compio, where `serve_tcp` hands the
-handler a compio stream and `read_proxy_protocol` reads it through compio I/O:
+rather than HTTP, call `tako::proxy_protocol::read_proxy_protocol(&mut stream)` in
+a `Tcp` handler. It consumes the header and leaves the stream positioned at the
+start of your protocol data; a malformed header is an `InvalidData` error. With
+the `compio` feature the same function reads a Compio stream through Compio I/O.
 
 ```rust
+use std::io;
+use std::net::SocketAddr;
 use tako::proxy_protocol::read_proxy_protocol;
-use tako::server_tcp::serve_tcp;
+use tako::router::Router;
+use tako::server::Tcp;
+use tako::{Backend, Server, ServerError};
+use tokio::net::TcpStream;
 
-#[tokio::main]
-async fn main() -> std::io::Result<()> {
-  serve_tcp("0.0.0.0:8080", |mut stream, _addr| {
-    Box::pin(async move {
-      let header = read_proxy_protocol(&mut stream).await?;
-      eprintln!("real client: {:?}", header.source);
-      Ok(())
-    })
-  })
-  .await?;
+async fn relay(mut stream: TcpStream, _balancer: SocketAddr) -> io::Result<()> {
+  let header = read_proxy_protocol(&mut stream).await?;
+  eprintln!("real client: {:?}", header.source);
   Ok(())
+}
+
+fn main() -> Result<(), ServerError> {
+  Server::builder()
+    .thread_per_core(Backend::Tokio)
+    .listen(Tcp(relay), "0.0.0.0:8080")
+    .serve(Router::new())
 }
 ```
 
 ## Configuration and shutdown
 
 Pass a `ServerConfig` to the builder with `.config(…)` for connection caps,
-keep-alive, header and drain timeouts, and the PROXY read timeout — all sourced
-from one struct, as with every other transport. The returned `ServerHandle` drives
-graceful shutdown.
+keep-alive, header and drain timeouts, and the PROXY read timeout — the same
+struct every listener uses. `start` returns a `ServerHandle` that drives graceful
+shutdown. See [Server](/docs/v3/server#configuration).
 
 ## Testing
 
@@ -192,3 +178,7 @@ printf 'PROXY TCP4 192.168.1.100 10.0.0.1 56324 8080\r\nGET / HTTP/1.1\r\nHost: 
 
 - `examples/proxy-protocol` — HTTP server reading the real client address from the
   PROXY header, with a `nc`-based v1 test command.
+
+The header types (`ProxyHeader`, `ProxyVersion`, `ProxyTransport`, `ProxyTlv`,
+`ProxyTlsInfo`) are re-exported from `tako::proxy_protocol`; the parser itself has
+no I/O and is the same on both runtimes.

@@ -1,6 +1,6 @@
 ---
 title: HTTP/3
-description: Serve HTTP/3 over QUIC on Tokio (quinn) or Compio (compio-quic) with mandatory TLS, congestion control, and stream caps.
+description: Serve HTTP/3 over QUIC on Tokio or Compio with an H3 listener, mandatory TLS, Alt-Svc, congestion control, and stream caps.
 category: transport
 since: 2.0.0
 status: stable
@@ -11,73 +11,50 @@ features: [http3]
 
 # HTTP/3
 
-HTTP/3 runs over QUIC (UDP) with the `h3` crate for the protocol: `quinn` drives
-QUIC on Tokio and `compio-quic` on Compio. It is gated behind the `http3` feature.
+HTTP/3 runs over QUIC (UDP) behind the `http3` feature, on both Tokio and Compio.
 The same `Router` you use for HTTP/1.1 and HTTP/2 drives HTTP/3 unchanged, and
-handlers see a `ConnInfo` whose transport is `Http3`.
+handlers see a `ConnInfo` whose transport is `Http3`. Add an `H3(cert)` listener
+to any server.
 
 <Callout type="warn">
-TLS is **mandatory** for QUIC, so a `TlsCert` is always required. On Compio a
-request body is bound to the runtime thread that received it, like every compio
-task; moving it to another thread panics. Enable `webtransport` to also accept
-[WebTransport sessions](/docs/v3/transports/webtransport) on the same server.
+TLS is **mandatory** for QUIC, so `H3` always takes a `TlsCert`. HTTP/3 and
+WebTransport serve shared routers only: a [local router](/docs/v3/local-router)
+on a server with an `H3` listener fails at `start` with a `ServerError`. Enable
+`webtransport` to also accept [WebTransport sessions](/docs/v3/transports/webtransport)
+on the same listener.
 </Callout>
 
 ## Quickstart
 
-QUIC binds a UDP socket, not a `TcpListener`, so the address is passed at spawn
-time. `spawn_h3` returns a handle for startup errors and shutdown; `try_spawn_h3`
-binds before returning, so certificate and bind errors surface immediately.
-
-<Tabs items={['Tokio','Compio']}>
-<Tab value="Tokio">
+QUIC binds a UDP socket, so the address of an `H3` listener is a UDP socket
+address: `"host:port"` or a `SocketAddr`. A Unix path or an already bound TCP
+listener is an error from `start`.
 
 ```rust
-use anyhow::Result;
 use tako::Method;
 use tako::responder::Responder;
 use tako::router::Router;
+use tako::server::H3;
+use tako::{Backend, Server, ServerError, TlsCert};
 
 async fn hello() -> impl Responder {
   "Hello, HTTP/3 World!".into_response()
 }
 
-#[tokio::main]
-async fn main() -> Result<()> {
+fn main() -> Result<(), ServerError> {
   let mut router = Router::new();
   router.route(Method::GET, "/", hello);
 
-  tako::Server::builder()
-    .tls(tako::TlsCert::pem_paths("cert.pem", "key.pem"))
-    .build().spawn_h3("[::]:4433", router).result().await?;
-  Ok(())
+  Server::builder()
+    .thread_per_core(Backend::Tokio)
+    .listen(H3(TlsCert::pem_paths("cert.pem", "key.pem")), "[::]:4433")
+    .serve(router)
 }
 ```
 
-</Tab>
-<Tab value="Compio">
-
-```rust
-use tako::router::Router;
-use tako::types::BoxError;
-use tako::{CompioServer, TlsCert};
-
-#[compio::main]
-async fn main() -> Result<(), BoxError> {
-  let mut router = Router::new();
-  router.get("/", || async { "Hello, HTTP/3 World!" });
-
-  let handle = CompioServer::builder()
-    .tls(TlsCert::pem_paths("cert.pem", "key.pem"))
-    .build()
-    .try_spawn_h3("[::]:4433", router)?;
-  handle.result().await?;
-  Ok(())
-}
-```
-
-</Tab>
-</Tabs>
+On Compio, enable `compio` and write `Backend::Compio`; nothing else changes.
+The certificate loads and the UDP socket binds inside `serve` or `start`, so a
+bad certificate or a port in use is an error there.
 
 Test with a recent curl:
 
@@ -87,49 +64,48 @@ curl --http3 -k https://localhost:4433/
 
 <RustExample path="examples/hello-world-http3/src/main.rs" />
 
-## The Server builder
+## HTTP/3 next to HTTP/1.1 and HTTP/2
 
-For graceful drain and an owned shutdown handle, build a `Server`, attach a
-`TlsCert`, and call `spawn_h3` with the bind address. It returns the same
-`ServerHandle` as every other transport.
+Browsers find HTTP/3 through `Alt-Svc`. Serve TLS on TCP and HTTP/3 on UDP, on
+the same port number if you like, with one `TlsCert`:
 
 ```rust
-use tako::{Server, TlsCert};
 use tako::router::Router;
+use tako::server::{H3, Tls};
+use tako::{Backend, Server, ServerError, TlsCert};
 
-#[tokio::main]
-async fn main() -> anyhow::Result<()> {
+fn main() -> Result<(), ServerError> {
   let mut router = Router::new();
-  router.route(tako::Method::GET, "/", || async { "Hello over HTTP/3" });
+  router.get("/", || async { "Hello over any HTTP version" });
 
-  let server = Server::builder()
-    .tls(TlsCert::pem_paths("cert.pem", "key.pem"))
-    .build();
-
-  let handle = server.spawn_h3("[::]:4433", router);
-  handle.join().await;
-  Ok(())
+  let cert = TlsCert::pem_paths("cert.pem", "key.pem");
+  Server::builder()
+    .thread_per_core(Backend::Tokio)
+    .listen(Tls(cert.clone()), "0.0.0.0:8443")
+    .listen(H3(cert), "0.0.0.0:8443")
+    .serve(router)
 }
 ```
 
-Without a `TlsCert`, `spawn_h3` reports the error through `result()` and
-`try_spawn_h3` returns it immediately — QUIC cannot run without TLS. Every
-`TlsCert` variant (PEM paths, DER, `Resolver`, mTLS) flows through the same
-rustls-config helper as HTTPS.
+The responses of the `Tls` listener then carry `Alt-Svc: h3=":8443"; ma=86400`,
+naming the bound UDP port of the first `H3` listener, and replace any `Alt-Svc` a
+handler set. See [Alt-Svc](/docs/v3/server#alt-svc).
 
-## Per-thread workers
+An `H3` listener always offers the ALPN protocol `h3` and accepts no 0-RTT early
+data. Every `TlsCert` variant works: PEM paths, DER, a resolver, mutual TLS, or a
+prebuilt `TlsCert::rustls(config)`, whose ALPN list the listener replaces with
+`h3`. See [TLS certificates](/docs/v3/server#tls-certificates).
 
-`try_spawn_h3_per_thread(addr, router, workers)` runs one QUIC endpoint per
-worker thread, each on its own `SO_REUSEPORT` UDP socket and current-thread
-runtime, so a connection and its requests never leave the thread that received
-its first packet. It returns the same `ServerHandle` as `try_spawn_h3`. The
-kernel picks a socket from the client's address and port, so a client whose
-address changes mid-connection may reach a worker that does not know the
-connection: QUIC connection migration is not supported in this mode.
+## Thread-per-core
+
+With `thread_per_core`, each worker binds its own `SO_REUSEPORT` UDP socket on
+the listener's port, so a connection and its requests stay on one worker. A
+`multi_threaded` server has one UDP socket per `H3` listener. See
+[Worker models](/docs/v3/server#worker-models).
 
 ## Tuning QUIC
 
-HTTP/3 knobs live on `ServerConfig` alongside the HTTP/1 and HTTP/2 settings and
+HTTP/3 knobs live on `ServerConfig` alongside the HTTP/1.1 and HTTP/2 settings and
 apply on both runtimes:
 
 | Field | Purpose |
@@ -138,38 +114,34 @@ apply on both runtimes:
 | `h3_max_concurrent_uni_streams` | Cap on client-initiated unidirectional streams (default 8). |
 | `h3_max_idle_timeout` | Idle timeout with no QUIC packets either direction (default 30 s). |
 | `h3_congestion` | Congestion controller: `Cubic` (default), `NewReno`, or `Bbr`. |
-| `h3_enable_datagrams` | Enable QUIC datagrams (RFC 9221) on the connection. |
+| `h3_enable_datagrams` | Enable QUIC datagrams (RFC 9221) on the connection; always on with `webtransport`. |
 | `h3_use_retry` | Issue a QUIC Retry packet to validate source addresses (anti-amplification). |
-| `h3_goaway_grace` | Per-connection grace for in-flight streams after GOAWAY. |
+| `h3_goaway_grace` | Per-connection grace for in-flight streams after GOAWAY (default 10 s). |
 
 ```rust
-use tako::{Server, ServerConfig, TlsCert};
 use tako::router::Router;
-use tako_rs_server::H3Congestion;
+use tako::server::H3;
+use tako::{Backend, H3Congestion, Server, ServerConfig, ServerError, TlsCert};
 
-#[tokio::main]
-async fn main() -> anyhow::Result<()> {
+fn main() -> Result<(), ServerError> {
   let mut router = Router::new();
   router.route(tako::Method::GET, "/", || async { "h3 tuned" });
 
-  let server = Server::builder()
-    .tls(TlsCert::pem_paths("cert.pem", "key.pem"))
+  Server::builder()
+    .thread_per_core(Backend::Tokio)
     .config(ServerConfig {
       h3_congestion: H3Congestion::Bbr,
       h3_use_retry: true,
       h3_enable_datagrams: true,
       ..ServerConfig::default()
     })
-    .build();
-
-  let handle = server.spawn_h3("[::]:4433", router);
-  handle.join().await;
-  Ok(())
+    .listen(H3(TlsCert::pem_paths("cert.pem", "key.pem")), "[::]:4433")
+    .serve(router)
 }
 ```
 
-`ServerConfig` is re-exported as `tako::ServerConfig`; the `H3Congestion` enum
-lives in `tako-rs-server`, so import it from there.
+`ServerConfig` and `H3Congestion` are both re-exported at the crate root, as
+`tako::ServerConfig` and `tako::H3Congestion`.
 
 The effective per-connection GOAWAY grace at runtime is
 `min(h3_goaway_grace, drain_timeout)` — a long per-connection grace cannot push
@@ -182,65 +154,60 @@ ceiling. Raise `drain_timeout` too if you need a longer overall drain window.
 
 ## QUIC diagnostics with qlog
 
-Enable `http3-qlog` and set `.h3_qlog_dir(...)` on `Server::builder()` or
-`CompioServer::builder()` to record packet and recovery events. The feature
-implies `http3`; add `compio` to select that runtime. Logging stays off until
-you configure a directory, even when the feature is enabled. `QLOGDIR` is not
-read automatically.
+Enable `http3-qlog` and call `.h3_qlog_dir(path)` on the builder to record QUIC
+packet and recovery events. The feature implies `http3`; add `compio` to select
+that runtime. Logging stays off until you configure a directory, even when the
+feature is enabled. `QLOGDIR` is not read automatically.
 
 ```toml
-tako-rs = { version = "2.8", features = ["http3-qlog"] }
+tako-rs = { git = "https://github.com/rust-dd/tako", branch = "v3", features = ["http3-qlog"] }
 ```
 
 ```rust
-use tako::{Server, TlsCert};
 use tako::router::Router;
+use tako::server::H3;
+use tako::{Backend, Server, TlsCert};
 
-async fn serve(router: Router) -> Result<(), tako::types::BoxError> {
+fn main() -> anyhow::Result<()> {
   std::fs::create_dir_all("qlog")?;
+
+  let mut router = Router::new();
+  router.get("/", || async { "traced" });
+
   Server::builder()
-    .tls(TlsCert::pem_paths("cert.pem", "key.pem"))
+    .thread_per_core(Backend::Tokio)
     .h3_qlog_dir("qlog")
-    .build()
-    .try_spawn_h3("127.0.0.1:4433", router)?
-    .result()
-    .await?;
+    .listen(H3(TlsCert::pem_paths("cert.pem", "key.pem")), "127.0.0.1:4433")
+    .serve(router)?;
   Ok(())
 }
 ```
 
-The directory must already exist and be writable. `try_spawn_h3` validates it
-before starting the server; `spawn_h3` reports the same errors through its handle.
-Each accepted QUIC connection gets a unique `.sqlog` JSON-sequence file. Files
-are created without overwriting existing traces and use mode `0600` on Unix.
-Retry packets do not create files. [WebTransport](/docs/v3/transports/webtransport)
-traffic stays in the trace of its underlying connection. These are QUIC transport
-events, not HTTP/3 frame or application-payload logs.
+The directory must already exist and be writable; `start` checks it, so a missing
+directory is a startup error. Each accepted QUIC connection gets its own
+`.sqlog` JSON-sequence file, created without overwriting existing traces and
+with mode `0600` on Unix. [WebTransport](/docs/v3/transports/webtransport)
+traffic stays in the trace of its connection. These are QUIC transport events,
+not HTTP/3 frame or application-payload logs.
 
-One background thread per configured server writes files. The queue holds at
-most 256 complete records, with a 64 KiB record limit. If it fills, a record is
-too large, or a file write fails, the affected trace stops and emits a warning;
-the connection continues. Shutdown drains queued records within the remaining
-server drain budget. Traces can be incomplete after a write failure, an expired
-drain budget, or process termination.
+A trace can be incomplete: if writing falls behind or a file write fails, that
+trace stops with a warning and the connection continues, and shutdown or process
+termination can cut it short. Trace files contain connection metadata and grow
+for as long as a connection lives, so choose a private directory and manage disk
+limits and retention outside Tako.
 
-Trace files contain connection metadata and can grow throughout a connection's
-lifetime. Choose a private directory and manage disk limits and retention outside
-Tako.
+## Certificate provider
 
-## Certificate provider note
-
-With `http3`, rustls is compiled with two crypto providers: `aws-lc-rs` (its
-default) and `ring` (pulled in by the QUIC stack). Tako installs `aws-lc-rs` as the
-process-wide `CryptoProvider` when none is installed yet. To use a different one,
-install it at startup — for example
-`rustls::crypto::ring::default_provider().install_default()` — **before**
-constructing any server; once a provider is installed, Tako uses it as-is.
+When no rustls `CryptoProvider` is installed yet, Tako installs `aws-lc-rs` as the
+process-wide default the first time it builds a TLS config. To use another
+provider, such as `ring`, install it at startup with
+`rustls::crypto::ring::default_provider().install_default()` **before** starting
+any server; once a provider is installed, Tako uses it as-is.
 
 ## Related
 
+- [Server](/docs/v3/server) — worker models, listeners, and shutdown.
 - [HTTP](/docs/v3/transports/http) — HTTP/1.1 and HTTP/2.
 - [WebTransport](/docs/v3/transports/webtransport) — browser WebTransport sessions on
-  the HTTP/3 server, behind `webtransport`.
-- [Feature flags](/docs/v3/reference/features) — the `http3` feature and what it
-  pulls in.
+  the HTTP/3 server, behind `webtransport`, and raw QUIC listeners.
+- [Feature flags](/docs/v3/reference/features) — the `http3` and `http3-qlog` features.
