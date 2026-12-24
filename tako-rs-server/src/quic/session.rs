@@ -328,6 +328,18 @@ impl Session {
     }
   }
 
+  /// Drops the streams nobody accepted, so their pumps can finish them.
+  pub(crate) fn discard(&self) {
+    let queued = {
+      let mut state = self.lock();
+      (
+        std::mem::take(&mut state.bidi),
+        std::mem::take(&mut state.uni),
+      )
+    };
+    drop(queued);
+  }
+
   /// The connection is gone: the session ends and every pending open fails.
   pub(crate) fn lose(&self) {
     self.end();

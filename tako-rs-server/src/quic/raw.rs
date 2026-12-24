@@ -191,6 +191,7 @@ impl RawConn {
     }
     if self.closing.is_none() {
       self.shared.end(QuicError::LocallyClosed);
+      self.shared.quic.discard();
     }
     let until = *self.closing.get_or_insert(io.now + app.linger);
     if io.now >= until || self.quic.streams().send_streams() == 0 {
