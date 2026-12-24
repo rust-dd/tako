@@ -13,8 +13,8 @@ The umbrella crate `tako-rs` is the public entry point. Sub-crate
 features are reached through it — for example, `tako-rs/multipart`
 turns on `tako-rs-extractors/multipart` and `tako-rs-core/multipart`
 together. You should never need to depend on `tako-rs-core`,
-`tako-rs-extractors`, `tako-rs-proto`, `tako-rs-server`, `tako-rs-streams`,
-or `tako-rs-plugins` directly.
+`tako-rs-extractors`, `tako-rs-proto`, `tako-rs-server`, or
+`tako-rs-plugins` directly.
 
 To inspect the current shape locally:
 
@@ -29,8 +29,8 @@ cargo metadata --format-version 1 --no-deps \
 |---|---|---|
 | *(default)* | HTTP/1.1, raw TCP, Unix sockets, static files, core extractors and middleware. No optional flags are enabled. | always on |
 | `ws` | WebSocket upgrades over HTTP/1.1 on either runtime; GraphQL subscriptions also require `async-graphql` and run on Tokio. | `tako-rs-core/ws` |
-| `sse` | Server-Sent Events on either runtime. | `tako-rs-streams/sse` |
-| `file-stream` | `FileStream` responder and range helpers; static file serving is available without this flag. | `tako-rs-streams/file-stream`, `tako-rs-core/file-stream` |
+| `sse` | Server-Sent Events on either runtime. | `tako-rs-core/sse` |
+| `file-stream` | `FileStream` responder and range helpers; static file serving is available without this flag. | `tako-rs-core/file-stream` |
 | `proxy-protocol` | Trusted PROXY v1/v2 listener on either runtime. | `tako-rs-server/proxy-protocol` |
 | `udp` | Raw UDP datagrams on either runtime. | `tako-rs-server/udp` |
 | `socket-activation` | Inherit listener descriptors through `ListenFds`. | `tako-rs-server/socket-activation` |
@@ -45,7 +45,7 @@ cargo metadata --format-version 1 --no-deps \
 
 | Feature | Description | Gates |
 |---|---|---|
-| `compio` | Switch the server to the `compio` runtime (io_uring / IOCP / kqueue). Mutually exclusive with the tokio path at build time. | `tako-rs-core/compio`, `tako-rs-server/compio`, `tako-rs-streams/compio`, `tako-rs-plugins/compio` |
+| `compio` | Switch the server to the `compio` runtime (io_uring / IOCP / kqueue). Mutually exclusive with the tokio path at build time. | `tako-rs-core/compio`, `tako-rs-extractors/compio`, `tako-rs-server/compio`, `tako-rs-plugins/compio` |
 | `compio-tls` | TLS on compio. Implies `compio`. | `compio`, `tako-rs-server/compio-tls`, `tako-rs-core/compio-tls` |
 
 See [Runtime compatibility](/docs/concepts/runtimes) for the tokio vs compio

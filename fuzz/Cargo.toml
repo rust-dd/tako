@@ -16,11 +16,10 @@ http-body-util = "0.1"
 libfuzzer-sys = "0.4"
 serde = { version = "1", features = ["derive"] }
 smallvec = "1"
-tako-rs-core = { path = "../tako-rs-core", features = ["grpc", "plugins", "ws"] }
+tako-rs-core = { path = "../tako-rs-core", features = ["grpc", "plugins", "sse", "ws"] }
 tako-rs-extractors = { path = "../tako-rs-extractors", features = ["multipart"] }
 tako-rs-plugins = { path = "../tako-rs-plugins", features = ["plugins"] }
 tako-rs-server = { path = "../tako-rs-server", features = ["proxy-protocol"] }
-tako-rs-streams = { path = "../tako-rs-streams", features = ["sse"] }
 tokio = { version = "1", features = ["rt", "io-util", "macros", "time"] }
 
 [dependencies]
@@ -33,7 +32,6 @@ tako-rs-core = { workspace = true }
 tako-rs-extractors = { workspace = true }
 tako-rs-plugins = { workspace = true }
 tako-rs-server = { workspace = true }
-tako-rs-streams = { workspace = true }
 tokio = { workspace = true }
 
 [[bin]]

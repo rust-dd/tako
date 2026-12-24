@@ -1,7 +1,7 @@
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
-use tako_rs_streams::sse::SseEvent;
+use tako_rs_core::sse::SseEvent;
 
 fuzz_target!(|data: &[u8]| {
   let Ok(text) = std::str::from_utf8(data) else {

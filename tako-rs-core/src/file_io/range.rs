@@ -1,9 +1,9 @@
 use http::HeaderMap;
 use http::header;
-use tako_rs_core::body::TakoBody;
-use tako_rs_core::types::Response;
 
 use super::conditional::etag_match;
+use crate::body::TakoBody;
+use crate::types::Response;
 
 pub(crate) enum RequestedRange {
   Full,

@@ -139,10 +139,10 @@ pub mod server {
 }
 #[cfg(feature = "file-stream")]
 #[cfg_attr(docsrs, doc(cfg(feature = "file-stream")))]
-pub use tako_rs_streams::file_stream;
+pub use tako_rs_core::file_stream;
 #[cfg(feature = "sse")]
-pub use tako_rs_streams::sse;
-pub use tako_rs_streams::r#static;
+pub use tako_rs_core::sse;
+pub use tako_rs_core::r#static;
 
 /// W3C WebTransport sessions on the HTTP/3 server, on either runtime.
 #[cfg(feature = "webtransport")]
