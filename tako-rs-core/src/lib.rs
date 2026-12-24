@@ -24,7 +24,8 @@ pub mod types;
 pub mod upgrade;
 
 mod recycle;
-mod rt;
+#[doc(hidden)]
+pub mod rt;
 
 #[doc(hidden)]
 pub mod server_support;

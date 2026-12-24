@@ -10,7 +10,7 @@ use std::time::Instant;
 
 /// The duration passed before the work finished.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct Elapsed;
+pub struct Elapsed;
 
 #[cfg(feature = "compio")]
 fn on_compio() -> bool {
@@ -18,7 +18,7 @@ fn on_compio() -> bool {
 }
 
 /// Runs `future` to completion in the background.
-pub(crate) fn spawn(future: impl Future<Output = ()> + Send + 'static) {
+pub fn spawn(future: impl Future<Output = ()> + Send + 'static) {
   #[cfg(feature = "compio")]
   if on_compio() {
     compio::runtime::spawn(future).detach();
@@ -29,7 +29,7 @@ pub(crate) fn spawn(future: impl Future<Output = ()> + Send + 'static) {
 
 /// A timer on the caller's runtime. Compio's timer is `!Send`, but it only ever runs on the
 /// thread that made it, so this wrapper is `Send` for code that must be.
-pub(crate) struct Sleep(Inner);
+pub struct Sleep(Inner);
 
 enum Inner {
   Tokio(Pin<Box<tokio::time::Sleep>>),
@@ -37,7 +37,7 @@ enum Inner {
   Compio(send_wrapper::SendWrapper<Pin<Box<dyn Future<Output = ()>>>>),
 }
 
-pub(crate) fn sleep(duration: Duration) -> Sleep {
+pub fn sleep(duration: Duration) -> Sleep {
   #[cfg(feature = "compio")]
   if on_compio() {
     let sleep: Pin<Box<dyn Future<Output = ()>>> = Box::pin(compio::time::sleep(duration));
@@ -46,7 +46,7 @@ pub(crate) fn sleep(duration: Duration) -> Sleep {
   Sleep(Inner::Tokio(Box::pin(tokio::time::sleep(duration))))
 }
 
-pub(crate) fn sleep_until(deadline: Instant) -> Sleep {
+pub fn sleep_until(deadline: Instant) -> Sleep {
   #[cfg(feature = "compio")]
   if on_compio() {
     let sleep: Pin<Box<dyn Future<Output = ()>>> = Box::pin(compio::time::sleep_until(deadline));
@@ -55,6 +55,17 @@ pub(crate) fn sleep_until(deadline: Instant) -> Sleep {
   Sleep(Inner::Tokio(Box::pin(tokio::time::sleep_until(
     deadline.into(),
   ))))
+}
+
+impl Sleep {
+  /// Moves the deadline; a compio timer cannot move, so a new one replaces it.
+  pub fn reset(&mut self, deadline: Instant) {
+    match &mut self.0 {
+      Inner::Tokio(sleep) => sleep.as_mut().reset(deadline.into()),
+      #[cfg(feature = "compio")]
+      Inner::Compio(_) => *self = sleep_until(deadline),
+    }
+  }
 }
 
 impl Future for Sleep {
@@ -71,7 +82,7 @@ impl Future for Sleep {
 
 pin_project_lite::pin_project! {
   /// The output of `future`, or [`Elapsed`] when `duration` passes first.
-  pub(crate) struct Timeout<F> {
+  pub struct Timeout<F> {
     #[pin]
     future: F,
     sleep: Sleep,
@@ -79,7 +90,7 @@ pin_project_lite::pin_project! {
 }
 
 /// A plain future rather than an `async fn`, which would hold `future` twice.
-pub(crate) fn timeout<F: Future>(duration: Duration, future: F) -> Timeout<F> {
+pub fn timeout<F: Future>(duration: Duration, future: F) -> Timeout<F> {
   Timeout {
     future,
     sleep: sleep(duration),
@@ -96,4 +107,20 @@ impl<F: Future> Future for Timeout<F> {
     }
     Pin::new(this.sleep).poll(cx).map(|()| Err(Elapsed))
   }
+}
+
+/// Runs `work` on the runtime's blocking pool; `None` when it panicked.
+pub async fn spawn_blocking<T, F>(work: F) -> Option<T>
+where
+  F: FnOnce() -> T + Send + 'static,
+  T: Send + 'static,
+{
+  #[cfg(feature = "compio")]
+  if on_compio() {
+    // Compio's handle stays on its runtime thread, so the wrapper keeps callers `Send`.
+    return send_wrapper::SendWrapper::new(compio::runtime::spawn_blocking(work))
+      .await
+      .ok();
+  }
+  tokio::task::spawn_blocking(work).await.ok()
 }
