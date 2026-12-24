@@ -1,6 +1,7 @@
 //! The server side of an HTTP/3 connection: the QUIC library owns the streams, the driver hands
 //! each stream's bytes to its state here and writes what this side encodes.
 
+use bytes::BufMut;
 use bytes::BytesMut;
 
 use super::Code;
@@ -195,4 +196,16 @@ pub fn encode_trailers<'a>(
   out: &mut BytesMut,
 ) {
   frame::headers(out, |out| qpack::encode(None, fields, out));
+}
+
+/// Appends the start of a WebTransport stream this side opens: the uni stream type 0x54 or the
+/// bidi signal 0x41, then the session ID (draft-ietf-webtrans-http3).
+pub fn encode_webtransport_stream(bidirectional: bool, session_id: u64, out: &mut impl BufMut) {
+  let ty = if bidirectional {
+    frame::WEBTRANSPORT_STREAM
+  } else {
+    uni::WEBTRANSPORT
+  };
+  varint::encode(ty, out);
+  varint::encode(session_id, out);
 }
