@@ -20,18 +20,13 @@
 //! [`spawn_per_thread_supervised`] returns a [`PerThreadHandle`] for readiness, shutdown,
 //! and worker failure reporting.
 
+mod affinity;
 #[cfg(not(feature = "compio"))]
 mod balance;
 mod config;
-#[cfg(not(feature = "compio"))]
-mod conn;
-#[cfg(feature = "compio")]
-mod conn_compio;
 mod error;
 mod handle;
 mod listener;
-mod options;
-mod protocol;
 mod readiness;
 mod shutdown;
 #[cfg(not(feature = "compio"))]
@@ -52,7 +47,6 @@ pub use crate::per_thread::config::PerThreadConfig;
 pub use crate::per_thread::error::PerThreadError;
 pub use crate::per_thread::error::PerThreadErrorKind;
 pub use crate::per_thread::handle::PerThreadHandle;
-use crate::per_thread::protocol::Protocol;
 pub use crate::per_thread::readiness::PerThreadReadiness;
 pub use crate::per_thread::readiness::PerThreadWorkerState;
 pub use crate::per_thread::shutdown::PerThreadShutdown;
@@ -60,6 +54,7 @@ pub use crate::per_thread::shutdown::PerThreadShutdown;
 use crate::per_thread::worker::worker_main as run_worker;
 #[cfg(feature = "compio")]
 use crate::per_thread::worker_compio::worker_main_compio as run_worker;
+use crate::serve::Protocol;
 
 /// Runs until Ctrl+C, SIGTERM or worker failure, then drains and reports the terminal result.
 pub fn serve_per_thread(addr: &str, router: Router, cfg: PerThreadConfig) -> io::Result<()> {

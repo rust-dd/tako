@@ -26,6 +26,16 @@ pub struct PerThreadConfig {
 }
 
 impl PerThreadConfig {
+  /// The connection settings every worker's listeners run with.
+  pub(crate) fn server_config(&self) -> crate::ServerConfig {
+    crate::ServerConfig {
+      drain_timeout: self.drain_timeout,
+      header_read_timeout: self.header_read_timeout,
+      max_connections: self.max_connections,
+      ..crate::ServerConfig::default()
+    }
+  }
+
   /// Rejects invalid counts and deadlines. Zero timeouts expire immediately and are valid.
   pub fn validate(&self) -> std::io::Result<()> {
     let invalid = |message| std::io::Error::new(std::io::ErrorKind::InvalidInput, message);

@@ -128,6 +128,59 @@ impl Drop for LiveConnection {
   }
 }
 
+/// A worker's listener that keeps or hands off what it accepts, and takes connections handed
+/// to it. A worker whose bind failed serves only handed-over connections.
+pub(crate) struct Balanced {
+  pub(crate) listener: Option<tokio::net::TcpListener>,
+  pub(crate) balance: WorkerBalance,
+  pub(crate) worker: usize,
+  pub(crate) label: String,
+}
+
+impl crate::serve::on_tokio::Listener for Balanced {
+  type Stream = TcpStream;
+  type Guard = LiveConnection;
+
+  fn label(&self) -> String {
+    self.label.clone()
+  }
+
+  fn kind(&self) -> &'static str {
+    "tcp"
+  }
+
+  async fn accept(&mut self) -> std::io::Result<(TcpStream, crate::serve::Peer, LiveConnection)> {
+    loop {
+      tokio::select! {
+        accepted = accept(self.listener.as_ref()) => {
+          let (stream, peer) = accepted?;
+          let _ = stream.set_nodelay(true);
+          let balancer = &self.balance.balancer;
+          if let Some((stream, live)) = balancer.keep_or_hand_off(self.worker, stream, peer) {
+            return Ok((stream, crate::serve::Peer::Tcp(peer), live));
+          }
+        }
+        Some((stream, peer)) = self.balance.inbox.recv() => {
+          let live = LiveConnection::new(Arc::clone(&self.balance.balancer), self.worker);
+          match TcpStream::from_std(stream) {
+            Ok(stream) => return Ok((stream, crate::serve::Peer::Tcp(peer), live)),
+            Err(error) => tracing::debug!("worker {}: could not adopt {peer}: {error}", self.worker),
+          }
+        }
+      }
+    }
+  }
+}
+
+async fn accept(
+  listener: Option<&tokio::net::TcpListener>,
+) -> std::io::Result<(TcpStream, SocketAddr)> {
+  match listener {
+    Some(listener) => listener.accept().await,
+    None => std::future::pending().await,
+  }
+}
+
 #[cfg(test)]
 mod tests {
   use super::Balancer;

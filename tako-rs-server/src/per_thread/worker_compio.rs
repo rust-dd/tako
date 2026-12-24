@@ -1,80 +1,36 @@
-#[cfg(feature = "plugins")]
 use std::io;
 use std::net::SocketAddr;
-use std::time::Duration;
+use std::sync::Arc;
 
 use tako_rs_core::router::Router;
+use tako_rs_core::server_support::UpgradeSupervisor;
 
 use crate::per_thread::PerThreadError;
 use crate::per_thread::PerThreadErrorKind;
 use crate::per_thread::config::PerThreadConfig;
-use crate::per_thread::conn_compio::Conn;
 use crate::per_thread::listener::bind_reuseport_compio;
-use crate::per_thread::protocol::Protocol;
 use crate::per_thread::shutdown::PerThreadShutdown;
-
-fn compio_accept_backoff() -> Duration {
-  Duration::from_millis(5)
-}
+use crate::serve::Protocol;
+use crate::serve::on_compio::accept_loop;
 
 pub(crate) fn worker_main_compio(
   worker_id: usize,
   addr: SocketAddr,
-  router: std::sync::Arc<Router>,
+  router: Arc<Router>,
   cfg: PerThreadConfig,
   shutdown: PerThreadShutdown,
   protocol: Protocol,
 ) -> Result<(), PerThreadError> {
-  use std::rc::Rc;
-  use std::sync::Arc;
-
-  use futures_util::FutureExt;
-  use futures_util::StreamExt;
-  use tako_rs_core::server_support::ShutdownSignal;
-  use tako_rs_core::server_support::UpgradeSupervisor;
-
-  let protocol = Rc::new(protocol.for_worker());
-
-  #[cfg(feature = "affinity")]
   if cfg.pin_to_core {
-    if let Some(ids) = core_affinity::get_core_ids() {
-      if let Some(id) = ids.get(worker_id) {
-        if !core_affinity::set_for_current(*id) {
-          tracing::warn!(
-            worker_id,
-            "pin_to_core: core_affinity::set_for_current returned false; running without affinity"
-          );
-        }
-      } else {
-        tracing::warn!(
-          worker_id,
-          available_cores = ids.len(),
-          "pin_to_core: worker_id exceeds available cores; running without affinity"
-        );
-      }
-    } else {
-      tracing::warn!(
-        worker_id,
-        "pin_to_core: core_affinity::get_core_ids() returned None; running without affinity"
-      );
-    }
+    crate::per_thread::affinity::pin_to_core(worker_id);
   }
 
-  let rt = match compio::runtime::RuntimeBuilder::new().build() {
-    Ok(rt) => rt,
-    Err(e) => {
-      tracing::error!("worker {worker_id}: failed to build compio runtime: {e}");
-
-      return Err(PerThreadError::new(
-        worker_id,
-        PerThreadErrorKind::Startup,
-        e,
-      ));
-    }
-  };
+  let rt = compio::runtime::RuntimeBuilder::new()
+    .build()
+    .map_err(|e| PerThreadError::new(worker_id, PerThreadErrorKind::Startup, e))?;
 
   let supervisor = shutdown.clone();
-  let accept_loop = async move {
+  let serve = async move {
     #[cfg(feature = "plugins")]
     if let Err(error) = router.setup_plugins_once() {
       return Err(PerThreadError::new(
@@ -84,120 +40,31 @@ pub(crate) fn worker_main_compio(
       ));
     }
 
-    let semaphore = cfg
-      .max_connections
-      .map(|n| Arc::new(tokio::sync::Semaphore::new(n)));
     let listener = match bind_reuseport_compio(addr, cfg.backlog) {
-      Ok(l) => {
+      Ok(listener) => {
         shutdown.report_bind_success(worker_id);
-        l
+        listener
       }
       Err(e) => {
         tracing::error!("worker {worker_id}: bind failed: {e}");
         return Err(PerThreadError::new(worker_id, PerThreadErrorKind::Bind, e));
       }
     };
-    tracing::debug!("tako-pt-compio worker {worker_id} listening on {addr}");
-
-    #[cfg(feature = "signals")]
-    tako_rs_core::signals::transport::emit_server_started(
-      &listener.local_addr().unwrap_or(addr).to_string(),
-      "tcp",
-      false,
-    )
-    .await;
-
-    // The accept loop polls this per-worker child token; connections watch a flag instead.
-    let cancel = shutdown.inner.child_token();
-    let stopping = Arc::new(ShutdownSignal::default());
-    let mut backoff = compio_accept_backoff();
-    let mut connections = futures_util::stream::FuturesUnordered::new();
+    let config = cfg.server_config();
     let upgrades = UpgradeSupervisor::default();
-
-    loop {
-      let accept_fut = listener.accept();
-      let cancel_fut = cancel.cancelled();
-      tokio::pin!(accept_fut, cancel_fut);
-      let accept = futures_util::future::select(accept_fut, cancel_fut).await;
-      let (stream, peer) = match accept {
-        futures_util::future::Either::Left((Ok(v), _)) => {
-          backoff = compio_accept_backoff();
-          v
-        }
-        futures_util::future::Either::Left((Err(e), _)) => {
-          let delay = backoff;
-          tracing::warn!("worker {worker_id}: accept failed: {e}; backing off {delay:?}");
-          let sleep = std::pin::pin!(compio::time::sleep(delay));
-          let stopped = std::pin::pin!(cancel.cancelled());
-          if let futures_util::future::Either::Right(_) =
-            futures_util::future::select(sleep, stopped).await
-          {
-            break;
-          }
-          backoff = std::cmp::min(backoff * 2, Duration::from_secs(1));
-          continue;
-        }
-        futures_util::future::Either::Right(_) => {
-          tracing::info!("worker {worker_id}: shutdown signalled, draining");
-          break;
-        }
-      };
-
-      if let Err(e) = stream.set_nodelay(true) {
-        tracing::debug!("worker {worker_id}: set_nodelay failed for {peer}: {e}");
-      }
-      let permit = if let Some(semaphore) = &semaphore {
-        let acquire = std::pin::pin!(semaphore.clone().acquire_owned());
-        let stopped = std::pin::pin!(cancel.cancelled());
-        match futures_util::future::select(acquire, stopped).await {
-          futures_util::future::Either::Left((result, _)) => result.ok(),
-          futures_util::future::Either::Right(_) => break,
-        }
-      } else {
-        None
-      };
-      let conn = Conn {
-        stream,
-        permit,
-        peer,
-        router: Arc::clone(&router),
-        upgrades: upgrades.registry(),
-        stopping: Arc::clone(&stopping),
-        header_read_timeout: cfg.header_read_timeout,
-        worker_id,
-      };
-      let protocol = Rc::clone(&protocol);
-      connections.push(compio::runtime::spawn(async move {
-        protocol.serve(conn).await;
-      }));
-      while connections.next().now_or_never().flatten().is_some() {}
-    }
-
-    stopping.trigger();
-    upgrades.trigger();
-    if compio::time::timeout(cfg.drain_timeout, async {
-      while connections.next().await.is_some() {}
-      upgrades.join().await;
-    })
-    .await
-    .is_err()
-    {
-      upgrades.abort();
-      for connection in connections {
-        connection.cancel().await;
-      }
-      upgrades.join().await;
-    }
-
-    #[cfg(feature = "signals")]
-    tako_rs_core::signals::transport::emit_server_stopped(
-      &listener.local_addr().unwrap_or(addr).to_string(),
-      "tcp",
-      false,
+    accept_loop(
+      listener,
+      router,
+      protocol,
+      &config,
+      shutdown.notified(),
+      upgrades,
     )
-    .await;
-    Ok(())
+    .await
+    .map_err(|error| {
+      PerThreadError::new(worker_id, PerThreadErrorKind::Io, io::Error::other(error))
+    })
   };
 
-  supervisor.supervise_runtime(worker_id, || rt.block_on(accept_loop))
+  supervisor.supervise_runtime(worker_id, || rt.block_on(serve))
 }

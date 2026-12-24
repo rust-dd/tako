@@ -59,7 +59,7 @@ async fn post_startup_panic_clears_readiness_and_reports_before_peers_finish() {
       post_startup_panic(id, router, shutdown);
       Ok(())
     },
-    crate::per_thread::protocol::Protocol::Http1,
+    crate::serve::Protocol::Http1,
   )
   .unwrap();
   let handle = PerThreadHandle::new(workers, shutdown);
@@ -106,7 +106,7 @@ async fn startup_and_io_failures_reach_every_result_observer() {
       |id, _, router, _, _, _, _| injected_error(id, router),
       #[cfg(feature = "compio")]
       |id, _, router, _, _, _| injected_error(id, router),
-      crate::per_thread::protocol::Protocol::Http1,
+      crate::serve::Protocol::Http1,
     )
     .unwrap();
     let handle = PerThreadHandle::new(workers, shutdown);
@@ -144,7 +144,7 @@ async fn unexpected_return_is_a_terminal_failure() {
     |_, _, _, _, _, _, _| Ok(()),
     #[cfg(feature = "compio")]
     |_, _, _, _, _, _| Ok(()),
-    crate::per_thread::protocol::Protocol::Http1,
+    crate::serve::Protocol::Http1,
   )
   .unwrap();
   let handle = PerThreadHandle::new(workers, shutdown);
@@ -170,7 +170,7 @@ fn serving_returns_worker_failure_without_waiting_for_an_os_signal() {
     |_, _, _, _, _, _, _| panic!("failed server worker"),
     #[cfg(feature = "compio")]
     |_, _, _, _, _, _| panic!("failed server worker"),
-    crate::per_thread::protocol::Protocol::Http1,
+    crate::serve::Protocol::Http1,
   )
   .unwrap();
   let (sent, received) = std::sync::mpsc::channel();
@@ -204,7 +204,7 @@ async fn one_failed_bind_does_not_stop_a_listening_worker() {
     |id, _, _, _, shutdown, _, _| bind_or_wait(id, shutdown),
     #[cfg(feature = "compio")]
     |id, _, _, _, shutdown, _| bind_or_wait(id, shutdown),
-    crate::per_thread::protocol::Protocol::Http1,
+    crate::serve::Protocol::Http1,
   )
   .unwrap();
   let handle = PerThreadHandle::new(workers, shutdown);
@@ -258,7 +258,7 @@ async fn worker_panic_cancels_its_peers() {
       panic_or_wait(id, shutdown);
       Ok(())
     },
-    crate::per_thread::protocol::Protocol::Http1,
+    crate::serve::Protocol::Http1,
   )
   .unwrap();
   let stopped = tokio::time::timeout(WORKER_TIMEOUT, shutdown.notified()).await;
@@ -294,7 +294,7 @@ async fn panic_before_bind_wakes_readiness_waiters() {
     |_, _, _, _, _, _, _| panic!("startup panic"),
     #[cfg(feature = "compio")]
     |_, _, _, _, _, _| panic!("startup panic"),
-    crate::per_thread::protocol::Protocol::Http1,
+    crate::serve::Protocol::Http1,
   )
   .unwrap();
   let ready = tokio::time::timeout(WORKER_TIMEOUT, shutdown.wait_for_bind_outcome(1)).await;

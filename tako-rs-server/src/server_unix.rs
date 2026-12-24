@@ -59,8 +59,6 @@
 //! ```
 
 #[cfg(not(feature = "compio"))]
-pub(crate) mod http;
-#[cfg(not(feature = "compio"))]
 pub(crate) mod listener;
 #[cfg(not(feature = "compio"))]
 mod raw;
