@@ -1,4 +1,11 @@
-import { type DocsPageData, markdownUrl, pageImage, pageVersion, source } from '@/lib/source';
+import {
+  type DocsPageData,
+  markdownUrl,
+  pageImage,
+  pageInOtherVersion,
+  pageVersion,
+  source,
+} from '@/lib/source';
 import { repoUrl, siteName, siteUrl } from '@/lib/site';
 import { stableVersion } from '@/lib/versions';
 import {
@@ -8,7 +15,7 @@ import {
   DocsTitle,
 } from 'fumadocs-ui/page';
 import { MarkdownCopyButton, ViewOptionsPopover } from 'fumadocs-ui/layouts/docs/page';
-import { notFound } from 'next/navigation';
+import { notFound, redirect } from 'next/navigation';
 import { getMDXComponents } from '@/mdx-components';
 import { JsonLd } from '@/components/JsonLd';
 import { RustExample, type RustExampleProps } from '@/components/RustExample';
@@ -20,7 +27,11 @@ export default async function Page(props: {
 }) {
   const params = await props.params;
   const page = source.getPage(params.slug);
-  if (!page) notFound();
+  if (!page) {
+    const elsewhere = pageInOtherVersion(params.slug);
+    if (elsewhere) redirect(elsewhere.url);
+    notFound();
+  }
 
   const MDX = page.data.body;
   const markdown = markdownUrl(page);
@@ -82,7 +93,7 @@ export async function generateMetadata(props: {
 }): Promise<Metadata> {
   const params = await props.params;
   const page = source.getPage(params.slug);
-  if (!page) notFound();
+  if (!page) return {};
 
   const image = pageImage(page).url;
   const version = pageVersion(page);

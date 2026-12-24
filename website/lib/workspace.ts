@@ -10,7 +10,7 @@ export function readWorkspaceFile(path: string) {
 
 /** Where a docs version's `RustExample` paths resolve: its snapshot, or the live workspace. */
 export function exampleRoot(version?: DocsVersion) {
-  return version?.snapshot ? join(process.cwd(), version.snapshot) : workspaceRoot;
+  return version?.snapshot ? join(process.cwd(), 'snapshots', version.slug) : workspaceRoot;
 }
 
 export const crateVersion =

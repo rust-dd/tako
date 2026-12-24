@@ -28,6 +28,16 @@ export function counterpart(page: DocsPageData, version: DocsVersion) {
   return source.getPage([version.slug, ...page.slugs.slice(1)]);
 }
 
+/** For a versioned path whose version lacks the page, such as a 3.0-only page under v2. */
+export function pageInOtherVersion(slugs: string[] | undefined) {
+  const [version, ...rest] = slugs ?? [];
+  if (!docsVersion(version)) return undefined;
+  return docsVersions
+    .filter((other) => other.slug !== version)
+    .map((other) => source.getPage([other.slug, ...rest]))
+    .find((page) => page !== undefined);
+}
+
 export function otherVersions(page: DocsPageData) {
   const current = pageVersion(page);
   return docsVersions.filter((version) => version !== current);

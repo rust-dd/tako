@@ -92,8 +92,8 @@ const linkRe = /\]\((\/docs[^)\s]*)\)|href="(\/docs[^"]*)"/g;
 for (const file of walk(ROOT)) {
   const rel = relative(WORKSPACE, file);
   const src = readFileSync(file, 'utf8');
-  const snapshot = docsVersion(relative(ROOT, file).split('/')[0])?.snapshot;
-  const exampleRoot = snapshot ? join(WEBSITE, snapshot) : WORKSPACE;
+  const version = docsVersion(relative(ROOT, file).split('/')[0]);
+  const exampleRoot = version?.snapshot ? join(WEBSITE, 'snapshots', version.slug) : WORKSPACE;
 
   let m: RegExpExecArray | null;
   while ((m = rustExampleRe.exec(src)) !== null) {

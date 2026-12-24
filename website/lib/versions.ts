@@ -5,8 +5,8 @@ export interface DocsVersion {
   label: string;
   released: boolean;
   gitRef: string;
-  /** Frozen copies of the workspace files its `RustExample`s show, relative to `website/`. */
-  snapshot?: string;
+  /** Its `RustExample`s read frozen copies of the workspace files from `snapshots/<slug>/`. */
+  snapshot?: boolean;
 }
 
 const v2: DocsVersion = {
@@ -16,7 +16,7 @@ const v2: DocsVersion = {
   label: 'current release',
   released: true,
   gitRef: 'v2.8.1',
-  snapshot: 'snapshots/v2',
+  snapshot: true,
 };
 
 const v3: DocsVersion = {
