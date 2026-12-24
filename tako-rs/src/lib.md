@@ -113,6 +113,7 @@ core extractors and middleware. Everything else is opt-in:
 | `async-graphql`, `utoipa`, `vespera` | GraphQL and `OpenAPI` integrations |
 | `per-thread` | Thread-per-core server |
 | `compio` | The Compio runtime: `io_uring` on Linux, IOCP on Windows |
+| `local-router` | `Router::local()`, whose `!Send` futures thread-per-core servers run; nightly only |
 
 The [feature reference](https://tako.rust-dd.com/docs/reference/features) lists
 every flag.
