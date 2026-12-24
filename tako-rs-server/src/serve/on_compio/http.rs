@@ -19,7 +19,6 @@ use tako_rs_core::server_support::Leased;
 use tako_rs_core::server_support::UpgradeSupervisor;
 #[cfg(feature = "signals")]
 use tako_rs_core::signals::transport as signal_tx;
-use tokio::sync::OwnedSemaphorePermit;
 use tokio_util::compat::FuturesAsyncReadCompatExt;
 use tokio_util::sync::CancellationToken;
 
@@ -57,14 +56,14 @@ where
     self.protocol.is_tls()
   }
 
-  fn serve(
+  fn serve<G: Send + 'static>(
     &self,
     stream: S,
     peer: Peer,
-    permit: Option<OwnedSemaphorePermit>,
+    lease: G,
     cancel: &CancellationToken,
   ) -> impl Future<Output = ()> + 'static {
-    Rc::clone(self).connection(stream, peer, permit, cancel.clone())
+    Rc::clone(self).connection(stream, peer, lease, cancel.clone())
   }
 
   fn stop(&self) {
@@ -105,11 +104,11 @@ impl<M: Mode> HttpServing<M> {
     }
   }
 
-  async fn connection<S>(
+  async fn connection<S, G>(
     self: Rc<Self>,
     #[cfg_attr(not(feature = "proxy-protocol"), allow(unused_mut))] mut stream: S,
     peer: Peer,
-    permit: Option<OwnedSemaphorePermit>,
+    lease: G,
     #[cfg_attr(
       not(any(feature = "tls", feature = "proxy-protocol")),
       allow(unused_variables)
@@ -119,12 +118,13 @@ impl<M: Mode> HttpServing<M> {
     S: Splittable + AsyncRead + AsyncWrite + 'static,
     S::ReadHalf: AsyncRead + Unpin,
     S::WriteHalf: AsyncWrite + Unpin,
+    G: Send + 'static,
   {
     let result = match &self.protocol {
-      Protocol::Http1 => self.plain(stream, Wire::Http1, peer, permit).await,
+      Protocol::Http1 => self.plain(stream, Wire::Http1, peer, lease).await,
       #[cfg(feature = "http2")]
       Protocol::Http => {
-        let mut io = Leased::new(HyperStream::new_plain(stream).compat(), permit);
+        let mut io = Leased::new(HyperStream::new_plain(stream).compat(), lease);
         let Some((wire, prefix)) = crate::serve::sniff_http(&mut io, &self.settings).await else {
           return;
         };
@@ -133,9 +133,9 @@ impl<M: Mode> HttpServing<M> {
           .await
       }
       #[cfg(feature = "http2")]
-      Protocol::H2c => self.plain(stream, Wire::H2, peer, permit).await,
+      Protocol::H2c => self.plain(stream, Wire::H2, peer, lease).await,
       #[cfg(feature = "tls")]
-      Protocol::Tls(_) => self.tls(stream, peer, permit, &cancel).await,
+      Protocol::Tls(_) => self.tls(stream, peer, lease, &cancel).await,
       #[cfg(feature = "proxy-protocol")]
       Protocol::ProxyHttp1 => {
         let Peer::Tcp(proxy) = peer else {
@@ -164,7 +164,7 @@ impl<M: Mode> HttpServing<M> {
           header: Box::new(header),
           proxy,
         };
-        let io = Leased::new(HyperStream::new_plain(stream).compat(), permit);
+        let io = Leased::new(HyperStream::new_plain(stream).compat(), lease);
         serve_http(io, Wire::Http1, peer, None, &self.router, &self.settings).await
       }
     };
@@ -173,19 +173,14 @@ impl<M: Mode> HttpServing<M> {
     }
   }
 
-  async fn plain<S>(
-    &self,
-    stream: S,
-    wire: Wire,
-    peer: Peer,
-    permit: Option<OwnedSemaphorePermit>,
-  ) -> io::Result<()>
+  async fn plain<S, G>(&self, stream: S, wire: Wire, peer: Peer, lease: G) -> io::Result<()>
   where
     S: Splittable + AsyncRead + AsyncWrite + 'static,
     S::ReadHalf: AsyncRead + Unpin,
     S::WriteHalf: AsyncWrite + Unpin,
+    G: Send + 'static,
   {
-    let io = Leased::new(HyperStream::new_plain(stream).compat(), permit);
+    let io = Leased::new(HyperStream::new_plain(stream).compat(), lease);
     self.served(io, wire, peer).await
   }
 
@@ -209,17 +204,18 @@ impl<M: Mode> HttpServing<M> {
   }
 
   #[cfg(feature = "tls")]
-  async fn tls<S>(
+  async fn tls<S, G>(
     &self,
     stream: S,
     peer: Peer,
-    permit: Option<OwnedSemaphorePermit>,
+    lease: G,
     cancel: &CancellationToken,
   ) -> io::Result<()>
   where
     S: Splittable + AsyncRead + AsyncWrite + 'static,
     S::ReadHalf: AsyncRead + Unpin,
     S::WriteHalf: AsyncWrite + Unpin,
+    G: Send + 'static,
   {
     let Some(config) = &self.tls else {
       return Ok(());
@@ -251,7 +247,7 @@ impl<M: Mode> HttpServing<M> {
     if let Some(label) = &label {
       signal_tx::emit_connection_opened(label, true, None).await;
     }
-    let io = Leased::new(HyperStream::new_tls(stream).compat(), permit);
+    let io = Leased::new(HyperStream::new_tls(stream).compat(), lease);
     let result = serve_http(io, wire, peer, Some(tls), &self.router, &self.settings).await;
     #[cfg(feature = "signals")]
     if let Some(label) = &label {

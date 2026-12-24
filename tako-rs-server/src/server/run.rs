@@ -79,7 +79,7 @@ pub(crate) async fn on_tokio<M: ServeMode>(
   ctx: Context<M>,
   stop: impl std::future::Future<Output = ()> + Send + 'static,
   spawn: crate::serve::on_tokio::Spawn,
-  balance: Option<(usize, super::balance::WorkerBalance)>,
+  balance: Option<super::balance::WorkerBalance>,
 ) -> Result<(), BoxError> {
   use crate::serve::on_tokio::HttpServing;
   use crate::serve::on_tokio::RawTcp;
@@ -95,14 +95,8 @@ pub(crate) async fn on_tokio<M: ServeMode>(
     (Serve::Http(protocol), Socket::Tcp(listener)) => {
       let listener = tokio::net::TcpListener::from_std(listener)?;
       match balance {
-        Some((worker, balance)) => {
-          let label = listener.local_addr()?.to_string();
-          let listener = super::balance::Balanced {
-            listener: Some(listener),
-            balance,
-            worker,
-            label,
-          };
+        Some(balance) => {
+          let listener = super::balance::Balanced::new(listener, balance)?;
           accept_loop(listener, http(protocol), config, stop, spawn).await
         }
         None => accept_loop(listener, http(protocol), config, stop, spawn).await,
@@ -175,6 +169,7 @@ pub(crate) async fn on_compio<M: ServeMode>(
   socket: Socket,
   ctx: Context<M>,
   stop: impl std::future::Future<Output = ()> + 'static,
+  balance: Option<super::balance::WorkerBalance>,
 ) -> Result<(), BoxError> {
   use crate::serve::on_compio::HttpServing;
   use crate::serve::on_compio::RawTcp;
@@ -189,7 +184,13 @@ pub(crate) async fn on_compio<M: ServeMode>(
   match (serve, socket) {
     (Serve::Http(protocol), Socket::Tcp(listener)) => {
       let listener = compio::net::TcpListener::from_std(listener)?;
-      accept_loop(listener, http(protocol), config, stop).await
+      match balance {
+        Some(balance) => {
+          let listener = super::balance::Balanced::new(listener, balance)?;
+          accept_loop(listener, http(protocol), config, stop).await
+        }
+        None => accept_loop(listener, http(protocol), config, stop).await,
+      }
     }
     #[cfg(unix)]
     (
