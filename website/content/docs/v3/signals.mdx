@@ -19,8 +19,10 @@ that matter.
 use tako::Method;
 use tako::responder::Responder;
 use tako::router::Router;
+use tako::server::Http;
 use tako::signals::{Signal, app_signals, ids};
 use tako::types::Request;
+use tako::{Backend, Server};
 
 async fn hello(_: Request) -> impl Responder { "hi" }
 
@@ -48,13 +50,21 @@ fn install_listeners() {
 async fn main() -> anyhow::Result<()> {
   install_listeners();
 
-  let listener = tokio::net::TcpListener::bind("127.0.0.1:8080").await?;
   let mut router = Router::new();
   router.route(Method::GET, "/", hello);
-  tako::Server::builder().build().spawn_http(listener, router).result().await?;
+  Server::builder()
+    .multi_threaded(Backend::Tokio)
+    .on_current_runtime()
+    .listen(Http, "127.0.0.1:8080")
+    .serve(router)
+    .await?;
   Ok(())
 }
 ```
+
+The listener task needs a running Tokio runtime, so this example serves from
+`#[tokio::main]` with `on_current_runtime()`. See
+[Server](/docs/v3/server#inside-an-existing-tokio-runtime).
 
 `app_signals()` returns the process-wide arbiter. Delivery follows the owning scope:
 
@@ -62,14 +72,15 @@ async fn main() -> anyhow::Result<()> {
 |---|---|
 | `request.started`, `request.completed` | Owning router and application |
 | `route.request.started`, `route.request.completed` | Matching route, owning router, and application |
-| `server.started`, `server.stopped` | Application; per-thread workers emit once per listener |
+| `server.started`, `server.stopped` | Application; once per listener, and on a thread-per-core server once per worker and listener |
 | Transport connection lifecycle events | Application |
 | Custom events | The arbiter on which you explicitly emit them |
 
 `request.completed` carries method, path, status, matched route, and
 `duration_us`. Listen with `router.on_signal(...)` for one service or
-`app_signals().on(...)` for all routers. `server.stopped` follows normal drain
-completion; cancelling the entire server future skips its final event.
+`app_signals().on(...)` for all routers. `server.stopped` follows the
+listener's drain; a `ServerHandle::shutdown` deadline that aborts the workers
+skips it.
 `ROUTER_HOT_RELOAD` is an application-defined convention, not an automatic event.
 
 ## Request hooks and deadlines
@@ -128,12 +139,12 @@ Register a callback or exporter on an arbiter to forward selected events.
 
 See:
 
-- [`examples/signals-basic`](https://github.com/rust-dd/tako/tree/main/examples/signals-basic)
+- [`examples/signals-basic`](https://github.com/rust-dd/tako/tree/v3/examples/signals-basic)
   — subscribe to `request.completed`,
-- [`examples/signals-route`](https://github.com/rust-dd/tako/tree/main/examples/signals-route)
+- [`examples/signals-route`](https://github.com/rust-dd/tako/tree/v3/examples/signals-route)
   — per-router arbiter and custom IDs,
-- [`examples/signals-rpc`](https://github.com/rust-dd/tako/tree/main/examples/signals-rpc)
+- [`examples/signals-rpc`](https://github.com/rust-dd/tako/tree/v3/examples/signals-rpc)
   — typed RPC handlers,
-- [`examples/signals-advanced`](https://github.com/rust-dd/tako/tree/main/examples/signals-advanced)
-  and [`examples/signals-complex`](https://github.com/rust-dd/tako/tree/main/examples/signals-complex)
+- [`examples/signals-advanced`](https://github.com/rust-dd/tako/tree/v3/examples/signals-advanced)
+  and [`examples/signals-complex`](https://github.com/rust-dd/tako/tree/v3/examples/signals-complex)
   — wildcard subscriptions and exporters.

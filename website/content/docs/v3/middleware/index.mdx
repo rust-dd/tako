@@ -1,6 +1,6 @@
 ---
 title: Middleware
-description: How Tako's middleware model works — registering the chain, ordering, and the full catalog of bundled middleware.
+description: How Tako's middleware model works — closures and the Middleware trait, wrap and middleware, ordering, and the catalog of bundled middleware.
 category: middleware
 since: 2.0.0
 status: stable
@@ -9,71 +9,139 @@ status: stable
 # Middleware
 
 Middleware in Tako wraps a handler with cross-cutting logic — auth, logging,
-rate limiting, compression — without changing the handler itself. Anything
-implementing `IntoMiddleware` (from `tako-rs-core`) can be attached either to a
-single route or to the whole router.
+rate limiting, compression — without changing the handler itself. Write it as
+a closure, or as a named type that implements the `Middleware` trait, and
+attach it to a single route or to the whole router.
 
 ## The model
 
-A middleware is a function `Fn(Request, Next) -> Future<Output = Response>`.
-The `Next` value is the rest of the chain: call `next.run(req).await` to
-continue, or return a `Response` early to short-circuit (the way every auth
-middleware returns `401` without ever invoking the handler).
+A middleware receives the `Request` and `Next`, the rest of the chain. Call
+`next.run(req).await` to continue, or return a response early to short-circuit
+(the way every auth middleware returns `401` without ever invoking the
+handler).
 
-The bundled middleware types are *builders*. You configure one, then call
-`.into_middleware()` to produce the function Tako registers:
+The quickest form is a closure, registered with `middleware`:
 
 ```rust
-use tako::middleware::IntoMiddleware;
-use tako::middleware::basic_auth::BasicAuth;
+use tako::responder::Responder;
+use tako::router::Router;
 
-let mw = BasicAuth::single("admin", "pw")
-  .realm("Admin")
-  .into_middleware();
+let router = Router::new();
+router.middleware(|req, next| async move {
+  if req.headers().contains_key("authorization") {
+    next.run(req).await
+  } else {
+    "Unauthorized".into_response()
+  }
+});
 ```
+
+The closure must be `Clone + Send + Sync + 'static`, and its future may return
+anything that implements `Responder`.
 
 ## Registering the chain
 
-Register globally with `Router::middleware` (runs for every request), or
-per-route with `Route::middleware` (the `route(...)` / `route_with_tsr(...)`
-methods return an `Arc<Route>` you can chain onto):
+The bundled middleware types are configurations. Build one, then register it
+with `wrap`: globally with `Router::wrap` (runs for every request), or per-route
+with `Route::wrap` on the `Arc<Route>` that `route(...)` and
+`route_with_tsr(...)` return. Closures go through `Router::middleware` and
+`Route::middleware` the same way.
 
 ```rust
 use tako::Method;
-use tako::middleware::IntoMiddleware;
 use tako::middleware::basic_auth::BasicAuth;
 use tako::middleware::bearer_auth::BearerAuth;
 use tako::middleware::request_id::RequestId;
 use tako::responder::Responder;
 use tako::router::Router;
+use tako::server::Http;
 use tako::types::Request;
+use tako::{Backend, Server, ServerError};
 
 async fn admin_only(_: Request) -> impl Responder { "secret" }
 async fn webhook(_: Request) -> impl Responder { "ack" }
 
-#[tokio::main]
-async fn main() -> anyhow::Result<()> {
-  let listener = tokio::net::TcpListener::bind("127.0.0.1:8080").await?;
-
-  let basic = BasicAuth::single("admin", "pw").realm("Admin").into_middleware();
-  let bearer = BearerAuth::static_token("hunter2").into_middleware();
-
+fn main() -> Result<(), ServerError> {
   let mut router = Router::new();
-  router.middleware(RequestId::new().into_middleware()); // global: every request gets X-Request-ID
+  router.wrap(RequestId::new()); // global: every request gets X-Request-ID
 
   router
     .route(Method::GET, "/admin", admin_only)
-    .middleware(basic);
+    .wrap(BasicAuth::single("admin", "pw").realm("Admin"));
 
   router
     .route(Method::POST, "/webhook", webhook)
-    .middleware(bearer);
+    .wrap(BearerAuth::static_token("hunter2"));
 
-  tako::Server::builder().build().spawn_http(listener, router)
-    .result().await.expect("HTTP server failed");
-  Ok(())
+  Server::builder()
+    .thread_per_core(Backend::Tokio)
+    .listen(Http, "127.0.0.1:8080")
+    .serve(router)
 }
 ```
+
+## Named middleware
+
+A named middleware implements `Middleware<M>`, once for every
+[router mode](/docs/v3/local-router):
+
+```rust
+pub trait Middleware<M: Mode = Shared>: Send + Sync + 'static {
+  fn call(&self, req: Request, next: Next<M>) -> impl Future<Output = Response> + 'static;
+}
+```
+
+The returned future must not borrow `self`: clone what it needs first. On the
+shared `Router` the future must also be `Send`; on a
+[local router](/docs/v3/local-router) it need not be.
+
+```rust
+use std::future::Future;
+use tako::middleware::{Middleware, Next};
+use tako::router::{Mode, Router};
+use tako::types::{Request, Response};
+
+struct Tag(&'static str);
+
+impl<M: Mode> Middleware<M> for Tag {
+  fn call(&self, req: Request, next: Next<M>) -> impl Future<Output = Response> + 'static {
+    let tag = self.0;
+    async move {
+      let mut response = next.run(req).await;
+      response.headers_mut().insert("x-tag", tag.parse().unwrap());
+      response
+    }
+  }
+}
+
+let router = Router::new();
+router.wrap(Tag("v1"));
+```
+
+`wrap` takes any `Storable<M>`: a `Middleware<M>`, or a configuration that
+builds one. `Csrf`, `JwtAuth`, `SessionMiddleware` and `IdempotencyPlugin` are
+such configurations; `wrap` prepares them once into `CsrfLayer`, `JwtLayer`,
+`SessionLayer` and `IdempotencyLayer`, which hold what each request needs.
+Every other bundled middleware implements `Middleware<M>` directly.
+
+### `IntoMiddleware`
+
+The 2.x registration still compiles. Every shared-router `Middleware`, and
+each of those four configurations, implements `IntoMiddleware`, so
+`router.middleware(x.into_middleware())` registers it as a closure:
+
+```rust
+use tako::middleware::IntoMiddleware;
+use tako::middleware::request_id::RequestId;
+use tako::router::Router;
+
+let router = Router::new();
+router.middleware(RequestId::new().into_middleware());
+```
+
+`IntoMiddleware` yields a closure over the shared `Next`, so it works on the
+shared `Router` only. Prefer `wrap`, which works on both modes and registers
+the middleware without the extra closure.
 
 ## Ordering
 
@@ -86,9 +154,8 @@ headers) on the outside, and authorization closer to the handler.
 <Callout type="info">
   Some entries in the catalog are **plugins**, not raw middleware. Plugins
   (CORS, compression, rate limiter, idempotency, metrics) implement
-  `TakoPlugin` and are registered with `Router::plugin` / `Route::plugin`
-  rather than `.into_middleware()`. See [Plugins](/docs/v3/plugins) for the
-  distinction.
+  `TakoPlugin` and are registered with `Router::plugin` / `Route::plugin`.
+  See [Plugins](/docs/v3/plugins) for the distinction.
 </Callout>
 
 ## State and stores
@@ -129,6 +196,7 @@ All of the following ship in `tako-rs-plugins` and are re-exported under
 | CORS | `plugins::cors::CorsBuilder` | Cross-Origin Resource Sharing with preflight handling |
 | Compression | `plugins::compression::CompressionBuilder` | gzip / brotli / deflate / zstd, negotiated via `Accept-Encoding` |
 | Idempotency | `plugins::idempotency::IdempotencyBuilder` | `Idempotency-Key` de-duplication of unsafe methods |
+| Alt-Svc | `alt_svc::AltSvc` | Advertise an HTTP/3 endpoint on HTTP/1 and HTTP/2 responses |
 
 ### Metrics & observability — [details](/docs/v3/middleware/metrics)
 
@@ -141,12 +209,13 @@ All of the following ship in `tako-rs-plugins` and are re-exported under
 ### Also bundled
 
 Beyond the grouped catalog, `tako-rs-plugins` ships several more middleware:
-`access_log::AccessLog`, `traceparent::Traceparent`, `etag::Etag`,
-`timeout::Timeout`, `tenant::Tenant`, `circuit_breaker::CircuitBreaker`,
-`problem_json::ProblemJson`, `healthcheck`, plus the feature-gated
+`access_log::AccessLog`, `traceparent::Traceparent`, `etag::ETag`,
+`timeout::Timeout`, `tenant::TenantMiddleware`, `circuit_breaker::CircuitBreaker`,
+`problem_json::ProblemJson`, `healthcheck::Healthcheck`, plus the feature-gated
 `ip_filter::IpFilter` (`ip-filter`), `hmac_signature::HmacSignature`
 (`hmac-signature`), and `json_schema::JsonSchema` (`json-schema`).
 
 <Callout type="warn">
-  `timeout::Timeout` is Tokio-only. On Compio, use a per-route timeout instead.
+  `timeout::Timeout` is not built with the `compio` feature. Use
+  `Router::timeout` or `Route::timeout`, which run on either runtime.
 </Callout>

@@ -26,6 +26,8 @@ use tako::extractors::query::Query;
 use tako::extractors::state::State;
 use tako::responder::Responder;
 use tako::router::Router;
+use tako::server::Http;
+use tako::{Backend, Server, ServerError};
 
 #[derive(Deserialize)]
 struct ListQuery { page: u32, per_page: u32 }
@@ -55,18 +57,16 @@ async fn create_post(
   Json(p)
 }
 
-#[tokio::main]
-async fn main() -> anyhow::Result<()> {
-  let listener = tokio::net::TcpListener::bind("127.0.0.1:8080").await?;
-
+fn main() -> Result<(), ServerError> {
   let mut router = Router::new();
   router.with_state(Db);
   router.route(Method::GET,  "/users/{id}/posts", list_posts);
   router.route(Method::POST, "/users/{id}/posts", create_post);
 
-  tako::Server::builder().build().spawn_http(listener, router)
-    .result().await.expect("HTTP server failed");
-  Ok(())
+  Server::builder()
+    .thread_per_core(Backend::Tokio)
+    .listen(Http, "127.0.0.1:8080")
+    .serve(router)
 }
 ```
 
@@ -189,6 +189,8 @@ impl FromRequestViaParts for RequestId {}
 ```
 
 A type that also implements `FromRequest` by hand skips `FromRequestViaParts`.
+Both traits return a `Send` future, on [local routers](/docs/v3/local-router)
+too; the extracted value itself may be `!Send` there.
 
 `READY` says when the future completes on its first poll: `Ready::Always`, as
 for this one, which never awaits; `Ready::IfBuffered`, once the whole request

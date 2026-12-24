@@ -10,8 +10,8 @@ status: stable
 # Authentication
 
 Tako ships four authentication middleware in `tako-rs-plugins`, re-exported
-under `tako::middleware::*`. Each is a builder; configure it, then call
-`.into_middleware()` and attach it globally or per-route. All four return
+under `tako::middleware::*`. Each is a builder; configure it, then register it
+with `wrap`, globally or per-route. All four return
 `401 Unauthorized` with the appropriate `WWW-Authenticate` challenge when
 credentials are missing or invalid, and the static-credential paths use
 constant-time comparison to avoid timing leaks.
@@ -26,24 +26,22 @@ RFC 7617 HTTP Basic. Configure a single user, multiple users, or a custom
 verify closure that returns `bool`.
 
 ```rust
-use tako::middleware::IntoMiddleware;
 use tako::middleware::basic_auth::BasicAuth;
 
 // Single static user.
 let single = BasicAuth::single("admin", "pw")
-  .realm("Admin Area")
-  .into_middleware();
+  .realm("Admin Area");
 
 // Multiple static users.
 let multi = BasicAuth::multiple([
   ("alice", "secret1"),
   ("bob", "secret2"),
-]).into_middleware();
+]);
 
 // Dynamic verification — returns bool, not a user object.
 let dynamic = BasicAuth::with_verify(|user, pass| {
   user == "admin" && pass == "pw"
-}).into_middleware();
+});
 ```
 
 `realm(...)` sets the `WWW-Authenticate` realm (default `"Restricted"`).
@@ -55,22 +53,21 @@ RFC 6750 bearer tokens from the `Authorization` header. The scheme name is
 matched case-insensitively.
 
 ```rust
-use tako::middleware::IntoMiddleware;
 use tako::middleware::bearer_auth::BearerAuth;
 
 // Single static token.
-let single = BearerAuth::static_token("my-secret-token").into_middleware();
+let single = BearerAuth::static_token("my-secret-token");
 
 // Multiple valid tokens.
 let multi = BearerAuth::static_tokens([
   "development-key",
   "staging-key",
-]).into_middleware();
+]);
 
 // Dynamic verification.
 let dynamic = BearerAuth::with_verify(|token| {
   token.starts_with("user_")
-}).into_middleware();
+});
 ```
 
 `static_tokens_with_verify(...)` combines static tokens with a fallback
@@ -83,26 +80,23 @@ Validate an API key drawn from a header (default `X-API-Key`), a query
 parameter, or either.
 
 ```rust
-use tako::middleware::IntoMiddleware;
 use tako::middleware::api_key_auth::{ApiKeyAuth, ApiKeyLocation};
 
 // Single key from the default X-API-Key header.
-let basic = ApiKeyAuth::new("secret-api-key").into_middleware();
+let basic = ApiKeyAuth::new("secret-api-key");
 
 // Multiple keys from a custom header.
 let multi = ApiKeyAuth::from_keys(["key1", "key2"])
-  .header_name("X-Custom-Key")
-  .into_middleware();
+  .header_name("X-Custom-Key");
 
 // From a query parameter.
 let query = ApiKeyAuth::new("secret")
-  .location(ApiKeyLocation::Query("api_key"))
-  .into_middleware();
+  .location(ApiKeyLocation::Query("api_key"));
 
 // Dynamic verification.
 let dynamic = ApiKeyAuth::with_verify(|key| {
   key.len() == 32 && key.chars().all(|c| c.is_ascii_hexdigit())
-}).into_middleware();
+});
 ```
 
 `ApiKeyLocation` is `Header(name)`, `Query(name)`, or
@@ -115,10 +109,9 @@ let dynamic = ApiKeyAuth::with_verify(|key| {
 library, or enable the `jwt-simple` cargo feature for the bundled
 `MultiKeyVerifier` (HMAC, RSA, RSA-PSS, ECDSA, EdDSA, BLAKE2b). On success the
 decoded claims are inserted into the request extensions, where a handler can
-read them.
+read them. `wrap` turns the `JwtAuth` configuration into a `JwtLayer`.
 
 ```rust
-use tako::middleware::IntoMiddleware;
 use tako::middleware::jwt_auth::{JwtAuth, VerifyConstraints};
 
 // `verifier` implements JwtVerifier (e.g. the jwt-simple MultiKeyVerifier).
@@ -127,8 +120,7 @@ let jwt = JwtAuth::new(verifier)
     issuer: Some("https://issuer.example".into()),
     audience: Some("my-api".into()),
     leeway_secs: 30,
-  })
-  .into_middleware();
+  });
 ```
 
 Capabilities:
@@ -165,12 +157,18 @@ globally if the whole router is behind auth:
 
 ```rust
 use tako::Method;
+use tako::middleware::basic_auth::BasicAuth;
 
 router
   .route(Method::GET, "/admin", admin_only)
-  .middleware(BasicAuth::single("admin", "pw").into_middleware());
+  .wrap(BasicAuth::single("admin", "pw"));
 ```
 
+Each of them implements `Middleware<M>` for both router modes, so the same
+value guards a [local router](/docs/v3/local-router) too. The 2.x form,
+`.middleware(BasicAuth::single("admin", "pw").into_middleware())`, still
+compiles on the shared `Router`.
+
 See the [middleware model](/docs/v3/middleware) for chain ordering, and the
-runnable [`examples/auth`](https://github.com/rust-dd/tako/tree/main/examples/auth)
+runnable [`examples/auth`](https://github.com/rust-dd/tako/tree/v3/examples/auth)
 for a full Basic + Bearer setup.

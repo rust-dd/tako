@@ -12,7 +12,7 @@ runtime: tokio
 
 This tutorial builds a realtime feature over a full-duplex WebSocket
 connection. It is grounded in the runnable
-[`examples/websocket`](https://github.com/rust-dd/tako/tree/main/examples/websocket)
+[`examples/websocket`](https://github.com/rust-dd/tako/tree/v3/examples/websocket)
 crate, which serves two endpoints:
 
 - `GET /ws/echo` — reads each client message and echoes it back
@@ -32,6 +32,11 @@ A WebSocket endpoint in Tako is an ordinary HTTP handler that returns
 `WebSocket` and drives the conversation. This is the whole file:
 
 <RustExample path="examples/websocket/src/main.rs" />
+
+`main` is a plain function: `Server::builder().thread_per_core(Backend::Tokio)`
+starts one Tokio runtime per core, and `serve` blocks until Ctrl+C or SIGTERM.
+`Http1` is enough here, since WebSocket upgrades ride on HTTP/1.1. See
+[Server](/docs/v3/server).
 
 ## 2. How the upgrade works
 
@@ -98,12 +103,13 @@ the broadcast channel.
 
 ```toml
 [dependencies]
-tako-rs = { version = "2.8", features = ["ws"] }
-tokio = { version = "1", features = ["full"] }
+tako-rs = { git = "https://github.com/rust-dd/tako", branch = "v3", features = ["ws"] }
+tokio = { version = "1", features = ["macros", "time"] }
 ```
 
 The `ws` feature enables `tako::ws`, which also provides the `Message` type, so
-no other WebSocket crate is needed.
+no other WebSocket crate is needed. Tokio is there only for `tokio::select!`
+and the interval timer; the server builds its own runtimes.
 
 ## 5. Running it
 
@@ -141,7 +147,11 @@ a public endpoint. See the [WebSocket transport reference](/docs/v3/transports/w
 for the defaults.
 
 <Callout type="info">
-The same handler runs on Compio when you enable `compio` next to `ws`.
+The echo handler runs on Compio unchanged when you enable `compio` next to `ws`
+and start the server with `Backend::Compio`. The ticker uses Tokio's interval
+timer, so on Compio wait on `tako::time::sleep` instead, which follows the
+worker's runtime. On a [local router](/docs/v3/local-router),
+`LocalWebSocketUpgrade` lets the session handler hold `!Send` values.
 HTTP/2 WebSocket (RFC 8441) and the deflate extension are not supported; see the
 [transport reference](/docs/v3/transports/websocket).
 </Callout>

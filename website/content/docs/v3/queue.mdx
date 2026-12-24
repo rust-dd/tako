@@ -18,7 +18,10 @@ delayed execution built in.
 
 The same queue API runs on Tokio and native Compio. The `compio` feature selects
 Compio worker spawning and timers; call `start()` or `spawn()` from the selected
-runtime.
+runtime. A thread-per-core server's plain `main` has no runtime of its own, so
+the example below runs in `#[tokio::main]` and starts the server there with
+`multi_threaded(Backend::Tokio).on_current_runtime()`. See
+[Server](/docs/v3/server#inside-an-existing-tokio-runtime).
 
 <RustExample path="examples/job-queue/src/main.rs" />
 
@@ -101,7 +104,7 @@ crates `tako-stores-redis` and `tako-stores-postgres` are on the
 follow-up list and will implement `QueueBackend` plus the session /
 rate-limit / idempotency / JWKS / CSRF stores.
 
-See [`examples/job-queue`](https://github.com/rust-dd/tako/tree/main/examples/job-queue)
+See [`examples/job-queue`](https://github.com/rust-dd/tako/tree/v3/examples/job-queue)
 for a full end-to-end demo including retries, delayed jobs, and the
 dead-letter queue.
 

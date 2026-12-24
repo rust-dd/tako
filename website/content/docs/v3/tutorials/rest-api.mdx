@@ -5,13 +5,12 @@ category: tutorial
 since: 2.0.0
 status: stable
 crate: tako-rs
-features: ["plugins"]
 ---
 
 # Building a REST API
 
 This tutorial builds a small JSON REST API end-to-end. It starts from the
-runnable [`examples/extractors-multi`](https://github.com/rust-dd/tako/tree/main/examples/extractors-multi)
+runnable [`examples/extractors-multi`](https://github.com/rust-dd/tako/tree/v3/examples/extractors-multi)
 crate, then layers on the pieces a real service needs: shared application state,
 a custom error type that maps to HTTP status codes, and a middleware layer.
 
@@ -47,22 +46,26 @@ A few things to note:
 - `router.route(Method::GET, "/users/{id}/posts", …)` registers the handler.
   `{id}` is a `matchit` path slot. (For compile-time-typed slots like
   `{id: u64}`, see the [`#[tako::get]` macro family](/docs/v3/routing).)
+- `main` is a plain function. `Server::builder().thread_per_core(Backend::Tokio)`
+  starts one Tokio runtime per core, and `serve` blocks until Ctrl+C or SIGTERM.
+  See [Server](/docs/v3/server) for the other worker models and listeners.
 
 ## 2. The Cargo.toml
 
-The example depends only on the umbrella crate plus `serde` and a runtime:
+The example depends only on the umbrella crate plus `serde`. The server builds
+its own runtimes, so there is no `tokio` dependency:
 
 ```toml
 [dependencies]
 anyhow = "1"
 serde = { version = "1", features = ["derive"] }
-tako-rs = "2"
-tokio = { version = "1", features = ["full"] }
+tako-rs = { git = "https://github.com/rust-dd/tako", branch = "v3" }
 ```
 
-`tako-rs` is the package name; you import it as `tako`. The default feature set
-already covers HTTP/1.1, so no flags are needed yet. We add `plugins` later for
-the middleware section.
+`tako-rs` is the package name; you import it as `tako`. Tako 3.0 is not on
+crates.io yet, so the dependency follows the `v3` branch. The default feature
+set already covers HTTP/1.1 and the middleware this tutorial uses, so no flags
+are needed.
 
 ## 3. Adding shared state
 
@@ -74,7 +77,7 @@ Define a `Clone` config type, register it once with `with_state`, then pull it
 into any handler by adding a `State<T>` argument:
 
 ```rust
-use std::sync::Arc;
+use tako::extractors::params::Params;
 use tako::extractors::query::Query;
 use tako::extractors::state::State;
 use tako::responder::Responder;
@@ -103,8 +106,8 @@ router.route(Method::GET, "/users/{id}/posts", list_user_posts);
 ```
 
 `State<T>` reads from the per-router store first and surfaces the value as
-`Arc<T>`. When no caller ever invoked `with_state`, the lookup short-circuits on
-a single `AtomicBool::Acquire`, so unused state costs nothing on the hot path.
+`Arc<T>`. When no caller ever invoked `with_state`, the router skips attaching
+its state to requests, so unused state costs nothing on the hot path.
 
 ## 4. A custom error type
 
@@ -154,39 +157,41 @@ async fn get_user(Params(user): Params<UserPath>) -> Result<Json<Created>, ApiEr
 For machine-readable error bodies, call `router.use_problem_json()` to emit
 RFC 7807 `application/problem+json` for 4xx/5xx responses, or implement the
 `Responder` for your error type to return `tako::problem::Problem` directly. See
-the [migration guide](/docs/v3/reference/migration) for the full error-handling
-surface (`error_handler`, `client_error_handler`, `use_problem_json`).
+[fallback and error handlers](/docs/v3/routing#fallback-and-error-handlers) for
+the full error-handling surface (`error_handler`, `client_error_handler`,
+`use_problem_json`).
 </Callout>
 
 ## 5. Adding a middleware layer
 
 Cross-cutting concerns — request IDs, auth, rate limiting — attach as
-middleware without touching handler code. Anything implementing
-`IntoMiddleware` can be attached to the whole router or a single route. The
-bundled middleware lives in `tako-rs-plugins`, enabled with the `plugins` feature.
+middleware without touching handler code. A middleware can wrap the whole
+router or a single route. The bundled middleware lives in `tako-rs-plugins`;
+`RequestId` and `BearerAuth` need no feature flag, while the plugins (CORS,
+compression, rate limiting) need `plugins`.
 
 A `RequestId` middleware that tags every request with an `X-Request-ID` header:
 
 ```rust
-use tako::middleware::IntoMiddleware;
 use tako::middleware::request_id::RequestId;
 
 let mut router = Router::new();
-router.middleware(RequestId::new().into_middleware());
+router.wrap(RequestId::new());
 router.route(Method::POST, "/users", create);
 ```
 
-`router.middleware(…)` is global — every request passes through it. To scope a
-middleware to one route, chain `.middleware(…)` after the `route(…)` call:
+`router.wrap(…)` is global — every request passes through it. To scope a
+middleware to one route, chain `.wrap(…)` after the `route(…)` call:
 
 ```rust
 use tako::middleware::bearer_auth::BearerAuth;
 
-let bearer = BearerAuth::static_token("my-secret-token").into_middleware();
 router
   .route(Method::POST, "/users", create)
-  .middleware(bearer);
+  .wrap(BearerAuth::static_token("my-secret-token"));
 ```
+
+Closures register the same way through `router.middleware(|req, next| …)`.
 
 See [Middleware](/docs/v3/middleware) for the full bundled set (auth, CORS,
 compression, rate limiting, sessions, CSRF, metrics, and more).

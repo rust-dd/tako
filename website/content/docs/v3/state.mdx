@@ -27,11 +27,12 @@ care about one of the two paths at a time.
 ## Per-router state (recommended)
 
 ```rust
-use std::sync::Arc;
 use tako::Method;
 use tako::extractors::state::State;
 use tako::responder::Responder;
 use tako::router::Router;
+use tako::server::Http;
+use tako::{Backend, Server, ServerError};
 
 #[derive(Clone)]
 struct AppConfig {
@@ -42,25 +43,23 @@ async fn hello(State(cfg): State<AppConfig>) -> impl Responder {
   format!("{}, world!", cfg.greeting)
 }
 
-#[tokio::main]
-async fn main() -> anyhow::Result<()> {
-  let listener = tokio::net::TcpListener::bind("127.0.0.1:8080").await?;
-
+fn main() -> Result<(), ServerError> {
   let mut router = Router::new();
   router.with_state(AppConfig { greeting: "Hello" });
   router.route(Method::GET, "/", hello);
 
-  tako::Server::builder().build().spawn_http(listener, router)
-    .result().await.expect("HTTP server failed");
-  Ok(())
+  Server::builder()
+    .thread_per_core(Backend::Tokio)
+    .listen(Http, "127.0.0.1:8080")
+    .serve(router)
 }
 ```
 
 `with_state` writes into the router's `Arc<RouterState>`. The
-`State<T>` extractor surfaces the stored value as `Arc<T>`. The hot
-path is fast-checked with an `AtomicBool::Acquire`: when no caller
-ever invoked `with_state`, the state lookup short-circuits and adds
-no measurable overhead.
+`State<T>` extractor surfaces the stored value as `Arc<T>`; a missing
+value answers `500`. Values must be `Clone + Send + Sync + 'static`, on
+[local routers](/docs/v3/local-router) too. When no caller ever invoked
+`with_state`, the router skips attaching its state to requests.
 
 You can call `with_state` multiple times, once per type:
 
@@ -83,9 +82,9 @@ async fn handler(
 
 ## Multiple routers, distinct state
 
-A single process can host several routers — for example a public API
-on port `8080` and an internal admin API on `8081` — each with its
-own state:
+Every listener of one server shares its router. To serve two routers — for
+example a public API on port `8080` and an internal admin API on `8081`, each
+with its own state — start two servers:
 
 ```rust
 let mut public = Router::new();
@@ -96,16 +95,26 @@ let mut admin = Router::new();
 admin.with_state(admin_cfg);
 admin.get("/metrics", scrape_metrics);
 
-let server = Server::builder().build();
-let public_h = server.spawn_http(public_listener, public);
-let admin_h  = server.spawn_http(admin_listener, admin);
+let admin_server = Server::builder()
+  .thread_per_core(Backend::Tokio)
+  .workers(1)
+  .listen(Http, "127.0.0.1:8081")
+  .start(admin)?;
 
-tokio::join!(public_h.join(), admin_h.join());
+// Blocks until Ctrl+C or SIGTERM, then drains the public server.
+Server::builder()
+  .thread_per_core(Backend::Tokio)
+  .listen(Http, "0.0.0.0:8080")
+  .serve(public)?;
+
+admin_server.trigger();
+admin_server.wait()?;
 ```
 
-Both routers carry an `AppConfig`, but the values differ. With
-`GLOBAL_STATE` this required a newtype wrapper per router; with
-`with_state` it just works.
+Both routers carry an `AppConfig`, but the values differ. A nested router
+keeps its own state too: `nest` layers the child's store over the parent's.
+See [Server](/docs/v3/server#starting-and-stopping) for `start`, `trigger`
+and `wait`.
 
 ## Process-global state
 
@@ -132,5 +141,5 @@ a `T` is requested and returns the stored `Arc<T>` afterwards;
 and keyed by `TypeId`, there is one value per type per process. Reach for
 `with_state` whenever the value belongs to a single router.
 
-See [`examples/with-state`](https://github.com/rust-dd/tako/tree/main/examples/with-state)
+See [`examples/with-state`](https://github.com/rust-dd/tako/tree/v3/examples/with-state)
 for a runnable demonstration.

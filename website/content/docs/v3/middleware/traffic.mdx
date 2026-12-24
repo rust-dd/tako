@@ -1,6 +1,6 @@
 ---
 title: Traffic
-description: Rate limiting, CORS, response compression, and idempotency-key de-duplication for Tako.
+description: Rate limiting, CORS, response compression, idempotency-key de-duplication, and Alt-Svc advertisement for Tako.
 category: middleware
 crate: tako-rs-plugins
 since: 2.0.0
@@ -13,14 +13,18 @@ features: [plugins]
 The traffic-shaping entries — rate limiter, CORS, compression, and idempotency
 — implement `TakoPlugin` and are
 registered with `Router::plugin` (global) or `Route::plugin` (per-route)
-to install their middleware. Idempotency also supports `.into_middleware()`
-for explicit ordering after authentication. All four require the `plugins` feature;
-compression's zstd path additionally needs `zstd`.
+to install their middleware. Idempotency can also be registered with
+`route.wrap(..)` for explicit ordering after authentication. All four require
+the `plugins` feature; compression's zstd path additionally needs `zstd`. The
+[`AltSvc`](#alt-svc) middleware needs no feature.
 
 ```toml
 [dependencies]
-tako-rs = { version = "2", features = ["plugins"] }
+tako-rs = { git = "https://github.com/rust-dd/tako", branch = "v3", features = ["plugins"] }
 ```
+
+Each plugin implements `TakoPlugin<M>` for both router modes, so it also works
+on a [local router](/docs/v3/local-router).
 
 ## Rate limiter
 
@@ -182,24 +186,27 @@ regardless of the order of the plugin and middleware builder calls.
   catch this ordering mistake when an earlier layer has already supplied identity.
 </Callout>
 
-For per-route checks, use `IntoMiddleware` so the order is explicit. Given your
-`authenticate_and_authorize` middleware and `charge` handler:
+For per-route checks, register idempotency with `wrap` after the checks so the
+order is explicit. Given your `authenticate_and_authorize` middleware and
+`charge` handler:
 
 ```rust
-use tako::middleware::IntoMiddleware;
-
 router
   .post("/charge", charge)
   .middleware(authenticate_and_authorize)
-  .middleware(IdempotencyBuilder::new().build().into_middleware());
+  .wrap(IdempotencyBuilder::new().build());
 ```
+
+`wrap` turns the `IdempotencyPlugin` into an `IdempotencyLayer`. The 2.x form
+`.middleware(IdempotencyBuilder::new().build().into_middleware())` still
+compiles on the shared `Router`.
 
 The authentication and authorization middleware then runs on initial requests,
 cache replays, and requests waiting for an operation already in progress.
 
 For a nested router with parent authentication and child authorization, put
-idempotency on the child's route with `IntoMiddleware`. The child's middleware
-then runs before the cache even after nesting:
+idempotency on the child's route with `wrap`. The child's middleware then runs
+before the cache even after nesting:
 
 ```rust
 use tako::router::Router;
@@ -208,7 +215,7 @@ let mut api = Router::new();
 api.middleware(authorize_charge);
 api
   .post("/charge", charge)
-  .middleware(IdempotencyBuilder::new().build().into_middleware());
+  .wrap(IdempotencyBuilder::new().build());
 
 let mut root = Router::new();
 root.middleware(authenticate);
@@ -253,6 +260,30 @@ no trusted identity binding and must not be replayed into authenticated scope.
 Preserve business-level deduplication during the cutover, or let the previous
 retry window drain before switching; removing old records cannot preserve their
 idempotency guarantees for requests still being retried.
+
+## Alt-Svc
+
+`middleware::alt_svc::AltSvc` adds an `Alt-Svc` header to HTTP/1.1 and HTTP/2
+responses, so browsers can move to an HTTP/3 endpoint. HTTP/3 responses are
+left alone, and a response that already carries `Alt-Svc` keeps its own value.
+
+```rust
+use std::time::Duration;
+use tako::header::HeaderValue;
+use tako::middleware::alt_svc::AltSvc;
+
+// h3=":443"; ma=86400
+router.wrap(AltSvc::h3(443, Duration::from_secs(86_400)));
+
+// Any other value, such as `clear` to drop cached alternatives.
+router.wrap(AltSvc::new(HeaderValue::from_static("clear")));
+```
+
+The advertised endpoint must already run and serve the same origin; the
+middleware does not start a QUIC listener. A server with an `H3` listener does
+not need it: it already adds `Alt-Svc` to the responses of its `Tls` listeners,
+and that header replaces the middleware's. Use `AltSvc` when another process or
+a load balancer serves HTTP/3. See [Server](/docs/v3/server#alt-svc).
 
 See the [middleware model](/docs/v3/middleware) for how plugins fit into the
 chain, and [Plugins](/docs/v3/plugins) for the plugin-vs-middleware distinction.

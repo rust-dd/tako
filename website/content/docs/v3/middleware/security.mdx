@@ -11,8 +11,9 @@ status: stable
 
 `tako-rs-plugins` bundles the hardening middleware most services need: CSRF
 protection, a curated set of security response headers, request body limits,
-and cookie sessions. Each is a builder; configure it and call
-`.into_middleware()`.
+and cookie sessions. Each is a builder; configure it and register it with
+`router.wrap(..)` or `route.wrap(..)`. `Csrf` and `SessionMiddleware` are
+configurations that `wrap` prepares into a `CsrfLayer` and a `SessionLayer`.
 
 ## CSRF
 
@@ -24,7 +25,6 @@ token minted under a previous session (for example before privilege rotation)
 is rejected.
 
 ```rust
-use tako::middleware::IntoMiddleware;
 use tako::middleware::csrf::Csrf;
 use tako::middleware::session::SameSite;
 
@@ -34,8 +34,7 @@ let csrf = Csrf::new()
   .secure(true)                       // set the cookie Secure flag
   .same_site(SameSite::Strict)        // default
   .exempt("/webhooks")                // bypass CSRF for a path prefix
-  .trust_origin("https://app.example.com")
-  .into_middleware();
+  .trust_origin("https://app.example.com");
 ```
 
 Key knobs:
@@ -56,6 +55,11 @@ For shared CSRF state use `.store(backend)` with `CsrfTokenStore`, register
 session middleware first, and configure `.single_use(true)` for atomic token
 consumption. `.token_ttl(duration)` controls expiry. Backend failures return 503.
 
+```rust
+router.wrap(sessions); // outside: sets the `Session` extension
+router.wrap(csrf);     // inside: binds tokens to that session
+```
+
 ## Sessions
 
 `session::SessionMiddleware` provides cookie-based sessions over an in-memory
@@ -63,7 +67,6 @@ consumption. `.token_ttl(duration)` controls expiry. Backend failures return 503
 arbitrary `serde`-compatible data.
 
 ```rust
-use tako::middleware::IntoMiddleware;
 use tako::middleware::session::{SameSite, SessionMiddleware, SessionTtl};
 
 let sessions = SessionMiddleware::new()
@@ -71,8 +74,7 @@ let sessions = SessionMiddleware::new()
   .ttl(SessionTtl { idle_secs: 3_600, absolute_secs: Some(86_400) })
   .secure(true)
   .http_only(true)                    // default
-  .same_site(SameSite::Lax)           // default
-  .into_middleware();
+  .same_site(SameSite::Lax)           // default;
 ```
 
 `SessionTtl` separates an **idle** timeout (default 1 h) from an **absolute**
@@ -135,7 +137,6 @@ Always emitted:
 - `Referrer-Policy: strict-origin-when-cross-origin`
 
 ```rust
-use tako::middleware::IntoMiddleware;
 use tako::middleware::security_headers::SecurityHeaders;
 
 let headers = SecurityHeaders::new()
@@ -148,8 +149,7 @@ let headers = SecurityHeaders::new()
   .coop("same-origin")
   .coep("require-corp")
   .corp("same-origin")
-  .permissions_policy("geolocation=(), camera=()")
-  .into_middleware();
+  .permissions_policy("geolocation=(), camera=()");
 ```
 
 For inline scripts, `csp_with_nonce(template)` generates a per-request nonce,
@@ -174,11 +174,10 @@ preventing resource-exhaustion attacks. It fast-rejects using `Content-Length`
 when present.
 
 ```rust
-use tako::middleware::IntoMiddleware;
 use tako::middleware::body_limit::BodyLimit;
 
 // Static 1 MiB limit.
-let limit = BodyLimit::new(1024 * 1024).into_middleware();
+let limit = BodyLimit::new(1024 * 1024);
 
 // Dynamic limit based on the request.
 let dynamic = BodyLimit::with_dynamic_limit(|req| {
@@ -187,7 +186,7 @@ let dynamic = BodyLimit::with_dynamic_limit(|req| {
   } else {
     1024 * 1024
   }
-}).into_middleware();
+});
 ```
 
 See the [middleware model](/docs/v3/middleware) for chain ordering — register

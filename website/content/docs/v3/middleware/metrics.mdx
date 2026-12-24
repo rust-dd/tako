@@ -83,28 +83,25 @@ is inserted into the request extensions as `RequestIdValue` and echoed in the
 response header.
 
 ```rust
-use tako::middleware::IntoMiddleware;
 use tako::middleware::request_id::RequestId;
 
 // Default: X-Request-ID with a UUID v4.
-let request_id = RequestId::new().into_middleware();
+let request_id = RequestId::new();
 
 // Custom header name.
 let correlation = RequestId::new()
-  .header_name("X-Correlation-ID")
-  .into_middleware();
+  .header_name("X-Correlation-ID");
 
 // Custom generator.
 let custom = RequestId::new()
-  .generator(|| ulid_like_id())
-  .into_middleware();
+  .generator(|| ulid_like_id());
 ```
 
 Register it globally so every request — and every log line and tracing span
 that reads `RequestIdValue` — is correlated:
 
 ```rust
-router.middleware(RequestId::new().into_middleware());
+router.wrap(RequestId::new());
 ```
 
 ## Upload progress
@@ -115,7 +112,6 @@ received, reporting through a callback and through request extensions. The
 (from `Content-Length`, when known), and a `percent()` helper.
 
 ```rust
-use tako::middleware::IntoMiddleware;
 use tako::middleware::upload_progress::UploadProgress;
 
 let progress = UploadProgress::new()
@@ -123,9 +119,11 @@ let progress = UploadProgress::new()
     let pct = state.percent().map(|p| format!("{p}%")).unwrap_or_else(|| "?%".into());
     println!("{pct}: {} / {:?} bytes", state.bytes_read, state.total_bytes);
   })
-  .min_notify_interval_bytes(1024)   // throttle callbacks to ~once per KiB
-  .into_middleware();
+  .min_notify_interval_bytes(1024)   // throttle callbacks to ~once per KiB;
 ```
+
+Register it with `router.wrap(progress)` or `route.wrap(progress)`; the example
+below uses the equivalent `route.middleware(progress.into_middleware())`.
 
 Inside a handler, the live tracker is available as a `ProgressTracker`
 extension, exposing `bytes_read()`, `total_bytes()`, and `percent()`:
