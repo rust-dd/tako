@@ -22,8 +22,10 @@ mod stream;
 pub use output::Output;
 pub use request::RequestHead;
 pub use send::StreamGone;
+pub use stream::IdHasher;
 use stream::RecentResets;
 use stream::Recv;
+pub use stream::StreamMap;
 use stream::Streams;
 
 /// Limits this side advertises and enforces.

@@ -71,7 +71,7 @@ impl Upload {
               fed.progress = true;
             }
             Ok(Decoded::Trailers(fields)) => {
-              sender.finish(Some(request::headers(fields).unwrap_or_default()));
+              sender.finish(Some(request::trailers(fields)));
               return self.end(fed, false);
             }
             Ok(Decoded::End) => {

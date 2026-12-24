@@ -11,25 +11,36 @@ use crate::body::TakoBody;
 use crate::types::Request;
 
 /// Builds the request the router sees; `None` when the method, target or a field is not valid.
-pub(super) fn build(head: h1::RequestHead, body: TakoBody) -> Option<Request> {
+pub(super) fn build(head: &h1::RequestHead, body: TakoBody) -> Option<Request> {
   let mut request = Request::new(body);
-  *request.method_mut() = Method::from_bytes(&head.method).ok()?;
-  *request.uri_mut() = Uri::from_maybe_shared(head.target).ok()?;
+  *request.method_mut() = Method::from_bytes(head.method()).ok()?;
+  *request.uri_mut() = Uri::from_maybe_shared(head.target()).ok()?;
   *request.version_mut() = match head.version {
     h1::Version::Http10 => Version::HTTP_10,
     h1::Version::Http11 => Version::HTTP_11,
   };
-  *request.headers_mut() = headers(head.fields)?;
+  let fields = head.fields();
+  let mut headers = HeaderMap::with_capacity(fields.len());
+  for (name, value) in fields {
+    // SAFETY: httparse accepted the value, and it admits the bytes HeaderValue does: HTAB,
+    // space, visible ASCII and obs-text, never CR, LF or another control byte.
+    let value = unsafe { HeaderValue::from_maybe_shared_unchecked(value) };
+    headers.append(HeaderName::from_bytes(name).ok()?, value);
+  }
+  *request.headers_mut() = headers;
   Some(request)
 }
 
-pub(super) fn headers(fields: Vec<(Bytes, Bytes)>) -> Option<HeaderMap> {
+/// Request trailers; fields that do not parse are dropped.
+pub(super) fn trailers(fields: Vec<(Bytes, Bytes)>) -> HeaderMap {
   let mut map = HeaderMap::with_capacity(fields.len());
   for (name, value) in fields {
-    map.append(
-      HeaderName::from_bytes(&name).ok()?,
-      HeaderValue::from_maybe_shared(value).ok()?,
-    );
+    if let (Ok(name), Ok(value)) = (
+      HeaderName::from_bytes(&name),
+      HeaderValue::from_maybe_shared(value),
+    ) {
+      map.append(name, value);
+    }
   }
-  Some(map)
+  map
 }

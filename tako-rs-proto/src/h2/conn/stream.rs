@@ -61,8 +61,8 @@ impl Stream {
 }
 
 /// Client stream IDs are odd and increasing; Fibonacci hashing spreads them well enough.
-#[derive(Default)]
-pub(crate) struct IdHasher(u64);
+#[derive(Debug, Default)]
+pub struct IdHasher(u64);
 
 impl Hasher for IdHasher {
   fn finish(&self) -> u64 {
@@ -80,7 +80,11 @@ impl Hasher for IdHasher {
   }
 }
 
-pub(crate) type Streams = HashMap<u32, Stream, BuildHasherDefault<IdHasher>>;
+/// A map keyed by stream ID, without the cost of a DoS-resistant hash: peers cannot choose
+/// colliding IDs, as each new one must be higher than the last.
+pub type StreamMap<V> = HashMap<u32, V, BuildHasherDefault<IdHasher>>;
+
+pub(crate) type Streams = StreamMap<Stream>;
 
 /// Stream IDs this side reset recently; frames still in flight for them are dropped quietly.
 #[derive(Debug, Default)]

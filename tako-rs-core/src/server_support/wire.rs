@@ -5,8 +5,13 @@ use std::future::Future;
 use std::io;
 use std::io::IoSlice;
 use std::pin::Pin;
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::Ordering;
 use std::task::Context;
 use std::task::Poll;
+use std::task::Wake;
+use std::task::Waker;
 use std::task::ready;
 use std::time::Duration;
 
@@ -14,6 +19,7 @@ use bytes::Buf;
 use bytes::Bytes;
 use bytes::BytesMut;
 use http::HeaderValue;
+use parking_lot::Mutex;
 use tokio::io::AsyncRead;
 use tokio::io::AsyncWrite;
 
@@ -71,13 +77,19 @@ impl Writer {
     cx: &mut Context<'_>,
   ) -> Poll<io::Result<bool>> {
     let mut wrote = false;
-    while !self.queue.is_empty() {
-      let mut slices = [IoSlice::new(&[]); MAX_IOV];
-      let count = self.queue.len().min(MAX_IOV);
-      for (slice, chunk) in slices.iter_mut().zip(&self.queue) {
-        *slice = IoSlice::new(chunk);
-      }
-      let written = match Pin::new(&mut *io).poll_write_vectored(cx, &slices[..count]) {
+    while let Some(front) = self.queue.front() {
+      // One buffer goes out with send(2): on Linux, writev(2) also passes through the VFS.
+      let result = if self.queue.len() == 1 {
+        Pin::new(&mut *io).poll_write(cx, front)
+      } else {
+        let mut slices = [IoSlice::new(&[]); MAX_IOV];
+        let count = self.queue.len().min(MAX_IOV);
+        for (slice, chunk) in slices.iter_mut().zip(&self.queue) {
+          *slice = IoSlice::new(chunk);
+        }
+        Pin::new(&mut *io).poll_write_vectored(cx, &slices[..count])
+      };
+      let written = match result {
         Poll::Ready(result) => result?,
         Poll::Pending if wrote => return Poll::Ready(Ok(true)),
         Poll::Pending => return Poll::Pending,
@@ -109,27 +121,71 @@ impl Writer {
   }
 }
 
-/// A repeating timer on the runtime's sleep future.
+/// A repeating timer on the runtime's sleep future. The timer holds its own waker, which
+/// marks the alarm before waking the connection, so a busy connection does not poll it.
 pub(crate) struct Tick<Z> {
   period: Duration,
   timer: Pin<Box<Z>>,
+  alarm: Arc<Alarm>,
+  waker: Waker,
+  /// The connection's waker as the alarm last saw it.
+  task: Option<Waker>,
+  armed: bool,
+}
+
+#[derive(Default)]
+struct Alarm {
+  rung: AtomicBool,
+  task: Mutex<Option<Waker>>,
+}
+
+impl Wake for Alarm {
+  fn wake(self: Arc<Self>) {
+    self.wake_by_ref();
+  }
+
+  fn wake_by_ref(self: &Arc<Self>) {
+    self.rung.store(true, Ordering::Release);
+    if let Some(task) = self.task.lock().as_ref() {
+      task.wake_by_ref();
+    }
+  }
 }
 
 impl<Z: Future<Output = ()>> Tick<Z> {
   pub(crate) fn new<T: Fn(Duration) -> Z>(period: Duration, sleep: &T) -> Self {
+    let alarm = Arc::<Alarm>::default();
     Self {
       period,
       timer: Box::pin(sleep(period)),
+      waker: Waker::from(Arc::clone(&alarm)),
+      alarm,
+      task: None,
+      armed: false,
     }
   }
 
   /// Whether the period ended; the timer is armed again for the next one.
-  pub(crate) fn fired<T: Fn(Duration) -> Z>(&mut self, cx: &mut Context<'_>, sleep: &T) -> bool {
-    if self.timer.as_mut().poll(cx).is_pending() {
+  pub(crate) fn fired<T: Fn(Duration) -> Z>(&mut self, cx: &Context<'_>, sleep: &T) -> bool {
+    if !self
+      .task
+      .as_ref()
+      .is_some_and(|task| task.will_wake(cx.waker()))
+    {
+      *self.alarm.task.lock() = Some(cx.waker().clone());
+      self.task = Some(cx.waker().clone());
+    }
+    if self.armed && !self.alarm.rung.load(Ordering::Acquire) {
+      return false;
+    }
+    self.alarm.rung.store(false, Ordering::Relaxed);
+    self.armed = true;
+    let mut timer_cx = Context::from_waker(&self.waker);
+    if self.timer.as_mut().poll(&mut timer_cx).is_pending() {
       return false;
     }
     self.timer = Box::pin(sleep(self.period));
-    let _ = self.timer.as_mut().poll(cx);
+    let _ = self.timer.as_mut().poll(&mut timer_cx);
     true
   }
 }
@@ -159,7 +215,7 @@ impl<Z: Future<Output = ()>> Idle<Z> {
   /// row. `active` says whether work is still in progress.
   pub(crate) fn expired<T: Fn(Duration) -> Z>(
     &mut self,
-    cx: &mut Context<'_>,
+    cx: &Context<'_>,
     sleep: &T,
     active: bool,
   ) -> bool {

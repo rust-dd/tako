@@ -1,6 +1,5 @@
 //! HTTP/2 on tako's own engine: one task per connection, every stream polled inside it.
 
-use std::collections::HashMap;
 use std::future::Future;
 use std::io;
 use std::pin::Pin;
@@ -23,6 +22,7 @@ use tako_rs_proto::h2::Reason;
 use tako_rs_proto::h2::conn::Config;
 use tako_rs_proto::h2::conn::Connection;
 use tako_rs_proto::h2::conn::Event;
+use tako_rs_proto::h2::conn::StreamMap;
 use tokio::io::AsyncRead;
 use tokio::io::AsyncWrite;
 
@@ -137,10 +137,12 @@ struct Driver<S, M, F, T, Z> {
   engine: Connection,
   start: M,
   events: Vec<Event>,
+  /// Handlers of this batch whose request bodies may still be in it, not yet polled.
+  fresh: Vec<(u32, Pin<Box<F>>)>,
   /// Handlers that did not finish on their first poll.
   handlers: FuturesUnordered<Tagged<Pin<Box<F>>>>,
-  aborts: HashMap<u32, AbortHandle>,
-  uploads: HashMap<u32, BodySender>,
+  aborts: StreamMap<AbortHandle>,
+  uploads: StreamMap<BodySender>,
   bodies: Vec<(u32, TakoBody)>,
   writer: Writer,
   chunks: Vec<Bytes>,
@@ -167,9 +169,10 @@ where
       engine: Connection::new(options.engine),
       start,
       events: Vec::new(),
+      fresh: Vec::new(),
       handlers: FuturesUnordered::new(),
-      aborts: HashMap::new(),
-      uploads: HashMap::new(),
+      aborts: StreamMap::default(),
+      uploads: StreamMap::default(),
       bodies: Vec::new(),
       writer: Writer::default(),
       chunks: Vec::new(),
@@ -252,6 +255,7 @@ where
           if let Some(handle) = self.aborts.remove(&stream_id) {
             handle.abort();
           }
+          self.fresh.retain(|(id, _)| *id != stream_id);
           self.uploads.remove(&stream_id);
           self.bodies.retain(|(id, _)| *id != stream_id);
         }
@@ -259,9 +263,11 @@ where
       }
     }
     self.events = events;
+    self.poll_fresh(cx);
   }
 
-  /// Most handlers finish on their first poll; only one that waits joins `handlers`.
+  /// A request without a body is polled at once; one with a body waits until the rest of the
+  /// batch, which often holds that body, is dispatched.
   fn start_request(
     &mut self,
     stream_id: u32,
@@ -281,7 +287,25 @@ where
       self.engine.reset(stream_id, Reason::PROTOCOL_ERROR);
       return;
     };
-    let mut future = Box::pin((self.start)(req));
+    let future = Box::pin((self.start)(req));
+    if end_stream {
+      self.first_poll(stream_id, future, cx);
+    } else {
+      self.fresh.push((stream_id, future));
+    }
+  }
+
+  /// Polls the handlers whose bodies were still on the way, now that the batch is dispatched.
+  fn poll_fresh(&mut self, cx: &mut Context<'_>) {
+    let mut fresh = std::mem::take(&mut self.fresh);
+    for (stream_id, future) in fresh.drain(..) {
+      self.first_poll(stream_id, future, cx);
+    }
+    self.fresh = fresh;
+  }
+
+  /// Most handlers finish on their first poll; only one that waits joins `handlers`.
+  fn first_poll(&mut self, stream_id: u32, mut future: Pin<Box<F>>, cx: &mut Context<'_>) {
     if let Poll::Ready(response) = future.as_mut().poll(cx) {
       self.respond(stream_id, response);
       return;
