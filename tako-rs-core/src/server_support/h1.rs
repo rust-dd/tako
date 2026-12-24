@@ -12,7 +12,6 @@ use std::time::Duration;
 use bytes::BufMut;
 use bytes::BytesMut;
 use http::StatusCode;
-use http::header::DATE;
 use http_body::Body;
 use tako_rs_proto::h1;
 use tako_rs_proto::h1::BodyDecoder;
@@ -323,12 +322,14 @@ where
       }
       exchange.upgrade = None;
     }
-    let date = (!parts.headers.contains_key(DATE)).then(|| self.date.get());
     let exact = body.size_hint().exact();
-    let (mut encoder, keep_alive) =
-      exchange
-        .meta
-        .head(self.output.buf(), parts.status, &parts.headers, exact, date);
+    let (mut encoder, keep_alive) = exchange.meta.head(
+      self.output.buf(),
+      parts.status,
+      &parts.headers,
+      exact,
+      &mut self.date,
+    );
     exchange.meta.keep_alive = keep_alive && !exchange.upgrading;
     // Once written, the map serves a later request or response on this thread.
     crate::recycle::recycle_headers(parts.headers);
@@ -340,8 +341,14 @@ where
       exchange.phase = Phase::Body(body, encoder);
       return;
     }
-    let data = body.into_full_bytes().unwrap_or_default();
-    let complete = self.output.body(&mut encoder, data) && self.output.end_body(encoder, None);
+    let written = match body.into_owned() {
+      Ok(data) => self.output.body_owned(&mut encoder, data),
+      Err(body) => {
+        let data = body.into_full_bytes().unwrap_or_default();
+        self.output.body(&mut encoder, data)
+      }
+    };
+    let complete = written && self.output.end_body(encoder, None);
     exchange.meta.keep_alive &= complete;
     exchange.phase = Phase::Sent;
   }

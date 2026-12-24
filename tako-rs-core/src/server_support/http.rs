@@ -1,10 +1,16 @@
 use std::future::Future;
+use std::pin::Pin;
 use std::sync::Arc;
+use std::task::Context;
+use std::task::Poll;
+use std::task::ready;
 
+use futures_util::future::BoxFuture;
 use futures_util::future::Either;
 
 use super::sanitize_response;
 use crate::conn_info::ConnInfo;
+use crate::handler::HandlerFuture;
 use crate::router::Dispatch;
 use crate::router::Router;
 use crate::types::Request;
@@ -23,15 +29,36 @@ pub fn respond(
   let multiplexed = matches!(req.version(), http::Version::HTTP_2 | http::Version::HTTP_3);
   let pending = match router.begin_with_info(req, Some(info)) {
     Dispatch::Handler(handler) => Either::Left(handler),
-    Dispatch::Full(req) => Either::Right(Box::pin(async move { router.dispatch_full(req).await })),
+    Dispatch::Full(req) => {
+      Either::Right(Box::pin(async move { router.dispatch_full(req).await }) as BoxFuture<_>)
+    }
   };
-  async move {
-    let response = pending.await;
-    if multiplexed {
+  Answer {
+    pending,
+    multiplexed,
+  }
+}
+
+pin_project_lite::pin_project! {
+  /// The response to one request a connection started.
+  struct Answer {
+    #[pin]
+    pending: Either<HandlerFuture, BoxFuture<'static, Response>>,
+    multiplexed: bool,
+  }
+}
+
+impl Future for Answer {
+  type Output = Response;
+
+  fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Response> {
+    let this = self.project();
+    let response = ready!(this.pending.poll(cx));
+    Poll::Ready(if *this.multiplexed {
       sanitize_response(response)
     } else {
       response
-    }
+    })
   }
 }
 

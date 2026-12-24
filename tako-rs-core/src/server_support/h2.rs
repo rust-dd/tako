@@ -82,6 +82,26 @@ where
   Graceful::new(driver, Driver::graceful_shutdown, stopping).await
 }
 
+/// Where a stream's handler future lives; emptied, it serves a later stream.
+type Slot<F> = Pin<Box<Option<F>>>;
+
+/// Empty slots a connection keeps for its next streams.
+const SPARE_SLOTS: usize = 32;
+
+/// A handler still running after its first poll.
+struct Running<F>(Slot<F>);
+
+impl<F: Future> Future for Running<F> {
+  type Output = F::Output;
+
+  fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<F::Output> {
+    match self.0.as_mut().as_pin_mut() {
+      Some(future) => future.poll(cx),
+      None => Poll::Pending,
+    }
+  }
+}
+
 pin_project! {
   /// A handler future that remembers its stream.
   struct Tagged<F> {
@@ -107,9 +127,10 @@ struct Driver<S, M, F> {
   start: M,
   events: Vec<Event>,
   /// Handlers of this batch whose request bodies may still be in it, not yet polled.
-  fresh: Vec<(u32, Pin<Box<F>>)>,
+  fresh: Vec<(u32, Slot<F>)>,
   /// Handlers that did not finish on their first poll.
-  handlers: FuturesUnordered<Tagged<Pin<Box<F>>>>,
+  handlers: FuturesUnordered<Tagged<Running<F>>>,
+  spare: Vec<Slot<F>>,
   aborts: StreamMap<AbortHandle>,
   uploads: StreamMap<BodySender>,
   bodies: Vec<(u32, TakoBody)>,
@@ -136,6 +157,7 @@ where
       start,
       events: Vec::new(),
       fresh: Vec::new(),
+      spare: Vec::new(),
       handlers: FuturesUnordered::new(),
       aborts: StreamMap::default(),
       uploads: StreamMap::default(),
@@ -253,26 +275,35 @@ where
       self.engine.reset(stream_id, Reason::PROTOCOL_ERROR);
       return;
     };
-    let future = Box::pin((self.start)(req));
+    let mut slot = self.spare.pop().unwrap_or_else(|| Box::pin(None));
+    slot.set(Some((self.start)(req)));
     if end_stream {
-      self.first_poll(stream_id, future, cx);
+      self.first_poll(stream_id, slot, cx);
     } else {
-      self.fresh.push((stream_id, future));
+      self.fresh.push((stream_id, slot));
     }
   }
 
   /// Polls the handlers whose bodies were still on the way, now that the batch is dispatched.
   fn poll_fresh(&mut self, cx: &mut Context<'_>) {
     let mut fresh = std::mem::take(&mut self.fresh);
-    for (stream_id, future) in fresh.drain(..) {
-      self.first_poll(stream_id, future, cx);
+    for (stream_id, slot) in fresh.drain(..) {
+      self.first_poll(stream_id, slot, cx);
     }
     self.fresh = fresh;
   }
 
-  /// Most handlers finish on their first poll; only one that waits joins `handlers`.
-  fn first_poll(&mut self, stream_id: u32, mut future: Pin<Box<F>>, cx: &mut Context<'_>) {
-    if let Poll::Ready(response) = future.as_mut().poll(cx) {
+  /// Most handlers finish on their first poll and leave their slot to the next stream; only
+  /// one that waits joins `handlers`.
+  fn first_poll(&mut self, stream_id: u32, mut slot: Slot<F>, cx: &mut Context<'_>) {
+    let Some(future) = slot.as_mut().as_pin_mut() else {
+      return;
+    };
+    if let Poll::Ready(response) = future.poll(cx) {
+      slot.set(None);
+      if self.spare.len() < SPARE_SLOTS {
+        self.spare.push(slot);
+      }
       self.respond(stream_id, response);
       return;
     }
@@ -280,7 +311,7 @@ where
     self.aborts.insert(stream_id, handle);
     self.handlers.push(Tagged {
       id: stream_id,
-      future: Abortable::new(future, registration),
+      future: Abortable::new(Running(slot), registration),
     });
   }
 
@@ -304,10 +335,8 @@ where
   fn respond(&mut self, id: u32, response: Response) {
     let (parts, body) = response.into_parts();
     let end_stream = body.is_end_stream();
-    let date = (!parts.headers.contains_key(DATE)).then(|| self.date.get().clone());
-    let date = date
-      .as_ref()
-      .map(|date| (&b"date"[..], date.as_bytes(), false));
+    let date = (!parts.headers.contains_key(DATE))
+      .then(|| (&b"date"[..], self.date.get().as_bytes(), false));
     let fields = parts.headers.iter().map(|(name, value)| {
       (
         name.as_str().as_bytes(),
@@ -323,8 +352,14 @@ where
     );
     // Once encoded, the map serves a later request or response on this thread.
     crate::recycle::recycle_headers(parts.headers);
-    if sent.is_ok() && !end_stream {
-      self.bodies.push((id, body));
+    if sent.is_err() || end_stream {
+      return;
+    }
+    match body.into_owned() {
+      Ok(data) => {
+        let _ = self.engine.send_data_owned(id, data, true);
+      }
+      Err(body) => self.bodies.push((id, body)),
     }
   }
 

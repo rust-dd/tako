@@ -1,6 +1,7 @@
 use bytes::Bytes;
 
 use super::Connection;
+use super::output::COPY_LIMIT;
 use super::stream::Pending;
 use super::stream::Recv;
 use crate::h2::Reason;
@@ -60,34 +61,49 @@ impl Connection {
     data: Bytes,
     end_stream: bool,
   ) -> Result<(), StreamGone> {
-    let Some(data) = self.data_now(stream_id, data, end_stream)? else {
+    if self.data_now(stream_id, data.len(), end_stream)? {
+      self.output.push(data);
+      self.data_sent(stream_id, end_stream);
       return Ok(());
-    };
+    }
     self.queue(stream_id, end_stream, |stream| {
       stream.queued += data.len();
       Pending::Data(data, end_stream)
     })
   }
 
-  /// Writes `data` at once when nothing waits ahead of it and the windows and frame size let
-  /// it go in one frame, so the stream's queue is never allocated; otherwise hands it back.
-  fn data_now(
+  /// [`send_data`](Self::send_data) for bytes the caller owns, copied out when they are small.
+  ///
+  /// # Errors
+  ///
+  /// [`StreamGone`] when the stream is reset or its response already ended.
+  pub fn send_data_owned(
     &mut self,
     stream_id: u32,
-    data: Bytes,
+    data: Vec<u8>,
     end_stream: bool,
-  ) -> Result<Option<Bytes>, StreamGone> {
+  ) -> Result<(), StreamGone> {
+    if data.len() > COPY_LIMIT || !self.data_now(stream_id, data.len(), end_stream)? {
+      return self.send_data(stream_id, Bytes::from(data), end_stream);
+    }
+    self.output.push_slice(&data);
+    self.data_sent(stream_id, end_stream);
+    Ok(())
+  }
+
+  /// Writes the head of a `len`-byte DATA frame if it can go out at once, so the stream's queue
+  /// is never allocated; the payload must follow it.
+  fn data_now(&mut self, stream_id: u32, len: usize, end_stream: bool) -> Result<bool, StreamGone> {
     let max_frame = self.remote.max_frame_size as usize;
     let stream = self
       .streams
       .get_mut(&stream_id)
       .filter(|stream| stream.send_open)
       .ok_or(StreamGone)?;
-    let len = data.len();
     let fits = len <= max_frame
       && (len == 0 || (len as i64 <= self.send_window && len as i64 <= stream.send_window));
     if !self.ready.is_empty() || !stream.pending.is_empty() || !fits {
-      return Ok(Some(data));
+      return Ok(false);
     }
     if end_stream {
       stream.send_open = false;
@@ -96,14 +112,16 @@ impl Connection {
       frame::data_head(self.output.buf(), stream_id, len, end_stream);
       self.send_window -= len as i64;
       stream.send_window -= len as i64;
-      self.output.push(data);
     } else if end_stream {
       frame::data_head(self.output.buf(), stream_id, 0, true);
     }
+    Ok(true)
+  }
+
+  fn data_sent(&mut self, stream_id: u32, end_stream: bool) {
     if end_stream {
       self.finish_if_done(stream_id);
     }
-    Ok(None)
   }
 
   /// Queues trailers, which also end the response.

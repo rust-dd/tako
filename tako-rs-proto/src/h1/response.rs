@@ -78,37 +78,40 @@ pub struct Piece {
 
 impl BodyEncoder {
   /// Writes what goes before `data` into `out`.
-  pub fn encode(&mut self, out: &mut BytesMut, data: Bytes) -> Piece {
-    let whole = |data| Piece {
-      data,
-      suffix: b"",
-      fits: true,
-    };
+  pub fn encode(&mut self, out: &mut BytesMut, mut data: Bytes) -> Piece {
+    let (len, suffix, fits) = self.frame(out, data.len());
+    data.truncate(len);
+    Piece { data, suffix, fits }
+  }
+
+  /// Copies `data` with its framing into `out`; `false` when it ran past the declared length.
+  pub fn encode_slice(&mut self, out: &mut BytesMut, data: &[u8]) -> bool {
+    let (len, suffix, fits) = self.frame(out, data.len());
+    out.put_slice(&data[..len]);
+    out.put_slice(suffix);
+    fits
+  }
+
+  /// Writes the prefix for `len` bytes; returns how many of them go out, the suffix, and
+  /// whether they all fit.
+  fn frame(&mut self, out: &mut BytesMut, len: usize) -> (usize, &'static [u8], bool) {
     match self {
-      Self::None => whole(Bytes::new()),
-      Self::Length(left) if data.len() as u64 > *left => {
+      Self::None => (0, b"", true),
+      Self::Length(left) if len as u64 > *left => {
         let fits = usize::try_from(*left).unwrap_or(usize::MAX);
         *left = 0;
-        Piece {
-          data: data.slice(..fits),
-          suffix: b"",
-          fits: false,
-        }
+        (fits, b"", false)
       }
       Self::Length(left) => {
-        *left -= data.len() as u64;
-        whole(data)
+        *left -= len as u64;
+        (len, b"", true)
       }
-      Self::Chunked if data.is_empty() => whole(data),
+      Self::Chunked if len == 0 => (0, b"", true),
       Self::Chunked => {
-        chunk_size(out, data.len());
-        Piece {
-          data,
-          suffix: b"\r\n",
-          fits: true,
-        }
+        chunk_size(out, len);
+        (len, b"\r\n", true)
       }
-      Self::Close => whole(data),
+      Self::Close => (len, b"", true),
     }
   }
 
