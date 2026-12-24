@@ -137,8 +137,8 @@ latency tail, because pinned workers compete with the co-located `wrk` threads
 for their cores. Every process pins from core 0, so turn it on only when the
 server has the machine to itself.
 
-Per-thread workers serve HTTP/1.1; TLS, h2c, and PROXY listeners use the
-regular server builder. The kernel balances connections across `SO_REUSEPORT`
+Per-thread workers serve HTTP/1.1, h2c, and TLS with ALPN HTTP/2 on both runtimes;
+PROXY listeners use the regular server builder. The kernel balances connections across `SO_REUSEPORT`
 listeners only on Linux, so measure per-thread throughput there. See
 [Thread-per-core](/docs/deployment#thread-per-core) for the entry points.
 
