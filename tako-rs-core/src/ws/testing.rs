@@ -139,8 +139,14 @@ pub(crate) use compio::runtime::spawn;
 #[cfg(not(feature = "compio"))]
 pub(crate) use tokio::spawn;
 
+#[cfg(not(feature = "compio"))]
 pub(crate) trait TaskFuture: std::future::Future + Send + 'static {}
+#[cfg(not(feature = "compio"))]
 impl<F: std::future::Future + Send + 'static> TaskFuture for F {}
+#[cfg(feature = "compio")]
+pub(crate) trait TaskFuture: std::future::Future + 'static {}
+#[cfg(feature = "compio")]
+impl<F: std::future::Future + 'static> TaskFuture for F {}
 
 pub(crate) async fn timeout<F: std::future::Future>(
   duration: std::time::Duration,

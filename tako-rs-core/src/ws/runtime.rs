@@ -1,27 +1,75 @@
 //! The WebSocket engine's shared state, and how it tells the driver's own sends apart.
 
 use std::cell::Cell;
-use std::sync::Arc;
-use std::sync::Mutex;
-use std::sync::MutexGuard;
-use std::sync::PoisonError;
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
 
+#[cfg(feature = "compio")]
+pub(crate) use local::Shared;
+#[cfg(feature = "compio")]
+pub(crate) use local::lock;
+#[cfg(feature = "compio")]
+pub(crate) use local::shared;
+#[cfg(feature = "compio")]
+pub(crate) use local::spawn;
+#[cfg(not(feature = "compio"))]
+pub(crate) use sendable::Shared;
+#[cfg(not(feature = "compio"))]
+pub(crate) use sendable::lock;
+#[cfg(not(feature = "compio"))]
+pub(crate) use sendable::shared;
+#[cfg(not(feature = "compio"))]
+pub(crate) use sendable::spawn;
+
 pub(crate) use crate::rt::Sleep;
 pub(crate) use crate::rt::sleep;
-pub(crate) use crate::rt::spawn;
 
-/// State shared by a connection's `WebSocket` handles and its driver.
-pub(crate) type Shared<T> = Arc<Mutex<T>>;
+/// Tokio: handles may move between threads, so the state sits behind a mutex.
+#[cfg(not(feature = "compio"))]
+mod sendable {
+  use std::sync::Arc;
+  use std::sync::Mutex;
+  use std::sync::MutexGuard;
+  use std::sync::PoisonError;
 
-pub(crate) fn shared<T>(value: T) -> Shared<T> {
-  Arc::new(Mutex::new(value))
+  /// State shared by a connection's `WebSocket` handles and its driver.
+  pub(crate) type Shared<T> = Arc<Mutex<T>>;
+
+  pub(crate) fn shared<T>(value: T) -> Shared<T> {
+    Arc::new(Mutex::new(value))
+  }
+
+  pub(crate) fn lock<T>(shared: &Shared<T>) -> MutexGuard<'_, T> {
+    // A handler panic is caught by the driver; the core stays usable for the close frame.
+    shared.lock().unwrap_or_else(PoisonError::into_inner)
+  }
+
+  pub(crate) use crate::rt::spawn;
 }
 
-pub(crate) fn lock<T>(shared: &Shared<T>) -> MutexGuard<'_, T> {
-  // A handler panic is caught by the driver; the core stays usable for the close frame.
-  shared.lock().unwrap_or_else(PoisonError::into_inner)
+/// Compio: a connection and its handler stay on one thread, so handlers may hold compio's
+/// `!Send` owned-buffer types.
+#[cfg(feature = "compio")]
+mod local {
+  use std::cell::RefCell;
+  use std::cell::RefMut;
+  use std::future::Future;
+  use std::rc::Rc;
+
+  /// State shared by a connection's `WebSocket` handles and its driver.
+  pub(crate) type Shared<T> = Rc<RefCell<T>>;
+
+  pub(crate) fn shared<T>(value: T) -> Shared<T> {
+    Rc::new(RefCell::new(value))
+  }
+
+  pub(crate) fn lock<T>(shared: &Shared<T>) -> RefMut<'_, T> {
+    shared.borrow_mut()
+  }
+
+  pub(crate) fn spawn(future: impl Future<Output = ()> + 'static) {
+    compio::runtime::spawn(future).detach();
+  }
 }
 
 /// The driver while it polls the handler: sends from there are queued until it yields. A Tokio
