@@ -326,8 +326,7 @@ impl Serving {
               proxy,
             };
             let settings = &self.settings;
-            let sleep = tokio::time::sleep;
-            serve_http(io, Wire::Http1, peer, None, &self.router, settings, sleep).await
+            serve_http(io, Wire::Http1, peer, None, &self.router, settings).await
           }
           Ok(Err(err)) => {
             tracing::warn!("invalid PROXY protocol header from {proxy}: {err}");
@@ -355,8 +354,7 @@ impl Serving {
     if let Some(label) = &label {
       signal_tx::emit_connection_opened(label, false, None).await;
     }
-    let sleep = tokio::time::sleep;
-    let result = serve_http(io, wire, peer, None, &self.router, &self.settings, sleep).await;
+    let result = serve_http(io, wire, peer, None, &self.router, &self.settings).await;
     #[cfg(feature = "signals")]
     if let Some(label) = &label {
       signal_tx::emit_connection_closed(label, false, None).await;
@@ -404,17 +402,7 @@ impl Serving {
     if let Some(label) = &label {
       signal_tx::emit_connection_opened(label, true, None).await;
     }
-    let sleep = tokio::time::sleep;
-    let result = serve_http(
-      stream,
-      wire,
-      peer,
-      Some(tls),
-      &self.router,
-      &self.settings,
-      sleep,
-    )
-    .await;
+    let result = serve_http(stream, wire, peer, Some(tls), &self.router, &self.settings).await;
     #[cfg(feature = "signals")]
     if let Some(label) = &label {
       signal_tx::emit_connection_closed(label, true, None).await;

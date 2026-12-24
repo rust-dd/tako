@@ -332,17 +332,18 @@ it changes as follows:
 
 | Removed | Use instead |
 | --- | --- |
-| `ConnCtx`, `ConnActivity`, `tcp_service` | `serve_h1`, which serves a whole HTTP/1.1 connection and tracks its activity itself |
+| `ConnCtx`, `ConnActivity`, `tcp_service` | `serve_connection`, which serves a whole connection and tracks its activity itself |
 | `ConnDriver`, `ConnectionTimer` | `H1Options::idle_timeout` and `H2Options::idle_timeout` |
-| `Http1Io` | Nothing: `serve_h1` takes any Tokio `AsyncRead + AsyncWrite + Unpin + Send + 'static` stream |
-| `http_service`, `http_service_with_upgrades` | `serve_h1` for HTTP/1.1 and `serve_h2` for HTTP/2; `respond` starts one request on a router |
+| `Http1Io` | Nothing: `serve_connection` takes any Tokio `AsyncRead + AsyncWrite + Unpin + Send + 'static` stream |
+| `http_service`, `http_service_with_upgrades` | `serve_connection` with `Http::Http1` or `Http::Http2`; `respond` starts one request on a router |
 | `UpgradeRegistry::attach` | `H1Options::upgrades` |
 
-`serve_h1(io, &router, info, options, stopping)` runs on Tokio's timer.
-`serve_h1_with` takes the runtime's `sleep` function as a sixth argument, and
-`serve_h1_fn(io, options, stopping, sleep, start)` calls `start` to answer each
-request in place of a router, for transports that annotate requests themselves.
-`serve_h2` and `serve_h2_with` (feature `http2`) do the same for HTTP/2.
+`serve_connection(io, http, stopping, start)` serves one connection: `http` is
+`Http::Http1(options)` or, with the `http2` feature, `Http::Http2(options)`, and
+`start` answers each request. Timers run on the calling thread's runtime, Tokio
+or Compio. To answer with a router, pass
+`move |req| respond(Arc::clone(&router), req, &info)`, with `router` from
+`connection_router`, which gives the connection its own reference count.
 `Graceful`, `ShutdownSignal`, `Leased`, `UpgradeRegistry`, `UpgradeSupervisor`,
 and `dispatch_with_info` remain.
 

@@ -307,17 +307,7 @@ impl Serving {
           proxy,
         };
         let io = Leased::new(HyperStream::new_plain(stream).compat(), permit);
-        let sleep = compio::time::sleep;
-        serve_http(
-          io,
-          Wire::Http1,
-          peer,
-          None,
-          &self.router,
-          &self.settings,
-          sleep,
-        )
-        .await
+        serve_http(io, Wire::Http1, peer, None, &self.router, &self.settings).await
       }
     };
     if let Err(err) = result {
@@ -352,8 +342,7 @@ impl Serving {
     if let Some(label) = &label {
       signal_tx::emit_connection_opened(label, false, None).await;
     }
-    let sleep = compio::time::sleep;
-    let result = serve_http(io, wire, peer, None, &self.router, &self.settings, sleep).await;
+    let result = serve_http(io, wire, peer, None, &self.router, &self.settings).await;
     #[cfg(feature = "signals")]
     if let Some(label) = &label {
       signal_tx::emit_connection_closed(label, false, None).await;
@@ -409,17 +398,7 @@ impl Serving {
       signal_tx::emit_connection_opened(label, true, None).await;
     }
     let io = Leased::new(HyperStream::new_tls(stream).compat(), permit);
-    let sleep = compio::time::sleep;
-    let result = serve_http(
-      io,
-      wire,
-      peer,
-      Some(tls),
-      &self.router,
-      &self.settings,
-      sleep,
-    )
-    .await;
+    let result = serve_http(io, wire, peer, Some(tls), &self.router, &self.settings).await;
     #[cfg(feature = "signals")]
     if let Some(label) = &label {
       signal_tx::emit_connection_closed(label, true, None).await;

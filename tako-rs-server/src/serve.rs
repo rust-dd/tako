@@ -1,10 +1,10 @@
 //! Serving one accepted connection, whichever runtime accepted it; the runtimes' accept loops
 //! live in the submodules.
 
-use std::future::Future;
 use std::io;
 use std::net::SocketAddr;
 use std::sync::Arc;
+#[cfg(any(feature = "proxy-protocol", feature = "tls"))]
 use std::time::Duration;
 
 use tako_rs_core::conn_info::ConnInfo;
@@ -17,16 +17,12 @@ use tako_rs_core::router::Router;
 use tako_rs_core::server_support::H1Options;
 #[cfg(feature = "http2")]
 use tako_rs_core::server_support::H2Options;
+use tako_rs_core::server_support::Http;
 use tako_rs_core::server_support::ShutdownSignal;
 use tako_rs_core::server_support::UpgradeRegistry;
 use tako_rs_core::server_support::connection_router;
 use tako_rs_core::server_support::respond;
-use tako_rs_core::server_support::serve_h1_fn;
-use tako_rs_core::server_support::serve_h1_with;
-#[cfg(feature = "http2")]
-use tako_rs_core::server_support::serve_h2_fn;
-#[cfg(feature = "http2")]
-use tako_rs_core::server_support::serve_h2_with;
+use tako_rs_core::server_support::serve_connection;
 use tako_rs_core::types::Request;
 use tokio::io::AsyncRead;
 use tokio::io::AsyncWrite;
@@ -250,33 +246,32 @@ where
   sniffed.ok()
 }
 
-/// Serves HTTP on an accepted, handshaken connection; `sleep` is the runtime's timer.
-pub(crate) async fn serve_http<S, T, Z>(
+/// Serves HTTP on an accepted, handshaken connection.
+pub(crate) async fn serve_http<S>(
   io: S,
   wire: Wire,
   peer: Peer,
   tls: Option<TlsInfo>,
   router: &Arc<Router>,
   settings: &Settings,
-  sleep: T,
 ) -> io::Result<()>
 where
   S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
-  T: Fn(Duration) -> Z + Unpin,
-  Z: Future<Output = ()>,
 {
   let info = peer.info(wire, tls);
   let stopping = Arc::clone(&settings.stopping);
+  let http = match wire {
+    Wire::Http1 => Http::Http1(settings.h1.clone()),
+    #[cfg(feature = "http2")]
+    Wire::H2 => Http::Http2(settings.h2),
+  };
+  let router = connection_router(router);
   let annotation = peer.annotation();
   if annotation.is_none() && settings.alt_svc.is_none() {
-    #[cfg(feature = "http2")]
-    if wire == Wire::H2 {
-      return serve_h2_with(io, router, info, settings.h2, stopping, sleep).await;
-    }
-    return serve_h1_with(io, router, info, settings.h1.clone(), stopping, sleep).await;
+    let start = move |req| respond(Arc::clone(&router), req, &info);
+    return serve_connection(io, http, stopping, start).await;
   }
 
-  let router = connection_router(router);
   let alt_svc = settings.alt_svc.clone();
   let start = move |mut req: Request| {
     if let Some(annotation) = &annotation {
@@ -294,9 +289,5 @@ where
       response
     }
   };
-  #[cfg(feature = "http2")]
-  if wire == Wire::H2 {
-    return serve_h2_fn(io, settings.h2, stopping, sleep, start).await;
-  }
-  serve_h1_fn(io, settings.h1.clone(), stopping, sleep, start).await
+  serve_connection(io, http, stopping, start).await
 }
