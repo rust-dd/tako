@@ -131,14 +131,14 @@ impl AcceptBackoff {
     self.current = Duration::from_millis(5);
   }
 
-  /// Sleeps for the current backoff on Tokio's timer and doubles it up to the cap.
+  /// Sleeps for the current backoff on the caller's runtime and doubles it up to the cap.
   pub async fn sleep_and_grow(&mut self) {
     let d = self.current_and_grow();
-    tokio::time::sleep(d).await;
+    tako_rs_core::rt::sleep(d).await;
   }
 
-  /// Returns the current backoff and doubles it up to the cap, for loops that sleep on another
-  /// timer such as `compio::time::sleep`.
+  /// Returns the current backoff and doubles it up to the cap, for loops that sleep on a timer
+  /// of their own.
   pub fn current_and_grow(&mut self) -> Duration {
     let d = self.current;
     self.current = (self.current * 2).min(self.max);
