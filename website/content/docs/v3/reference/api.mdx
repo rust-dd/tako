@@ -1,6 +1,6 @@
 ---
 title: API reference
-description: The in-source rustdoc on docs.rs is the canonical per-item API reference for tako — here is the per-crate link list.
+description: The in-source rustdoc is the canonical per-item API reference for tako. For the unreleased 3.0, build it from the v3 branch.
 category: reference
 since: 2.0.0
 status: stable
@@ -10,52 +10,51 @@ crate: tako-rs
 # API reference
 
 This site is the long-form *guide*. The canonical, per-item API reference is the
-in-source rustdoc published on [docs.rs](https://docs.rs). Every public type,
-trait, function, and feature flag is documented there, generated directly from
-the source, so it never drifts from the code.
+in-source rustdoc. Every public type, trait, function, and feature flag is
+documented there, generated directly from the source, so it never drifts from
+the code.
 
 When this site and the rustdoc disagree about a single API, **the rustdoc
-wins** — it is generated from the exact released source. This site wins for
-intent, recommended patterns, and how the pieces fit together.
+wins**. This site wins for intent, recommended patterns, and how the pieces fit
+together.
 
-## Where to read it
+## Building the 3.0 docs
 
-Application code depends only on the umbrella crate and reaches everything
-through the `tako::*` path, so the umbrella docs are the entry point:
-
-- **[`tako-rs`](https://docs.rs/tako-rs)** — the umbrella. Start here. Everything
-  intended for applications is re-exported under `tako::*`.
-
-## Per-crate rustdoc
-
-The sub-crates are implementation detail — you rarely name them directly — but
-their rustdoc is published for browsing the source-level layout:
-
-| Crate | docs.rs | Owns |
-|---|---|---|
-| `tako-rs` | [docs.rs/tako-rs](https://docs.rs/tako-rs) | Umbrella re-export (`tako::*`), cargo features, prelude |
-| `tako-rs-core` | [docs.rs/tako-rs-core](https://docs.rs/tako-rs-core) | Router, handlers, middleware/plugin traits, body/request/response, state, signals, queue, WebSocket, SSE, file streaming, static files |
-| `tako-rs-extractors` | [docs.rs/tako-rs-extractors](https://docs.rs/tako-rs-extractors) | Concrete request extractors |
-| `tako-rs-server` | [docs.rs/tako-rs-server](https://docs.rs/tako-rs-server) | HTTP/1.1, HTTP/2, HTTP/3, WebTransport, TLS, raw TCP/UDP/Unix, PROXY protocol, compio variants |
-| `tako-rs-proto` | [docs.rs/tako-rs-proto](https://docs.rs/tako-rs-proto) | HTTP/1.1 and HTTP/2 protocol engines, with no I/O |
-| `tako-rs-plugins` | [docs.rs/tako-rs-plugins](https://docs.rs/tako-rs-plugins) | Bundled middleware and plugins |
-| `tako-rs-macros` | [docs.rs/tako-rs-macros](https://docs.rs/tako-rs-macros) | The `#[tako::route]` / `#[tako::get]` attribute family |
-
-<Callout type="info">
-Import from the umbrella (`tako::router::Router`), not the sub-crate
-(`tako_rs_core::...`). Use the [migration guide](/docs/v3/reference/migration-2-1)
-when upgrading to the 2.1 API.
-</Callout>
-
-## Building the docs locally
-
-To read the rustdoc for the exact version you depend on, build it from your own
-checkout:
+Tako 3.0 is not on crates.io yet, so [docs.rs/tako-rs](https://docs.rs/tako-rs)
+still shows the 2.8 API. Build the rustdoc from a checkout of the `v3` branch:
 
 ```bash
+git clone --branch v3 https://github.com/rust-dd/tako
+cd tako
 cargo doc -p tako-rs --no-deps --open
 ```
 
-Add the features you use so the gated items appear — for example
-`--features "http2 tls plugins"`. See the [feature
-reference](/docs/v3/reference/features) for the full flag list.
+Add the features you use so the gated items appear, for example
+`--features "http2 tls http3 plugins"`. The `local-router` items appear only
+with a nightly compiler. See the [feature reference](/docs/v3/reference/features)
+for the full flag list.
+
+## Crates
+
+Application code depends only on the umbrella crate and reaches everything
+through the `tako::*` path, so its docs are the entry point. The sub-crates are
+implementation detail; you rarely name them.
+
+| Crate | Owns |
+|---|---|
+| `tako-rs` | Umbrella re-export (`tako::*`), cargo features, prelude |
+| `tako-rs-core` | Router and router modes, handlers, middleware and plugin traits, body/request/response, state, signals, queue, `tako::time`, WebSocket, SSE, file streaming, static files |
+| `tako-rs-extractors` | Concrete request extractors |
+| `tako-rs-server` | The server builder and every listener: HTTP/1.1, HTTP/2, TLS, HTTP/3, WebTransport, raw TCP/UDP/QUIC/Unix, PROXY protocol, on Tokio and Compio |
+| `tako-rs-proto` | Runtime-independent protocol engines, with no I/O |
+| `tako-rs-plugins` | Bundled middleware and plugins |
+| `tako-rs-macros` | The `#[tako::route]` / `#[tako::get]` attribute family |
+
+`tako-rs-streams` and `tako-rs-server-pt` are gone in 3.0: their code lives in
+`tako-rs-core` and `tako-rs-server`.
+
+<Callout type="info">
+Import from the umbrella (`tako::router::Router`), not the sub-crate
+(`tako_rs_core::...`). The [3.0 migration guide](/docs/v3/reference/migration-3-0)
+lists what moved.
+</Callout>

@@ -1,6 +1,6 @@
 ---
 title: Cargo feature graph
-description: Every cargo feature on the tako-rs umbrella crate — transports, runtimes, plugins, extractors, observability, and runtime selection.
+description: Every cargo feature on the tako-rs 3.0 umbrella crate — transports, runtimes, local routers, plugins, extractors, and observability.
 category: reference
 since: 2.0.0
 status: stable
@@ -33,22 +33,25 @@ cargo metadata --format-version 1 --no-deps \
 | `file-stream` | `FileStream` responder and range helpers; static file serving is available without this flag. | `tako-rs-core/file-stream` |
 | `proxy-protocol` | Trusted PROXY v1/v2 listener on either runtime. | `tako-rs-server/proxy-protocol` |
 | `udp` | Raw UDP datagrams on either runtime. | `tako-rs-server/udp` |
-| `socket-activation` | Inherit listener descriptors through `ListenFds`. | `tako-rs-server/socket-activation` |
+| `socket-activation` | Inherit TCP and Unix listeners through `ListenFds` and pass them to `listen`. | `tako-rs-server/socket-activation` |
 | `tls` | Server-side HTTPS via `rustls`. | `tako-rs-server/tls`, `tako-rs-core/tls` |
 | `http2` | HTTP/2 cleartext (h2c) and ALPN-negotiated h2 over TLS. | `tako-rs-server/http2`, `tako-rs-core/http2` |
 | `http3` | HTTP/3 and raw QUIC listeners, on either runtime. | `tako-rs-server/http3`, `tako-rs-core/http3` |
-| `http3-qlog` | Opt-in per-connection QUIC traces for HTTP/3 and WebTransport on either runtime. Configure `.h3_qlog_dir(...)` to write files. | `http3`, `tako-rs-server/http3-qlog` |
+| `http3-qlog` | Opt-in per-connection QUIC traces for HTTP/3 and WebTransport on either runtime. Set the builder's `.h3_qlog_dir(...)` to write files. | `http3`, `tako-rs-server/http3-qlog` |
 | `webtransport` | W3C WebTransport sessions on the HTTP/3 server, on either runtime. Implies `http3`. | `http3`, `tako-rs-server/webtransport`, `tako-rs-core/webtransport` |
-| `vsock` | Linux vsock listener for sidecar workloads. | `tako-rs-server/vsock` |
+| `vsock` | Linux `Vsock { cid, port }` listener address for VM and sidecar workloads, on the multi-threaded Tokio server. | `tako-rs-server/vsock` |
 
 ## Runtime selection
 
 | Feature | Description | Gates |
 |---|---|---|
-| `compio` | Switch the server to the `compio` runtime (io_uring / IOCP / kqueue). Mutually exclusive with the tokio path at build time. | `tako-rs-core/compio`, `tako-rs-extractors/compio`, `tako-rs-server/compio`, `tako-rs-plugins/compio` |
+| `compio` | Switch the whole build to the Compio runtime (io_uring / IOCP / kqueue): `Backend::Compio` replaces `Backend::Tokio`, and only `thread_per_core` servers exist. TLS on Compio is `compio` plus `tls`. | `tako-rs-core/compio`, `tako-rs-extractors/compio`, `tako-rs-server/compio`, `tako-rs-plugins/compio` |
+| `local-router` | `Router::local()` and `LocalWebSocketUpgrade`, whose futures need not be `Send`; thread-per-core servers run them. Nightly only: on a stable compiler the feature builds shared routers alone and cargo prints a warning. | `tako-rs-core/local-router`, `tako-rs-plugins/local-router`, `tako-rs-server/local-router` |
 
-See [Runtime compatibility](/docs/v3/concepts/runtimes) for the tokio vs compio
-trade-offs.
+The thread-per-core server is always built; there is no feature for it. See
+[Runtimes](/docs/v3/concepts/runtimes) for the Tokio and Compio trade-offs,
+[Server](/docs/v3/server#worker-models) for the worker models, and
+[Local routers](/docs/v3/local-router).
 
 ## Plugins, middleware, signals
 
@@ -109,7 +112,8 @@ trade-offs.
 ## Runtime and protocol combinations
 
 `--all-features` compiles and selects Compio for the HTTP server, middleware,
-signals, queues, and per-thread workers. h2c is available through `http2`,
+signals, queues, and thread-per-core workers; on a stable compiler it leaves out
+the local router. h2c is available through `http2`,
 WebTransport through `webtransport`, HTTP/3 and raw QUIC through `http3`, PROXY
 protocol through `proxy-protocol`, Unix sockets on
 every unix target, and TLS with ALPN HTTP/2 through `compio` plus `tls` and `http2`.
@@ -121,11 +125,16 @@ through the OTLP exporter's HTTP client with `metrics-opentelemetry`, but it
 serves no connection. The workspace selects the Tokio runtime, I/O, timer,
 signal, filesystem, and synchronization features it uses instead of `full`.
 
-The workspace MSRV is Rust 1.95. See the [2.1 migration guide](/docs/v3/reference/migration-2-1)
-for feature changes and explicit allocator configuration.
+The workspace MSRV is Rust 1.95; `local-router` needs a nightly compiler.
 
 ## Removed features
 
-`client` and `native-certs` were removed in 2.3.0, together with
-`tako::client`. Use [reqwest](https://crates.io/crates/reqwest) or
-[ureq](https://crates.io/crates/ureq) for outbound HTTP.
+| Feature | Removed in | Instead |
+|---|---|---|
+| `per-thread` | 3.0 | Nothing: `Server::builder().thread_per_core(..)` is always built |
+| `per-thread-compio` | 3.0 | `compio` |
+| `compio-tls` | 3.0 | `compio` plus `tls` |
+| `client`, `native-certs` | 2.3.0 | [reqwest](https://crates.io/crates/reqwest) or [ureq](https://crates.io/crates/ureq) for outbound HTTP |
+
+The [3.0 migration guide](/docs/v3/reference/migration-3-0#workspace) covers the
+3.0 removals.

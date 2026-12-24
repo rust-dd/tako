@@ -1,6 +1,6 @@
 ---
 title: Migrating to 3.0
-description: Draft guide for the unreleased v3 branch, where tako's own HTTP/1.1 and HTTP/2 engines replace hyper, with new upgrade and timer APIs.
+description: Draft guide for the unreleased v3 branch, with one server builder, tako's own HTTP/1.1 and HTTP/2 engines, local routers, and named middleware.
 category: reference
 since: 3.0.0
 status: experimental
@@ -15,11 +15,13 @@ runtime: both
 
 Tako 3.0 serves HTTP/1.1 and HTTP/2 on its own protocol engines instead of
 hyper, and starts every server from one builder. Routers, handlers, extractors,
-middleware, plugins, and responders keep their API. Code needs changes where it
-starts a server, and where it names hyper types or the removed server internals: custom upgrades, request body errors, `TakoBody::incoming`,
+middleware, plugins, and responders keep their API; routers gain a mode, and
+middleware a trait that works for both modes. Code needs changes where it
+starts a server, and where it names hyper types or the removed server
+internals: custom upgrades, request body errors, `TakoBody::incoming`,
 `ServerConfig::h2_max_pending_accept_reset_streams`, and
 `tako_rs_core::server_support`. From a release older than 2.8, apply the earlier
-guides first, up to [2.6](/docs/v3/reference/migration-2-6), then the
+guides first, up to [2.6](/docs/v2/reference/migration-2-6), then the
 [2.7](https://github.com/rust-dd/tako/releases/tag/v2.7.0) and
 [2.8](https://github.com/rust-dd/tako/releases/tag/v2.8.0) release notes.
 
@@ -38,6 +40,9 @@ guides first, up to [2.6](/docs/v3/reference/migration-2-6), then the
 | Thread-per-core server | `tako-rs-server-pt`, `per-thread` feature | always built into `tako-rs-server` |
 | SSE, file streaming, static files | `tako-rs-streams` | `tako-rs-core` |
 | Timers on either runtime | none | `tako::time` |
+| `!Send` handler futures | not possible | `Router::local()` on nightly, with the `local-router` feature |
+| Named middleware | `IntoMiddleware` | `Middleware<M>` and `router.wrap(..)`; `IntoMiddleware` keeps working |
+| Socket activation | `ListenFds` returns Tokio sockets | `ListenFds` returns std sockets for `listen` |
 | gzip and DEFLATE | flate2 on miniz_oxide | flate2 on zlib-rs |
 
 ## One server builder
@@ -94,11 +99,126 @@ Server::builder()
 | `PerThreadError`, `PerThreadErrorKind` | `tako::server::WorkerError`, `WorkerErrorKind`, inside `ServerError` |
 | `serve_tls_with_rustls_config(listener, router, config, ..)`, custom ALPN | `.listen(Tls(TlsCert::rustls(config)), addr)`, which uses the config unchanged |
 | `bind_with_port_fallback(addr).await` returning a Tokio listener | `bind_with_port_fallback(addr)` returning a `std::net::TcpListener`, passed to `listen` |
+| `ListenFds::tcp_listener(i)`, `unix_listener(i)` returning Tokio listeners | the same methods returning `std::net::TcpListener` and `std::os::unix::net::UnixListener`, passed to `listen` |
 
 With thread-per-core, `ServerConfig::max_connections` holds per worker and per
 listener. Readiness is gone: binding happens in `start`, and a worker that fails
 to start makes `start` return its error. The first worker failure stops the
 others and is what `ServerHandle::result` returns.
+
+With an `H3` listener, the server's TLS listeners add
+`Alt-Svc: h3=":<port>"; ma=86400` to their responses, so the
+`AltSvc::h3(port, ..)` middleware is no longer needed for that. The
+[Server](/docs/v3/server) page covers the builder, every listener and address,
+and `ServerHandle`.
+
+**2.8**
+
+```rust
+#[tokio::main]
+async fn main() -> Result<(), tako::types::BoxError> {
+    let listener = tokio::net::TcpListener::bind("0.0.0.0:8080").await?;
+    tako::Server::builder()
+        .build()
+        .try_spawn_http(listener, router())?
+        .result()
+        .await?;
+    Ok(())
+}
+```
+
+**3.0**
+
+```rust
+use tako::server::Http;
+use tako::{Backend, Server, ServerError};
+
+fn main() -> Result<(), ServerError> {
+    Server::builder()
+        .thread_per_core(Backend::Tokio)
+        .listen(Http, "0.0.0.0:8080")
+        .serve(router())
+}
+```
+
+To keep `#[tokio::main]`, use
+`.multi_threaded(Backend::Tokio).on_current_runtime()` and `.serve(router).await`.
+
+## Local routers
+
+Routers take a mode: `Router<M: Mode = Shared>`. `Router` still names the shared
+router, so existing code compiles unchanged, and `Route<M>`, `Next<M>`,
+`BoxMiddleware<M>` and `TakoPlugin<M>` default to `Shared` too.
+
+The `local-router` feature adds `Local` and `Router::local()`. A local router's
+handler and middleware futures need not be `Send`, so they may hold an `Rc`
+across an `.await`. The feature needs a nightly compiler; on stable it builds
+the shared router only, with a cargo warning.
+
+- Only thread-per-core servers run a local router:
+  `thread_per_core(..).serve(router)` takes a router of either mode, while
+  `multi_threaded(..)` takes `Router` only, so a local router there is a compile
+  error.
+- HTTP/3 and WebTransport serve shared routers only; a local router on a server
+  with an `H3` listener fails at `start`.
+- A handler closure still cannot capture an `Rc`: the router is built once and
+  shared by the workers. Keep per-worker state in a thread local or inside the
+  future.
+- `tako::ws::LocalWebSocketUpgrade` runs a `!Send` WebSocket session on the
+  worker. `WebSocketUpgrade` is unchanged.
+
+See [Local routers](/docs/v3/local-router).
+
+## Named middleware
+
+The `Middleware<M>` trait is new. A named middleware implements it once for both
+router modes and is registered with `router.wrap(..)` or `route.wrap(..)`:
+
+```rust
+use std::future::Future;
+use tako::middleware::{Middleware, Next};
+use tako::router::{Mode, Router};
+use tako::types::{Request, Response};
+
+struct Tag(&'static str);
+
+impl<M: Mode> Middleware<M> for Tag {
+    fn call(&self, req: Request, next: Next<M>) -> impl Future<Output = Response> + 'static {
+        let tag = self.0;
+        async move {
+            let mut response = next.run(req).await;
+            response.headers_mut().insert("x-tag", tag.parse().unwrap());
+            response
+        }
+    }
+}
+
+let router = Router::new();
+router.wrap(Tag("v1"));
+```
+
+The future must not borrow `self`; clone what it needs before the `async`
+block. Every middleware in `tako::middleware` implements it, so
+`router.wrap(AccessLog::new())` works. Nothing breaks:
+
+- A blanket impl gives every `Middleware` an `IntoMiddleware` impl, so
+  `router.middleware(AccessLog::new().into_middleware())` compiles as before.
+- Custom `IntoMiddleware` impls and closure middleware keep working.
+- `Csrf`, `JwtAuth`, `SessionMiddleware` and `IdempotencyPlugin` stay
+  configuration types; registering one builds its `CsrfLayer`, `JwtLayer`,
+  `SessionLayer` or `IdempotencyLayer`.
+- The CORS, compression, rate-limiter and idempotency plugins implement
+  `TakoPlugin<M>` for both modes.
+
+See [Middleware](/docs/v3/middleware#named-middleware).
+
+## Extractors
+
+`FromRequest` and `FromRequestParts` gain `const READY: Ready`, which defaults
+to `Ready::Never`; custom extractors need no change. An extractor that sets
+`Ready::Always`, or `Ready::IfBuffered` for one that needs the buffered body,
+lets the handler extract its arguments without boxing a future. The built-in
+extractors set it.
 
 ## hyper leaves the serving path
 
@@ -245,6 +365,11 @@ Graceful shutdown finishes the request in flight, then closes the connection.
 When a streamed response body fails, the connection closes and the client sees
 the body cut short.
 
+HTTP/1.1 and HTTP/2 connections close with FIN instead of RST. After the last
+response or GOAWAY, the server shuts down its write side and drops further input
+until the client closes, stays quiet for 200 ms, or 2 s pass, so a client does
+not see `ECONNRESET` right after a graceful close.
+
 ## HTTP/2
 
 Tako's HTTP/2 engine serves h2c and TLS with ALPN `h2` on both runtimes. It
@@ -291,9 +416,10 @@ runtime thread and Tokio's otherwise. `now()` reads Tokio's clock on Tokio, so
 paused test time applies, and the system clock on Compio.
 
 With the `compio` feature, `Sleep` and `Timeout` are `!Send`, like Compio's own
-timers; without it they are `Send`. Route handlers return `Send` futures on both
-runtimes, so with `compio` use these timers in WebSocket handlers and in tasks
-spawned on the Compio runtime.
+timers; without it they are `Send`. Handlers of a shared router return `Send`
+futures on both runtimes, so with `compio` use these timers in WebSocket
+handlers, in local routers, and in tasks spawned on the Compio runtime. See
+[Runtimes](/docs/v3/concepts/runtimes#timers-on-either-runtime).
 
 ```rust
 use std::time::Duration;
