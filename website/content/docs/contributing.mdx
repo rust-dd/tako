@@ -35,6 +35,20 @@ excludes Tokio-only exports, so both runtime profiles are required. CI and
 `publish.sh` use the same profiles and feature list from
 `scripts/check-workspace.sh`. See the [feature reference](/docs/reference/features).
 
+The runnable examples under `examples/` form a separate workspace with one
+`Cargo.lock`. Build them all, or run one by its package name:
+
+```bash
+cd examples
+cargo build --workspace
+cargo run -p hello-world
+cargo run -p hello-world-compio --features compio
+```
+
+The Compio examples build their binary only with their `compio` feature,
+because Tako's `compio` feature replaces the Tokio server instead of adding to
+it. `bench-ntex` benchmarks ntex without Tako, so it keeps its own lockfile.
+
 ## Toolchain
 
 - **MSRV 1.95**, **edition 2024**, workspace-wide. The code relies on

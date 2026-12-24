@@ -1,15 +1,16 @@
 [package]
-name = "hello-world"
+name = "hello-world-compio"
 version = "0.1.0"
 edition = "2024"
+
+[[bin]]
+name = "hello-world-compio"
+path = "src/main.rs"
+required-features = ["compio"]
+
+[features]
+compio = ["tako-rs/compio"]
 
 [dependencies]
 anyhow = { workspace = true }
 tako-rs = { workspace = true }
-
-
-[workspace]
-
-[workspace.dependencies]
-anyhow = "1.0.98"
-tako-rs = { path = "../../tako-rs", features = ["compio"] }

@@ -9,13 +9,20 @@ EXAMPLE="${1:-autobahn-echo}"
 CONF_DIR="${ROOT_DIR}/ci/autobahn"
 REPORT_DIR="${ROOT_DIR}/ci/autobahn/reports"
 
+TARGET_DIR="${CARGO_TARGET_DIR:-${ROOT_DIR}/examples/target}"
+
 cd "${ROOT_DIR}"
 
+FEATURES=()
+if [[ "${EXAMPLE}" == *-compio ]]; then
+  FEATURES=(--features compio)
+fi
+
 echo "==> Building ${EXAMPLE} example (release)"
-cargo build --release --manifest-path "examples/${EXAMPLE}/Cargo.toml"
+cargo build --release --manifest-path examples/Cargo.toml -p "${EXAMPLE}" ${FEATURES[@]+"${FEATURES[@]}"}
 
 echo "==> Starting ${EXAMPLE} on 127.0.0.1:9001"
-"${ROOT_DIR}/examples/${EXAMPLE}/target/release/${EXAMPLE}" &
+"${TARGET_DIR}/release/${EXAMPLE}" &
 SERVER_PID=$!
 trap 'kill $SERVER_PID 2>/dev/null || true' EXIT
 

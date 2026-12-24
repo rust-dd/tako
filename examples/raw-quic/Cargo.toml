@@ -1,12 +1,10 @@
 [package]
-name = "raw-quic-example"
+name = "raw-quic"
 version = "0.1.0"
 edition = "2024"
 
 [dependencies]
-anyhow = "1.0.98"
-tako-rs = { path = "../../tako-rs", features = ["webtransport"] }
-tokio = { version = "1.45.1", features = ["full"] }
-tracing-subscriber = "0.3"
-
-[workspace]
+anyhow = { workspace = true }
+tako-rs = { workspace = true, features = ["webtransport"] }
+tokio = { workspace = true }
+tracing-subscriber = { workspace = true }

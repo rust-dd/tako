@@ -5,13 +5,5 @@ edition = "2024"
 
 [dependencies]
 anyhow = { workspace = true }
-tako-rs = { workspace = true }
+tako-rs = { workspace = true, features = ["proxy-protocol"] }
 tracing-subscriber = { workspace = true }
-
-
-[workspace]
-
-[workspace.dependencies]
-anyhow = "1.0.98"
-tako-rs = { path = "../../tako-rs", features = ["proxy-protocol"] }
-tracing-subscriber = "0.3"

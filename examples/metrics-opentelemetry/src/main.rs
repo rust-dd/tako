@@ -6,7 +6,7 @@
 //!
 //! Run this example with:
 //! ```sh
-//! cargo run --example metrics-opentelemetry --features metrics-opentelemetry
+//! cargo run --manifest-path examples/Cargo.toml -p metrics-opentelemetry
 //! ```
 //!
 //! To test with Prometheus:

@@ -1,6 +1,6 @@
 //! WebSocket echo and counter on the compio runtime.
 //!
-//! Run with: cargo run --manifest-path examples/websocket-compio/Cargo.toml
+//! Run with: cargo run --manifest-path examples/Cargo.toml -p websocket-compio --features compio
 
 use std::time::Duration;
 

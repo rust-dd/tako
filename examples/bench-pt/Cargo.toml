@@ -12,13 +12,3 @@ compio = ["tako-rs/compio"]
 
 [dependencies]
 tako-rs = { workspace = true }
-
-
-[profile.release]
-lto = "fat"
-codegen-units = 1
-
-[workspace]
-
-[workspace.dependencies]
-tako-rs = { path = "../../tako-rs" }
