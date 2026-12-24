@@ -6,10 +6,17 @@ mod config;
 mod driver;
 #[cfg(feature = "http3-qlog")]
 mod qlog;
+#[cfg(feature = "webtransport")]
+mod session;
+#[cfg(feature = "webtransport")]
+pub(crate) mod stream;
 mod udp;
 mod wake;
 
+use std::collections::HashMap;
 use std::future::Future;
+use std::hash::BuildHasherDefault;
+use std::hash::Hasher;
 use std::pin::Pin;
 use std::sync::Arc;
 
@@ -17,6 +24,16 @@ pub(crate) use app::App;
 pub(crate) use app::Conn;
 pub(crate) use app::Io;
 pub(crate) use config::ConnectionConfig;
+#[cfg(feature = "webtransport")]
+pub use session::DatagramError;
+#[cfg(feature = "webtransport")]
+pub(crate) use session::Session;
+#[cfg(feature = "webtransport")]
+pub use stream::BidiStream;
+#[cfg(feature = "webtransport")]
+pub use stream::RecvStream;
+#[cfg(feature = "webtransport")]
+pub use stream::SendStream;
 #[cfg(feature = "signals")]
 use tako_rs_core::signals::transport as signal_tx;
 use tako_rs_core::types::BoxError;
@@ -34,6 +51,28 @@ use crate::ServerConfig;
 pub(crate) type Task = Pin<Box<dyn Future<Output = ()> + Send>>;
 #[cfg(feature = "compio")]
 pub(crate) type Task = Pin<Box<dyn Future<Output = ()>>>;
+
+/// Streams by ID: peers cannot pick colliding IDs, as each new one must be the next.
+pub(crate) type StreamMap<V> = HashMap<quinn_proto::StreamId, V, BuildHasherDefault<IdHasher>>;
+
+#[derive(Default)]
+pub(crate) struct IdHasher(u64);
+
+impl Hasher for IdHasher {
+  fn finish(&self) -> u64 {
+    self.0
+  }
+
+  fn write(&mut self, bytes: &[u8]) {
+    for &byte in bytes {
+      self.0 = (self.0 ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3);
+    }
+  }
+
+  fn write_u64(&mut self, id: u64) {
+    self.0 = id.wrapping_mul(0x9e37_79b9_7f4a_7c15);
+  }
+}
 
 /// A raw QUIC endpoint with the config of its connections.
 pub(crate) struct BoundEndpoint<E> {

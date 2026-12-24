@@ -40,14 +40,10 @@ use tako_rs_core::types::Response;
 
 pub(crate) mod capsule;
 pub(crate) mod session;
-pub(crate) mod stream;
 pub(crate) mod upgrade;
 
 pub use capsule::WebTransportClose;
 pub use session::WebTransportSession;
-pub use stream::BidiStream;
-pub use stream::RecvStream;
-pub use stream::SendStream;
 pub(crate) use upgrade::SessionSlot;
 
 /// Identifies a WebTransport session: the stream ID of its CONNECT request.

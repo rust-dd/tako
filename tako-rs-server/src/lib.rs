@@ -29,6 +29,14 @@ pub use tls_cert::build_rustls_server_config;
 mod h3;
 #[cfg(feature = "http3")]
 mod quic;
+#[cfg(feature = "webtransport")]
+pub use quic::BidiStream;
+#[cfg(feature = "webtransport")]
+pub use quic::DatagramError;
+#[cfg(feature = "webtransport")]
+pub use quic::RecvStream;
+#[cfg(feature = "webtransport")]
+pub use quic::SendStream;
 
 #[cfg(feature = "webtransport")]
 #[cfg_attr(docsrs, doc(cfg(feature = "webtransport")))]

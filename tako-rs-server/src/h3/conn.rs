@@ -1,6 +1,3 @@
-use std::collections::HashMap;
-use std::hash::BuildHasherDefault;
-use std::hash::Hasher;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::task::Context;
@@ -34,29 +31,8 @@ use super::request::Exchange;
 use super::varint;
 use crate::quic::Io;
 use crate::quic::Ready;
+use crate::quic::StreamMap;
 use crate::quic::Task;
-
-/// Streams by ID: peers cannot pick colliding IDs, as each new one must be the next.
-pub(super) type StreamMap<V> = HashMap<StreamId, V, BuildHasherDefault<IdHasher>>;
-
-#[derive(Default)]
-pub(super) struct IdHasher(u64);
-
-impl Hasher for IdHasher {
-  fn finish(&self) -> u64 {
-    self.0
-  }
-
-  fn write(&mut self, bytes: &[u8]) {
-    for &byte in bytes {
-      self.0 = (self.0 ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3);
-    }
-  }
-
-  fn write_u64(&mut self, id: u64) {
-    self.0 = id.wrapping_mul(0x9e37_79b9_7f4a_7c15);
-  }
-}
 
 /// What a connection's streams share.
 pub(super) struct Core<M: Mode> {
@@ -119,7 +95,7 @@ pub(super) struct Scratch {
 pub(super) enum Stream {
   Request(Exchange),
   #[cfg(feature = "webtransport")]
-  Wt(super::wt::WtStream),
+  Wt(crate::quic::stream::Pump),
 }
 
 impl Stream {
