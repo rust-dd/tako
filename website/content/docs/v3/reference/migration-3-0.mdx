@@ -310,7 +310,10 @@ with `tako::body::BodyAborted` inside the `BoxError`, where 2.8 returned a
 On HTTP/1.1 the connection stops reading while 256 KiB of request body waits
 unread. When the handler drops a body unread, up to 256 KiB of the rest is
 skipped so the connection stays open; a longer body closes it after the
-response. A request with a body and `Expect: 100-continue` gets `100 Continue`
+response. When the `Content-Length` shows that up front, none of the rest is
+read and the response says `Connection: close`. Buffered extractors answer a
+`Content-Length` over the body limit with `413` before reading any of the body,
+where 2.8 read up to the limit first. A request with a body and `Expect: 100-continue` gets `100 Continue`
 as soon as its head is read. On HTTP/2 an unread body is received and dropped;
 once the response is sent and the stream's flow-control window is used up, the
 stream is reset with `NO_ERROR`.

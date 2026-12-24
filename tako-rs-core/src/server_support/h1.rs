@@ -332,6 +332,10 @@ where
       }
       exchange.upgrade = None;
     }
+    // Skipping that much unread body costs more than a new connection, so this one closes.
+    if self.upload.abandoned_beyond_drain() {
+      exchange.meta.keep_alive = false;
+    }
     let exact = body.size_hint().exact();
     let (mut encoder, keep_alive) = exchange.meta.head(
       self.output.buf(),

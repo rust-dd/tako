@@ -41,6 +41,16 @@ impl Upload {
     matches!(self, Self::Done)
   }
 
+  /// The handler let go of a body whose declared rest is more than the connection skips.
+  pub(super) fn abandoned_beyond_drain(&self) -> bool {
+    match self {
+      Self::Feeding {
+        decoder, sender, ..
+      } => sender.is_abandoned() && beyond_drain(decoder),
+      _ => false,
+    }
+  }
+
   /// Moves body from `read` to the handler, or past it once the handler let go.
   pub(super) fn feed(&mut self, read: &mut BytesMut, cx: &Context<'_>) -> Fed {
     let mut fed = Fed::default();
@@ -54,6 +64,9 @@ impl Upload {
         } => {
           *queued = queued.saturating_sub(sender.take_consumed(cx.waker()));
           if sender.is_abandoned() {
+            if beyond_drain(decoder) {
+              return self.end(fed, true);
+            }
             let decoder = decoder.clone();
             *self = Self::Discarding {
               decoder,
@@ -108,4 +121,10 @@ impl Upload {
     fed.failed = failed;
     fed
   }
+}
+
+fn beyond_drain(decoder: &BodyDecoder) -> bool {
+  decoder
+    .remaining()
+    .is_some_and(|left| left > DRAIN_LIMIT as u64)
 }

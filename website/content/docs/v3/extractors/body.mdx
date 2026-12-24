@@ -22,8 +22,13 @@ handler is skipped.
 ## Buffering limits
 
 Buffered extractors use a 2 MiB `BodyLimit` by default, counting body bytes as
-they arrive rather than trusting `Content-Length`. This includes JSON, form,
-owned bytes and strings, unary gRPC, GraphQL POST bodies, and typed multipart.
+they arrive, so a chunked body or a `Content-Length` that lies is cut off too.
+This includes JSON, form, owned bytes and strings, unary gRPC, GraphQL POST
+bodies, and typed multipart. The JSON, form, bytes, string, protobuf and GraphQL
+extractors answer a `Content-Length` that is already over the limit with `413`
+before any of the body is read. On HTTP/1.1, when more than 256 KiB of that body
+is left, the response carries `Connection: close` and the connection closes
+rather than read the rest.
 
 `router.body_limit(bytes)` replaces the default. A nested router's explicit
 limit, including `disable_body_limit()`, takes precedence over its parent's.
