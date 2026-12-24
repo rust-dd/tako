@@ -66,6 +66,7 @@ where
 {
   type Error = MissingState;
   const ENTRIES: Entries = Entries::STATE;
+  const READY: bool = true;
 
   fn from_request(
     req: &'a mut Request,
@@ -83,6 +84,7 @@ where
 {
   type Error = MissingState;
   const ENTRIES: Entries = Entries::STATE;
+  const READY: bool = true;
 
   fn from_request_parts(
     parts: &'a mut Parts,

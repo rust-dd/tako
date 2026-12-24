@@ -264,6 +264,7 @@ impl From<IpAddr> for StdIpAddr {
 impl<'a> FromRequest<'a> for IpAddr {
   type Error = IpAddrError;
   const ENTRIES: Entries = Entries::CONN.union(Entries::STATE);
+  const READY: bool = true;
 
   fn from_request(
     req: &'a mut Request,
@@ -275,6 +276,7 @@ impl<'a> FromRequest<'a> for IpAddr {
 impl<'a> FromRequestParts<'a> for IpAddr {
   type Error = IpAddrError;
   const ENTRIES: Entries = Entries::CONN.union(Entries::STATE);
+  const READY: bool = true;
 
   fn from_request_parts(
     parts: &'a mut Parts,

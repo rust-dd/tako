@@ -247,6 +247,7 @@ where
 
 impl<'a> FromRequest<'a> for Jwt {
   type Error = JwtError;
+  const READY: bool = true;
 
   fn from_request(
     req: &'a mut Request,
@@ -257,6 +258,7 @@ impl<'a> FromRequest<'a> for Jwt {
 
 impl<'a> FromRequestParts<'a> for Jwt {
   type Error = JwtError;
+  const READY: bool = true;
 
   fn from_request_parts(
     parts: &'a mut Parts,
@@ -270,6 +272,7 @@ where
   T: DeserializeOwned + Send + 'a,
 {
   type Error = JwtError;
+  const READY: bool = true;
 
   fn from_request(
     req: &'a mut Request,
@@ -283,6 +286,7 @@ where
   T: DeserializeOwned + Send + 'a,
 {
   type Error = JwtError;
+  const READY: bool = true;
 
   fn from_request_parts(
     parts: &'a mut Parts,

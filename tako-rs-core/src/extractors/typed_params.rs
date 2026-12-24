@@ -69,6 +69,7 @@ where
 {
   type Error = TypedParamsError;
   const ENTRIES: Entries = Entries::PARAMS;
+  const READY: bool = true;
 
   fn from_request_parts(
     parts: &'a mut Parts,
@@ -87,6 +88,7 @@ where
 {
   type Error = TypedParamsError;
   const ENTRIES: Entries = Entries::PARAMS;
+  const READY: bool = true;
 
   fn from_request(
     req: &'a mut Request,

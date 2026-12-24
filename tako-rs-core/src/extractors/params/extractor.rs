@@ -25,6 +25,7 @@ where
 {
   type Error = ParamsError;
   const ENTRIES: Entries = Entries::PARAMS;
+  const READY: bool = true;
 
   fn from_request(
     req: &'a mut Request,
@@ -39,6 +40,7 @@ where
 {
   type Error = ParamsError;
   const ENTRIES: Entries = Entries::PARAMS;
+  const READY: bool = true;
 
   fn from_request_parts(
     parts: &'a mut http::request::Parts,

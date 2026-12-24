@@ -141,6 +141,7 @@ impl Default for AcceptLanguage {
 impl<'a> FromRequest<'a> for AcceptLanguage {
   type Error = AcceptLanguageError;
   const ENTRIES: Entries = Entries::NONE;
+  const READY: bool = true;
 
   fn from_request(
     req: &'a mut Request,
@@ -152,6 +153,7 @@ impl<'a> FromRequest<'a> for AcceptLanguage {
 impl<'a> FromRequestParts<'a> for AcceptLanguage {
   type Error = AcceptLanguageError;
   const ENTRIES: Entries = Entries::NONE;
+  const READY: bool = true;
 
   fn from_request_parts(
     parts: &'a mut Parts,

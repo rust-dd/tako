@@ -235,6 +235,7 @@ impl Responder for CookiePrivate {
 
 impl<'a> FromRequest<'a> for CookiePrivate {
   type Error = CookiePrivateError;
+  const READY: bool = true;
 
   fn from_request(
     req: &'a mut Request,
@@ -245,6 +246,7 @@ impl<'a> FromRequest<'a> for CookiePrivate {
 
 impl<'a> FromRequestParts<'a> for CookiePrivate {
   type Error = CookiePrivateError;
+  const READY: bool = true;
 
   fn from_request_parts(
     parts: &'a mut Parts,

@@ -1,5 +1,6 @@
 //! Type-erased handler future that small handlers run without a heap allocation.
 
+use std::any::Any;
 use std::future::Future;
 use std::marker::PhantomData;
 use std::marker::PhantomPinned;
@@ -45,12 +46,21 @@ impl<F: Future<Output = Response>> Table<F> {
 }
 
 impl HandlerFuture {
-  /// Stores `future` inline when it fits, boxing it otherwise. `Send` is
-  /// required here because the inline slot hides the future's type.
+  /// Stores `future` inline when it fits, boxing it otherwise, and passes an erased one
+  /// through. `Send` is required here because the inline slot hides the future's type.
   pub(crate) fn new<F>(future: F) -> Self
   where
     F: Future<Output = Response> + Send + 'static,
   {
+    let mut future = Some(future);
+    if let Some(erased) = (&mut future as &mut dyn Any).downcast_mut::<Option<Self>>()
+      && let Some(erased) = erased.take()
+    {
+      return erased;
+    }
+    let Some(future) = future else {
+      unreachable!("the future is taken only when it is already erased")
+    };
     let repr = if size_of::<F>() <= size_of::<Slot>() && align_of::<F>() <= align_of::<Slot>() {
       let mut slot = Slot::uninit();
       // SAFETY: the slot is large and aligned enough for `F`, checked above.

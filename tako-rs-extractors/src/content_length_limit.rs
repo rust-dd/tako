@@ -65,6 +65,7 @@ where
 {
   type Error = ContentLengthLimitError<T::Error>;
   const ENTRIES: Entries = <T as FromRequest<'a>>::ENTRIES;
+  const READY: bool = <T as FromRequest<'a>>::READY;
 
   fn from_request(
     req: &'a mut Request,

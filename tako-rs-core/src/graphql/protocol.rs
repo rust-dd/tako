@@ -44,6 +44,7 @@ pub(super) fn negotiate(headers: &HeaderMap) -> Result<GraphQLProtocol, GraphQLP
 
 impl<'a> FromRequestParts<'a> for GraphQLProtocol {
   type Error = GraphQLProtocolRejection;
+  const READY: bool = true;
 
   fn from_request_parts(
     parts: &'a mut http::request::Parts,
@@ -54,6 +55,7 @@ impl<'a> FromRequestParts<'a> for GraphQLProtocol {
 
 impl<'a> FromRequest<'a> for GraphQLProtocol {
   type Error = GraphQLProtocolRejection;
+  const READY: bool = true;
 
   fn from_request(
     req: &'a mut Request,

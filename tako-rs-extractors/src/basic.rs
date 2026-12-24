@@ -126,6 +126,7 @@ impl Basic {
 impl<'a> FromRequest<'a> for Basic {
   type Error = BasicAuthError;
   const ENTRIES: Entries = Entries::NONE;
+  const READY: bool = true;
 
   fn from_request(
     req: &'a mut Request,
@@ -137,6 +138,7 @@ impl<'a> FromRequest<'a> for Basic {
 impl<'a> FromRequestParts<'a> for Basic {
   type Error = BasicAuthError;
   const ENTRIES: Entries = Entries::NONE;
+  const READY: bool = true;
 
   fn from_request_parts(
     parts: &'a mut Parts,

@@ -111,6 +111,7 @@ where
 {
   type Error = QueryError;
   const ENTRIES: Entries = Entries::NONE;
+  const READY: bool = true;
 
   fn from_request(
     req: &'a mut Request,
@@ -125,6 +126,7 @@ where
 {
   type Error = QueryError;
   const ENTRIES: Entries = Entries::NONE;
+  const READY: bool = true;
 
   fn from_request_parts(
     parts: &'a mut Parts,

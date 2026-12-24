@@ -188,6 +188,7 @@ fn parse_accept<'a>(headers: impl IntoIterator<Item = &'a str>) -> Vec<MediaType
 impl<'a> FromRequestParts<'a> for Accept {
   type Error = std::convert::Infallible;
   const ENTRIES: Entries = Entries::NONE;
+  const READY: bool = true;
 
   fn from_request_parts(
     parts: &'a mut Parts,

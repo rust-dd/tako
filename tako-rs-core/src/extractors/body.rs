@@ -111,6 +111,7 @@ impl<'a> FromRequest<'a> for String {
 
 impl<'a> FromRequest<'a> for Request {
   type Error = std::convert::Infallible;
+  const READY: bool = true;
 
   fn from_request(
     req: &'a mut Request,

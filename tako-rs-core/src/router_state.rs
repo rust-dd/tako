@@ -88,6 +88,7 @@ impl MatchedPath {
 impl<'a> crate::extractors::FromRequest<'a> for MatchedPath {
   type Error = MatchedPathMissing;
   const ENTRIES: Entries = Entries::MATCHED_PATH;
+  const READY: bool = true;
 
   fn from_request(
     req: &'a mut crate::types::Request,
@@ -105,6 +106,7 @@ impl<'a> crate::extractors::FromRequest<'a> for MatchedPath {
 impl<'a> crate::extractors::FromRequestParts<'a> for MatchedPath {
   type Error = MatchedPathMissing;
   const ENTRIES: Entries = Entries::MATCHED_PATH;
+  const READY: bool = true;
 
   fn from_request_parts(
     parts: &'a mut http::request::Parts,

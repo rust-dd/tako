@@ -53,6 +53,7 @@ pub struct RawPath(pub String);
 
 impl<'a> FromRequest<'a> for RawPath {
   type Error = Infallible;
+  const READY: bool = true;
 
   fn from_request(
     req: &'a mut Request,
@@ -63,6 +64,7 @@ impl<'a> FromRequest<'a> for RawPath {
 
 impl<'a> FromRequestParts<'a> for RawPath {
   type Error = Infallible;
+  const READY: bool = true;
 
   fn from_request_parts(
     parts: &'a mut Parts,
@@ -101,6 +103,7 @@ where
 {
   type Error = ParamsError;
   const ENTRIES: Entries = Entries::PARAMS;
+  const READY: bool = true;
 
   fn from_request(
     req: &'a mut Request,
@@ -115,6 +118,7 @@ where
 {
   type Error = ParamsError;
   const ENTRIES: Entries = Entries::PARAMS;
+  const READY: bool = true;
 
   fn from_request_parts(
     parts: &'a mut Parts,

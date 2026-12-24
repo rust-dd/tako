@@ -27,12 +27,19 @@
 mod future;
 
 use std::future::Future;
+use std::pin::Pin;
 use std::sync::Arc;
+use std::task::Context;
+use std::task::Poll;
+
+use futures_util::FutureExt;
+use http::StatusCode;
 
 pub(crate) use self::future::HandlerFuture;
 use crate::extractors::Entries;
 use crate::extractors::FromRequest;
 use crate::extractors::FromRequestParts;
+use crate::responder::FrameworkGenerated;
 use crate::responder::Responder;
 use crate::types::Request;
 use crate::types::Response;
@@ -125,6 +132,7 @@ where
 trait Extract: Sized + Send {
   type Error: Responder;
   const ENTRIES: Entries;
+  const READY: bool;
   fn extract(req: &mut Request) -> impl Future<Output = Result<Self, Self::Error>> + Send;
 }
 
@@ -136,6 +144,7 @@ where
 {
   type Error = E;
   const ENTRIES: Entries = <T as FromRequest<'static>>::ENTRIES;
+  const READY: bool = <T as FromRequest<'static>>::READY;
   fn extract(req: &mut Request) -> impl Future<Output = Result<Self, E>> + Send {
     T::from_request(req)
   }
@@ -144,6 +153,7 @@ where
 trait ExtractParts: Sized + Send {
   type Error: Responder;
   const ENTRIES: Entries;
+  const READY: bool;
   fn extract(
     parts: &mut http::request::Parts,
   ) -> impl Future<Output = Result<Self, Self::Error>> + Send;
@@ -157,8 +167,38 @@ where
 {
   type Error = E;
   const ENTRIES: Entries = <T as FromRequestParts<'static>>::ENTRIES;
+  const READY: bool = <T as FromRequestParts<'static>>::READY;
   fn extract(parts: &mut http::request::Parts) -> impl Future<Output = Result<Self, E>> + Send {
     T::from_request_parts(parts)
+  }
+}
+
+/// The value of an extractor that promised [`FromRequest::READY`], or the response instead.
+fn now<T, E: Responder>(extract: impl Future<Output = Result<T, E>>) -> Result<T, HandlerFuture> {
+  let response = match extract.now_or_never() {
+    Some(Ok(value)) => return Ok(value),
+    Some(Err(error)) => error.into_response(),
+    None => {
+      tracing::error!("an extractor promised READY but its future is pending");
+      FrameworkGenerated::mark(StatusCode::INTERNAL_SERVER_ERROR.into_response())
+    }
+  };
+  Err(HandlerFuture::new(std::future::ready(response)))
+}
+
+pin_project_lite::pin_project! {
+  /// A handler's own future, its output turned into a response.
+  struct Responding<F> {
+    #[pin]
+    future: F,
+  }
+}
+
+impl<F: Future<Output: Responder>> Future for Responding<F> {
+  type Output = Response;
+
+  fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Response> {
+    self.project().future.poll(cx).map(Responder::into_response)
   }
 }
 
@@ -177,22 +217,39 @@ macro_rules! impl_handler {
         .union(<$Last as Extract>::ENTRIES);
 
       fn call(self, req: Request) -> impl Future<Output = Response> + Send + 'static {
-        async move {
-          #[allow(unused_mut)]
-          let (mut parts, body) = req.into_parts();
-          $(let $Part = match <$Part as ExtractParts>::extract(&mut parts).await {
-            Ok(value) => value,
-            Err(error) => return error.into_response(),
-          };)*
-          let mut req = Request::from_parts(parts, body);
-          let last = match <$Last as Extract>::extract(&mut req).await {
-            Ok(value) => value,
-            Err(error) => return error.into_response(),
-          };
-          crate::recycle::recycle_headers(std::mem::take(req.headers_mut()));
-          crate::recycle::recycle_extensions(std::mem::take(req.extensions_mut()));
-          (self)($($Part,)* last).await.into_response()
+        if !($(<$Part as ExtractParts>::READY &&)* <$Last as Extract>::READY) {
+          return HandlerFuture::new(async move {
+            #[allow(unused_mut)]
+            let (mut parts, body) = req.into_parts();
+            $(let $Part = match <$Part as ExtractParts>::extract(&mut parts).await {
+              Ok(value) => value,
+              Err(error) => return error.into_response(),
+            };)*
+            let mut req = Request::from_parts(parts, body);
+            let last = match <$Last as Extract>::extract(&mut req).await {
+              Ok(value) => value,
+              Err(error) => return error.into_response(),
+            };
+            crate::recycle::recycle_headers(std::mem::take(req.headers_mut()));
+            crate::recycle::recycle_extensions(std::mem::take(req.extensions_mut()));
+            (self)($($Part,)* last).await.into_response()
+          });
         }
+        #[allow(unused_mut)]
+        let (mut parts, body) = req.into_parts();
+        $(let $Part = match now(<$Part as ExtractParts>::extract(&mut parts)) {
+          Ok(value) => value,
+          Err(response) => return response,
+        };)*
+        let mut req = Request::from_parts(parts, body);
+        let last = match now(<$Last as Extract>::extract(&mut req)) {
+          Ok(value) => value,
+          Err(response) => return response,
+        };
+        crate::recycle::recycle_parts(req.into_parts().0);
+        HandlerFuture::new(Responding {
+          future: (self)($($Part,)* last),
+        })
       }
     }
   };

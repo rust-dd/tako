@@ -110,6 +110,7 @@ where
   T: DeserializeOwned + Send + 'a,
 {
   type Error = QueryMultiError;
+  const READY: bool = true;
 
   fn from_request(
     req: &'a mut Request,
@@ -125,6 +126,7 @@ where
   T: DeserializeOwned + Send + 'a,
 {
   type Error = QueryMultiError;
+  const READY: bool = true;
 
   fn from_request_parts(
     parts: &'a mut Parts,

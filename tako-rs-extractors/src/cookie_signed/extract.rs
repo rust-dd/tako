@@ -36,6 +36,7 @@ impl CookieSigned {
 
 impl<'a> FromRequest<'a> for CookieSigned {
   type Error = CookieSignedError;
+  const READY: bool = true;
 
   fn from_request(
     req: &'a mut Request,
@@ -46,6 +47,7 @@ impl<'a> FromRequest<'a> for CookieSigned {
 
 impl<'a> FromRequestParts<'a> for CookieSigned {
   type Error = CookieSignedError;
+  const READY: bool = true;
 
   fn from_request_parts(
     parts: &'a mut Parts,

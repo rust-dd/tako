@@ -55,6 +55,7 @@ impl<'a> TakoMultipart<'a> {
 
 impl<'a> FromRequest<'a> for TakoMultipart<'a> {
   type Error = MultipartError;
+  const READY: bool = true;
 
   fn from_request(
     req: &'a mut Request,

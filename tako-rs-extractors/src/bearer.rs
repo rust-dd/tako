@@ -119,6 +119,7 @@ impl Bearer {
 impl<'a> FromRequest<'a> for Bearer {
   type Error = BearerAuthError;
   const ENTRIES: Entries = Entries::NONE;
+  const READY: bool = true;
 
   fn from_request(
     req: &'a mut Request,
@@ -130,6 +131,7 @@ impl<'a> FromRequest<'a> for Bearer {
 impl<'a> FromRequestParts<'a> for Bearer {
   type Error = BearerAuthError;
   const ENTRIES: Entries = Entries::NONE;
+  const READY: bool = true;
 
   fn from_request_parts(
     parts: &'a mut Parts,

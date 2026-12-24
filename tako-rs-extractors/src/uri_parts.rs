@@ -67,6 +67,7 @@ pub struct OriginalUri(pub Uri);
 
 impl<'a> FromRequest<'a> for OriginalUri {
   type Error = std::convert::Infallible;
+  const READY: bool = true;
 
   fn from_request(
     req: &'a mut Request,
@@ -81,6 +82,7 @@ impl<'a> FromRequest<'a> for OriginalUri {
 
 impl<'a> FromRequestParts<'a> for OriginalUri {
   type Error = std::convert::Infallible;
+  const READY: bool = true;
 
   fn from_request_parts(
     parts: &'a mut Parts,
@@ -215,6 +217,7 @@ fn valid_authority(value: &str) -> Option<Authority> {
 
 impl<'a> FromRequest<'a> for Host {
   type Error = HostMissing;
+  const READY: bool = true;
 
   fn from_request(
     req: &'a mut Request,
@@ -230,6 +233,7 @@ impl<'a> FromRequest<'a> for Host {
 
 impl<'a> FromRequestParts<'a> for Host {
   type Error = HostMissing;
+  const READY: bool = true;
 
   fn from_request_parts(
     parts: &'a mut Parts,
@@ -276,6 +280,7 @@ fn extract_scheme(
 
 impl<'a> FromRequest<'a> for Scheme {
   type Error = std::convert::Infallible;
+  const READY: bool = true;
 
   fn from_request(
     req: &'a mut Request,
@@ -288,6 +293,7 @@ impl<'a> FromRequest<'a> for Scheme {
 
 impl<'a> FromRequestParts<'a> for Scheme {
   type Error = std::convert::Infallible;
+  const READY: bool = true;
 
   fn from_request_parts(
     parts: &'a mut Parts,

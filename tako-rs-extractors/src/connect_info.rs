@@ -69,6 +69,7 @@ where
 {
   type Error = ConnectInfoMissing;
   const ENTRIES: Entries = Entries::CONN;
+  const READY: bool = true;
 
   fn from_request(
     req: &'a mut Request,
@@ -83,6 +84,7 @@ where
 {
   type Error = ConnectInfoMissing;
   const ENTRIES: Entries = Entries::CONN;
+  const READY: bool = true;
 
   fn from_request_parts(
     parts: &'a mut Parts,

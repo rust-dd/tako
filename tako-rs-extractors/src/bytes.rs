@@ -30,6 +30,7 @@ pub struct Bytes<'a>(pub &'a mut TakoBody);
 
 impl<'a> FromRequest<'a> for Bytes<'a> {
   type Error = Infallible;
+  const READY: bool = true;
 
   fn from_request(
     req: &'a mut Request,

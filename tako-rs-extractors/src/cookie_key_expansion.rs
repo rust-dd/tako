@@ -190,6 +190,7 @@ impl CookieKeyExpansion {
 
 impl<'a> FromRequest<'a> for CookieKeyExpansion {
   type Error = CookieKeyExpansionError;
+  const READY: bool = true;
 
   fn from_request(
     req: &'a mut Request,
@@ -200,6 +201,7 @@ impl<'a> FromRequest<'a> for CookieKeyExpansion {
 
 impl<'a> FromRequestParts<'a> for CookieKeyExpansion {
   type Error = CookieKeyExpansionError;
+  const READY: bool = true;
 
   fn from_request_parts(
     parts: &'a mut Parts,

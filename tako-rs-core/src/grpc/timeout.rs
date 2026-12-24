@@ -70,6 +70,7 @@ fn deadline_from(headers: &HeaderMap, extensions: &Extensions) -> Option<GrpcDea
 
 impl<'a> FromRequestParts<'a> for Option<GrpcDeadline> {
   type Error = Infallible;
+  const READY: bool = true;
 
   fn from_request_parts(
     parts: &'a mut Parts,
@@ -84,6 +85,7 @@ impl<'a> FromRequestParts<'a> for Option<GrpcDeadline> {
 
 impl<'a> FromRequest<'a> for Option<GrpcDeadline> {
   type Error = Infallible;
+  const READY: bool = true;
 
   fn from_request(
     req: &'a mut Request,

@@ -104,6 +104,7 @@ where
 {
   type Error = ValidatedError<<T as FromRequest<'a>>::Error>;
   const ENTRIES: Entries = <T as FromRequest<'a>>::ENTRIES;
+  const READY: bool = <T as FromRequest<'a>>::READY;
 
   fn from_request(
     req: &'a mut Request,
@@ -123,6 +124,7 @@ where
 {
   type Error = ValidatedError<<T as FromRequestParts<'a>>::Error>;
   const ENTRIES: Entries = <T as FromRequestParts<'a>>::ENTRIES;
+  const READY: bool = <T as FromRequestParts<'a>>::READY;
 
   fn from_request_parts(
     parts: &'a mut Parts,
@@ -150,6 +152,7 @@ where
 {
   type Error = ValidatedError<<T as FromRequest<'a>>::Error>;
   const ENTRIES: Entries = <T as FromRequest<'a>>::ENTRIES;
+  const READY: bool = <T as FromRequest<'a>>::READY;
 
   fn from_request(
     req: &'a mut Request,
@@ -170,6 +173,7 @@ where
 {
   type Error = ValidatedError<<T as FromRequestParts<'a>>::Error>;
   const ENTRIES: Entries = <T as FromRequestParts<'a>>::ENTRIES;
+  const READY: bool = <T as FromRequestParts<'a>>::READY;
 
   fn from_request_parts(
     parts: &'a mut Parts,

@@ -170,6 +170,7 @@ where
   T: Message + Default + Send + 'static,
 {
   type Error = GrpcError;
+  const READY: bool = true;
 
   fn from_request(
     req: &'a mut Request,
@@ -224,6 +225,7 @@ where
   Resp: Message + Send + 'static,
 {
   type Error = GrpcError;
+  const READY: bool = true;
 
   fn from_request(
     req: &'a mut Request,

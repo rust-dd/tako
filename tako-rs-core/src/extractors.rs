@@ -116,6 +116,10 @@ pub trait FromRequest<'a>: Sized {
   /// an entry left out is missing on routes without middleware.
   const ENTRIES: Entries = Entries::ALL;
 
+  /// Promises that the future of `from_request` completes on its first poll; a handler whose
+  /// extractors all promise it extracts at once and keeps no request in its future.
+  const READY: bool = false;
+
   fn from_request(
     req: &'a mut crate::types::Request,
   ) -> impl core::future::Future<Output = core::result::Result<Self, Self::Error>> + Send + 'a;
@@ -152,6 +156,10 @@ pub trait FromRequestParts<'a>: Sized {
   /// Entries this extractor reads; the default, [`Entries::ALL`], is always correct, while
   /// an entry left out is missing on routes without middleware.
   const ENTRIES: Entries = Entries::ALL;
+
+  /// Promises that the future of `from_request_parts` completes on its first poll, as
+  /// [`FromRequest::READY`] does.
+  const READY: bool = false;
 
   fn from_request_parts(
     parts: &'a mut Parts,
@@ -192,6 +200,7 @@ where
 {
   type Error = E;
   const ENTRIES: Entries = <T as FromRequestParts<'static>>::ENTRIES;
+  const READY: bool = <T as FromRequestParts<'static>>::READY;
 
   fn from_request(
     req: &'a mut crate::types::Request,

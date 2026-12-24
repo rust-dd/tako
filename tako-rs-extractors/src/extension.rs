@@ -58,6 +58,7 @@ where
   T: Clone + Send + Sync + 'static,
 {
   type Error = MissingExtension;
+  const READY: bool = true;
 
   fn from_request(
     req: &'a mut Request,
@@ -78,6 +79,7 @@ where
   T: Clone + Send + Sync + 'static,
 {
   type Error = MissingExtension;
+  const READY: bool = true;
 
   fn from_request_parts(
     parts: &'a mut Parts,

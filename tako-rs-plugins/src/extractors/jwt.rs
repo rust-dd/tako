@@ -32,6 +32,7 @@ where
   C: Clone + Send + Sync + 'static,
 {
   type Error = UnverifiedClaims;
+  const READY: bool = true;
 
   fn from_request(
     req: &'a mut Request,
@@ -52,6 +53,7 @@ where
   C: Clone + Send + Sync + 'static,
 {
   type Error = UnverifiedClaims;
+  const READY: bool = true;
 
   fn from_request_parts(
     parts: &'a mut Parts,
