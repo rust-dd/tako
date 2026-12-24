@@ -13,6 +13,7 @@ use futures_util::stream::FuturesUnordered;
 use quinn_proto::ConnectionHandle;
 use quinn_proto::DatagramEvent;
 use quinn_proto::EndpointConfig;
+use quinn_proto::EndpointEvent;
 use quinn_proto::Incoming;
 use tako_rs_core::rt::Sleep;
 
@@ -370,7 +371,12 @@ impl<A: App, S: Socket, St: Future<Output = ()>> Driver<A, S, St> {
       slot.conn.process(app, &mut io);
       let quic = slot.conn.quic();
       while let Some(event) = quic.poll_endpoint_events() {
-        slot.drained |= event.is_drained();
+        // The endpoint frees the handle on this event and may give it to a new connection, so
+        // it waits until the slot is gone.
+        if event.is_drained() {
+          slot.drained = true;
+          continue;
+        }
         if let Some(event) = endpoint.handle_event(ConnectionHandle(key), event) {
           quic.handle_event(event);
           slot.dirty = true;
@@ -398,6 +404,7 @@ impl<A: App, S: Socket, St: Future<Output = ()>> Driver<A, S, St> {
         slot.conn.finish(&mut io);
         conns[key] = None;
         *live -= 1;
+        endpoint.handle_event(ConnectionHandle(key), EndpointEvent::drained());
         continue;
       }
       let quic = slot.conn.quic().poll_timeout();
