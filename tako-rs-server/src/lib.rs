@@ -25,10 +25,6 @@ pub use tls_cert::TlsCert;
 #[cfg(feature = "tls")]
 pub use tls_cert::build_rustls_server_config;
 
-mod h1_settings;
-#[cfg(feature = "http2")]
-mod h2_settings;
-
 #[cfg(feature = "compio")]
 mod server_compio;
 

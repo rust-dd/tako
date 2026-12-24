@@ -28,9 +28,6 @@ use tokio::io::AsyncRead;
 use tokio::io::AsyncWrite;
 
 use crate::ServerConfig;
-use crate::h1_settings::h1_options;
-#[cfg(feature = "http2")]
-use crate::h2_settings::h2_options;
 #[cfg(feature = "proxy-protocol")]
 use crate::proxy_protocol::ProxyHeader;
 
@@ -215,11 +212,32 @@ pub(crate) struct Settings {
 }
 
 impl Settings {
+  /// Settings from `config`; upgraded connections register with `upgrades`.
   pub(crate) fn new(config: &ServerConfig, upgrades: UpgradeRegistry) -> Self {
+    let idle_timeout = config
+      .header_read_timeout
+      .filter(|timeout| !timeout.is_zero());
     Self {
-      h1: h1_options(config, Some(upgrades)),
+      h1: H1Options {
+        keep_alive: config.keep_alive,
+        idle_timeout,
+        upgrades: Some(upgrades),
+        ..H1Options::default()
+      },
       #[cfg(feature = "http2")]
-      h2: h2_options(config),
+      h2: {
+        let mut h2 = H2Options {
+          stream_buffer: config.h2_max_send_buf_size,
+          keep_alive: config
+            .h2_keep_alive_interval
+            .filter(|interval| !interval.is_zero()),
+          idle_timeout,
+          ..H2Options::default()
+        };
+        h2.engine.max_concurrent_streams = config.h2_max_concurrent_streams;
+        h2.engine.max_header_list_size = config.h2_max_header_list_size;
+        h2
+      },
       stopping: Arc::default(),
       #[cfg(feature = "proxy-protocol")]
       proxy_read_timeout: config.proxy_read_timeout,
