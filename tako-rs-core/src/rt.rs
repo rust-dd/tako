@@ -12,6 +12,14 @@ use std::time::Instant;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Elapsed;
 
+impl std::fmt::Display for Elapsed {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    f.write_str("deadline elapsed")
+  }
+}
+
+impl std::error::Error for Elapsed {}
+
 #[cfg(feature = "compio")]
 fn on_compio() -> bool {
   compio::runtime::Runtime::try_with_current(|_| ()).is_ok()

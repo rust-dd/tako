@@ -87,8 +87,10 @@ handles report a closed connection.
 
 ## Compio
 
-With the `compio` and `ws` features the same code runs on Compio. `WebSocket` is
-then `!Send`, and the handler runs on the connection's thread.
+With the `compio` and `ws` features the same code runs on Compio. The handler and
+its `WebSocket` are `Send` on both runtimes; on Compio the handler runs on the
+connection's thread. Compio's own timers are `!Send`; inside a handler use `tako::time::sleep`,
+`sleep_until` or `timeout`, which run on either runtime.
 
 ```rust
 use tako::Method;

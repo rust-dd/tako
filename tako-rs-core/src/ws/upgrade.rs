@@ -260,7 +260,7 @@ impl<H> Session<H> {
 }
 
 /// Runs `handler` on the connection once the server hands it over, with default settings.
-#[cfg(all(feature = "async-graphql", not(feature = "compio")))]
+#[cfg(feature = "async-graphql")]
 pub(crate) fn spawn_session<H, Fut>(
   on_upgrade: OnUpgrade,
   lease: Option<UpgradeSession>,
@@ -280,26 +280,11 @@ pub(crate) fn spawn_session<H, Fut>(
   runtime::spawn(session.run());
 }
 
-#[cfg(not(feature = "compio"))]
+/// The handler is `Send` on both runtimes, so one session type serves either.
 impl<H, Fut> Responder for WebSocketUpgrade<H, Fut>
 where
   H: FnOnce(WebSocket) -> Fut + Send + 'static,
   Fut: Future<Output = ()> + Send + 'static,
-{
-  fn into_response(self) -> Response {
-    let (response, session) = self.accept();
-    if let Some(session) = session {
-      runtime::spawn(session.run());
-    }
-    response
-  }
-}
-
-#[cfg(feature = "compio")]
-impl<H, Fut> Responder for WebSocketUpgrade<H, Fut>
-where
-  H: FnOnce(WebSocket) -> Fut + 'static,
-  Fut: Future<Output = ()> + 'static,
 {
   fn into_response(self) -> Response {
     let (response, session) = self.accept();
