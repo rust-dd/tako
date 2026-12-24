@@ -221,14 +221,8 @@ impl<M: Mode> HttpServing<M> {
         return Ok(());
       }
     };
-    let (_, session) = stream.get_ref();
-    let alpn = session.alpn_protocol().map(bytes::Bytes::copy_from_slice);
-    let wire = Wire::from_alpn(alpn.as_deref());
-    let tls = tako_rs_core::conn_info::TlsInfo {
-      alpn,
-      sni: session.server_name().map(Arc::<str>::from),
-      version: session.protocol_version().map(tls_version),
-    };
+    let tls = crate::serve::tls_info(stream.get_ref().1);
+    let wire = Wire::from_alpn(tls.alpn.as_deref());
 
     #[cfg(feature = "signals")]
     let label = peer.signal_label();
@@ -242,16 +236,5 @@ impl<M: Mode> HttpServing<M> {
       signal_tx::emit_connection_closed(label, true, None).await;
     }
     result
-  }
-}
-
-#[cfg(feature = "tls")]
-fn tls_version(version: rustls::ProtocolVersion) -> &'static str {
-  match version {
-    rustls::ProtocolVersion::TLSv1_3 => "TLSv1.3",
-    rustls::ProtocolVersion::TLSv1_2 => "TLSv1.2",
-    rustls::ProtocolVersion::TLSv1_1 => "TLSv1.1",
-    rustls::ProtocolVersion::TLSv1_0 => "TLSv1.0",
-    _ => "unknown",
   }
 }

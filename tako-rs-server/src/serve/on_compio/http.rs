@@ -11,6 +11,8 @@ use compio::io::util::Splittable;
 use cyper_core::HyperStream;
 #[cfg(any(feature = "tls", feature = "proxy-protocol"))]
 use futures_util::future::Either;
+#[cfg(feature = "tls")]
+use tako_rs_core::conn_info::TlsInfo;
 use tako_rs_core::router::Mode;
 use tako_rs_core::router::Router;
 use tako_rs_core::server_support::Leased;
@@ -36,7 +38,7 @@ pub(crate) struct HttpServing<M: Mode> {
   protocol: Protocol,
   settings: Settings,
   #[cfg(feature = "tls")]
-  acceptor: Option<compio::tls::TlsAcceptor>,
+  tls: Option<Arc<rustls::ServerConfig>>,
   upgrades: UpgradeSupervisor,
 }
 
@@ -92,8 +94,8 @@ impl<M: Mode> HttpServing<M> {
       router,
       #[cfg(feature = "tls")]
       // Each listener gets its own config copy so handshakes do not share one reference count.
-      acceptor: if let Protocol::Tls(config) = &protocol {
-        Some(compio::tls::TlsAcceptor::from(Arc::new((**config).clone())))
+      tls: if let Protocol::Tls(config) = &protocol {
+        Some(Arc::new((**config).clone()))
       } else {
         None
       },
@@ -219,15 +221,15 @@ impl<M: Mode> HttpServing<M> {
     S::ReadHalf: AsyncRead + Unpin,
     S::WriteHalf: AsyncWrite + Unpin,
   {
-    let Some(acceptor) = &self.acceptor else {
+    let Some(config) = &self.tls else {
       return Ok(());
     };
     let timeout = self.settings.tls_handshake_timeout;
-    let handshake = std::pin::pin!(compio::time::timeout(timeout, acceptor.accept(stream)));
+    let handshake = std::pin::pin!(compio::time::timeout(timeout, handshake(stream, config)));
     let cancelled = std::pin::pin!(cancel.cancelled());
-    let stream = match futures_util::future::select(cancelled, handshake).await {
+    let (stream, mut tls) = match futures_util::future::select(cancelled, handshake).await {
       Either::Left(_) => return Ok(()),
-      Either::Right((Ok(Ok(stream)), _)) => stream,
+      Either::Right((Ok(Ok(handshaken)), _)) => handshaken,
       Either::Right((Ok(Err(err)), _)) => {
         tracing::debug!("TLS handshake failed: {err}");
         return Ok(());
@@ -237,15 +239,11 @@ impl<M: Mode> HttpServing<M> {
         return Ok(());
       }
     };
-    let alpn = stream
+    // A HelloRetryRequest leaves ALPN unchosen when the session is first visible.
+    tls.alpn = stream
       .negotiated_alpn()
       .map(|alpn| bytes::Bytes::copy_from_slice(&alpn));
-    let wire = Wire::from_alpn(alpn.as_deref());
-    let tls = tako_rs_core::conn_info::TlsInfo {
-      alpn,
-      sni: None,
-      version: None,
-    };
+    let wire = Wire::from_alpn(tls.alpn.as_deref());
 
     #[cfg(feature = "signals")]
     let label = peer.signal_label();
@@ -261,4 +259,27 @@ impl<M: Mode> HttpServing<M> {
     }
     result
   }
+}
+
+/// Runs the TLS handshake through rustls' lazy acceptor, the one compio-tls path that shows the
+/// session, and reads its SNI and version as the Tokio path does.
+#[cfg(feature = "tls")]
+async fn handshake<S>(
+  stream: S,
+  config: &Arc<rustls::ServerConfig>,
+) -> io::Result<(compio::tls::TlsStream<S>, TlsInfo)>
+where
+  S: Splittable + 'static,
+  S::ReadHalf: AsyncRead + Unpin,
+  S::WriteHalf: AsyncWrite + Unpin,
+{
+  let acceptor = rustls::server::Acceptor::default();
+  let hello = compio::tls::LazyConfigAcceptor::new(acceptor, stream).await?;
+  let mut tls = TlsInfo::default();
+  let stream = hello
+    .into_stream_with(Arc::clone(config), |session| {
+      tls = crate::serve::tls_info(session);
+    })
+    .await?;
+  Ok((stream, tls))
 }

@@ -257,6 +257,27 @@ impl Settings {
   }
 }
 
+/// What [`ConnInfo`] reports about a TLS session, the same on every runtime.
+#[cfg(feature = "tls")]
+pub(crate) fn tls_info(session: &rustls::ServerConnection) -> TlsInfo {
+  TlsInfo {
+    alpn: session.alpn_protocol().map(bytes::Bytes::copy_from_slice),
+    sni: session.server_name().map(Arc::<str>::from),
+    version: session.protocol_version().map(tls_version),
+  }
+}
+
+#[cfg(feature = "tls")]
+fn tls_version(version: rustls::ProtocolVersion) -> &'static str {
+  match version {
+    rustls::ProtocolVersion::TLSv1_3 => "TLSv1.3",
+    rustls::ProtocolVersion::TLSv1_2 => "TLSv1.2",
+    rustls::ProtocolVersion::TLSv1_1 => "TLSv1.1",
+    rustls::ProtocolVersion::TLSv1_0 => "TLSv1.0",
+    _ => "unknown",
+  }
+}
+
 /// Reads a connection's first bytes within the header read deadline to pick HTTP/1.1 or h2c;
 /// `None` when the client sent nothing in time or the read failed.
 #[cfg(feature = "http2")]
