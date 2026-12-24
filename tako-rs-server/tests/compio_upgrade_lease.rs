@@ -20,7 +20,7 @@ fn router(release: CancellationToken) -> Router {
   router.get("/upgrade", move |mut req: Request| {
     let release = release.clone();
     async move {
-      let upgraded = hyper::upgrade::on(&mut req);
+      let upgraded = tako_rs_core::upgrade::on(&mut req).unwrap();
       compio::runtime::spawn(async move {
         let io = upgraded.await.unwrap();
         release.cancelled().await;

@@ -118,8 +118,8 @@ in that build. h2c is available through `http2`, WebTransport through
 HTTP/3 through `http3`, PROXY protocol through `proxy-protocol`, Unix sockets on
 every unix target, and TLS with ALPN HTTP/2 through `compio-tls` plus `http2`.
 
-`http2` turns on tako's own HTTP/2 engine on both runtimes; hyper is built
-without its HTTP/2 support. The workspace selects the Tokio runtime, I/O, timer, signal,
+`http2` turns on tako's own HTTP/2 engine on both runtimes. HTTP/1.1 runs on
+tako's own engine in every build, so hyper is not a dependency. The workspace selects the Tokio runtime, I/O, timer, signal,
 filesystem, and synchronization features it uses instead of `full`.
 
 The workspace MSRV is Rust 1.95. See the [2.1 migration guide](/docs/reference/migration-2-1)

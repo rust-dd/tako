@@ -1,17 +1,13 @@
 use std::net::SocketAddr;
-use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
-use hyper::server::conn::http1;
-use hyper_util::rt::TokioIo;
+use tako_rs_core::conn_info::ConnInfo;
 use tako_rs_core::router::Router;
-use tako_rs_core::server_support::ConnCtx;
-use tako_rs_core::server_support::ConnDriver;
-use tako_rs_core::server_support::Http1Io;
+use tako_rs_core::server_support::H1Options;
 use tako_rs_core::server_support::ShutdownSignal;
 use tako_rs_core::server_support::UpgradeRegistry;
-use tako_rs_core::server_support::tcp_service;
+use tako_rs_core::server_support::serve_h1;
 use tokio::io::AsyncRead;
 use tokio::io::AsyncWrite;
 
@@ -37,7 +33,7 @@ impl WorkerProtocol {
       Self::Http1 => serve_http1(conn).await,
       #[cfg(feature = "http2")]
       Self::H2c => {
-        let info = tako_rs_core::conn_info::ConnInfo::h2c(conn.peer);
+        let info = ConnInfo::h2c(conn.peer);
         serve_h2(
           conn.io,
           &conn.router,
@@ -67,28 +63,18 @@ where
     header_read_timeout,
     worker_id,
   } = conn;
-  let ctx = Rc::new(ConnCtx::new(router, peer).with_upgrades(upgrades));
-  let io = Http1Io::new(TokioIo::new(io), Arc::clone(&ctx.activity));
-  let mut http = http1::Builder::new();
-  http.keep_alive(true);
-  http.pipeline_flush(true);
-  let conn = http
-    .serve_connection(io, tcp_service(Rc::clone(&ctx)))
-    .with_upgrades();
-  let driven = ConnDriver::new(
-    conn,
-    http1::UpgradeableConnection::graceful_shutdown,
-    stopping,
-    ctx,
-    header_read_timeout,
-  );
-  match driven.await {
-    Some(Err(err)) if err.is_incomplete_message() => {
-      tracing::debug!("worker {worker_id}: client disconnected mid-message: {err}");
-    }
-    Some(Err(err)) => tracing::error!("worker {worker_id}: connection error: {err}"),
-    Some(Ok(())) => {}
-    None => tracing::debug!("worker {worker_id}: closed {peer} at the header deadline"),
+  let options = h1_options(header_read_timeout, upgrades);
+  if let Err(err) = serve_h1(io, &router, ConnInfo::tcp(peer), options, stopping).await {
+    tracing::debug!("worker {worker_id}: connection error: {err}");
+  }
+}
+
+/// A worker's HTTP/1.1 settings; `idle_timeout` comes from the header read timeout.
+fn h1_options(idle_timeout: Option<Duration>, upgrades: UpgradeRegistry) -> H1Options {
+  H1Options {
+    idle_timeout: idle_timeout.filter(|timeout| !timeout.is_zero()),
+    upgrades: Some(upgrades),
+    ..H1Options::default()
   }
 }
 
@@ -97,7 +83,7 @@ where
 async fn serve_h2<S>(
   io: S,
   router: &Arc<Router>,
-  info: tako_rs_core::conn_info::ConnInfo,
+  info: ConnInfo,
   stopping: Arc<ShutdownSignal>,
   idle_timeout: Option<Duration>,
   worker_id: usize,

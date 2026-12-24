@@ -17,6 +17,7 @@ path = "src/lib.rs"
 
 [dependencies]
 bytes = { workspace = true }
+httparse = { workspace = true }
 
 [lints]
 workspace = true

@@ -3,7 +3,6 @@ use std::io;
 use std::net::SocketAddr;
 use std::time::Duration;
 
-use hyper::server::conn::http1;
 use tako_rs_core::conn_info::ConnInfo;
 use tako_rs_core::router::Router;
 
@@ -29,11 +28,12 @@ pub(crate) fn worker_main_compio(
   use cyper_core::HyperStream;
   use futures_util::FutureExt;
   use futures_util::StreamExt;
-  use tako_rs_core::server_support::Graceful;
+  use tako_rs_core::server_support::H1Options;
   use tako_rs_core::server_support::Leased;
   use tako_rs_core::server_support::ShutdownSignal;
   use tako_rs_core::server_support::UpgradeSupervisor;
-  use tako_rs_core::server_support::http_service_with_upgrades;
+  use tako_rs_core::server_support::serve_h1_with;
+  use tokio_util::compat::FuturesAsyncReadCompatExt;
 
   #[cfg(feature = "affinity")]
   if cfg.pin_to_core {
@@ -156,32 +156,21 @@ pub(crate) fn worker_main_compio(
       } else {
         None
       };
-      let io = Leased::new(HyperStream::new_plain(stream), permit);
-      let service = http_service_with_upgrades(
-        Arc::clone(&router),
-        ConnInfo::tcp(peer),
-        upgrades.registry(),
-      );
+      let io = Leased::new(HyperStream::new_plain(stream).compat(), permit);
+      let options = H1Options {
+        idle_timeout: cfg.header_read_timeout.filter(|timeout| !timeout.is_zero()),
+        upgrades: Some(upgrades.registry()),
+        ..H1Options::default()
+      };
+      let router = Arc::clone(&router);
       let stopping = Arc::clone(&stopping);
 
       connections.push(compio::runtime::spawn(async move {
-        let mut http = http1::Builder::new();
-        http.keep_alive(true);
-        http
-          .timer(cyper_core::CompioTimer)
-          .header_read_timeout(cfg.header_read_timeout);
-        if let Err(err) = Graceful::new(
-          http.serve_connection(io, service).with_upgrades(),
-          hyper::server::conn::http1::UpgradeableConnection::graceful_shutdown,
-          stopping,
-        )
-        .await
+        let info = ConnInfo::tcp(peer);
+        if let Err(err) =
+          serve_h1_with(io, &router, info, options, stopping, compio::time::sleep).await
         {
-          if err.is_incomplete_message() {
-            tracing::debug!("worker {worker_id}: client disconnected mid-message: {err}");
-          } else {
-            tracing::error!("worker {worker_id}: connection error: {err}");
-          }
+          tracing::debug!("worker {worker_id}: connection error: {err}");
         }
       }));
       while connections.next().now_or_never().flatten().is_some() {}

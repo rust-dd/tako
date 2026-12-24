@@ -1,29 +1,27 @@
 //! Tokio HTTP/1 accept loop over a Unix domain socket.
 
-use std::convert::Infallible;
 use std::future::Future;
 use std::path::Path;
 use std::sync::Arc;
 
-use hyper::server::conn::http1;
-use hyper::service::service_fn;
-use tako_rs_core::body::TakoBody;
 use tako_rs_core::conn_info::ConnInfo;
 use tako_rs_core::conn_info::UnixPeerAddr;
 use tako_rs_core::router::Router;
-use tako_rs_core::server_support::ConnectionTimer;
-use tako_rs_core::server_support::Graceful;
 use tako_rs_core::server_support::Leased;
 use tako_rs_core::server_support::ShutdownSignal;
 use tako_rs_core::server_support::UpgradeSupervisor;
 use tako_rs_core::server_support::connection_router;
+use tako_rs_core::server_support::respond;
+use tako_rs_core::server_support::serve_h1_fn;
 #[cfg(feature = "signals")]
 use tako_rs_core::signals::transport as signal_tx;
 use tako_rs_core::types::BoxError;
+use tako_rs_core::types::Request;
 use tokio::task::JoinSet;
 
 use super::listener::bind_unix_listener;
 use crate::ServerConfig;
+use crate::h1_settings::h1_options;
 use crate::unix_path::is_abstract_path;
 
 pub(crate) async fn run_http(
@@ -65,8 +63,7 @@ pub(crate) async fn run_listener(
     .max_connections
     .map(|n| Arc::new(tokio::sync::Semaphore::new(n)));
   let drain_timeout = config.drain_timeout;
-  let header_read_timeout = config.header_read_timeout;
-  let keep_alive = config.keep_alive;
+  let h1 = h1_options(&config, Some(upgrades.registry()));
   let cancel = tokio_util::sync::CancellationToken::new();
   let stopping = Arc::new(ShutdownSignal::default());
   let mut signal_tasks = JoinSet::new();
@@ -102,42 +99,21 @@ pub(crate) async fn run_listener(
         } else {
           None
         };
-        let io = hyper_util::rt::TokioIo::new(Leased::new(stream, permit));
+        let io = Leased::new(stream, permit);
         let router = connection_router(&router);
-
         let peer_addr = UnixPeerAddr {
           path: addr.as_pathname().map(std::path::Path::to_path_buf),
         };
-
-
+        let info = ConnInfo::unix(peer_addr.path.clone());
+        let options = h1.clone();
         let stopping = Arc::clone(&stopping);
-        let registry = upgrades.registry();
         join_set.spawn(async move {
-          let svc = service_fn(move |mut req| {
-            registry.attach(&mut req);
-            let router = router.clone();
-            let peer_addr = peer_addr.clone();
-            async move {
-              let conn_info = ConnInfo::unix(peer_addr.path.clone());
-              req.extensions_mut().insert(peer_addr);
-              req.extensions_mut().insert(conn_info);
-              let response = router.dispatch(req.map(TakoBody::incoming)).await;
-              Ok::<_, Infallible>(response)
-            }
-          });
-
-          let mut http = http1::Builder::new();
-          http.keep_alive(keep_alive);
-          http.timer(ConnectionTimer::new());
-          http.header_read_timeout(header_read_timeout);
-          let conn = http.serve_connection(io, svc).with_upgrades();
-
-          if let Err(err) = Graceful::new(conn, hyper::server::conn::http1::UpgradeableConnection::graceful_shutdown, stopping).await {
-            if err.is_incomplete_message() {
-              tracing::debug!("client disconnected mid-message on Unix socket: {err}");
-            } else {
-              tracing::error!("Error serving Unix HTTP connection: {err}");
-            }
+          let start = move |mut req: Request| {
+            req.extensions_mut().insert(peer_addr.clone());
+            respond(Arc::clone(&router), req, &info)
+          };
+          if let Err(err) = serve_h1_fn(io, options, stopping, tokio::time::sleep, start).await {
+            tracing::debug!("Unix socket connection failed: {err}");
           }
         });
         while join_set.try_join_next().is_some() {}

@@ -1,67 +1,14 @@
-use std::convert::Infallible;
 use std::future::Future;
 use std::sync::Arc;
 
 use futures_util::future::Either;
-use hyper::body::Incoming;
-use hyper::service::Service;
 
-use super::connection_router;
 use super::sanitize_response;
-use crate::body::TakoBody;
 use crate::conn_info::ConnInfo;
 use crate::router::Dispatch;
 use crate::router::Router;
 use crate::types::Request;
 use crate::types::Response;
-
-/// Hyper service with connection metadata and a compact response future for multiplexed
-/// streams. Plain handlers start on the connection task; only the full pipeline is boxed.
-pub fn http_service(
-  router: Arc<Router>,
-  info: ConnInfo,
-) -> impl Service<
-  hyper::Request<Incoming>,
-  Response = Response,
-  Error = Infallible,
-  Future = impl Future<Output = Result<Response, Infallible>>,
-> {
-  service(router, info, None)
-}
-
-/// HTTP service with supervised WebSocket sessions.
-pub fn http_service_with_upgrades(
-  router: Arc<Router>,
-  info: ConnInfo,
-  upgrades: super::UpgradeRegistry,
-) -> impl Service<
-  hyper::Request<Incoming>,
-  Response = Response,
-  Error = Infallible,
-  Future = impl Future<Output = Result<Response, Infallible>>,
-> {
-  service(router, info, Some(upgrades))
-}
-
-fn service(
-  router: Arc<Router>,
-  info: ConnInfo,
-  upgrades: Option<super::UpgradeRegistry>,
-) -> impl Service<
-  hyper::Request<Incoming>,
-  Response = Response,
-  Error = Infallible,
-  Future = impl Future<Output = Result<Response, Infallible>>,
-> {
-  let router = connection_router(&router);
-  hyper::service::service_fn(move |mut req: hyper::Request<Incoming>| {
-    if let Some(upgrades) = &upgrades {
-      upgrades.attach(&mut req);
-    }
-    let response = respond(Arc::clone(&router), req.map(TakoBody::incoming), &info);
-    async move { Ok(response.await) }
-  })
-}
 
 #[allow(
   clippy::redundant_allocation,

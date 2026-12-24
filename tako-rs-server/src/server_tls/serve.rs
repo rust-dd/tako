@@ -1,17 +1,13 @@
 use std::future::Future;
 use std::sync::Arc;
 
-use hyper::server::conn::http1;
-use hyper_util::rt::TokioIo;
 use tako_rs_core::conn_info::ConnInfo;
 use tako_rs_core::conn_info::TlsInfo;
 use tako_rs_core::router::Router;
-use tako_rs_core::server_support::ConnectionTimer;
-use tako_rs_core::server_support::Graceful;
 use tako_rs_core::server_support::Leased;
 use tako_rs_core::server_support::ShutdownSignal;
 use tako_rs_core::server_support::UpgradeSupervisor;
-use tako_rs_core::server_support::http_service_with_upgrades;
+use tako_rs_core::server_support::serve_h1;
 #[cfg(feature = "http2")]
 use tako_rs_core::server_support::serve_h2;
 #[cfg(feature = "signals")]
@@ -23,6 +19,7 @@ use tokio_rustls::TlsAcceptor;
 use tokio_rustls::rustls::ServerConfig as RustlsServerConfig;
 
 use crate::ServerConfig;
+use crate::h1_settings::h1_options;
 #[cfg(feature = "http2")]
 use crate::h2_settings::h2_options;
 
@@ -77,9 +74,8 @@ pub(crate) async fn run_supervised(
     .max_connections
     .map(|n| Arc::new(tokio::sync::Semaphore::new(n)));
   let drain_timeout = config.drain_timeout;
-  let header_read_timeout = config.header_read_timeout;
   let tls_handshake_timeout = config.tls_handshake_timeout;
-  let keep_alive = config.keep_alive;
+  let h1 = h1_options(&config, Some(upgrades.registry()));
   #[cfg(feature = "http2")]
   let h2_options = h2_options(&config);
 
@@ -124,7 +120,7 @@ pub(crate) async fn run_supervised(
         let _ = stream.set_nodelay(true);
         let acceptor = acceptor.clone();
         let router = Arc::clone(&router);
-        let registry = upgrades.registry();
+        let options = h1.clone();
 
         let conn_cancel = cancel.clone();
         let stopping = Arc::clone(&stopping);
@@ -195,20 +191,8 @@ pub(crate) async fn run_supervised(
             return;
           }
 
-          let io = TokioIo::new(io);
-          let svc = http_service_with_upgrades(router, conn_info, registry);
-
-          let mut h1 = http1::Builder::new();
-          h1.keep_alive(keep_alive);
-          h1.timer(ConnectionTimer::new());
-          h1.header_read_timeout(header_read_timeout);
-
-          if let Err(e) = Graceful::new(h1.serve_connection(io, svc).with_upgrades(), http1::UpgradeableConnection::graceful_shutdown, stopping).await {
-            if e.is_incomplete_message() {
-              tracing::debug!("TLS HTTP/1.1 client disconnected mid-message: {e}");
-            } else {
-              tracing::error!("HTTP/1.1 error: {e}");
-            }
+          if let Err(e) = serve_h1(io, &router, conn_info, options, stopping).await {
+            tracing::debug!("TLS HTTP/1.1 connection failed: {e}");
           }
 
           #[cfg(feature = "signals")]

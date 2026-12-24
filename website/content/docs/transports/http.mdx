@@ -22,6 +22,14 @@ Bind a listener and pass it to `Server::spawn_http` on Tokio, or
 `CompioServer::spawn_http` on Compio. The returned handle reports failures and
 controls graceful shutdown.
 
+Tako parses HTTP/1.1 itself. Pipelined requests are answered in order, and their
+responses go out in one write. A request head is answered with `400` and the
+connection closes when it carries both `Content-Length` and `Transfer-Encoding`,
+two different lengths, a coding list that does not end in `chunked`, or more
+than one `Host`. A request that asks for an upgrade carries a
+`tako::upgrade::OnUpgrade` in its extensions; once a `101` response is written, it
+resolves to the connection.
+
 <Tabs items={['Tokio','Compio']}>
 <Tab value="Tokio">
 

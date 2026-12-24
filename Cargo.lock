@@ -2338,7 +2338,6 @@ dependencies = [
  "http",
  "http-body",
  "httparse",
- "httpdate",
  "itoa",
  "pin-project-lite",
  "smallvec",
@@ -4963,7 +4962,6 @@ dependencies = [
  "http-body",
  "http-body-util",
  "httpdate",
- "hyper",
  "hyper-util",
  "jiff",
  "linkme",
@@ -5089,6 +5087,7 @@ name = "tako-rs-proto"
 version = "2.8.1"
 dependencies = [
  "bytes",
+ "httparse",
 ]
 
 [[package]]

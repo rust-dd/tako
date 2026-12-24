@@ -33,6 +33,7 @@ pub use builder::TlsCert;
 #[cfg(feature = "tls")]
 pub use builder::build_rustls_server_config;
 
+mod h1_settings;
 #[cfg(feature = "http2")]
 mod h2_settings;
 

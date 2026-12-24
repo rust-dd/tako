@@ -1,28 +1,23 @@
 //! Linux vsock HTTP/1 accept loop, for guest VM and host traffic that bypasses the network stack.
 
-use std::convert::Infallible;
 use std::future::Future;
 use std::sync::Arc;
 
-use hyper::server::conn::http1;
-use hyper::service::service_fn;
-use tako_rs_core::body::TakoBody;
 use tako_rs_core::conn_info::ConnInfo;
 use tako_rs_core::conn_info::PeerAddr;
 use tako_rs_core::conn_info::Transport;
 use tako_rs_core::router::Router;
-use tako_rs_core::server_support::ConnectionTimer;
-use tako_rs_core::server_support::Graceful;
 use tako_rs_core::server_support::Leased;
 use tako_rs_core::server_support::ShutdownSignal;
 use tako_rs_core::server_support::UpgradeSupervisor;
-use tako_rs_core::server_support::connection_router;
+use tako_rs_core::server_support::serve_h1;
 use tako_rs_core::types::BoxError;
 use tokio::sync::Semaphore;
 use tokio::task::JoinSet;
 use tokio_vsock::VsockListener;
 
 use crate::ServerConfig;
+use crate::h1_settings::h1_options;
 
 pub(crate) async fn run_listener(
   listener: VsockListener,
@@ -50,8 +45,7 @@ pub(crate) async fn run_listener(
   let mut accept_backoff = config.accept_backoff;
   let max_conn_semaphore = config.max_connections.map(|n| Arc::new(Semaphore::new(n)));
   let drain_timeout = config.drain_timeout;
-  let header_read_timeout = config.header_read_timeout;
-  let keep_alive = config.keep_alive;
+  let h1 = h1_options(&config, Some(upgrades.registry()));
   let cancel = tokio_util::sync::CancellationToken::new();
   let stopping = Arc::new(ShutdownSignal::default());
   let mut signal_tasks = JoinSet::new();
@@ -87,41 +81,18 @@ pub(crate) async fn run_listener(
         } else {
           None
         };
-        let io = hyper_util::rt::TokioIo::new(Leased::new(stream, permit));
-        let router = connection_router(&router);
-
-
+        let io = Leased::new(stream, permit);
+        let router = Arc::clone(&router);
+        let options = h1.clone();
         let stopping = Arc::clone(&stopping);
-        let registry = upgrades.registry();
         join_set.spawn(async move {
-          let peer_label = format!("vsock:{}:{}", peer.cid(), peer.port());
-          let svc = service_fn(move |mut req| {
-            registry.attach(&mut req);
-            let router = router.clone();
-            let peer_label = peer_label.clone();
-            async move {
-              let conn_info = ConnInfo {
-                peer: PeerAddr::Other(peer_label.clone()),
-                transport: Transport::Http1,
-                tls: None,
-              };
-              req.extensions_mut().insert(conn_info);
-              let response = router.dispatch(req.map(TakoBody::incoming)).await;
-              Ok::<_, Infallible>(response)
-            }
-          });
-
-          let mut http = http1::Builder::new();
-          http.keep_alive(keep_alive);
-          http.timer(ConnectionTimer::new());
-          http.header_read_timeout(header_read_timeout);
-
-          if let Err(err) = Graceful::new(http.serve_connection(io, svc).with_upgrades(), hyper::server::conn::http1::UpgradeableConnection::graceful_shutdown, stopping).await {
-            if err.is_incomplete_message() {
-              tracing::debug!("vsock client disconnected mid-message: {err}");
-            } else {
-              tracing::error!("vsock HTTP error: {err}");
-            }
+          let info = ConnInfo {
+            peer: PeerAddr::Other(format!("vsock:{}:{}", peer.cid(), peer.port())),
+            transport: Transport::Http1,
+            tls: None,
+          };
+          if let Err(err) = serve_h1(io, &router, info, options, stopping).await {
+            tracing::debug!("vsock connection failed: {err}");
           }
         });
         while join_set.try_join_next().is_some() {}
