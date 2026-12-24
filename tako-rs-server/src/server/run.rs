@@ -66,11 +66,6 @@ fn mismatch() -> BoxError {
   "listener and socket kinds do not match".into()
 }
 
-#[cfg(feature = "http3")]
-pub(super) fn local_h3() -> BoxError {
-  "HTTP/3 listeners serve shared routers only".into()
-}
-
 /// Serves `socket` on Tokio until `stop` resolves.
 #[cfg(not(feature = "compio"))]
 pub(crate) async fn on_tokio<M: ServeMode>(
@@ -121,13 +116,12 @@ pub(crate) async fn on_tokio<M: ServeMode>(
     }
     #[cfg(feature = "http3")]
     (Serve::H3(connections), Socket::Udp(socket)) => {
-      let endpoint = crate::server_h3::endpoint_on(socket, connections)?;
-      let router = M::shared(&ctx.router).ok_or_else(local_h3)?;
-      crate::server_h3::run_endpoint(endpoint, router, Some(stop), (**config).clone()).await
+      let socket = crate::h3::TokioSocket::new(socket)?;
+      crate::h3::serve(socket, connections, Arc::clone(&ctx.router), config, stop).await
     }
     #[cfg(feature = "http3")]
     (Serve::Quic(connections, handler), Socket::Udp(socket)) => {
-      let endpoint = crate::server_h3::endpoint_on(socket, connections)?;
+      let endpoint = crate::server_quic::endpoint_on(socket, connections)?;
       let handler = move |session| handler(session);
       crate::server_quic::run_endpoint(endpoint, handler, stop, (**config).clone()).await
     }
@@ -206,13 +200,12 @@ pub(crate) async fn on_compio<M: ServeMode>(
     }
     #[cfg(feature = "http3")]
     (Serve::H3(connections), Socket::Udp(socket)) => {
-      let endpoint = crate::server_compio::h3::endpoint_on(socket, connections)?;
-      let router = M::shared(&ctx.router).ok_or_else(local_h3)?;
-      crate::server_compio::h3::run_endpoint(endpoint, router, stop, (**config).clone()).await
+      let socket = crate::h3::CompioSocket::new(socket)?;
+      crate::h3::serve(socket, connections, Arc::clone(&ctx.router), config, stop).await
     }
     #[cfg(feature = "http3")]
     (Serve::Quic(connections, handler), Socket::Udp(socket)) => {
-      let endpoint = crate::server_compio::h3::endpoint_on(socket, connections)?;
+      let endpoint = crate::server_quic::endpoint_on(socket, connections)?;
       let handler = move |session| handler(session);
       crate::server_quic::run_endpoint(endpoint, handler, stop, (**config).clone()).await
     }

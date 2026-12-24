@@ -17,7 +17,7 @@ const PUSH: u64 = 0x01;
 const QPACK_ENCODER: u64 = 0x02;
 const QPACK_DECODER: u64 = 0x03;
 /// draft-ietf-webtrans-http3: a session ID follows, then the session's data.
-const WEBTRANSPORT: u64 = 0x54;
+pub(crate) const WEBTRANSPORT: u64 = 0x54;
 
 /// What a peer's unidirectional stream turned out to be.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

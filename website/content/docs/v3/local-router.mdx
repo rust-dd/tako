@@ -160,8 +160,6 @@ works on both kinds of router, as before.
 
 ## Limits
 
-- HTTP/3 and WebTransport serve shared routers only. A local router on a server
-  with an `H3` listener fails at `start` with a `ServerError`.
 - The multi-threaded server runs shared routers only.
 - The feature follows nightly: a newer nightly can break the build until tako
   catches up.

@@ -38,20 +38,39 @@ use tako_rs_core::responder::Responder;
 use tako_rs_core::types::Request;
 use tako_rs_core::types::Response;
 
-mod capsule;
-mod driver;
-mod requests;
-mod session;
-mod stream;
+pub(crate) mod capsule;
+pub(crate) mod session;
+pub(crate) mod stream;
 pub(crate) mod upgrade;
 
 pub use capsule::WebTransportClose;
-pub use h3::webtransport::SessionId;
 pub use session::WebTransportSession;
 pub use stream::BidiStream;
 pub use stream::RecvStream;
 pub use stream::SendStream;
-use upgrade::SessionSlot;
+pub(crate) use upgrade::SessionSlot;
+
+/// Identifies a WebTransport session: the stream ID of its CONNECT request.
+#[derive(Debug, Copy, Clone, Eq, PartialEq, Ord, PartialOrd, Hash)]
+pub struct SessionId(pub(crate) u64);
+
+impl TryFrom<u64> for SessionId {
+  type Error = u64;
+
+  /// Fails, returning the value, above the largest QUIC stream ID.
+  fn try_from(id: u64) -> Result<Self, u64> {
+    if id > tako_rs_proto::h3::varint::MAX {
+      return Err(id);
+    }
+    Ok(Self(id))
+  }
+}
+
+impl From<SessionId> for u64 {
+  fn from(id: SessionId) -> Self {
+    id.0
+  }
+}
 
 /// Extractor for an HTTP/3 extended CONNECT with `:protocol = webtransport`; any other request is
 /// rejected with [`WebTransportRejection`].

@@ -17,9 +17,9 @@ handlers see a `ConnInfo` whose transport is `Http3`. Add an `H3(cert)` listener
 to any server.
 
 <Callout type="warn">
-TLS is **mandatory** for QUIC, so `H3` always takes a `TlsCert`. HTTP/3 and
-WebTransport serve shared routers only: a [local router](/docs/v3/local-router)
-on a server with an `H3` listener fails at `start` with a `ServerError`. Enable
+TLS is **mandatory** for QUIC, so `H3` always takes a `TlsCert`. On a
+thread-per-core server, HTTP/3 and WebTransport also serve a
+[local router](/docs/v3/local-router). Enable
 `webtransport` to also accept [WebTransport sessions](/docs/v3/transports/webtransport)
 on the same listener.
 </Callout>
@@ -100,8 +100,12 @@ prebuilt `TlsCert::rustls(config)`, whose ALPN list the listener replaces with
 
 With `thread_per_core`, each worker binds its own `SO_REUSEPORT` UDP socket on
 the listener's port, so a connection and its requests stay on one worker. A
-`multi_threaded` server has one UDP socket per `H3` listener. See
-[Worker models](/docs/v3/server#worker-models).
+`multi_threaded` server binds one such socket per runtime worker thread on
+Linux, and one socket elsewhere; the thread that owns a socket serves its
+connections. See [Worker models](/docs/v3/server#worker-models).
+
+At `max_connections`, a new QUIC connection is refused at once, and none is
+accepted once shutdown starts. `ConnInfo` carries the SNI the client sent.
 
 ## Tuning QUIC
 
@@ -111,7 +115,7 @@ apply on both runtimes:
 | Field | Purpose |
 |---|---|
 | `h3_max_concurrent_bidi_streams` | Cap on client-initiated bidirectional streams (default 100). |
-| `h3_max_concurrent_uni_streams` | Cap on client-initiated unidirectional streams (default 8). |
+| `h3_max_concurrent_uni_streams` | Cap on client-initiated unidirectional streams (default 8, at least 3, which RFC 9114 needs). |
 | `h3_max_idle_timeout` | Idle timeout with no QUIC packets either direction (default 30 s). |
 | `h3_congestion` | Congestion controller: `Cubic` (default), `NewReno`, or `Bbr`. |
 | `h3_enable_datagrams` | Enable QUIC datagrams (RFC 9221) on the connection; always on with `webtransport`. |
