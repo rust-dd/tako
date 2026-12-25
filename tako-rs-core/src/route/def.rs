@@ -31,10 +31,9 @@ use crate::types::BoxMiddleware;
 pub struct Route<M: Mode = Shared> {
   /// The full registered path, including any scope or nest prefix.
   pub path: Arc<str>,
-  /// Per-thread copies of `path` handed out as `MatchedPath`, so concurrent
-  /// requests do not all bump the reference count of one shared allocation.
-  matched_paths: ThreadLocal<Arc<str>>,
-  pub(crate) parameter_keys: Vec<Arc<str>>,
+  /// Per-thread copies of `path` and its parameter names, handed out as `MatchedPath` and path
+  /// parameter keys, so concurrent requests do not all count references to one allocation.
+  names: ThreadLocal<Names>,
   pub method: Method,
   pub(crate) handler: BoxHandler<M>,
   /// Every change must also set `has_middleware`, which dispatch checks to skip the chain.
@@ -73,9 +72,8 @@ impl<M: Mode> Route<M> {
     tsr: Option<bool>,
   ) -> Self {
     Self {
-      parameter_keys: parameter_keys(&path),
       path: path.into(),
-      matched_paths: ThreadLocal::new(),
+      names: ThreadLocal::new(),
       method,
       handler,
       middlewares: ArcSwap::new(Arc::default()),
@@ -100,17 +98,31 @@ impl<M: Mode> Route<M> {
     }
   }
 
+  fn names(&self) -> &Names {
+    self.names.get_or(|| Names {
+      path: Arc::from(&*self.path),
+      keys: parameter_keys(&self.path),
+    })
+  }
+
   /// Returns this thread's copy of the route path for `MatchedPath`.
   pub(crate) fn matched_path(&self) -> Arc<str> {
-    Arc::clone(self.matched_paths.get_or(|| Arc::from(&*self.path)))
+    Arc::clone(&self.names().path)
+  }
+
+  /// This thread's copy of the parameter name `key`, or a new one for a name the path lacks.
+  pub(crate) fn parameter_key(&self, key: &str) -> Arc<str> {
+    (self.names().keys.iter())
+      .find(|candidate| candidate.as_ref() == key)
+      .cloned()
+      .unwrap_or_else(|| Arc::from(key))
   }
 
   /// Copies the route under `new_path`; plugins are shared and their middleware is not added twice.
   pub(crate) fn cloned_with_path(&self, new_path: String) -> Arc<Self> {
     let cloned = Self {
-      parameter_keys: parameter_keys(&new_path),
       path: new_path.into(),
-      matched_paths: ThreadLocal::new(),
+      names: ThreadLocal::new(),
       scoped_state: self.scoped_state.clone(),
       scoped_timeout: self.scoped_timeout.clone(),
       body_limit: self.body_limit,
@@ -156,7 +168,12 @@ impl<M: Mode> Route<M> {
   }
 }
 
-fn parameter_keys(path: &str) -> Vec<Arc<str>> {
+struct Names {
+  path: Arc<str>,
+  keys: Box<[Arc<str>]>,
+}
+
+fn parameter_keys(path: &str) -> Box<[Arc<str>]> {
   path
     .split('{')
     .skip(1)
