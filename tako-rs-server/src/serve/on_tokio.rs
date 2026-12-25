@@ -62,6 +62,7 @@ impl Listener for TcpListener {
 
   async fn accept(&mut self) -> io::Result<(TcpStream, Peer, ())> {
     let (stream, addr) = TcpListener::accept(self).await?;
+    #[cfg(not(unix))]
     let _ = stream.set_nodelay(true);
     Ok((stream, Peer::Tcp(addr), ()))
   }

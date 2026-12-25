@@ -17,6 +17,7 @@ use crate::server::error::WorkerErrorKind;
 use crate::server::handle::Supervisor;
 use crate::server::per_core::WorkerListener;
 use crate::server::run::Context;
+use crate::server::socket::without_nagle;
 
 /// Compio: a completion-based runtime per core, on `io_uring`, IOCP or kqueue.
 #[derive(Debug, Clone, Copy, Default)]
@@ -115,7 +116,7 @@ async fn serve_socket<M: ServeMode>(
   let http = |protocol| std::rc::Rc::new(HttpServing::new(ctx.service(protocol), config));
   match (serve, socket) {
     (Serve::Http(protocol), Socket::Tcp(listener)) => {
-      let listener = compio::net::TcpListener::from_std(listener)?;
+      let listener = compio::net::TcpListener::from_std(without_nagle(listener))?;
       match balance {
         Some(balance) => {
           let listener = crate::server::balance::on_compio::Balanced::new(listener, balance)?;
@@ -149,7 +150,7 @@ async fn serve_socket<M: ServeMode>(
       crate::quic::serve::<_, _, Local>(socket, connections, app, config, stop).await
     }
     (Serve::Tcp(handler), Socket::Tcp(listener)) => {
-      let listener = compio::net::TcpListener::from_std(listener)?;
+      let listener = compio::net::TcpListener::from_std(without_nagle(listener))?;
       accept_loop(listener, RawTcp(handler), config, stop).await
     }
     #[cfg(unix)]

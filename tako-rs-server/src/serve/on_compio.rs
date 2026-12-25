@@ -61,6 +61,7 @@ impl Listener for compio::net::TcpListener {
 
   async fn accept(&mut self) -> io::Result<(Self::Stream, Peer, ())> {
     let (stream, addr) = compio::net::TcpListener::accept(self).await?;
+    #[cfg(not(unix))]
     let _ = stream.set_nodelay(true);
     Ok((stream, Peer::Tcp(addr), ()))
   }
