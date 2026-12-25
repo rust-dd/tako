@@ -234,6 +234,12 @@ that opens several streams at once while its window is already used up, before
 it has read anything, can see the later ones refused; browsers, Go and gRPC
 clients retry them. `None` turns the budget off.
 
+On Linux, HTTP listeners set `TCP_NOTSENT_LOWAT` to 16 KiB, and the sockets they
+accept inherit it: a socket stops taking responses once that much waits unsent,
+besides the segment being filled. Without it the kernel keeps megabytes per
+socket for a client that stopped reading, counted against the server's memory;
+with it the rest waits in the connection, where the limits above apply.
+
 ## TLS material
 
 `TlsCert` is the certificate source of a `Tls` listener:

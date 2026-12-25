@@ -33,7 +33,16 @@ pub(super) struct Fed {
   /// The buffer ran dry before the body did.
   pub needs_input: bool,
   /// The body cannot be read to its end; the connection cannot carry another request.
-  pub failed: bool,
+  pub failed: Option<Failure>,
+}
+
+/// Why a body cannot be read to its end.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Failure {
+  /// The handler left more of it unread than the connection skips.
+  Unread,
+  /// Its framing is malformed or oversized.
+  Malformed,
 }
 
 impl Upload {
@@ -65,7 +74,7 @@ impl Upload {
           *queued = queued.saturating_sub(sender.take_consumed(cx.waker()));
           if sender.is_abandoned() {
             if beyond_drain(decoder) {
-              return self.end(fed, true);
+              return self.end(fed, Some(Failure::Unread));
             }
             let decoder = decoder.clone();
             *self = Self::Discarding {
@@ -85,18 +94,18 @@ impl Upload {
             }
             Ok(Decoded::Trailers(fields)) => {
               sender.finish(Some(request::trailers(fields)));
-              return self.end(fed, false);
+              return self.end(fed, None);
             }
             Ok(Decoded::End) => {
               sender.finish(None);
-              return self.end(fed, false);
+              return self.end(fed, None);
             }
             Ok(Decoded::NeedMore) => {
               fed.needs_input = true;
               return fed;
             }
             // Dropping the sender fails the body for the handler.
-            Err(_) => return self.end(fed, true),
+            Err(_) => return self.end(fed, Some(Failure::Malformed)),
           }
         }
         Self::Discarding { decoder, budget } => match decoder.decode(read) {
@@ -104,8 +113,9 @@ impl Upload {
             *budget -= data.len();
             fed.progress = true;
           }
-          Ok(Decoded::Data(_)) | Err(_) => return self.end(fed, true),
-          Ok(Decoded::Trailers(_) | Decoded::End) => return self.end(fed, false),
+          Ok(Decoded::Data(_)) => return self.end(fed, Some(Failure::Unread)),
+          Err(_) => return self.end(fed, Some(Failure::Malformed)),
+          Ok(Decoded::Trailers(_) | Decoded::End) => return self.end(fed, None),
           Ok(Decoded::NeedMore) => {
             fed.needs_input = true;
             return fed;
@@ -115,7 +125,7 @@ impl Upload {
     }
   }
 
-  fn end(&mut self, mut fed: Fed, failed: bool) -> Fed {
+  fn end(&mut self, mut fed: Fed, failed: Option<Failure>) -> Fed {
     *self = Self::Done;
     fed.progress = true;
     fed.failed = failed;

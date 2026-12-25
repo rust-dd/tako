@@ -1,10 +1,10 @@
 //! Bounded buffering shared by body-consuming extractors.
 
 use bytes::Bytes;
+use bytes::BytesMut;
 use http::StatusCode;
 use http_body_util::BodyExt;
 use http_body_util::LengthLimitError;
-use http_body_util::Limited;
 
 use super::FromRequest;
 use crate::extractors::Entries;
@@ -84,6 +84,10 @@ pub(crate) fn declared_length(headers: &http::HeaderMap) -> Option<u64> {
     .ok()
 }
 
+/// Frames shorter than this are copied into blocks of [`SMALL_BLOCK`] bytes.
+const SMALL_FRAME: usize = 4 << 10;
+const SMALL_BLOCK: usize = 16 << 10;
+
 /// Buffers a body under the router's limit, including chunked requests; a declared
 /// `Content-Length` over the limit is rejected before any of the body is read.
 pub async fn collect_body(req: &mut Request) -> Result<Bytes, BodyReadError> {
@@ -98,18 +102,49 @@ pub async fn collect_body(req: &mut Request) -> Result<Bytes, BodyReadError> {
       _ => Ok(bytes),
     };
   }
-  if let Some(limit) = limit.0
-    && declared_length(req.headers()).is_some_and(|declared| declared > limit as u64)
-  {
+  let declared = declared_length(req.headers());
+  let limit = limit.0.unwrap_or(usize::MAX);
+  if declared.is_some_and(|declared| declared > limit as u64) {
     return Err(BodyReadError::TooLarge);
   }
-  let collected = match limit.0 {
-    Some(limit) => Limited::new(req.body_mut(), limit).collect().await,
-    None => req.body_mut().collect().await,
-  };
-  collected
-    .map(http_body_util::Collected::to_bytes)
-    .map_err(BodyReadError::from_boxed)
+  let mut parts = Vec::new();
+  // Small frames are copied into shared blocks: kept apart, a body in tiny chunks costs a handle
+  // per frame and pins the buffers they were cut from.
+  let mut small = BytesMut::new();
+  let mut total = 0usize;
+  while let Some(frame) = req.body_mut().frame().await {
+    let Ok(data) = frame.map_err(BodyReadError::from_boxed)?.into_data() else {
+      continue;
+    };
+    if data.len() > limit - total {
+      return Err(BodyReadError::TooLarge);
+    }
+    total += data.len();
+    if data.len() < SMALL_FRAME && small.capacity() - small.len() >= data.len() {
+      small.extend_from_slice(&data);
+      continue;
+    }
+    if !small.is_empty() {
+      parts.push(small.split().freeze());
+    }
+    if data.len() < SMALL_FRAME {
+      small = BytesMut::with_capacity(SMALL_BLOCK);
+      small.extend_from_slice(&data);
+    } else {
+      parts.push(data);
+    }
+  }
+  if !small.is_empty() {
+    parts.push(small.freeze());
+  }
+  if parts.len() <= 1 {
+    return Ok(parts.pop().unwrap_or_default());
+  }
+  let mut whole = BytesMut::with_capacity(total);
+  for part in parts {
+    whole.extend_from_slice(&part);
+  }
+  Ok(whole.freeze())
 }
 
 impl<'a> FromRequest<'a> for Bytes {

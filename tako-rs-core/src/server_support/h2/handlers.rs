@@ -127,6 +127,16 @@ impl<F: Future<Output = Response>> Handlers<F> {
     }
   }
 
+  /// Drops every handler and slot, for a connection that is over.
+  pub(super) fn clear(&mut self) {
+    self.slots = Vec::new();
+    self.idle = Vec::new();
+    self.holes = Vec::new();
+    self.busy = StreamMap::default();
+    self.due = Vec::new();
+    self.next = 0;
+  }
+
   /// Whether no handler is fresh or waiting.
   pub(super) fn is_empty(&self) -> bool {
     self.busy.is_empty()

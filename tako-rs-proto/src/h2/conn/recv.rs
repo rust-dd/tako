@@ -190,8 +190,15 @@ impl Connection {
     let Some(block) = self.block.as_mut() else {
       return Err(Reason::PROTOCOL_ERROR);
     };
-    if block.buf.len() + fragment.len() > limit {
+    let needed = block.buf.len() + fragment.len();
+    if needed > limit {
       return Err(Reason::ENHANCE_YOUR_CALM);
+    }
+    if block.buf.capacity() < needed {
+      // Doubling, but never past the limit, as a flood of fragments fills every block to it.
+      let mut grown = BytesMut::with_capacity((block.buf.capacity() * 2).clamp(needed, limit));
+      grown.extend_from_slice(&block.buf);
+      block.buf = grown;
     }
     block.buf.extend_from_slice(fragment);
     if !end_headers {
@@ -404,7 +411,7 @@ impl Connection {
   fn block_limit(&self) -> usize {
     (self.config.max_header_list_size as usize)
       .saturating_mul(2)
-      .max(64 << 10)
+      .max(16 << 10)
   }
 
   /// Streams whose own window opened through a SETTINGS change rejoin the send queue.

@@ -32,7 +32,6 @@ use super::wire::Idle;
 use super::wire::Linger;
 use super::wire::POLL_BUDGET;
 use super::wire::PollDate;
-use super::wire::poll_read;
 use crate::body::TakoBody;
 use crate::types::Request;
 use crate::types::Response;
@@ -44,13 +43,14 @@ mod response;
 mod upload;
 
 use output::Output;
+use upload::Failure;
 use upload::Upload;
 
 /// Response bytes waiting for the socket before a body is polled again.
 const RESPONSE_BUFFER: usize = 256 << 10;
 /// Response bytes waiting for the socket before another pipelined request is read; the
 /// socket's own buffer keeps a reading client busy, so this only bounds one that stopped.
-const PIPELINE_BUFFER: usize = 16 << 10;
+const PIPELINE_BUFFER: usize = 4 << 10;
 /// Pipelined requests answered before their responses are written.
 const PIPELINE_BATCH: usize = 64;
 /// A body up to this size that is already buffered goes to the handler whole.
@@ -201,6 +201,11 @@ where
         }
         match h1::RequestHead::parse(&mut self.read, &self.limits) {
           Ok(Some(ref head)) => self.begin(head),
+          // The buffer stops growing at the limit, so a head that filled it cannot end within it.
+          Ok(None) if self.read.len() >= self.limits.max_head_len => {
+            self.reject(h1::Error::TooLarge);
+            return true;
+          }
           Ok(None) => {
             self.want_input(true);
             return progress;
@@ -290,6 +295,7 @@ where
   /// Answers a head that cannot be served, then closes.
   fn reject(&mut self, error: h1::Error) {
     response::rejection(self.output.buf(), error, self.date.get());
+    self.linger.cap();
     self.closing = true;
     self.want_input(false);
   }
@@ -297,7 +303,10 @@ where
   fn feed(&mut self, cx: &mut Context<'_>) -> bool {
     let fed = self.upload.feed(&mut self.read, cx);
     self.want_input(fed.needs_input);
-    if fed.failed {
+    if let Some(failure) = fed.failed {
+      if failure == Failure::Malformed {
+        self.linger.cap();
+      }
       self.abort();
     }
     fed.progress
@@ -473,20 +482,10 @@ where
     }
   }
 
-  /// Gives back the buffers a connection waiting for its client does not need: the read buffer
-  /// between requests, the write buffer while no body is being written.
+  /// Gives back the buffers a waiting connection does not need: each one once it is empty.
   fn release_buffers(&mut self) {
-    let writing_body = matches!(
-      self.exchange,
-      Some(Exchange {
-        phase: Phase::Body(..),
-        ..
-      })
-    );
-    if !writing_body && self.output.is_idle() {
-      self.output.release();
-    }
-    if self.exchange.is_none() && self.read.is_empty() {
+    self.output.release();
+    if self.read.is_empty() {
       buffers::give_back(&mut self.read);
     }
   }
@@ -539,12 +538,12 @@ where
         }
         return this.linger.poll(io, cx);
       }
-      if this.input == Input::Wanted && this.read.capacity() == 0 {
-        this.read = buffers::take();
+      if this.input == Input::Wanted {
+        let head = this.exchange.is_none().then_some(this.limits.max_head_len);
+        buffers::make_room(&mut this.read, head);
       }
-      // Reserving 4 KiB reclaims a unique buffer in place, so it does not grow between requests.
       if this.input == Input::Wanted
-        && let Poll::Ready(result) = poll_read(io, cx, &mut this.read, 4096)
+        && let Poll::Ready(result) = tokio_util::io::poll_read_buf(Pin::new(io), cx, &mut this.read)
       {
         if result? == 0 {
           this.read_eof();
