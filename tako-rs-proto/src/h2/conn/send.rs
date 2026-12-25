@@ -124,15 +124,16 @@ impl Connection {
     }
   }
 
-  /// Queues trailers, which also end the response.
+  /// Writes trailers, which also end the response; they are copied only when queued behind
+  /// data. `fields` names must be lowercase.
   ///
   /// # Errors
   ///
   /// [`StreamGone`] when the stream is reset or its response already ended.
-  pub fn send_trailers(
+  pub fn send_trailers<'a>(
     &mut self,
     stream_id: u32,
-    fields: Vec<(Bytes, Bytes, bool)>,
+    fields: impl IntoIterator<Item = (&'a [u8], &'a [u8], bool)>,
   ) -> Result<(), StreamGone> {
     let stream = self
       .streams
@@ -140,19 +141,33 @@ impl Connection {
       .filter(|stream| stream.send_open)
       .ok_or(StreamGone)?;
     if !self.ready.is_empty() || !stream.pending.is_empty() {
+      let fields = fields
+        .into_iter()
+        .map(|(name, value, sensitive)| {
+          (
+            Bytes::copy_from_slice(name),
+            Bytes::copy_from_slice(value),
+            sensitive,
+          )
+        })
+        .collect();
       return self.queue(stream_id, true, |_| Pending::Trailers(fields));
     }
     stream.send_open = false;
-    self.write_trailers(stream_id, &fields);
+    self.write_trailers(stream_id, fields);
     self.finish_if_done(stream_id);
     Ok(())
   }
 
-  fn write_trailers(&mut self, stream_id: u32, fields: &[(Bytes, Bytes, bool)]) {
+  fn write_trailers<'a>(
+    &mut self,
+    stream_id: u32,
+    fields: impl IntoIterator<Item = (&'a [u8], &'a [u8], bool)>,
+  ) {
     let buf = &mut self.header_buf;
     self.encoder.begin(buf);
     for (name, value, sensitive) in fields {
-      self.encoder.field(name, value, *sensitive, buf);
+      self.encoder.field(name, value, sensitive, buf);
     }
     frame::headers(
       self.output.buf(),
@@ -248,7 +263,10 @@ impl Connection {
           let Some(Pending::Trailers(fields)) = stream.pending.pop_front() else {
             continue;
           };
-          self.write_trailers(id, &fields);
+          let fields = fields
+            .iter()
+            .map(|(name, value, sensitive)| (&name[..], &value[..], *sensitive));
+          self.write_trailers(id, fields);
         }
       }
     }
