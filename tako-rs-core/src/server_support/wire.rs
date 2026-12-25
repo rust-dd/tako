@@ -19,7 +19,6 @@ use std::time::Instant;
 
 use bytes::Buf;
 use bytes::Bytes;
-use bytes::BytesMut;
 use parking_lot::Mutex;
 use tokio::io::AsyncRead;
 use tokio::io::AsyncWrite;
@@ -33,20 +32,6 @@ pub(crate) const WRITE_HIGH_WATER: usize = 1 << 20;
 /// Loop turns per poll before yielding, so one busy connection cannot starve its worker.
 pub(crate) const POLL_BUDGET: usize = 32;
 const MAX_IOV: usize = 64;
-
-/// Reads what the socket has into `buf`, reserving `grow` bytes when less than 4 KiB are free;
-/// `Ok(0)` is end of stream.
-pub(crate) fn poll_read<S: AsyncRead + Unpin>(
-  io: &mut S,
-  cx: &mut Context<'_>,
-  buf: &mut BytesMut,
-  grow: usize,
-) -> Poll<io::Result<usize>> {
-  if buf.capacity() - buf.len() < 4096 {
-    buf.reserve(grow);
-  }
-  tokio_util::io::poll_read_buf(Pin::new(io), cx, buf)
-}
 
 /// Chunks queued for the socket, written vectored without copying them together.
 #[derive(Debug, Default)]
