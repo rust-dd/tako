@@ -17,6 +17,7 @@ use futures_util::future::AbortHandle;
 use futures_util::future::Abortable;
 use futures_util::future::Aborted;
 use futures_util::stream::FuturesUnordered;
+use http::HeaderMap;
 use http::header::DATE;
 use http_body::Body;
 use pin_project_lite::pin_project;
@@ -43,6 +44,7 @@ use super::wire::WRITE_HIGH_WATER;
 use super::wire::Writer;
 use super::wire::poll_read;
 use crate::body::BodySender;
+use crate::body::InMemory;
 use crate::body::TakoBody;
 use crate::types::Request;
 use crate::types::Response;
@@ -405,17 +407,10 @@ where
     let end_stream = body.is_end_stream();
     let date = (!parts.headers.contains_key(DATE))
       .then(|| (&b"date"[..], self.date.get().as_bytes(), false));
-    let fields = parts.headers.iter().map(|(name, value)| {
-      (
-        name.as_str().as_bytes(),
-        value.as_bytes(),
-        value.is_sensitive(),
-      )
-    });
     let sent = self.engine.send_headers(
       id,
       parts.status.as_u16(),
-      date.into_iter().chain(fields),
+      date.into_iter().chain(fields(&parts.headers)),
       end_stream,
     );
     // Once encoded, the map serves a later request or response on this thread.
@@ -423,9 +418,27 @@ where
     if sent.is_err() || end_stream {
       return;
     }
-    match body.into_owned() {
+    let body = match body.into_owned() {
       Ok(data) => {
         let _ = self.engine.send_data_owned(id, data, true);
+        return;
+      }
+      Err(body) => body,
+    };
+    match body.into_in_memory() {
+      Ok(InMemory::Data(data)) => {
+        let _ = self.engine.send_data(id, data, true);
+      }
+      Ok(InMemory::Trailed(data, trailers)) => {
+        let last = trailers.is_none();
+        if let Some(data) = data
+          && (self.engine.send_data(id, data, last).is_err() || last)
+        {
+          return;
+        }
+        if let Some(trailers) = trailers {
+          send_trailers(&mut self.engine, id, trailers);
+        }
       }
       Err(body) => self.bodies.push((id, body)),
     }
@@ -455,7 +468,7 @@ where
               }
               Err(frame) => {
                 if let Ok(trailers) = frame.into_trailers() {
-                  let _ = engine.send_trailers(*id, request::trailer_fields(&trailers));
+                  send_trailers(engine, *id, trailers);
                 }
                 return false;
               }
@@ -501,6 +514,22 @@ where
         && self.handlers.is_empty()
         && self.bodies.is_empty())
   }
+}
+
+/// A header map's fields as the engine encodes them.
+fn fields(map: &HeaderMap) -> impl Iterator<Item = (&[u8], &[u8], bool)> {
+  map.iter().map(|(name, value)| {
+    (
+      name.as_str().as_bytes(),
+      value.as_bytes(),
+      value.is_sensitive(),
+    )
+  })
+}
+
+fn send_trailers(engine: &mut Connection, id: u32, trailers: HeaderMap) {
+  let _ = engine.send_trailers(id, fields(&trailers));
+  crate::recycle::recycle_headers(trailers);
 }
 
 impl<S, M, F> Future for Driver<S, M, F>
