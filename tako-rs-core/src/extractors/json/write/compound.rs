@@ -6,8 +6,11 @@ use serde_json::Error;
 
 use super::Writer;
 use super::key;
-use super::text::plain;
+use super::text::any_escape;
 use super::text::string;
+
+/// The longest member name written as one append of constant bytes.
+const NAME_MAX: usize = 24;
 
 /// What a [`Compound`] writes around its members.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -84,14 +87,16 @@ impl<'a> Compound<'a> {
       });
     }
     let first = std::mem::take(&mut self.first);
-    if name.bytes().all(plain) {
-      self.out.reserve(name.len() + 4);
-      if !first {
-        self.out.push(b',');
-      }
-      self.out.push(b'"');
-      self.out.extend_from_slice(name.as_bytes());
-      self.out.extend_from_slice(b"\":");
+    let n = name.len();
+    if n <= NAME_MAX && !any_escape(name.as_bytes()) {
+      // One append of constant bytes: `,"name":` folds at compile time.
+      let mut key = [0; NAME_MAX + 4];
+      key[0] = b',';
+      key[1] = b'"';
+      key[2..2 + n].copy_from_slice(name.as_bytes());
+      key[2 + n] = b'"';
+      key[3 + n] = b':';
+      self.out.extend_from_slice(&key[usize::from(first)..4 + n]);
     } else {
       if !first {
         self.out.push(b',');
