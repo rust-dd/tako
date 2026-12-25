@@ -12,6 +12,21 @@ thread_local! {
 /// The current time as an HTTP `Date` value, formatted at most once a second per thread.
 #[must_use]
 pub fn http_date() -> HeaderValue {
+  cached(HeaderValue::clone)
+}
+
+/// [`http_date`]'s bytes, copied out so no reference count is taken.
+pub(crate) fn http_date_bytes() -> [u8; 29] {
+  // An IMF-fixdate is always 29 bytes long.
+  cached(|value| {
+    value
+      .as_bytes()
+      .try_into()
+      .unwrap_or(*b"Thu, 01 Jan 1970 00:00:00 GMT")
+  })
+}
+
+fn cached<T>(read: impl FnOnce(&HeaderValue) -> T) -> T {
   let now = SystemTime::now();
   let second = now
     .duration_since(UNIX_EPOCH)
@@ -23,6 +38,6 @@ pub fn http_date() -> HeaderValue {
       cached.1 = HeaderValue::from_str(&formatted).unwrap_or(HeaderValue::from_static(""));
       cached.0 = second;
     }
-    cached.1.clone()
+    read(&cached.1)
   })
 }
