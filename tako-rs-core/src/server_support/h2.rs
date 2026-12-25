@@ -71,19 +71,19 @@ impl Default for H2Options {
 }
 
 /// Serves one HTTP/2 connection on tako's engine with `start` answering each request.
-pub(super) async fn serve<S, M, F>(
+pub(super) fn serve<S, M, F>(
   io: S,
   options: H2Options,
   stopping: Arc<ShutdownSignal>,
   start: M,
-) -> io::Result<()>
+) -> impl Future<Output = io::Result<()>>
 where
   S: AsyncRead + AsyncWrite + Unpin,
   M: FnMut(Request) -> F + Unpin,
   F: Future<Output = Response>,
 {
   let driver = Driver::new(io, options, start);
-  Graceful::new(driver, Driver::graceful_shutdown, stopping).await
+  Graceful::new(driver, Driver::graceful_shutdown, stopping)
 }
 
 /// Streams by ID, as `StreamMap` keys them.

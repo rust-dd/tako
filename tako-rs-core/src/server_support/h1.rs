@@ -83,19 +83,19 @@ impl Default for H1Options {
 }
 
 /// Serves one HTTP/1.1 connection with `start` answering each request.
-pub(super) async fn serve<S, M, F>(
+pub(super) fn serve<S, M, F>(
   io: S,
   options: H1Options,
   stopping: Arc<ShutdownSignal>,
   start: M,
-) -> io::Result<()>
+) -> impl Future<Output = io::Result<()>>
 where
   S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
   M: FnMut(Request) -> F + Unpin,
   F: Future<Output = Response>,
 {
   let driver = Driver::new(io, options, start);
-  Graceful::new(driver, Driver::graceful_shutdown, stopping).await
+  Graceful::new(driver, Driver::graceful_shutdown, stopping)
 }
 
 enum Phase {

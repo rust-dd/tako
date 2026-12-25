@@ -140,8 +140,9 @@ impl<M: Mode> HttpServing<M> {
       },
       #[cfg(feature = "http2")]
       Protocol::H2c => self.plain(io, Wire::H2, peer).await,
+      // Boxed, or the task of every plain connection would be the size of the TLS state.
       #[cfg(feature = "tls")]
-      Protocol::Tls(_) => self.tls(io, peer, &cancel).await,
+      Protocol::Tls(_) => Box::pin(self.tls(io, peer, &cancel)).await,
       #[cfg(feature = "proxy-protocol")]
       Protocol::ProxyHttp1 => {
         let Peer::Tcp(proxy) = peer else {

@@ -18,6 +18,8 @@ mod wire;
 use std::sync::Arc;
 
 pub use date::http_date;
+#[cfg(feature = "http2")]
+use futures_util::future::Either;
 pub use graceful::Graceful;
 pub use h1::H1Options;
 #[cfg(feature = "http2")]
@@ -67,21 +69,27 @@ pub enum Http {
 /// # Errors
 ///
 /// The socket's I/O error, if reading or writing failed.
-pub async fn serve_connection<S, M, F>(
+pub fn serve_connection<S, M, F>(
   io: S,
   http: Http,
   stopping: Arc<ShutdownSignal>,
   start: M,
-) -> std::io::Result<()>
+) -> impl std::future::Future<Output = std::io::Result<()>>
 where
   S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
   M: FnMut(crate::types::Request) -> F + Unpin,
   F: std::future::Future<Output = crate::types::Response>,
 {
+  #[cfg(feature = "http2")]
   match http {
-    Http::Http1(options) => h1::serve(io, options, stopping, start).await,
-    #[cfg(feature = "http2")]
-    Http::Http2(options) => h2::serve(io, options, stopping, start).await,
+    Http::Http1(options) => Either::Left(h1::serve(io, options, stopping, start)),
+    // Boxed, or every HTTP/1.1 connection's task would be the size of HTTP/2's state.
+    Http::Http2(options) => Either::Right(Box::pin(h2::serve(io, options, stopping, start))),
+  }
+  #[cfg(not(feature = "http2"))]
+  {
+    let Http::Http1(options) = http;
+    h1::serve(io, options, stopping, start)
   }
 }
 

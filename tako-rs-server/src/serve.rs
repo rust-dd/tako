@@ -1,12 +1,14 @@
 //! Serving one accepted connection, whichever runtime accepted it; the runtimes' accept loops
 //! live in the submodules.
 
+use std::future::Future;
 use std::io;
 use std::net::SocketAddr;
 use std::sync::Arc;
 #[cfg(any(feature = "proxy-protocol", feature = "tls"))]
 use std::time::Duration;
 
+use futures_util::future::Either;
 use tako_rs_core::conn_info::ConnInfo;
 use tako_rs_core::conn_info::PeerAddr;
 use tako_rs_core::conn_info::TlsInfo;
@@ -294,15 +296,16 @@ where
   sniffed.ok()
 }
 
-/// Serves HTTP on an accepted, handshaken connection.
-pub(crate) async fn serve_http<S, M: Mode>(
+/// Serves HTTP on an accepted, handshaken connection; a plain function, so the connection's task
+/// does not keep its arguments next to the future they moved into.
+pub(crate) fn serve_http<S, M: Mode>(
   io: S,
   wire: Wire,
   peer: Peer,
   tls: Option<TlsInfo>,
   router: &Arc<Router<M>>,
   settings: &Settings,
-) -> io::Result<()>
+) -> impl Future<Output = io::Result<()>> + use<S, M>
 where
   S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
@@ -317,7 +320,7 @@ where
   let annotation = peer.annotation();
   if annotation.is_none() && settings.alt_svc.is_none() {
     let start = move |req| respond(&router, req, &info);
-    return serve_connection(io, http, stopping, start).await;
+    return Either::Left(serve_connection(io, http, stopping, start));
   }
 
   let alt_svc = settings.alt_svc.clone();
@@ -338,5 +341,5 @@ where
       response
     }
   };
-  serve_connection(io, http, stopping, start).await
+  Either::Right(serve_connection(io, http, stopping, start))
 }
