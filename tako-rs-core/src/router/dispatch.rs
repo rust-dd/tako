@@ -61,7 +61,7 @@ impl<M: Mode> Router<M> {
   }
 
   /// This thread's copy of the global and `route`'s middleware, ending in its handler.
-  fn route_chain(&self, route: &Route<M>) -> Arc<Chain<M>> {
+  pub(super) fn route_chain(&self, route: &Route<M>) -> Arc<Chain<M>> {
     let versions = (
       self.middleware_version.get(),
       route.middleware_version.get(),
@@ -81,6 +81,7 @@ impl<M: Mode> Router<M> {
   pub async fn dispatch(&self, req: Request) -> Response {
     match self.begin(req, None) {
       Dispatch::Handler(handler) => handler.await,
+      Dispatch::Chain(middleware) => middleware.await,
       Dispatch::Full(req) => self.dispatch_full(req).await,
     }
   }
