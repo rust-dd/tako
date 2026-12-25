@@ -414,6 +414,11 @@ and TLS.
 
 - A stream beyond `h2_max_concurrent_streams` is refused with
   `RST_STREAM(REFUSED_STREAM)`.
+- Once responses held for flow control pass `h2_max_stalled_bytes` (64 MiB,
+  process-wide), a new stream gets `RST_STREAM(REFUSED_STREAM)` before its
+  handler runs when its connection holds some and its client opened no window in
+  the last second. 2.8 ran every handler and held every response. See
+  [Peers that stop reading](/docs/v3/transports/http#peers-that-stop-reading).
 - A header list larger than `h2_max_header_list_size` gets `431` on its stream.
 - A field value with a control byte other than HTAB, or with DEL, resets the
   stream as malformed.

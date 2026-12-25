@@ -4,6 +4,7 @@ use super::Connection;
 use super::output::COPY_LIMIT;
 use super::stream::Pending;
 use super::stream::Recv;
+use super::stream::Stream;
 use crate::h2::Reason;
 use crate::h2::frame;
 
@@ -66,10 +67,7 @@ impl Connection {
       self.data_sent(stream_id, end_stream);
       return Ok(());
     }
-    self.queue(stream_id, end_stream, |stream| {
-      stream.queued += data.len();
-      Pending::Data(data, end_stream)
-    })
+    self.queue(stream_id, end_stream, Pending::Data(data, end_stream))
   }
 
   /// [`send_data`](Self::send_data) for bytes the caller owns, copied out when they are small.
@@ -151,7 +149,7 @@ impl Connection {
           )
         })
         .collect();
-      return self.queue(stream_id, true, |_| Pending::Trailers(fields));
+      return self.queue(stream_id, true, Pending::Trailers(fields));
     }
     stream.send_open = false;
     self.write_trailers(stream_id, fields);
@@ -185,18 +183,37 @@ impl Connection {
     self.streams.get(&stream_id).map(|stream| stream.queued)
   }
 
+  /// DATA bytes of every stream that the peer's flow-control windows hold back.
+  #[must_use]
+  pub fn held(&self) -> usize {
+    self.held
+  }
+
+  /// Bumped, wrapping, each time window credit from the peer let held bytes out.
+  #[must_use]
+  pub fn credited(&self) -> u32 {
+    self.credited
+  }
+
   /// Cancels a stream from this side, for example when its handler fails.
   pub fn reset(&mut self, stream_id: u32, reason: Reason) {
-    if self.streams.remove(&stream_id).is_some() {
+    if self.remove_stream(stream_id).is_some() {
       self.send_reset(stream_id, reason);
     }
+  }
+
+  /// Forgets a stream and the bytes it held.
+  pub(super) fn remove_stream(&mut self, id: u32) -> Option<Stream> {
+    let stream = self.streams.remove(&id)?;
+    self.held -= stream.queued;
+    Some(stream)
   }
 
   fn queue(
     &mut self,
     stream_id: u32,
     end_stream: bool,
-    item: impl FnOnce(&mut super::stream::Stream) -> Pending,
+    pending: Pending,
   ) -> Result<(), StreamGone> {
     let stream = self
       .streams
@@ -206,7 +223,10 @@ impl Connection {
     if end_stream {
       stream.send_open = false;
     }
-    let pending = item(stream);
+    if let Pending::Data(data, _) = &pending {
+      stream.queued += data.len();
+      self.held += data.len();
+    }
     stream.pending.push_back(pending);
     if !stream.ready {
       stream.ready = true;
@@ -253,6 +273,7 @@ impl Connection {
           self.send_window -= chunk.len() as i64;
           stream.send_window -= chunk.len() as i64;
           stream.queued -= chunk.len();
+          self.held -= chunk.len();
           self.output.push(chunk);
           if last {
             stream.pending.pop_front();
@@ -272,20 +293,29 @@ impl Connection {
     }
   }
 
+  /// Flushes after the peer opened a window, noting whether that let held bytes out.
+  pub(super) fn flush_credit(&mut self) {
+    let held = self.held;
+    self.flush();
+    if self.held < held {
+      self.credited = self.credited.wrapping_add(1);
+    }
+  }
+
   /// Drops a stream once both sides are done; each clean finish earns back reset budget.
   pub(super) fn finish_if_done(&mut self, id: u32) {
     let Some(stream) = self.streams.get(&id) else {
       return;
     };
     if stream.is_done() {
-      self.streams.remove(&id);
+      self.remove_stream(id);
       self.calm.resets = self.calm.resets.saturating_sub(1);
     } else if stream.recv == Recv::Discarding
       && stream.recv_window <= 0
       && !stream.send_open
       && stream.pending.is_empty()
     {
-      self.streams.remove(&id);
+      self.remove_stream(id);
       self.send_reset(id, Reason::NO_ERROR);
     }
   }
