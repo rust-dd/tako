@@ -91,7 +91,7 @@ impl ServeDir {
 
   /// Resolves `relative` on a blocking thread; the entry is cached unless it is the fallback.
   async fn load(&self, relative: &str) -> Option<Arc<Entry>> {
-    let config = Arc::clone(&self.config);
+    let config = Arc::clone(self.config.shared());
     let key = relative.to_owned();
     let read_limit = config.cache.as_ref().map_or(0, FileCache::read_limit);
     let (entry, fallback) = crate::rt::spawn_blocking(move || {
