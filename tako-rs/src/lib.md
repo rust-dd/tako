@@ -13,8 +13,6 @@ tako-rs = { git = "https://github.com/rust-dd/tako", branch = "v3" }
 ```
 
 ```rust,no_run
-# #[cfg(not(feature = "compio"))]
-# mod quickstart {
 use tako::{router::Router, server::Http, Backend, Server, ServerError};
 
 fn main() -> Result<(), ServerError> {
@@ -26,8 +24,6 @@ fn main() -> Result<(), ServerError> {
         .listen(Http, "127.0.0.1:8080")
         .serve(router)
 }
-# }
-# fn main() {}
 ```
 
 `Http` serves HTTP/1.1 and, with the `http2` feature, HTTP/2 with prior knowledge on one
@@ -36,7 +32,7 @@ shares its router and shutdown, so one server can speak HTTP/1.1, TLS and HTTP/3
 three addresses:
 
 ```rust,no_run
-# #[cfg(all(feature = "tls", feature = "http3", not(feature = "compio")))]
+# #[cfg(all(feature = "tls", feature = "http3"))]
 # fn run(router: tako::router::Router, cert: tako::TlsCert) -> Result<(), tako::ServerError> {
 use tako::server::{Http, Tls, H3};
 use tako::{Backend, Server};
@@ -111,7 +107,7 @@ core extractors and middleware. Everything else is opt-in:
 | `signals`, `queue-cron` | In-process signals and cron-scheduled queue jobs |
 | `metrics-prometheus`, `metrics-opentelemetry` | Metrics export |
 | `async-graphql`, `utoipa`, `vespera` | GraphQL and `OpenAPI` integrations |
-| `compio` | The Compio runtime: `io_uring` on Linux, IOCP on Windows |
+| `compio` | The Compio runtime next to Tokio: `io_uring` on Linux, IOCP on Windows, kqueue elsewhere |
 | `local-router` | `Router::local()`, whose `!Send` futures thread-per-core servers run; nightly only |
 
 The [feature reference](https://tako.rust-dd.com/docs/v3/reference/features)

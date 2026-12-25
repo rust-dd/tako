@@ -135,8 +135,9 @@ line longer than the 107 bytes the specification allows is rejected.
 If you are running a custom protocol over [raw TCP](/docs/v3/transports/tcp-udp-unix)
 rather than HTTP, call `tako::proxy_protocol::read_proxy_protocol(&mut stream)` in
 a `Tcp` handler. It consumes the header and leaves the stream positioned at the
-start of your protocol data; a malformed header is an `InvalidData` error. With
-the `compio` feature the same function reads a Compio stream through Compio I/O.
+start of your protocol data; a malformed header is an `InvalidData` error. It
+reads a Tokio stream; in a `Tcp` handler of a Compio server, call
+`read_proxy_protocol_compio`, which the `compio` feature adds.
 
 ```rust
 use std::io;

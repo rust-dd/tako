@@ -1,6 +1,6 @@
 ---
 title: Installation
-description: Add the unreleased tako 3.0 from the v3 branch to a Cargo project, pick the Tokio or Compio runtime, and opt into the feature flags you need.
+description: Add the unreleased tako 3.0 from the v3 branch to a Cargo project, add Compio next to Tokio if you need it, and opt into feature flags.
 category: guide
 since: 2.0.0
 status: stable
@@ -50,28 +50,25 @@ The `local-router` feature is the exception: it needs a nightly compiler. See
 
 ## Choosing a runtime
 
-Tako runs on two async runtimes, selected at build time:
+Tako runs on two async runtimes:
 
 - **Tokio** (default): thread-per-core with one current-thread runtime per
   worker, or one multi-threaded, work-stealing runtime.
 - **Compio** (the `compio` feature): thread-per-core over `io_uring`, IOCP or
   kqueue.
 
-<Callout type="warn">
-One binary serves on one runtime. The `compio` feature replaces the Tokio
-backend instead of adding to it, so `cargo build --all-features` builds Compio.
-If a deployment needs both runtimes, build two binaries. See
+The `compio` feature adds Compio; Tokio stays, so one binary can serve on both.
+Each server picks its runtime with `Backend::Tokio` or `Backend::Compio`. See
 [Runtimes](/docs/v3/concepts/runtimes).
-</Callout>
 
-To build on Compio instead of Tokio:
+To serve on Compio:
 
 ```toml
 [dependencies]
 tako-rs = { git = "https://github.com/rust-dd/tako", branch = "v3", features = ["compio"] }
 ```
 
-The server code then uses `Backend::Compio` instead of `Backend::Tokio`.
+The server then uses `Backend::Compio` where a Tokio server uses `Backend::Tokio`.
 
 ## Key feature flags
 

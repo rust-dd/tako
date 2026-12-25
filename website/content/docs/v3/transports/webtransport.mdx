@@ -125,8 +125,7 @@ The session and its streams are `Send`, so the example above hands each stream t
 <Tab value="Compio">
 
 Serve the same router with `.thread_per_core(Backend::Compio)` and the `compio`
-feature. The session and its streams are `Send`, and the session callback runs
-on the connection's thread, so its future may be `!Send`; spawn per-stream work with
+feature. The session and its streams are `Send`; spawn per-stream work with
 `compio::runtime::spawn` and use the `futures::io` traits:
 
 ```rust
@@ -150,6 +149,30 @@ async fn echo(wt: WebTransport) -> Response {
 
 </Tab>
 </Tabs>
+
+## Handlers that are not `Send`
+
+`on_session` needs a `Send` future. A session that holds an `Rc` or another
+`!Send` value takes `on_session_local` instead. Its future runs on the
+thread-per-core worker that serves the connection, on Tokio and on Compio; the
+closure itself must still be `Send`. A multi-threaded server answers the
+CONNECT with `500` and logs an error.
+
+```rust
+use std::cell::Cell;
+use std::rc::Rc;
+use tako::types::Response;
+use tako::webtransport::{WebTransport, WebTransportSession};
+
+async fn count(wt: WebTransport) -> Response {
+  wt.on_session_local(|session: WebTransportSession| async move {
+    let streams = Rc::new(Cell::new(0u64));
+    while let Ok(Some(_stream)) = session.accept_bi().await {
+      streams.set(streams.get() + 1);
+    }
+  })
+}
+```
 
 ## Certificates for local development
 

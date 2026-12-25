@@ -16,9 +16,8 @@ hand-rolled on top of `tokio::spawn` — send-email, dispatch-webhook,
 reindex, etc. — with retry, dead-lettering, deduplication, and
 delayed execution built in.
 
-The same queue API runs on Tokio and native Compio. The `compio` feature selects
-Compio worker spawning and timers; call `start()` or `spawn()` from the selected
-runtime. A thread-per-core server's plain `main` has no runtime of its own, so
+The same queue API runs on Tokio and native Compio. Workers spawn and sleep on
+the runtime of the thread that calls `start()` or `spawn()`. A thread-per-core server's plain `main` has no runtime of its own, so
 the example below runs in `#[tokio::main]` and starts the server there with
 `multi_threaded(Backend::Tokio).on_current_runtime()`. See
 [Server](/docs/v3/server#inside-an-existing-tokio-runtime).

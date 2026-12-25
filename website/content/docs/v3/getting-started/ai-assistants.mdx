@@ -67,7 +67,7 @@ project that uses Tako:
   argument may consume the body.
 - Transports and integrations are Cargo features: `http2`, `http3`, `tls`,
   `ws`, `sse`, `grpc`, `plugins`, `compio`. Enable the feature before using its
-  module. With `compio`, use `Backend::Compio`; there is no Tokio backend then.
+  module. `compio` adds `Backend::Compio`; `Backend::Tokio` stays.
 - Use `tako::time::{sleep, timeout}` instead of `tokio::time` in handlers,
   middleware and plugins; they run on either runtime.
 - Tako is not Tower-compatible. Use `router.middleware(...)`,
