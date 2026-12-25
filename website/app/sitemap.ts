@@ -1,6 +1,7 @@
 import type { MetadataRoute } from 'next';
 import { siteUrl } from '@/lib/site';
-import { source } from '@/lib/source';
+import { pageVersion, source } from '@/lib/source';
+import { stableVersion } from '@/lib/versions';
 
 export const revalidate = false;
 
@@ -11,7 +12,7 @@ export default function sitemap(): MetadataRoute.Sitemap {
       url: `${siteUrl}${page.url}`,
       lastModified: page.data.lastModified,
       changeFrequency: 'monthly' as const,
-      priority: page.slugs.length === 0 ? 0.9 : 0.7,
+      priority: pageVersion(page) !== stableVersion ? 0.3 : page.slugs.length === 1 ? 0.9 : 0.7,
     })),
   ];
 }

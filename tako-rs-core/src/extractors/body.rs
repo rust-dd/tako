@@ -8,6 +8,7 @@ use http_body_util::Limited;
 
 use super::FromRequest;
 use crate::extractors::Entries;
+use crate::extractors::Ready;
 use crate::responder::Responder;
 use crate::types::Request;
 use crate::types::Response;
@@ -73,13 +74,35 @@ impl Responder for BodyReadError {
   }
 }
 
-/// Buffers a body under the router's limit, including chunked requests.
+/// The `Content-Length` a request declares, when it is a single number.
+pub(crate) fn declared_length(headers: &http::HeaderMap) -> Option<u64> {
+  headers
+    .get(http::header::CONTENT_LENGTH)?
+    .to_str()
+    .ok()?
+    .parse()
+    .ok()
+}
+
+/// Buffers a body under the router's limit, including chunked requests; a declared
+/// `Content-Length` over the limit is rejected before any of the body is read.
 pub async fn collect_body(req: &mut Request) -> Result<Bytes, BodyReadError> {
   let limit = req
     .extensions()
     .get::<BodyLimit>()
     .copied()
     .unwrap_or_default();
+  if let Some(bytes) = req.body_mut().take_buffered() {
+    return match limit.0 {
+      Some(limit) if bytes.len() > limit => Err(BodyReadError::TooLarge),
+      _ => Ok(bytes),
+    };
+  }
+  if let Some(limit) = limit.0
+    && declared_length(req.headers()).is_some_and(|declared| declared > limit as u64)
+  {
+    return Err(BodyReadError::TooLarge);
+  }
   let collected = match limit.0 {
     Some(limit) => Limited::new(req.body_mut(), limit).collect().await,
     None => req.body_mut().collect().await,
@@ -92,6 +115,7 @@ pub async fn collect_body(req: &mut Request) -> Result<Bytes, BodyReadError> {
 impl<'a> FromRequest<'a> for Bytes {
   type Error = BodyReadError;
   const ENTRIES: Entries = Entries::BODY_LIMIT;
+  const READY: Ready = Ready::IfBuffered;
 
   fn from_request(
     req: &'a mut Request,
@@ -103,6 +127,7 @@ impl<'a> FromRequest<'a> for Bytes {
 impl<'a> FromRequest<'a> for String {
   type Error = BodyReadError;
   const ENTRIES: Entries = Entries::BODY_LIMIT;
+  const READY: Ready = Ready::IfBuffered;
 
   async fn from_request(req: &'a mut Request) -> Result<Self, Self::Error> {
     String::from_utf8(collect_body(req).await?.to_vec()).map_err(|_| BodyReadError::InvalidUtf8)
@@ -111,6 +136,7 @@ impl<'a> FromRequest<'a> for String {
 
 impl<'a> FromRequest<'a> for Request {
   type Error = std::convert::Infallible;
+  const READY: Ready = Ready::Always;
 
   fn from_request(
     req: &'a mut Request,

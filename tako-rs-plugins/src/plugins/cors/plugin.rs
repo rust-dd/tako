@@ -1,8 +1,15 @@
+use std::future::Future;
 use std::sync::Arc;
 
 use anyhow::Result;
+use tako_rs_core::middleware::Middleware;
+use tako_rs_core::middleware::Next;
+use tako_rs_core::middleware::Storable;
 use tako_rs_core::plugins::TakoPlugin;
+use tako_rs_core::router::Mode;
 use tako_rs_core::router::Router;
+use tako_rs_core::types::Request;
+use tako_rs_core::types::Response;
 
 use super::config::Config;
 use super::middleware::handle_cors;
@@ -34,17 +41,30 @@ pub struct CorsPlugin {
   pub(crate) cfg: Config,
 }
 
-impl TakoPlugin for CorsPlugin {
+impl<M: Mode> TakoPlugin<M> for CorsPlugin
+where
+  CorsLayer: Storable<M>,
+{
   fn name(&self) -> &'static str {
     "CorsPlugin"
   }
 
-  fn setup(&self, router: &Router) -> Result<()> {
-    let cfg = Arc::new(self.cfg.clone());
-    router.middleware(move |req, next| {
-      let cfg = cfg.clone();
-      async move { handle_cors(req, next, &cfg).await }
+  fn setup(&self, router: &Router<M>) -> Result<()> {
+    router.wrap(CorsLayer {
+      cfg: Arc::new(self.cfg.clone()),
     });
     Ok(())
+  }
+}
+
+/// The middleware a [`CorsPlugin`] registers.
+pub struct CorsLayer {
+  cfg: Arc<Config>,
+}
+
+impl<M: Mode> Middleware<M> for CorsLayer {
+  fn call(&self, req: Request, next: Next<M>) -> impl Future<Output = Response> + 'static {
+    let cfg = self.cfg.clone();
+    async move { handle_cors(req, next, &cfg).await }
   }
 }

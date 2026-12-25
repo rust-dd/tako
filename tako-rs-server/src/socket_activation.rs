@@ -4,7 +4,6 @@
 //! # Example (systemd)
 //!
 //! ```rust,no_run
-//! # #[cfg(not(feature = "compio"))]
 //! # fn _ex() -> Result<(), Box<dyn std::error::Error>> {
 //! use tako_rs_core::router::Router;
 //! use tako_rs_server::socket_activation::ListenFds;

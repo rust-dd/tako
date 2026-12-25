@@ -1,18 +1,12 @@
-//! Raw UDP loops that hand each datagram to a `Udp` listener's handler, on Tokio or compio.
+//! Raw UDP loops that hand each datagram to a `Udp` listener's handler, one per runtime.
 
 use std::future::Future;
 use std::net::SocketAddr;
 use std::pin::Pin;
 use std::sync::Arc;
 
-#[cfg(feature = "compio")]
-use futures_util::FutureExt;
-#[cfg(feature = "compio")]
-use futures_util::StreamExt;
-
 use crate::ServerConfig;
 
-#[cfg(not(feature = "compio"))]
 pub(crate) async fn run_socket<F, S>(
   socket: tokio::net::UdpSocket,
   handler: F,
@@ -30,7 +24,8 @@ where
 
   let socket = Arc::new(socket);
   let mut tasks = tokio::task::JoinSet::new();
-  tracing::debug!("UDP server listening on {}", socket.local_addr()?);
+  let local = socket.local_addr()?;
+  tracing::debug!("UDP server listening on {local}");
 
   #[cfg(feature = "signals")]
   tako_rs_core::signals::transport::emit_server_started(
@@ -42,6 +37,7 @@ where
 
   let handler = Arc::new(handler);
   let mut buf = vec![0u8; 65535];
+  let mut backoff = config.accept_backoff;
 
   tokio::pin!(signal);
 
@@ -54,7 +50,22 @@ where
       }
       _ = tasks.join_next(), if !tasks.is_empty() => {}
       result = socket.recv_from(&mut buf) => {
-        let (len, peer) = result?;
+        let (len, peer) = match result {
+          Ok(received) => {
+            backoff.reset();
+            received
+          }
+          // ENOBUFS and EBADF share an `ErrorKind`; only a socket that is gone loses its address.
+          Err(err) if socket.local_addr().is_err() => return Err(err),
+          Err(err) => {
+            tracing::warn!("UDP receive on {local} failed: {err}; backing off");
+            tokio::select! {
+              biased;
+              () = &mut signal => break,
+              () = backoff.sleep_and_grow() => continue,
+            }
+          }
+        };
         if config.max_connections.is_some_and(|max| tasks.len() >= max) {
           continue;
         }
@@ -90,7 +101,7 @@ where
 }
 
 #[cfg(feature = "compio")]
-pub(crate) async fn run_socket<F, S>(
+pub(crate) async fn run_socket_compio<F, S>(
   socket: compio::net::UdpSocket,
   handler: F,
   signal: S,
@@ -103,12 +114,16 @@ where
     + 'static,
   S: Future<Output = ()> + 'static,
 {
+  use futures_util::FutureExt;
+  use futures_util::StreamExt;
+
   config.validate()?;
 
   // compio is thread-per-core; the Arc<UdpSocket> never crosses threads.
   #[allow(clippy::arc_with_non_send_sync)]
   let socket = Arc::new(socket);
-  tracing::debug!("UDP server listening on {}", socket.local_addr()?);
+  let local = socket.local_addr()?;
+  tracing::debug!("UDP server listening on {local}");
 
   let mut tasks = futures_util::stream::FuturesUnordered::new();
 
@@ -123,6 +138,7 @@ where
   let handler = Arc::new(handler);
   let signal = std::pin::pin!(signal);
   let mut signal = signal;
+  let mut backoff = config.accept_backoff;
 
   loop {
     while tasks.next().now_or_never().flatten().is_some() {}
@@ -133,7 +149,22 @@ where
 
     match futures_util::future::select(&mut signal, recv_fut).await {
       futures_util::future::Either::Right((compio::BufResult(result, buf_out), _)) => {
-        let (len, peer) = result?;
+        let (len, peer) = match result {
+          Ok(received) => {
+            backoff.reset();
+            received
+          }
+          // ENOBUFS and EBADF share an `ErrorKind`; only a socket that is gone loses its address.
+          Err(err) if socket.local_addr().is_err() => return Err(err),
+          Err(err) => {
+            tracing::warn!("UDP receive on {local} failed: {err}; backing off");
+            let sleep = std::pin::pin!(backoff.sleep_and_grow());
+            match futures_util::future::select(sleep, &mut signal).await {
+              futures_util::future::Either::Left(_) => continue,
+              futures_util::future::Either::Right(_) => break,
+            }
+          }
+        };
         while tasks.next().now_or_never().flatten().is_some() {}
 
         if config.max_connections.is_some_and(|max| tasks.len() >= max) {

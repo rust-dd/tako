@@ -86,10 +86,13 @@ pub use tako_rs_server::socket_activation;
 pub mod server {
   pub use tako_rs_server::AcceptBackoff;
   pub use tako_rs_server::Backend;
+  #[cfg(feature = "http3")]
+  pub use tako_rs_server::BidiStream;
   #[cfg(feature = "compio")]
   pub use tako_rs_server::Compio;
-  #[cfg(not(feature = "compio"))]
   pub use tako_rs_server::CurrentRuntime;
+  #[cfg(feature = "http3")]
+  pub use tako_rs_server::DatagramError;
   #[cfg(feature = "http2")]
   pub use tako_rs_server::H2c;
   #[cfg(feature = "http3")]
@@ -100,17 +103,22 @@ pub mod server {
   pub use tako_rs_server::IntoAddress;
   pub use tako_rs_server::Listen;
   pub use tako_rs_server::Mode;
-  #[cfg(not(feature = "compio"))]
   pub use tako_rs_server::MultiThreaded;
   #[cfg(feature = "proxy-protocol")]
   pub use tako_rs_server::Proxy;
   #[cfg(feature = "http3")]
   pub use tako_rs_server::Quic;
   #[cfg(feature = "http3")]
+  pub use tako_rs_server::QuicError;
+  #[cfg(feature = "http3")]
   pub use tako_rs_server::RawQuicSession;
   #[cfg(unix)]
   pub use tako_rs_server::RawUnix;
+  #[cfg(feature = "http3")]
+  pub use tako_rs_server::RecvStream;
   pub use tako_rs_server::Runtime;
+  #[cfg(feature = "http3")]
+  pub use tako_rs_server::SendStream;
   pub use tako_rs_server::Server;
   pub use tako_rs_server::ServerBuilder;
   pub use tako_rs_server::ServerConfig;
@@ -121,7 +129,6 @@ pub mod server {
   #[cfg(feature = "tls")]
   pub use tako_rs_server::Tls;
   pub use tako_rs_server::TlsCert;
-  #[cfg(not(feature = "compio"))]
   pub use tako_rs_server::Tokio;
   #[cfg(feature = "udp")]
   pub use tako_rs_server::Udp;
@@ -139,10 +146,10 @@ pub mod server {
 }
 #[cfg(feature = "file-stream")]
 #[cfg_attr(docsrs, doc(cfg(feature = "file-stream")))]
-pub use tako_rs_streams::file_stream;
+pub use tako_rs_core::file_stream;
 #[cfg(feature = "sse")]
-pub use tako_rs_streams::sse;
-pub use tako_rs_streams::r#static;
+pub use tako_rs_core::sse;
+pub use tako_rs_core::r#static;
 
 /// W3C WebTransport sessions on the HTTP/3 server, on either runtime.
 #[cfg(feature = "webtransport")]
@@ -157,6 +164,7 @@ pub mod extractors {
   pub use tako_rs_core::extractors::FromRequest;
   pub use tako_rs_core::extractors::FromRequestParts;
   pub use tako_rs_core::extractors::FromRequestViaParts;
+  pub use tako_rs_core::extractors::Ready;
   pub use tako_rs_core::extractors::body;
   pub use tako_rs_core::extractors::json;
   pub use tako_rs_core::extractors::params;
@@ -211,7 +219,9 @@ pub use tako_rs_extractors::zero_copy_extractors;
 /// Middleware for processing requests and responses in a pipeline.
 pub mod middleware {
   pub use tako_rs_core::middleware::IntoMiddleware;
+  pub use tako_rs_core::middleware::Middleware;
   pub use tako_rs_core::middleware::Next;
+  pub use tako_rs_core::middleware::Storable;
   pub use tako_rs_plugins::middleware::access_log;
   pub use tako_rs_plugins::middleware::alt_svc;
   pub use tako_rs_plugins::middleware::api_key_auth;
@@ -237,7 +247,6 @@ pub mod middleware {
   pub use tako_rs_plugins::middleware::security_headers;
   pub use tako_rs_plugins::middleware::session;
   pub use tako_rs_plugins::middleware::tenant;
-  #[cfg(not(feature = "compio"))]
   pub use tako_rs_plugins::middleware::timeout;
   pub use tako_rs_plugins::middleware::traceparent;
   pub use tako_rs_plugins::middleware::upload_progress;
@@ -277,6 +286,7 @@ pub mod prelude {
   pub use tako_rs_core::extractors::FromRequest;
   pub use tako_rs_core::extractors::FromRequestParts;
   pub use tako_rs_core::extractors::FromRequestViaParts;
+  pub use tako_rs_core::extractors::Ready;
   pub use tako_rs_core::extractors::json::Json;
   pub use tako_rs_core::extractors::params::Params;
   pub use tako_rs_core::middleware::IntoMiddleware;

@@ -2,12 +2,14 @@
 
 mod date;
 mod graceful;
+pub mod guard;
 mod h1;
 #[cfg(feature = "http2")]
 mod h2;
 mod headers;
 mod http;
 mod lease;
+mod request;
 mod shutdown;
 mod upgrades;
 mod wire;
@@ -20,15 +22,20 @@ pub use h1::H1Options;
 #[cfg(feature = "http2")]
 pub use h2::H2Options;
 pub use headers::sanitize_response;
+pub use http::Answer;
 pub use http::dispatch_with_info;
 pub use http::respond;
 pub use lease::Leased;
+pub use request::build as build_request;
+pub use request::trailers as request_trailers;
 pub use shutdown::ShutdownSignal;
 pub use upgrades::UpgradeRegistry;
 #[cfg(feature = "ws")]
 pub(crate) use upgrades::UpgradeSession;
 pub use upgrades::UpgradeSupervisor;
 
+pub use crate::recycle::recycle_headers;
+use crate::router::Mode;
 use crate::router::Router;
 
 /// What a connection speaks, with its settings.
@@ -50,7 +57,7 @@ pub enum Http {
 /// # use tako_rs_core::server_support::{connection_router, respond, serve_connection};
 /// # async fn run(io: tokio::net::TcpStream, router: Arc<Router>, info: ConnInfo) -> std::io::Result<()> {
 /// let router = connection_router(&router);
-/// let start = move |req| respond(Arc::clone(&router), req, &info);
+/// let start = move |req| respond(&router, req, &info);
 /// let stopping = Arc::new(ShutdownSignal::default());
 /// serve_connection(io, Http::Http1(H1Options::default()), stopping, start).await
 /// # }
@@ -80,7 +87,7 @@ where
 /// Gives one connection its own handle to the router, so per-request clones bump this count
 /// instead of the router's, whose cache line every worker thread would contend on.
 #[must_use]
-pub fn connection_router(router: &Arc<Router>) -> Arc<Arc<Router>> {
+pub fn connection_router<M: Mode>(router: &Arc<Router<M>>) -> Arc<Arc<Router<M>>> {
   Arc::new(Arc::clone(router))
 }
 

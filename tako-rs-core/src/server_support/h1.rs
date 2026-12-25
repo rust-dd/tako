@@ -12,7 +12,6 @@ use std::time::Duration;
 use bytes::BufMut;
 use bytes::BytesMut;
 use http::StatusCode;
-use http::header::DATE;
 use http_body::Body;
 use tako_rs_proto::h1;
 use tako_rs_proto::h1::BodyDecoder;
@@ -25,7 +24,10 @@ use tokio::sync::oneshot;
 use super::Graceful;
 use super::ShutdownSignal;
 use super::UpgradeRegistry;
+use super::guard;
+use super::guard::internal_error;
 use super::wire::Idle;
+use super::wire::Linger;
 use super::wire::POLL_BUDGET;
 use super::wire::PollDate;
 use super::wire::poll_read;
@@ -44,8 +46,16 @@ use upload::Upload;
 
 /// Response bytes waiting for the socket before a body is polled again.
 const RESPONSE_BUFFER: usize = 256 << 10;
+/// Response bytes waiting for the socket before another pipelined request is read; the
+/// socket's own buffer keeps a reading client busy, so this only bounds one that stopped.
+const PIPELINE_BUFFER: usize = 16 << 10;
 /// Pipelined requests answered before their responses are written.
 const PIPELINE_BATCH: usize = 64;
+/// A `content-length` body up to this size that is already buffered goes to the handler whole.
+const WHOLE_BODY: u64 = 64 << 10;
+
+const HANDLER: &str = "HTTP/1.1 request handler";
+const BODY: &str = "HTTP/1.1 response body";
 
 /// HTTP/1.1 settings of [`super::serve_connection`].
 #[derive(Clone)]
@@ -124,6 +134,7 @@ struct Driver<S, M, F> {
   input: Input,
   /// No request is started after the one in flight.
   closing: bool,
+  linger: Linger,
   date: PollDate,
   idle: Option<Idle>,
 }
@@ -148,6 +159,7 @@ where
       upload: Upload::Done,
       input: Input::Wanted,
       closing: false,
+      linger: Linger::default(),
       date: PollDate::default(),
       idle: options.idle_timeout.map(Idle::new),
     }
@@ -181,7 +193,7 @@ where
     let mut progress = false;
     for _ in 0..PIPELINE_BATCH {
       if self.exchange.is_none() {
-        if self.closing || self.output.backlog() >= RESPONSE_BUFFER {
+        if self.closing || self.output.backlog() >= PIPELINE_BUFFER {
           self.want_input(false);
           return progress;
         }
@@ -218,22 +230,27 @@ where
       keep_alive: self.keep_alive && head.keep_alive,
     };
     let upgrade = head.upgrade;
-    let body = if head.framing == h1::Framing::None {
-      TakoBody::empty()
-    } else {
-      if head.expect_continue {
-        self
-          .output
-          .buf()
-          .put_slice(b"HTTP/1.1 100 Continue\r\n\r\n");
+    let body = match head.framing {
+      h1::Framing::None => TakoBody::empty(),
+      // A body that came in with its head needs neither a channel nor a `100 Continue`.
+      h1::Framing::Length(len) if len <= WHOLE_BODY && self.read.len() as u64 >= len => {
+        TakoBody::from(self.read.split_to(len as usize).freeze())
       }
-      let (sender, body) = TakoBody::channel();
-      self.upload = Upload::Feeding {
-        decoder: BodyDecoder::new(head.framing, self.limits),
-        sender,
-        queued: 0,
-      };
-      body
+      framing => {
+        if head.expect_continue {
+          self
+            .output
+            .buf()
+            .put_slice(b"HTTP/1.1 100 Continue\r\n\r\n");
+        }
+        let (sender, body) = TakoBody::channel();
+        self.upload = Upload::Feeding {
+          decoder: BodyDecoder::new(framing, self.limits),
+          sender,
+          queued: 0,
+        };
+        body
+      }
     };
     let Some(mut request) = request::build(&head, body) else {
       self.upload = Upload::Done;
@@ -255,7 +272,10 @@ where
       upgrading: false,
       phase: Phase::Handler,
     });
-    self.handler.set(Some((self.start)(request)));
+    let handler = &mut self.handler;
+    let start = &mut self.start;
+    // A panic leaves the slot empty, which `drive` answers.
+    let _ = guard::catch(HANDLER, || handler.set(Some(start(request))));
   }
 
   /// Answers a head that cannot be served, then closes.
@@ -291,14 +311,16 @@ where
       .as_ref()
       .is_some_and(|exchange| matches!(exchange.phase, Phase::Handler))
     {
-      let Some(handler) = self.handler.as_mut().as_pin_mut() else {
-        return false;
+      let answer = match self.handler.as_mut().as_pin_mut() {
+        Some(handler) => match guard::poll(HANDLER, handler, cx) {
+          Poll::Ready(answer) => answer,
+          Poll::Pending => return false,
+        },
+        None => Err(guard::Panicked),
       };
-      let Poll::Ready(response) = handler.poll(cx) else {
-        return false;
-      };
+      // Dropped before `respond`, which must see a request body a panicked handler let go of.
       self.handler.set(None);
-      self.respond(response);
+      self.respond(answer.unwrap_or_else(|guard::Panicked| internal_error()));
       progress = true;
     }
     progress | self.poll_body(cx)
@@ -323,12 +345,18 @@ where
       }
       exchange.upgrade = None;
     }
-    let date = (!parts.headers.contains_key(DATE)).then(|| self.date.get());
+    // Skipping that much unread body costs more than a new connection, so this one closes.
+    if self.upload.abandoned_beyond_drain() {
+      exchange.meta.keep_alive = false;
+    }
     let exact = body.size_hint().exact();
-    let (mut encoder, keep_alive) =
-      exchange
-        .meta
-        .head(self.output.buf(), parts.status, &parts.headers, exact, date);
+    let (mut encoder, keep_alive) = exchange.meta.head(
+      self.output.buf(),
+      parts.status,
+      &parts.headers,
+      exact,
+      &mut self.date,
+    );
     exchange.meta.keep_alive = keep_alive && !exchange.upgrading;
     // Once written, the map serves a later request or response on this thread.
     crate::recycle::recycle_headers(parts.headers);
@@ -340,8 +368,14 @@ where
       exchange.phase = Phase::Body(body, encoder);
       return;
     }
-    let data = body.into_full_bytes().unwrap_or_default();
-    let complete = self.output.body(&mut encoder, data) && self.output.end_body(encoder, None);
+    let written = match body.into_owned() {
+      Ok(data) => self.output.body_owned(&mut encoder, data),
+      Err(body) => {
+        let data = body.into_full_bytes().unwrap_or_default();
+        self.output.body(&mut encoder, data)
+      }
+    };
+    let complete = written && self.output.end_body(encoder, None);
     exchange.meta.keep_alive &= complete;
     exchange.phase = Phase::Sent;
   }
@@ -359,8 +393,8 @@ where
       if self.output.backlog() >= RESPONSE_BUFFER {
         return progress;
       }
-      match Pin::new(&mut *body).poll_frame(cx) {
-        Poll::Ready(Some(Ok(frame))) => {
+      match guard::catch(BODY, || Pin::new(&mut *body).poll_frame(cx)) {
+        Ok(Poll::Ready(Some(Ok(frame)))) => {
           progress = true;
           match frame.into_data() {
             Ok(data) => {
@@ -377,10 +411,10 @@ where
             }
           }
         }
-        Poll::Ready(None) => break self.output.end_body(*encoder, None),
+        Ok(Poll::Ready(None)) => break self.output.end_body(*encoder, None),
         // The client sees the body cut short, as the connection closes without its end.
-        Poll::Ready(Some(Err(_))) => break false,
-        Poll::Pending => return progress,
+        Ok(Poll::Ready(Some(Err(_)))) | Err(guard::Panicked) => break false,
+        Ok(Poll::Pending) => return progress,
       }
     };
     exchange.meta.keep_alive &= complete;
@@ -466,8 +500,9 @@ where
         && this.exchange.is_none()
         && (this.closing || this.input == Input::Closed)
       {
-        // A failed shutdown changes nothing: every response is already written.
-        return Pin::new(io).poll_shutdown(cx).map(|_| Ok(()));
+        // Nothing read from here on is parsed, and a rejected head left the buffer at its largest.
+        this.read = BytesMut::new();
+        return this.linger.poll(io, cx);
       }
       if this.input == Input::Wanted
         && let Poll::Ready(result) = poll_read(io, cx, &mut this.read)

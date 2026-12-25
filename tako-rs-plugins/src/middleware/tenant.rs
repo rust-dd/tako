@@ -2,15 +2,15 @@
 //! without one get 400.
 
 use std::future::Future;
-use std::pin::Pin;
 use std::sync::Arc;
 
 use http::HeaderName;
 use http::StatusCode;
 use tako_rs_core::body::TakoBody;
 use tako_rs_core::extractors::FromRequest;
-use tako_rs_core::middleware::IntoMiddleware;
+use tako_rs_core::middleware::Middleware;
 use tako_rs_core::middleware::Next;
+use tako_rs_core::router::Mode;
 use tako_rs_core::types::Request;
 use tako_rs_core::types::Response;
 use tako_rs_extractors::uri_parts::Host;
@@ -121,50 +121,40 @@ fn is_valid_tenant_id(id: &str) -> bool {
     .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
 }
 
-impl IntoMiddleware for TenantMiddleware {
-  fn into_middleware(
-    self,
-  ) -> impl Fn(Request, Next) -> Pin<Box<dyn Future<Output = Response> + Send + 'static>>
-  + Clone
-  + Send
-  + Sync
-  + 'static {
-    let strategy = self.strategy;
+impl<M: Mode> Middleware<M> for TenantMiddleware {
+  fn call(&self, mut req: Request, next: Next<M>) -> impl Future<Output = Response> + 'static {
+    let strategy = self.strategy.clone();
     let required = self.required;
+    async move {
+      let tenant = match &strategy {
+        TenantStrategy::Header(h) => req
+          .headers()
+          .get(h)
+          .and_then(|v| v.to_str().ok())
+          .map(str::trim)
+          .filter(|s| !s.is_empty())
+          .map(str::to_string),
+        TenantStrategy::Subdomain => Host::from_request(&mut req)
+          .await
+          .ok()
+          .and_then(|Host(host)| extract_subdomain(&host)),
+        TenantStrategy::PathPrefix(idx) => extract_path_segment(req.uri().path(), *idx),
+        TenantStrategy::Custom(f) => f(&req),
+      };
 
-    move |mut req: Request, next: Next| {
-      let strategy = strategy.clone();
-      Box::pin(async move {
-        let tenant = match &strategy {
-          TenantStrategy::Header(h) => req
-            .headers()
-            .get(h)
-            .and_then(|v| v.to_str().ok())
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_string),
-          TenantStrategy::Subdomain => Host::from_request(&mut req)
-            .await
-            .ok()
-            .and_then(|Host(host)| extract_subdomain(&host)),
-          TenantStrategy::PathPrefix(idx) => extract_path_segment(req.uri().path(), *idx),
-          TenantStrategy::Custom(f) => f(&req),
-        };
+      let tenant = tenant.filter(|t| is_valid_tenant_id(t));
 
-        let tenant = tenant.filter(|t| is_valid_tenant_id(t));
-
-        match tenant {
-          Some(t) => {
-            req.extensions_mut().insert(Tenant(t));
-            next.run(req).await
-          }
-          None if required => http::Response::builder()
-            .status(StatusCode::BAD_REQUEST)
-            .body(TakoBody::from("missing tenant identifier"))
-            .expect("valid response"),
-          None => next.run(req).await,
+      match tenant {
+        Some(t) => {
+          req.extensions_mut().insert(Tenant(t));
+          next.run(req).await
         }
-      })
+        None if required => http::Response::builder()
+          .status(StatusCode::BAD_REQUEST)
+          .body(TakoBody::from("missing tenant identifier"))
+          .expect("valid response"),
+        None => next.run(req).await,
+      }
     }
   }
 }

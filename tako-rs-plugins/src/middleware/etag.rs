@@ -2,7 +2,6 @@
 //! with 304. Bodies are buffered to hash them, so skip it on streaming routes.
 
 use std::future::Future;
-use std::pin::Pin;
 
 use http::HeaderValue;
 use http::Method;
@@ -17,8 +16,9 @@ use http_body_util::BodyExt;
 use sha2::Digest;
 use sha2::Sha256;
 use tako_rs_core::body::TakoBody;
-use tako_rs_core::middleware::IntoMiddleware;
+use tako_rs_core::middleware::Middleware;
 use tako_rs_core::middleware::Next;
+use tako_rs_core::router::Mode;
 use tako_rs_core::types::Request;
 use tako_rs_core::types::Response;
 
@@ -111,94 +111,83 @@ fn not_modified_since(if_modified_since: &str, last_modified: &str) -> bool {
   }
 }
 
-impl IntoMiddleware for ETag {
-  fn into_middleware(
-    self,
-  ) -> impl Fn(Request, Next) -> Pin<Box<dyn Future<Output = Response> + Send + 'static>>
-  + Clone
-  + Send
-  + Sync
-  + 'static {
+impl<M: Mode> Middleware<M> for ETag {
+  fn call(&self, req: Request, next: Next<M>) -> impl Future<Output = Response> + 'static {
     let max_bytes = self.max_bytes;
+    async move {
+      let safe = matches!(*req.method(), Method::GET | Method::HEAD);
+      let if_none_match = req
+        .headers()
+        .get_all(IF_NONE_MATCH)
+        .iter()
+        .cloned()
+        .collect::<Vec<_>>();
+      let if_modified_since = if req.headers().contains_key(IF_NONE_MATCH) {
+        None
+      } else {
+        let mut values = req.headers().get_all(IF_MODIFIED_SINCE).iter();
+        values
+          .next()
+          .filter(|_| values.next().is_none())
+          .and_then(|v| v.to_str().ok())
+          .map(str::to_string)
+      };
 
-    move |req: Request, next: Next| {
-      Box::pin(async move {
-        let safe = matches!(*req.method(), Method::GET | Method::HEAD);
-        let if_none_match = req
+      let resp = next.run(req).await;
+      if !safe || resp.status() != StatusCode::OK {
+        return resp;
+      }
+
+      if let Some(ims) = if_modified_since.as_ref()
+        && let Some(lm) = resp
           .headers()
-          .get_all(IF_NONE_MATCH)
-          .iter()
-          .cloned()
-          .collect::<Vec<_>>();
-        let if_modified_since = if req.headers().contains_key(IF_NONE_MATCH) {
-          None
-        } else {
-          let mut values = req.headers().get_all(IF_MODIFIED_SINCE).iter();
-          values
-            .next()
-            .filter(|_| values.next().is_none())
-            .and_then(|v| v.to_str().ok())
-            .map(str::to_string)
-        };
+          .get(LAST_MODIFIED)
+          .and_then(|v| v.to_str().ok())
+        && not_modified_since(ims, lm)
+      {
+        return build_304(resp.into_parts().0.headers);
+      }
 
-        let resp = next.run(req).await;
-        if !safe || resp.status() != StatusCode::OK {
-          return resp;
-        }
-
-        if let Some(ims) = if_modified_since.as_ref()
-          && let Some(lm) = resp
-            .headers()
-            .get(LAST_MODIFIED)
-            .and_then(|v| v.to_str().ok())
-          && not_modified_since(ims, lm)
-        {
+      if let Some(existing_etag) = resp.headers().get(ETAG) {
+        if weak_match(&if_none_match, existing_etag.as_bytes()) {
           return build_304(resp.into_parts().0.headers);
         }
+        return resp;
+      }
 
-        if let Some(existing_etag) = resp.headers().get(ETAG) {
-          if weak_match(&if_none_match, existing_etag.as_bytes()) {
-            return build_304(resp.into_parts().0.headers);
-          }
-          return resp;
+      // `Limited` also caps bodies that under-report their size.
+      let (parts, body) = resp.into_parts();
+      if let Some(n) = body.size_hint().exact()
+        && (n as usize) > max_bytes
+      {
+        if matches_any(&if_none_match) {
+          return build_304(parts.headers);
         }
-
-        // `Limited` also caps bodies that under-report their size.
-        let (parts, body) = resp.into_parts();
-        if let Some(n) = body.size_hint().exact()
-          && (n as usize) > max_bytes
-        {
-          if matches_any(&if_none_match) {
-            return build_304(parts.headers);
-          }
-          return http::Response::from_parts(parts, body);
+        return http::Response::from_parts(parts, body);
+      }
+      let limited = http_body_util::Limited::new(body, max_bytes);
+      let collected = match limited.collect().await {
+        Ok(c) => c.to_bytes(),
+        Err(err) if matches_any(&if_none_match) && err.is::<http_body_util::LengthLimitError>() => {
+          return build_304(parts.headers);
         }
-        let limited = http_body_util::Limited::new(body, max_bytes);
-        let collected = match limited.collect().await {
-          Ok(c) => c.to_bytes(),
-          Err(err)
-            if matches_any(&if_none_match) && err.is::<http_body_util::LengthLimitError>() =>
-          {
-            return build_304(parts.headers);
-          }
-          Err(_) => {
-            // Partially consumed, so the original body cannot be replayed.
-            return http::Response::builder()
-              .status(StatusCode::INTERNAL_SERVER_ERROR)
-              .body(TakoBody::empty())
-              .expect("valid 500 response");
-          }
-        };
-        let etag = make_etag(&collected);
-        let mut resp = http::Response::from_parts(parts, TakoBody::from(collected));
-        if let Ok(v) = HeaderValue::from_str(&etag) {
-          resp.headers_mut().insert(ETAG, v);
+        Err(_) => {
+          // Partially consumed, so the original body cannot be replayed.
+          return http::Response::builder()
+            .status(StatusCode::INTERNAL_SERVER_ERROR)
+            .body(TakoBody::empty())
+            .expect("valid 500 response");
         }
-        if weak_match(&if_none_match, etag.as_bytes()) {
-          return build_304(resp.into_parts().0.headers);
-        }
-        resp
-      })
+      };
+      let etag = make_etag(&collected);
+      let mut resp = http::Response::from_parts(parts, TakoBody::from(collected));
+      if let Ok(v) = HeaderValue::from_str(&etag) {
+        resp.headers_mut().insert(ETAG, v);
+      }
+      if weak_match(&if_none_match, etag.as_bytes()) {
+        return build_304(resp.into_parts().0.headers);
+      }
+      resp
     }
   }
 }

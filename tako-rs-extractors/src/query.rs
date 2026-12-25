@@ -40,12 +40,15 @@
 //! }
 //! ```
 
+mod plain;
+
 use http::StatusCode;
 use http::request::Parts;
 use serde::de::DeserializeOwned;
 use tako_rs_core::extractors::Entries;
 use tako_rs_core::extractors::FromRequest;
 use tako_rs_core::extractors::FromRequestParts;
+use tako_rs_core::extractors::Ready;
 use tako_rs_core::responder::Responder;
 use tako_rs_core::types::Request;
 
@@ -97,7 +100,7 @@ where
   T: DeserializeOwned,
 {
   fn extract_from_query_string(query_string: Option<&str>) -> Result<Query<T>, QueryError> {
-    match serde_urlencoded::from_str::<T>(query_string.unwrap_or("")) {
+    match plain::from_str::<T>(query_string.unwrap_or("")) {
       Ok(query) => Ok(Query(query)),
       Err(_) if query_string.is_none() => Err(QueryError::MissingQueryString),
       Err(e) => Err(QueryError::DeserializationError(e.to_string())),
@@ -111,6 +114,7 @@ where
 {
   type Error = QueryError;
   const ENTRIES: Entries = Entries::NONE;
+  const READY: Ready = Ready::Always;
 
   fn from_request(
     req: &'a mut Request,
@@ -125,6 +129,7 @@ where
 {
   type Error = QueryError;
   const ENTRIES: Entries = Entries::NONE;
+  const READY: Ready = Ready::Always;
 
   fn from_request_parts(
     parts: &'a mut Parts,

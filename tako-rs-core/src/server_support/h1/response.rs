@@ -4,10 +4,13 @@ use http::HeaderValue;
 use http::StatusCode;
 use http::header::CONNECTION;
 use http::header::CONTENT_LENGTH;
+use http::header::DATE;
 use http::header::TRANSFER_ENCODING;
 use tako_rs_proto::h1;
 use tako_rs_proto::h1::BodyEncoder;
 use tako_rs_proto::h1::ResponseHead;
+
+use super::super::wire::PollDate;
 
 /// What the request decided about its response.
 pub(super) struct Exchange {
@@ -17,19 +20,40 @@ pub(super) struct Exchange {
 }
 
 impl Exchange {
-  /// Writes the status line and fields; returns the body framing and whether the connection
-  /// stays open.
+  /// Writes the status line and fields, adding a `Date` unless one is set; returns the body
+  /// framing and whether the connection stays open.
   pub(super) fn head(
     &self,
     out: &mut BytesMut,
     status: StatusCode,
     headers: &HeaderMap,
     exact: Option<u64>,
-    date: Option<&HeaderValue>,
+    date: &mut PollDate,
   ) -> (BodyEncoder, bool) {
     let code = status.as_u16();
     let bodiless = code < 200 || code == 204;
-    let declared = headers.get(CONTENT_LENGTH).and_then(parse_length);
+    let reason = status.canonical_reason().unwrap_or("");
+    let mut head = ResponseHead::new(out, self.version, code, reason);
+    // One pass finds the fields the framing depends on, sparing a map lookup for each.
+    let mut length = None;
+    let mut connection = None;
+    let mut dated = false;
+    for (name, value) in headers {
+      if name == CONTENT_LENGTH {
+        length.get_or_insert(value);
+        if bodiless {
+          continue;
+        }
+      } else if name == CONNECTION {
+        connection.get_or_insert(value);
+      } else if name == TRANSFER_ENCODING {
+        continue;
+      } else if name == DATE {
+        dated = true;
+      }
+      head.field(name.as_str().as_bytes(), value.as_bytes());
+    }
+    let declared = length.and_then(parse_length);
     let encoder = if bodiless || code == 304 || self.head_request {
       BodyEncoder::None
     } else if let Some(len) = declared.or(exact) {
@@ -39,19 +63,9 @@ impl Exchange {
     } else {
       BodyEncoder::Close
     };
-    let connection = headers.get(CONNECTION);
     let keep_alive = self.keep_alive
       && encoder != BodyEncoder::Close
       && !connection.is_some_and(|value| has_token(value.as_bytes(), b"close"));
-
-    let reason = status.canonical_reason().unwrap_or("");
-    let mut head = ResponseHead::new(out, self.version, code, reason);
-    for (name, value) in headers {
-      if name == TRANSFER_ENCODING || (bodiless && name == CONTENT_LENGTH) {
-        continue;
-      }
-      head.field(name.as_str().as_bytes(), value.as_bytes());
-    }
     if declared.is_none() && !bodiless && code != 304 {
       match encoder {
         BodyEncoder::Length(len) => head.content_length(len),
@@ -65,8 +79,8 @@ impl Exchange {
         BodyEncoder::Close => {}
       }
     }
-    if let Some(date) = date {
-      head.field(b"date", date.as_bytes());
+    if !dated {
+      head.field(b"date", date.get().as_bytes());
     }
     if connection.is_none() {
       match (self.version, keep_alive) {

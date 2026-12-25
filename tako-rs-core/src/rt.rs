@@ -21,7 +21,7 @@ impl std::fmt::Display for Elapsed {
 impl std::error::Error for Elapsed {}
 
 #[cfg(feature = "compio")]
-fn on_compio() -> bool {
+pub(crate) fn on_compio() -> bool {
   compio::runtime::Runtime::try_with_current(|_| ()).is_ok()
 }
 
@@ -46,8 +46,44 @@ pub fn spawn(future: impl Future<Output = ()> + Send + 'static) {
   tokio::spawn(future);
 }
 
-/// A timer on the caller's runtime. Compio's timer is `!Send`, but it only ever runs on the
-/// thread that made it, so this wrapper is `Send` for code that must be.
+thread_local! {
+  static WORKER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Marks the calling thread as a thread-per-core worker, where [`spawn_local`] works.
+pub fn enter_worker() {
+  WORKER.with(|worker| worker.set(true));
+}
+
+/// The calling thread cannot run a `!Send` task: it is not a thread-per-core worker.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NotLocal;
+
+impl std::fmt::Display for NotLocal {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    f.write_str("not on a thread-per-core worker")
+  }
+}
+
+impl std::error::Error for NotLocal {}
+
+/// Runs `future` in the background on this thread: a compio thread, or a thread-per-core Tokio
+/// worker, which runs a `LocalSet`. Any other thread returns [`NotLocal`].
+pub fn spawn_local(future: impl Future<Output = ()> + 'static) -> Result<(), NotLocal> {
+  #[cfg(feature = "compio")]
+  if on_compio() {
+    compio::runtime::spawn(future).detach();
+    return Ok(());
+  }
+  if !WORKER.with(std::cell::Cell::get) {
+    return Err(NotLocal);
+  }
+  tokio::task::spawn_local(future);
+  Ok(())
+}
+
+/// A timer on the caller's runtime. It is `Send`, but one made on a compio thread panics when
+/// it is polled or dropped on another thread.
 pub struct Sleep(Inner);
 
 enum Inner {
@@ -56,6 +92,7 @@ enum Inner {
   Compio(send_wrapper::SendWrapper<Pin<Box<dyn Future<Output = ()>>>>),
 }
 
+#[must_use]
 pub fn sleep(duration: Duration) -> Sleep {
   #[cfg(feature = "compio")]
   if on_compio() {
@@ -65,6 +102,7 @@ pub fn sleep(duration: Duration) -> Sleep {
   Sleep(Inner::Tokio(Box::pin(tokio::time::sleep(duration))))
 }
 
+#[must_use]
 pub fn sleep_until(deadline: Instant) -> Sleep {
   #[cfg(feature = "compio")]
   if on_compio() {

@@ -1,7 +1,6 @@
 //! One server builder for every runtime, worker model and protocol.
 //!
 //! ```no_run
-//! # #[cfg(not(feature = "compio"))]
 //! # fn main() -> Result<(), tako_rs_server::ServerError> {
 //! use tako_rs_core::router::Router;
 //! use tako_rs_server::{Backend, Http1, Server};
@@ -13,8 +12,6 @@
 //!   .listen(Http1, "0.0.0.0:8080")
 //!   .serve(router)
 //! # }
-//! # #[cfg(feature = "compio")]
-//! # fn main() {}
 //! ```
 
 #[cfg(feature = "http3-qlog")]
@@ -25,16 +22,15 @@ use tako_rs_core::router::Router;
 use tako_rs_core::server_support::UpgradeRegistry;
 
 use crate::ServerConfig;
+use crate::serve::mode::ServeMode;
 
 mod affinity;
-mod backend;
-#[cfg(not(feature = "compio"))]
+pub(crate) mod backend;
 mod balance;
 mod bind;
 mod error;
 mod handle;
 mod listen;
-#[cfg(not(feature = "compio"))]
 mod multi;
 mod per_core;
 mod run;
@@ -44,7 +40,6 @@ pub use backend::Backend;
 #[cfg(feature = "compio")]
 pub use backend::Compio;
 pub use backend::Runtime;
-#[cfg(not(feature = "compio"))]
 pub use backend::Tokio;
 pub use backend::WorkStealing;
 pub use error::WorkerError;
@@ -76,9 +71,7 @@ pub use listen::Udp;
 pub use listen::Unix;
 #[cfg(all(target_os = "linux", feature = "vsock"))]
 pub use listen::Vsock;
-#[cfg(not(feature = "compio"))]
 pub use multi::CurrentRuntime;
-#[cfg(not(feature = "compio"))]
 pub use multi::MultiThreaded;
 pub use per_core::ThreadPerCore;
 #[cfg(unix)]
@@ -133,7 +126,7 @@ mod mode {
 
 impl ServerBuilder<Unset> {
   /// One single-threaded runtime per core, each with its own `SO_REUSEPORT` socket for every
-  /// listener, so a connection never leaves the core that accepted it.
+  /// listener; a connection stays on the core that starts serving it.
   pub fn thread_per_core<B: Runtime>(self, backend: B) -> ServerBuilder<ThreadPerCore<B>> {
     ServerBuilder {
       mode: ThreadPerCore::new(backend),
@@ -143,7 +136,6 @@ impl ServerBuilder<Unset> {
 
   /// One work-stealing runtime whose threads share every listener; it runs on its own threads
   /// unless [`ServerBuilder::on_current_runtime`] picks the caller's.
-  #[cfg(not(feature = "compio"))]
   pub fn multi_threaded<B: WorkStealing>(self, backend: B) -> ServerBuilder<MultiThreaded<B>> {
     ServerBuilder {
       mode: MultiThreaded::new(backend),
@@ -181,14 +173,16 @@ impl<M: Mode> ServerBuilder<M> {
   }
 }
 
-/// Validates the configuration, sets up the router, and binds every listener for `workers`.
-fn prepare<B: Runtime>(
+/// Validates the configuration, sets up the router, and binds every listener for `workers`,
+/// an HTTP/3 or QUIC listener for `quic_drivers`.
+fn prepare<B: Runtime, M: ServeMode>(
   common: Common,
   listeners: Vec<(Spec<B>, listen::Address)>,
   workers: usize,
+  quic_drivers: usize,
   backlog: i32,
-  router: Router,
-) -> Result<Prepared<B>, ServerError> {
+  router: Router<M>,
+) -> Result<Prepared<B, M>, ServerError> {
   common.config.validate()?;
   #[cfg(feature = "tako-tracing")]
   tako_rs_core::tracing::init_tracing();
@@ -197,6 +191,7 @@ fn prepare<B: Runtime>(
   let (bound, addrs) = bind::bind(
     listeners,
     workers,
+    quic_drivers,
     backlog,
     &common.config,
     #[cfg(feature = "http3-qlog")]
@@ -227,8 +222,8 @@ fn alt_svc<B: Runtime>(bound: &[Bound<B>]) -> Option<http::HeaderValue> {
 }
 
 /// A server ready to start: its shared context, bound listeners, and their addresses.
-struct Prepared<B: Runtime> {
-  ctx: Context,
+struct Prepared<B: Runtime, M: tako_rs_core::router::Mode> {
+  ctx: Context<M>,
   bound: Vec<Bound<B>>,
   addrs: Vec<std::net::SocketAddr>,
 }

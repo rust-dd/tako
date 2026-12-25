@@ -7,7 +7,6 @@ members = [
   "tako-rs-plugins",
   "tako-rs-proto",
   "tako-rs-server",
-  "tako-rs-streams",
 ]
 exclude = [
   "examples",
@@ -48,7 +47,6 @@ flate2 = { version = "1.1.2", default-features = false, features = ["zlib-rs"] }
 futures-util = "0.3.31"
 garde = { version = "0.23.0", features = ["derive"] }
 h3 = "0.0.8"
-h3-datagram = "0.0.2"
 h3-quinn = "0.0.10"
 headers = "0.4.1"
 hkdf = "0.13.0"
@@ -81,9 +79,8 @@ prometheus = "0.14.0"
 prost = "0.14.1"
 prost-types = "0.14.1"
 quinn = { version = "0.11.12", default-features = false, features = ["bloom", "runtime-tokio", "rustls-aws-lc-rs"] }
-# Enforce patched transitive versions for downstream HTTP/3 users too.
-quinn-proto = { version = "0.11.19", default-features = false }
-quinn-udp = { version = "0.5.16", default-features = false }
+quinn-proto = { version = "0.11.19", default-features = false, features = ["bloom", "rustls-aws-lc-rs"] }
+quinn-udp = { version = "0.5.16", default-features = false, features = ["tracing"] }
 quote = { version = "1" }
 rcgen = { version = "0.14.10", default-features = false, features = ["aws_lc_rs"] }
 rustls = "0.23.45"
@@ -111,7 +108,6 @@ tako-rs-macros = { path = "tako-rs-macros", version = "2.8.1" }
 tako-rs-plugins = { path = "tako-rs-plugins", version = "2.8.1" }
 tako-rs-proto = { path = "tako-rs-proto", version = "2.8.1" }
 tako-rs-server = { path = "tako-rs-server", version = "2.8.1" }
-tako-rs-streams = { path = "tako-rs-streams", version = "2.8.1" }
 thread_local = "1.1.10"
 tikv-jemallocator = "0.7.0"
 tokio = { version = "1.53.3", features = ["fs", "io-util", "macros", "net", "rt", "rt-multi-thread", "signal", "sync", "time"] }

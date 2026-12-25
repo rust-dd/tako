@@ -59,6 +59,10 @@ pub enum Error {
     len: usize,
     required: usize,
   },
+  /// A `PP2_TYPE_CRC32C` TLV whose checksum does not match the header.
+  V2Checksum,
+  /// A v2 TLV, or an SSL sub-TLV, whose length runs past the end of what holds it.
+  V2Tlv,
 }
 
 impl fmt::Display for Error {
@@ -81,6 +85,8 @@ impl fmt::Display for Error {
           "PROXY v2 address block has {len} bytes, requires {required}"
         )
       }
+      Self::V2Checksum => f.write_str("PROXY v2 CRC32C checksum mismatch"),
+      Self::V2Tlv => f.write_str("PROXY v2 TLV runs past the end of the header"),
     }
   }
 }

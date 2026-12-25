@@ -1,19 +1,12 @@
 //! What a listener speaks, and where it listens.
 
-use std::future::Future;
 use std::io;
 use std::net::SocketAddr;
 use std::net::ToSocketAddrs;
 #[cfg(unix)]
 use std::path::PathBuf;
-use std::pin::Pin;
-use std::sync::Arc;
 
-#[cfg(feature = "compio")]
-use super::backend::Compio;
 use super::backend::Runtime;
-#[cfg(not(feature = "compio"))]
-use super::backend::Tokio;
 #[cfg(any(feature = "tls", feature = "http3"))]
 use crate::TlsCert;
 use crate::serve::Protocol;
@@ -66,6 +59,8 @@ pub struct Quic<F>(pub TlsCert, pub F);
 
 /// A protocol a listener on runtime `B` can speak.
 pub trait Listen<B: Runtime>: sealed::IntoSpec<B> {}
+
+mod raw;
 
 pub(crate) mod sealed {
   pub trait IntoSpec<B: super::Runtime> {
@@ -135,212 +130,6 @@ listen_for_every_runtime!(H3 => |h3: H3| Spec(Kind::H3(h3.0)));
 #[cfg(feature = "proxy-protocol")]
 listen_for_every_runtime!(Proxy<Http1> => |_| Spec(Kind::Http(Protocol::ProxyHttp1)));
 
-#[cfg(not(feature = "compio"))]
-impl<F, Fut> sealed::IntoSpec<Tokio> for Tcp<F>
-where
-  F: Fn(tokio::net::TcpStream, SocketAddr) -> Fut + Send + Sync + 'static,
-  Fut: Future<Output = io::Result<()>> + Send + 'static,
-{
-  fn into_spec(self) -> Spec<Tokio> {
-    let handler = self.0;
-    let handler: super::backend::TokioTcpHandler = Arc::new(move |stream, peer| {
-      let served: Pin<Box<dyn Future<Output = io::Result<()>> + Send>> =
-        Box::pin(handler(stream, peer));
-      served
-    });
-    Spec(Kind::Tcp(handler))
-  }
-}
-
-#[cfg(not(feature = "compio"))]
-impl<F, Fut> Listen<Tokio> for Tcp<F>
-where
-  F: Fn(tokio::net::TcpStream, SocketAddr) -> Fut + Send + Sync + 'static,
-  Fut: Future<Output = io::Result<()>> + Send + 'static,
-{
-}
-
-#[cfg(feature = "compio")]
-impl<F, Fut> sealed::IntoSpec<Compio> for Tcp<F>
-where
-  F: Fn(compio::net::TcpStream, SocketAddr) -> Fut + Send + Sync + 'static,
-  Fut: Future<Output = io::Result<()>> + 'static,
-{
-  fn into_spec(self) -> Spec<Compio> {
-    let handler = self.0;
-    let handler: super::backend::CompioTcpHandler = Arc::new(move |stream, peer| {
-      let served: Pin<Box<dyn Future<Output = io::Result<()>>>> = Box::pin(handler(stream, peer));
-      served
-    });
-    Spec(Kind::Tcp(handler))
-  }
-}
-
-#[cfg(feature = "compio")]
-impl<F, Fut> Listen<Compio> for Tcp<F>
-where
-  F: Fn(compio::net::TcpStream, SocketAddr) -> Fut + Send + Sync + 'static,
-  Fut: Future<Output = io::Result<()>> + 'static,
-{
-}
-
-#[cfg(all(feature = "udp", not(feature = "compio")))]
-impl<F, Fut> sealed::IntoSpec<Tokio> for Udp<F>
-where
-  F: Fn(Vec<u8>, SocketAddr, Arc<tokio::net::UdpSocket>) -> Fut + Send + Sync + 'static,
-  Fut: Future<Output = ()> + Send + 'static,
-{
-  fn into_spec(self) -> Spec<Tokio> {
-    let handler = self.0;
-    let handler: super::backend::TokioUdpHandler = Arc::new(move |data, peer, socket| {
-      let served: Pin<Box<dyn Future<Output = ()> + Send>> = Box::pin(handler(data, peer, socket));
-      served
-    });
-    Spec(Kind::Udp(handler))
-  }
-}
-
-#[cfg(all(feature = "udp", not(feature = "compio")))]
-impl<F, Fut> Listen<Tokio> for Udp<F>
-where
-  F: Fn(Vec<u8>, SocketAddr, Arc<tokio::net::UdpSocket>) -> Fut + Send + Sync + 'static,
-  Fut: Future<Output = ()> + Send + 'static,
-{
-}
-
-#[cfg(all(feature = "udp", feature = "compio"))]
-impl<F, Fut> sealed::IntoSpec<Compio> for Udp<F>
-where
-  F: Fn(Vec<u8>, SocketAddr, Arc<compio::net::UdpSocket>) -> Fut + Send + Sync + 'static,
-  Fut: Future<Output = ()> + 'static,
-{
-  fn into_spec(self) -> Spec<Compio> {
-    let handler = self.0;
-    let handler: super::backend::CompioUdpHandler = Arc::new(move |data, peer, socket| {
-      let served: Pin<Box<dyn Future<Output = ()>>> = Box::pin(handler(data, peer, socket));
-      served
-    });
-    Spec(Kind::Udp(handler))
-  }
-}
-
-#[cfg(all(feature = "udp", feature = "compio"))]
-impl<F, Fut> Listen<Compio> for Udp<F>
-where
-  F: Fn(Vec<u8>, SocketAddr, Arc<compio::net::UdpSocket>) -> Fut + Send + Sync + 'static,
-  Fut: Future<Output = ()> + 'static,
-{
-}
-
-#[cfg(all(unix, not(feature = "compio")))]
-impl<F, Fut> sealed::IntoSpec<Tokio> for RawUnix<F>
-where
-  F: Fn(tokio::net::UnixStream, tako_rs_core::conn_info::UnixPeerAddr) -> Fut
-    + Send
-    + Sync
-    + 'static,
-  Fut: Future<Output = io::Result<()>> + Send + 'static,
-{
-  fn into_spec(self) -> Spec<Tokio> {
-    let handler = self.0;
-    let handler: super::backend::TokioUnixHandler = Arc::new(move |stream, peer| {
-      let served: Pin<Box<dyn Future<Output = io::Result<()>> + Send>> =
-        Box::pin(handler(stream, peer));
-      served
-    });
-    Spec(Kind::RawUnix(handler))
-  }
-}
-
-#[cfg(all(unix, not(feature = "compio")))]
-impl<F, Fut> Listen<Tokio> for RawUnix<F>
-where
-  F: Fn(tokio::net::UnixStream, tako_rs_core::conn_info::UnixPeerAddr) -> Fut
-    + Send
-    + Sync
-    + 'static,
-  Fut: Future<Output = io::Result<()>> + Send + 'static,
-{
-}
-
-#[cfg(all(unix, feature = "compio"))]
-impl<F, Fut> sealed::IntoSpec<Compio> for RawUnix<F>
-where
-  F: Fn(compio::net::UnixStream, tako_rs_core::conn_info::UnixPeerAddr) -> Fut
-    + Send
-    + Sync
-    + 'static,
-  Fut: Future<Output = io::Result<()>> + 'static,
-{
-  fn into_spec(self) -> Spec<Compio> {
-    let handler = self.0;
-    let handler: super::backend::CompioUnixHandler = Arc::new(move |stream, peer| {
-      let served: Pin<Box<dyn Future<Output = io::Result<()>>>> = Box::pin(handler(stream, peer));
-      served
-    });
-    Spec(Kind::RawUnix(handler))
-  }
-}
-
-#[cfg(all(unix, feature = "compio"))]
-impl<F, Fut> Listen<Compio> for RawUnix<F>
-where
-  F: Fn(compio::net::UnixStream, tako_rs_core::conn_info::UnixPeerAddr) -> Fut
-    + Send
-    + Sync
-    + 'static,
-  Fut: Future<Output = io::Result<()>> + 'static,
-{
-}
-
-#[cfg(all(feature = "http3", not(feature = "compio")))]
-impl<F, Fut> sealed::IntoSpec<Tokio> for Quic<F>
-where
-  F: Fn(crate::RawQuicSession) -> Fut + Send + Sync + 'static,
-  Fut: Future<Output = ()> + Send + 'static,
-{
-  fn into_spec(self) -> Spec<Tokio> {
-    let Self(cert, handler) = self;
-    let handler: super::backend::TokioQuicHandler = Arc::new(move |session| {
-      let served: Pin<Box<dyn Future<Output = ()> + Send>> = Box::pin(handler(session));
-      served
-    });
-    Spec(Kind::Quic(cert, handler))
-  }
-}
-
-#[cfg(all(feature = "http3", not(feature = "compio")))]
-impl<F, Fut> Listen<Tokio> for Quic<F>
-where
-  F: Fn(crate::RawQuicSession) -> Fut + Send + Sync + 'static,
-  Fut: Future<Output = ()> + Send + 'static,
-{
-}
-
-#[cfg(all(feature = "http3", feature = "compio"))]
-impl<F, Fut> sealed::IntoSpec<Compio> for Quic<F>
-where
-  F: Fn(crate::RawQuicSession) -> Fut + Send + Sync + 'static,
-  Fut: Future<Output = ()> + 'static,
-{
-  fn into_spec(self) -> Spec<Compio> {
-    let Self(cert, handler) = self;
-    let handler: super::backend::CompioQuicHandler = Arc::new(move |session| {
-      let served: Pin<Box<dyn Future<Output = ()>>> = Box::pin(handler(session));
-      served
-    });
-    Spec(Kind::Quic(cert, handler))
-  }
-}
-
-#[cfg(all(feature = "http3", feature = "compio"))]
-impl<F, Fut> Listen<Compio> for Quic<F>
-where
-  F: Fn(crate::RawQuicSession) -> Fut + Send + Sync + 'static,
-  Fut: Future<Output = ()> + 'static,
-{
-}
-
 /// Where a listener listens; built from anything [`IntoAddress`] takes.
 pub struct Address(pub(crate) Where);
 
@@ -358,10 +147,13 @@ pub(crate) enum Where {
   /// A Unix socket bound elsewhere; its file is left in place after shutdown.
   #[cfg(unix)]
   UnixListener(std::os::unix::net::UnixListener),
+  /// A UDP socket bound elsewhere; its kernel buffers are left as they are.
+  #[cfg(any(feature = "http3", feature = "udp"))]
+  UdpSocket(std::net::UdpSocket),
 }
 
 /// A listener address: `"host:port"`, a [`SocketAddr`], [`Unix`], [`Vsock`], or a bound
-/// [`std::net::TcpListener`] or Unix listener.
+/// [`std::net::TcpListener`], Unix listener or [`std::net::UdpSocket`].
 pub trait IntoAddress {
   fn into_address(self) -> Address;
 }
@@ -423,6 +215,13 @@ impl IntoAddress for std::os::unix::net::UnixListener {
   }
 }
 
+#[cfg(any(feature = "http3", feature = "udp"))]
+impl IntoAddress for std::net::UdpSocket {
+  fn into_address(self) -> Address {
+    Address(Where::UdpSocket(self))
+  }
+}
+
 /// A Unix domain socket path; a path starting with `@` names a Linux abstract socket.
 #[cfg(unix)]
 #[derive(Debug, Clone)]
@@ -435,7 +234,8 @@ impl<P: Into<PathBuf>> IntoAddress for Unix<P> {
   }
 }
 
-/// A Linux vsock address, for traffic between a VM and its host.
+/// A Linux vsock address, for traffic between a VM and its host. Tokio serves it; a compio
+/// server fails to start with one.
 #[cfg(all(target_os = "linux", feature = "vsock"))]
 #[derive(Debug, Clone, Copy)]
 pub struct Vsock {

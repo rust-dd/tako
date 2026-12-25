@@ -1,0 +1,305 @@
+---
+title: TCP, UDP & Unix sockets
+description: Drop below HTTP to handle raw TCP streams, UDP datagrams, and Unix-domain-socket connections with a per-connection async handler.
+category: transport
+since: 2.0.0
+status: stable
+crate: tako-rs-server
+runtime: both
+---
+
+# TCP, UDP & Unix sockets
+
+Not every service speaks HTTP. Three listener protocols in `tako::server` skip
+the HTTP layer and hand each accepted connection, or datagram, straight to your
+async handler: `Tcp(handler)`, `Udp(handler)` and `RawUnix(handler)`. Use them
+for custom line protocols, relays, gateways, game servers, telemetry collectors,
+or local IPC. Unix sockets also carry ordinary HTTP: any HTTP listener accepts a
+`Unix(path)` address.
+
+Raw TCP and Unix sockets are part of the default build; raw UDP needs the `udp`
+feature. Every listener runs on both runtimes: on a Compio server the handler
+receives Compio stream types and reads and writes through Compio's owned-buffer
+I/O. Unix sockets are **Unix-only** and compile out on other
+platforms.
+
+| Listener | Address | Handler receives |
+|---|---|---|
+| `Tcp(handler)` | TCP: `"host:port"`, a `SocketAddr`, or a bound `std::net::TcpListener` | `(TcpStream, SocketAddr)`, returns `io::Result<()>` |
+| `Udp(handler)` | UDP: `"host:port"`, a `SocketAddr`, or a bound `std::net::UdpSocket` | `(Vec<u8>, SocketAddr, Arc<UdpSocket>)`, returns `()` |
+| `RawUnix(handler)` | `Unix(path)` or a bound `std::os::unix::net::UnixListener` | `(UnixStream, UnixPeerAddr)`, returns `io::Result<()>` |
+
+The stream and socket types are Tokio's (`tokio::net::TcpStream`, …) on Tokio and
+Compio's on Compio. A handler is any `Fn` that is `Send + Sync + 'static` and
+returns a future; that future must be `Send` on Tokio and need not be on Compio.
+An `async fn` with the right arguments works as it is. The full signatures are on
+the [Server](/docs/v3/server#listeners) page.
+
+Raw listeners do not use the router, but `serve` and `start` still take one; pass
+`Router::new()` when a server has no HTTP listener. They share the server's
+`ServerConfig`, connection limits, and shutdown with every other listener on it.
+
+## Raw TCP
+
+`Tcp(handler)` calls the handler once per accepted connection, with
+`TCP_NODELAY` set. The handler owns the stream and reads and writes it directly:
+
+```rust
+use std::io;
+use std::net::SocketAddr;
+use tako::router::Router;
+use tako::server::Tcp;
+use tako::{Backend, Server, ServerError};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpStream;
+
+async fn echo(mut stream: TcpStream, peer: SocketAddr) -> io::Result<()> {
+  let mut buf = vec![0u8; 4096];
+  loop {
+    let n = stream.read(&mut buf).await?;
+    if n == 0 {
+      return Ok(());
+    }
+    stream.write_all(&buf[..n]).await?;
+    eprintln!("echoed {n} bytes for {peer}");
+  }
+}
+
+fn main() -> Result<(), ServerError> {
+  Server::builder()
+    .thread_per_core(Backend::Tokio)
+    .listen(Tcp(echo), "127.0.0.1:9001")
+    .serve(Router::new())
+}
+```
+
+A raw TCP listener needs a TCP address; a Unix or vsock address is an error from
+`start`.
+
+<RustExample path="examples/tcp-echo/src/main.rs" />
+
+## Raw UDP
+
+UDP is datagram-oriented, so there is no per-connection stream. `Udp(handler)`
+receives each datagram (the buffer fits the 64 KiB maximum) and calls the handler
+with the bytes, the sender's address, and an `Arc` of the socket for replies:
+
+```rust
+use std::net::SocketAddr;
+use std::sync::Arc;
+use tako::router::Router;
+use tako::server::Udp;
+use tako::{Backend, Server, ServerError};
+use tokio::net::UdpSocket;
+
+async fn echo(data: Vec<u8>, peer: SocketAddr, socket: Arc<UdpSocket>) {
+  let _ = socket.send_to(&data, peer).await;
+}
+
+fn main() -> Result<(), ServerError> {
+  Server::builder()
+    .thread_per_core(Backend::Tokio)
+    .listen(Udp(echo), "127.0.0.1:9000")
+    .serve(Router::new())
+}
+```
+
+The UDP handler returns `()`, not a `Result` — there is no connection to tear
+down, so send errors are handled inside the handler (here ignored with `let _ =`).
+With `thread_per_core`, every worker binds its own `SO_REUSEPORT` socket on the
+port; on Linux the kernel spreads datagrams across them by sender address.
+
+## Unix domain sockets
+
+Unix sockets give you local, file-backed IPC without binding a TCP port — ideal
+for sidecars, supervisors, and admin endpoints.
+
+### Raw Unix sockets
+
+`RawUnix(handler)` is the raw equivalent of `Tcp` on a `Unix(path)` address. The
+handler gets each accepted `UnixStream` and the peer as a
+`tako::server::UnixPeerAddr`, whose `path` is `None` for the usual unnamed client:
+
+<Tabs items={['Tokio','Compio']}>
+<Tab value="Tokio">
+
+```rust
+use std::io;
+use tako::router::Router;
+use tako::server::{RawUnix, Unix, UnixPeerAddr};
+use tako::{Backend, Server, ServerError};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::UnixStream;
+
+async fn echo(mut stream: UnixStream, _peer: UnixPeerAddr) -> io::Result<()> {
+  let mut buf = vec![0u8; 4096];
+  let n = stream.read(&mut buf).await?;
+  stream.write_all(&buf[..n]).await
+}
+
+fn main() -> Result<(), ServerError> {
+  Server::builder()
+    .thread_per_core(Backend::Tokio)
+    .listen(RawUnix(echo), Unix("/tmp/tako.sock"))
+    .serve(Router::new())
+}
+```
+
+</Tab>
+<Tab value="Compio">
+
+```rust
+use std::io;
+use compio::io::{AsyncRead, AsyncWriteExt};
+use compio::net::UnixStream;
+use tako::router::Router;
+use tako::server::{RawUnix, Unix, UnixPeerAddr};
+use tako::{Backend, Server, ServerError};
+
+async fn echo(mut stream: UnixStream, _peer: UnixPeerAddr) -> io::Result<()> {
+  let compio::BufResult(read, buf) = stream.read(Vec::with_capacity(4096)).await;
+  read?;
+  let compio::BufResult(written, _) = stream.write_all(buf).await;
+  written
+}
+
+fn main() -> Result<(), ServerError> {
+  Server::builder()
+    .thread_per_core(Backend::Compio)
+    .listen(RawUnix(echo), Unix("/tmp/tako.sock"))
+    .serve(Router::new())
+}
+```
+
+</Tab>
+</Tabs>
+
+A `RawUnix` listener needs a Unix address; a TCP address is an error from `start`.
+
+### HTTP over a Unix socket
+
+To serve your HTTP [`Router`](/docs/v3/routing) over a socket file instead of TCP —
+the typical "behind nginx or HAProxy on a local socket" deployment — give any HTTP
+listener (`Http`, `Http1`, `H2c`, `Tls`) a `Unix(path)` address. Handlers see the
+peer as a `UnixPeerAddr` in the request extensions, next to a `ConnInfo` whose
+transport is `Unix`. Behind `Tls`, its `tls` field carries the ALPN, SNI and TLS
+version, as on TCP:
+
+```rust
+use tako::router::Router;
+use tako::server::{Http1, Unix};
+use tako::{Backend, Server, ServerError};
+
+fn main() -> Result<(), ServerError> {
+  let mut router = Router::new();
+  router.get("/", || async { "hello from unix" });
+
+  Server::builder()
+    .thread_per_core(Backend::Tokio)
+    .listen(Http1, Unix("/tmp/tako-http.sock"))
+    .serve(router)
+}
+```
+
+```bash
+curl --unix-socket /tmp/tako-http.sock http://localhost/
+```
+
+<RustExample path="examples/unix-socket/src/main.rs" />
+
+With `thread_per_core`, the workers accept from one bound socket file.
+
+### Socket files
+
+<Callout type="info">
+A path starting with `@` is treated as a Linux **abstract-namespace** socket
+(e.g. `@tako.sock`), which never touches the filesystem. Abstract sockets are
+Linux-only; on other Unix platforms an `@`-path is an `Unsupported` error from
+`start`.
+</Callout>
+
+<Callout type="warn">
+Before binding, the server removes a stale socket file at the path, and refuses
+to replace a live listener, a regular file, or a symlink. After shutdown it
+removes the socket file it bound, for HTTP and raw Unix listeners alike. A
+`std::os::unix::net::UnixListener` passed to `listen`, such as one from
+[socket activation](/docs/v3/server#socket-activation), keeps its file.
+</Callout>
+
+Binding a filesystem socket creates a persistent sibling file, `<socket>.lock`.
+The server holds an exclusive OS file lock on it throughout the stale-socket
+probe, removal, and bind, so concurrent Tako processes cannot replace each
+other's new listeners; a competing startup gets `AddrInUse` immediately. The lock
+is released after binding or on an error. The empty lockfile remains after
+shutdown and must not be removed while processes may start or serve that socket
+path. The directory must allow creating this file, and the file must stay
+readable and writable by the server user. Abstract-namespace sockets use no
+lockfile.
+
+## Limits and shutdown
+
+Raw listeners follow the server's `ServerConfig` and `ServerHandle` like every
+other listener; with `thread_per_core`, limits hold per worker.
+
+- `max_connections: Some(n)` caps active TCP and Unix handlers; a slot frees when
+  its handler returns. At the limit, the listener accepts one more connection and
+  holds it until a slot frees, so handlers never exceed the limit. For UDP, the
+  same setting caps active datagram handlers, and excess datagrams are dropped
+  without a queue.
+- An `accept` error such as `EMFILE` backs off along `accept_backoff` (5 ms
+  doubling to 1 s by default) and the listener keeps serving. A UDP receive
+  error such as `ENOBUFS` or a queued ICMP `ECONNREFUSED` backs off the same
+  way; the listener ends only when its socket is gone.
+- On shutdown the listener stops accepting and gives running handlers
+  `drain_timeout` to finish, then drops them with a warning.
+
+```rust
+use std::io;
+use std::net::SocketAddr;
+use std::time::Duration;
+use tako::router::Router;
+use tako::server::Tcp;
+use tako::{Backend, Server, ServerConfig, ServerError};
+use tokio::net::TcpStream;
+
+async fn echo(mut stream: TcpStream, _peer: SocketAddr) -> io::Result<()> {
+  let (mut reader, mut writer) = stream.split();
+  tokio::io::copy(&mut reader, &mut writer).await?;
+  Ok(())
+}
+
+fn main() -> Result<(), ServerError> {
+  let handle = Server::builder()
+    .thread_per_core(Backend::Tokio)
+    .config(ServerConfig {
+      max_connections: Some(100),
+      drain_timeout: Duration::from_secs(10),
+      ..ServerConfig::default()
+    })
+    .listen(Tcp(echo), "127.0.0.1:9001")
+    .start(Router::new())?;
+
+  std::thread::sleep(Duration::from_secs(60));
+  handle.trigger();
+  handle.wait()
+}
+```
+
+An invalid setting, such as `max_connections: Some(0)`, makes `start` fail with a
+`ServerError` that holds a `ServerConfigError`; its `field()` names the setting.
+See [Configuration](/docs/v3/server#configuration) and
+[Starting and stopping](/docs/v3/server#starting-and-stopping).
+
+## HTTP alternatives
+
+If you want HTTP rather than a raw protocol, you usually do not need these: plain
+HTTP is covered in [HTTP](/docs/v3/transports/http), and every HTTP listener takes a
+`Unix(path)` address. For raw QUIC, see
+[raw QUIC sessions](/docs/v3/transports/webtransport#raw-quic-sessions). Reach for the
+raw listeners only when you control both ends of a non-HTTP protocol.
+
+## Examples
+
+- `examples/tcp-echo` — echo over raw TCP.
+- `examples/udp-echo` — datagram echo over raw UDP.
+- `examples/unix-socket` — HTTP `Router` served over a Unix socket with `UnixPeerAddr`.

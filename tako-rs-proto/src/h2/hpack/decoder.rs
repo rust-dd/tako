@@ -2,11 +2,11 @@ use bytes::Bytes;
 use bytes::BytesMut;
 
 use super::DecodeError;
-use super::Field;
-use super::huffman;
 use super::static_table::STATIC;
 use super::table::Table;
 use super::table::entry_size;
+use crate::fields::Field;
+use crate::huffman;
 
 /// HPACK decoder for one connection's request field blocks.
 #[derive(Debug)]
@@ -14,9 +14,12 @@ pub struct Decoder {
   table: Table,
   max_table_size: usize,
   max_list_size: usize,
-  /// Huffman output, decoded here and copied out at its exact size.
-  scratch: BytesMut,
+  /// Huffman output: strings are decoded here and split off, so they share one allocation.
+  arena: BytesMut,
 }
+
+/// Decoded Huffman bytes one arena allocation holds.
+const ARENA_BLOCK: usize = 1024;
 
 impl Decoder {
   /// `max_table_size` is our `SETTINGS_HEADER_TABLE_SIZE`; `max_list_size` bounds one block's
@@ -27,7 +30,7 @@ impl Decoder {
       table: Table::new(max_table_size),
       max_table_size,
       max_list_size,
-      scratch: BytesMut::new(),
+      arena: BytesMut::new(),
     }
   }
 
@@ -116,10 +119,10 @@ impl Decoder {
     prefix: u8,
   ) -> Result<(Bytes, Bytes), DecodeError> {
     let name = match integer(block, pos, prefix)? {
-      0 => string(block, pos, &mut self.scratch)?,
+      0 => string(block, pos, &mut self.arena)?,
       index => self.entry(index)?.0,
     };
-    Ok((name, string(block, pos, &mut self.scratch)?))
+    Ok((name, string(block, pos, &mut self.arena)?))
   }
 }
 
@@ -146,7 +149,7 @@ fn integer(block: &[u8], pos: &mut usize, prefix: u8) -> Result<usize, DecodeErr
   }
 }
 
-fn string(block: &Bytes, pos: &mut usize, scratch: &mut BytesMut) -> Result<Bytes, DecodeError> {
+fn string(block: &Bytes, pos: &mut usize, arena: &mut BytesMut) -> Result<Bytes, DecodeError> {
   let coded = block.get(*pos).ok_or(DecodeError::Truncated)? & 0x80 != 0;
   let len = integer(block, pos, 7)?;
   let start = *pos;
@@ -158,9 +161,13 @@ fn string(block: &Bytes, pos: &mut usize, scratch: &mut BytesMut) -> Result<Byte
   if !coded {
     return Ok(block.slice(start..end));
   }
-  // A frozen BytesMut with spare room needs a second allocation for its shared header;
-  // an exact-size copy needs one.
-  scratch.clear();
-  huffman::decode(&block[start..end], scratch)?;
-  Ok(Bytes::copy_from_slice(scratch))
+  let room = len * 8 / 5 + 1;
+  if arena.capacity() - arena.len() < room {
+    arena.reserve(room.max(ARENA_BLOCK));
+  }
+  if huffman::decode(&block[start..end], arena).is_err() {
+    arena.clear();
+    return Err(DecodeError::Huffman);
+  }
+  Ok(arena.split().freeze())
 }

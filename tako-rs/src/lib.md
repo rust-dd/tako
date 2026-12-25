@@ -9,12 +9,10 @@ separate `tako` crate on crates.io is an unrelated project.
 
 ```toml
 [dependencies]
-tako-rs = "2.8"
+tako-rs = { git = "https://github.com/rust-dd/tako", branch = "v3" }
 ```
 
 ```rust,no_run
-# #[cfg(not(feature = "compio"))]
-# mod quickstart {
 use tako::{router::Router, server::Http, Backend, Server, ServerError};
 
 fn main() -> Result<(), ServerError> {
@@ -26,8 +24,6 @@ fn main() -> Result<(), ServerError> {
         .listen(Http, "127.0.0.1:8080")
         .serve(router)
 }
-# }
-# fn main() {}
 ```
 
 `Http` serves HTTP/1.1 and, with the `http2` feature, HTTP/2 with prior knowledge on one
@@ -36,7 +32,7 @@ shares its router and shutdown, so one server can speak HTTP/1.1, TLS and HTTP/3
 three addresses:
 
 ```rust,no_run
-# #[cfg(all(feature = "tls", feature = "http3", not(feature = "compio")))]
+# #[cfg(all(feature = "tls", feature = "http3"))]
 # fn run(router: tako::router::Router, cert: tako::TlsCert) -> Result<(), tako::ServerError> {
 use tako::server::{Http, Tls, H3};
 use tako::{Backend, Server};
@@ -111,31 +107,30 @@ core extractors and middleware. Everything else is opt-in:
 | `signals`, `queue-cron` | In-process signals and cron-scheduled queue jobs |
 | `metrics-prometheus`, `metrics-opentelemetry` | Metrics export |
 | `async-graphql`, `utoipa`, `vespera` | GraphQL and `OpenAPI` integrations |
-| `per-thread` | Thread-per-core server |
-| `compio` | The Compio runtime: `io_uring` on Linux, IOCP on Windows |
+| `compio` | The Compio runtime next to Tokio: `io_uring` on Linux, IOCP on Windows, kqueue elsewhere |
+| `local-router` | `Router::local()`, whose `!Send` futures thread-per-core servers run; nightly only |
 
-The [feature reference](https://tako.rust-dd.com/docs/reference/features) lists
-every flag.
+The [feature reference](https://tako.rust-dd.com/docs/v3/reference/features)
+lists every flag.
 
 # Learn more
 
-- [Guide](https://tako.rust-dd.com/docs), also as
-  [llms.txt](https://tako.rust-dd.com/llms.txt) for AI assistants
-- [Runnable examples](https://github.com/rust-dd/tako/tree/main/examples)
-- [Coming from Axum](https://tako.rust-dd.com/docs/getting-started/coming-from-axum)
+- [Guide](https://tako.rust-dd.com/docs/v3), also as
+  [llms.txt](https://tako.rust-dd.com/v3/llms.txt) for AI assistants
+- [Runnable examples](https://github.com/rust-dd/tako/tree/v3/examples)
+- [Coming from Axum](https://tako.rust-dd.com/docs/v3/getting-started/coming-from-axum)
 
 # Crate layout
 
 This umbrella crate stitches together the workspace sub-crates:
 
 - `tako-rs-core`: routing, handlers, middleware and plugin traits, body and
-  request types, state, signals, queue, WebSocket, plus GraphQL, gRPC, and
-  `OpenAPI` helpers
+  request types, state, signals, queue, WebSocket, SSE, file streaming, static
+  file serving, plus GraphQL, gRPC, and `OpenAPI` helpers
 - `tako-rs-extractors`: concrete request extractors (cookies, form, query,
   path, JWT, multipart, SIMD JSON, …)
 - `tako-rs-server`: HTTP/1, TLS, HTTP/3, WebTransport, raw TCP, UDP, QUIC, and
   Unix sockets, PROXY protocol, plus the Compio variants
-- `tako-rs-streams`: SSE, file streaming, and static file serving
 - `tako-rs-plugins`: built-in middleware (auth, CSRF, sessions, …) and plugins
   (CORS, compression, rate limiting, idempotency, metrics)
 

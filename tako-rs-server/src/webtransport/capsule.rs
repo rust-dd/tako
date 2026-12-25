@@ -5,8 +5,7 @@ use bytes::Buf;
 use bytes::BufMut;
 use bytes::Bytes;
 use bytes::BytesMut;
-
-use super::driver::ConnectRecv;
+use tako_rs_proto::h3::varint;
 
 const CLOSE_WEBTRANSPORT_SESSION: u64 = 0x2843;
 /// The draft caps the close reason at 1024 bytes.
@@ -27,40 +26,29 @@ pub struct WebTransportClose {
 
 /// Encodes a `CLOSE_WEBTRANSPORT_SESSION` capsule, trimming the reason to
 /// 1024 bytes on a character boundary.
-pub(super) fn encode_close(code: u32, reason: &str) -> (Bytes, String) {
+pub(crate) fn encode_close(code: u32, reason: &str) -> (Bytes, String) {
   let mut end = reason.len().min(MAX_REASON_LEN);
   while !reason.is_char_boundary(end) {
     end -= 1;
   }
   let reason = &reason[..end];
   let mut capsule = BytesMut::with_capacity(16 + reason.len());
-  put_varint(&mut capsule, CLOSE_WEBTRANSPORT_SESSION);
-  put_varint(&mut capsule, 4 + reason.len() as u64);
+  varint::encode(CLOSE_WEBTRANSPORT_SESSION, &mut capsule);
+  varint::encode(4 + reason.len() as u64, &mut capsule);
   capsule.put_u32(code);
   capsule.put_slice(reason.as_bytes());
   (capsule.freeze(), reason.to_owned())
 }
 
-/// Reads the CONNECT stream until the client ends the session with a close capsule, by finishing
-/// the stream, or by resetting it.
-pub(super) async fn watch(mut connect: ConnectRecv) -> WebTransportClose {
-  let mut buffer = BytesMut::new();
-  loop {
-    match connect.recv_data().await {
-      Ok(Some(mut data)) => {
-        buffer.put(data.copy_to_bytes(data.remaining()));
-        while let Some((kind, payload)) = next_capsule(&mut buffer) {
-          if kind == CLOSE_WEBTRANSPORT_SESSION {
-            return parse_close(payload);
-          }
-        }
-        if buffer.len() > MAX_CAPSULE_LEN {
-          return WebTransportClose::default();
-        }
-      }
-      Ok(None) | Err(_) => return WebTransportClose::default(),
+/// The session's end in the capsules `buffer` holds, if one is complete; the rest stays for
+/// the next call. A client may not make the server buffer more than one capsule's limit.
+pub(crate) fn find_close(buffer: &mut BytesMut) -> Option<WebTransportClose> {
+  while let Some((kind, payload)) = next_capsule(buffer) {
+    if kind == CLOSE_WEBTRANSPORT_SESSION {
+      return Some(parse_close(payload));
     }
   }
+  (buffer.len() > MAX_CAPSULE_LEN).then(WebTransportClose::default)
 }
 
 fn parse_close(mut payload: Bytes) -> WebTransportClose {
@@ -76,38 +64,14 @@ fn parse_close(mut payload: Bytes) -> WebTransportClose {
 
 /// Splits one complete capsule off `buffer`, if it holds one.
 fn next_capsule(buffer: &mut BytesMut) -> Option<(u64, Bytes)> {
-  let mut peek = &buffer[..];
-  let kind = get_varint(&mut peek)?;
-  let len = usize::try_from(get_varint(&mut peek)?).ok()?;
-  let header = buffer.len() - peek.len();
-  if peek.len() < len {
+  let (kind, a) = varint::decode(buffer)?;
+  let (len, b) = varint::decode(&buffer[a..])?;
+  let len = usize::try_from(len).ok()?;
+  if buffer.len() - a - b < len {
     return None;
   }
-  buffer.advance(header);
+  buffer.advance(a + b);
   Some((kind, buffer.split_to(len).freeze()))
-}
-
-fn get_varint(buf: &mut &[u8]) -> Option<u64> {
-  let first = *buf.first()?;
-  let len = 1usize << (first >> 6);
-  if buf.len() < len {
-    return None;
-  }
-  let mut value = u64::from(first & 0x3f);
-  for byte in &buf[1..len] {
-    value = (value << 8) | u64::from(*byte);
-  }
-  buf.advance(len);
-  Some(value)
-}
-
-fn put_varint(buf: &mut BytesMut, value: u64) {
-  match value {
-    0..=0x3f => buf.put_u8(value as u8),
-    0x40..=0x3fff => buf.put_u16(0x4000 | value as u16),
-    0x4000..=0x3fff_ffff => buf.put_u32(0x8000_0000 | value as u32),
-    _ => buf.put_u64(0xc000_0000_0000_0000 | value),
-  }
 }
 
 #[cfg(test)]

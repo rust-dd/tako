@@ -6,9 +6,7 @@ use std::io;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use tako_rs_core::router::Router;
-use tako_rs_core::server_support::Leased;
-use tako_rs_core::server_support::UpgradeSupervisor;
+use tako_rs_core::router::Locality;
 #[cfg(feature = "signals")]
 use tako_rs_core::signals::transport as signal_tx;
 use tako_rs_core::types::BoxError;
@@ -20,12 +18,13 @@ use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 
 use super::Peer;
-use super::Protocol;
-use super::Service;
-use super::Settings;
-use super::Wire;
-use super::serve_http;
 use crate::ServerConfig;
+use crate::server::backend::TokioTcpHandler;
+#[cfg(unix)]
+use crate::server::backend::TokioUnixHandler;
+
+mod http;
+pub(crate) use http::HttpServing;
 
 /// A Tokio listener the accept loop can drive.
 pub(crate) trait Listener: Send + 'static {
@@ -144,43 +143,125 @@ impl Listener for tokio_vsock::VsockListener {
   }
 }
 
-/// How a listener's connections become tasks.
-#[derive(Clone, Copy)]
-pub(crate) enum Spawn {
-  /// On the multi-thread runtime, where any worker may steal them.
-  Shared,
-  /// On the current thread's `LocalSet`, as a per-core worker does.
-  Local,
+/// Spawns a listener's connection: a shared one where any worker may steal it, a local one on the
+/// current thread's `LocalSet`, as a per-core worker does.
+pub(crate) fn spawn<Loc: Locality>(
+  connections: &mut JoinSet<()>,
+  connection: impl Future<Output = ()> + Send + 'static,
+) {
+  if Loc::LOCAL {
+    connections.spawn_local(connection);
+  } else {
+    connections.spawn(connection);
+  }
 }
 
-/// Serves `listener` until `stop` resolves, then drains for at most `config.drain_timeout`.
-pub(crate) async fn accept_loop<L: Listener>(
+/// What the accept loop does with each connection: serve HTTP on it or call a raw handler.
+pub(crate) trait Serving<S>: Send + Sync + 'static {
+  /// What the listener speaks, for its startup log.
+  fn name(&self) -> &'static str;
+
+  /// Whether lifecycle signals report the listener as TLS.
+  #[cfg(feature = "signals")]
+  fn is_tls(&self) -> bool {
+    false
+  }
+
+  /// Spawns the task serving one connection, which holds `lease` until it ends.
+  fn start<Loc: Locality, G: Send + 'static>(
+    &self,
+    connections: &mut JoinSet<()>,
+    connection: (S, Peer, G),
+    cancel: &CancellationToken,
+  );
+
+  /// Asks every open connection to close gracefully.
+  fn stop(&self) {}
+
+  /// Waits for what outlives its connection, such as an upgraded session.
+  fn drained(&self) -> impl Future<Output = ()> + Send {
+    async {}
+  }
+
+  /// Cancels what [`Self::drained`] waits for.
+  fn abort(&self) {}
+}
+
+/// A `Tcp` listener's handler, wrapped because the bare `dyn` type's lifetimes fail the accept
+/// loop's `Send` proof.
+pub(crate) struct RawTcp(pub(crate) TokioTcpHandler);
+
+/// A `RawUnix` listener's handler.
+#[cfg(unix)]
+pub(crate) struct RawUnix(pub(crate) TokioUnixHandler);
+
+impl Serving<TcpStream> for RawTcp {
+  fn name(&self) -> &'static str {
+    "raw TCP"
+  }
+
+  fn start<Loc: Locality, G: Send + 'static>(
+    &self,
+    connections: &mut JoinSet<()>,
+    (stream, peer, lease): (TcpStream, Peer, G),
+    _: &CancellationToken,
+  ) {
+    let handler = Arc::clone(&self.0);
+    spawn::<Loc>(connections, async move {
+      let _lease = lease;
+      let Peer::Tcp(addr) = peer else { return };
+      if let Err(err) = handler(stream, addr).await {
+        tracing::error!("TCP connection error from {addr}: {err}");
+      }
+    });
+  }
+}
+
+#[cfg(unix)]
+impl Serving<tokio::net::UnixStream> for RawUnix {
+  fn name(&self) -> &'static str {
+    "raw Unix"
+  }
+
+  fn start<Loc: Locality, G: Send + 'static>(
+    &self,
+    connections: &mut JoinSet<()>,
+    (stream, peer, lease): (tokio::net::UnixStream, Peer, G),
+    _: &CancellationToken,
+  ) {
+    let handler = Arc::clone(&self.0);
+    spawn::<Loc>(connections, async move {
+      let _lease = lease;
+      let Peer::Unix(peer) = peer else { return };
+      if let Err(err) = handler(stream, peer).await {
+        tracing::error!("Unix socket connection error: {err}");
+      }
+    });
+  }
+}
+
+/// Serves `listener` until `stop` resolves, then drains for at most `config.drain_timeout`; its
+/// connections have locality `Loc`.
+pub(crate) async fn accept_loop<Loc, L, H>(
   mut listener: L,
-  service: Service,
+  serving: H,
   config: &ServerConfig,
   stop: impl Future<Output = ()>,
-  upgrades: UpgradeSupervisor,
-  spawn: Spawn,
-) -> Result<(), BoxError> {
-  let Service {
-    router,
-    protocol,
-    alt_svc,
-  } = service;
+) -> Result<(), BoxError>
+where
+  Loc: Locality,
+  L: Listener,
+  H: Serving<L::Stream>,
+{
   let label = listener.label();
   #[cfg(feature = "signals")]
-  signal_tx::emit_server_started(&label, listener.kind(), protocol.is_tls()).await;
+  signal_tx::emit_server_started(&label, listener.kind(), serving.is_tls()).await;
   tracing::debug!(
     "Tako {} listening on {} {label}",
-    protocol.name(),
+    serving.name(),
     listener.kind()
   );
 
-  let mut settings = Settings::new(config, upgrades.registry());
-  if protocol.is_tls() {
-    settings.alt_svc = alt_svc;
-  }
-  let serving = Arc::new(Serving::new(router, protocol, settings));
   let semaphore = config
     .max_connections
     .map(|n| Arc::new(tokio::sync::Semaphore::new(n)));
@@ -219,22 +300,17 @@ pub(crate) async fn accept_loop<L: Listener>(
       None => None,
     };
 
-    let io = Leased::new(stream, (guard, permit));
-    let connection = Arc::clone(&serving).serve(io, peer, cancel.clone());
-    match spawn {
-      Spawn::Shared => connections.spawn(connection),
-      Spawn::Local => connections.spawn_local(connection),
-    };
+    let connection = (stream, peer, (guard, permit));
+    serving.start::<Loc, _>(&mut connections, connection, &cancel);
     while connections.try_join_next().is_some() {}
   }
 
   tracing::debug!("{label}: shutting down, draining connections");
   cancel.cancel();
-  serving.settings.stopping.trigger();
-  upgrades.trigger();
+  serving.stop();
   let drain = tokio::time::timeout(config.drain_timeout, async {
     while connections.join_next().await.is_some() {}
-    upgrades.join().await;
+    serving.drained().await;
   });
   if drain.await.is_err() {
     tracing::warn!(
@@ -242,181 +318,13 @@ pub(crate) async fn accept_loop<L: Listener>(
       config.drain_timeout,
       connections.len()
     );
-    upgrades.abort();
+    serving.abort();
     connections.shutdown().await;
-    upgrades.join().await;
+    serving.drained().await;
   }
 
   listener.finish();
   #[cfg(feature = "signals")]
-  signal_tx::emit_server_stopped(&label, listener.kind(), serving.protocol.is_tls()).await;
+  signal_tx::emit_server_stopped(&label, listener.kind(), serving.is_tls()).await;
   Ok(())
-}
-
-/// What every connection of one listener shares.
-struct Serving {
-  router: Arc<Router>,
-  protocol: Protocol,
-  settings: Settings,
-  #[cfg(feature = "tls")]
-  acceptor: Option<tokio_rustls::TlsAcceptor>,
-}
-
-impl Serving {
-  fn new(router: Arc<Router>, protocol: Protocol, settings: Settings) -> Self {
-    Self {
-      router,
-      #[cfg(feature = "tls")]
-      // Each listener gets its own config copy so handshakes do not share one reference count.
-      acceptor: if let Protocol::Tls(config) = &protocol {
-        Some(tokio_rustls::TlsAcceptor::from(Arc::new((**config).clone())))
-      } else {
-        None
-      },
-      protocol,
-      settings,
-    }
-  }
-
-  async fn serve<S>(
-    self: Arc<Self>,
-    #[cfg_attr(
-      not(any(feature = "proxy-protocol", feature = "http2")),
-      allow(unused_mut)
-    )]
-    mut io: S,
-    peer: Peer,
-    #[cfg_attr(
-      not(any(feature = "tls", feature = "proxy-protocol")),
-      allow(unused_variables)
-    )]
-    cancel: CancellationToken,
-  ) where
-    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
-  {
-    let result = match &self.protocol {
-      Protocol::Http1 => self.plain(io, Wire::Http1, peer).await,
-      #[cfg(feature = "http2")]
-      Protocol::Http => match super::sniff_http(&mut io, &self.settings).await {
-        Some((wire, prefix)) => {
-          let io = super::sniff::Prefixed::new(prefix, io);
-          self.plain(io, wire, peer).await
-        }
-        None => return,
-      },
-      #[cfg(feature = "http2")]
-      Protocol::H2c => self.plain(io, Wire::H2, peer).await,
-      #[cfg(feature = "tls")]
-      Protocol::Tls(_) => self.tls(io, peer, &cancel).await,
-      #[cfg(feature = "proxy-protocol")]
-      Protocol::ProxyHttp1 => {
-        let Peer::Tcp(proxy) = peer else {
-          return;
-        };
-        let read = crate::proxy_protocol::read_proxy_protocol(&mut io);
-        let header = tokio::select! {
-          () = cancel.cancelled() => return,
-          header = tokio::time::timeout(self.settings.proxy_read_timeout, read) => header,
-        };
-        match header {
-          Ok(Ok(header)) => {
-            let peer = Peer::Proxy {
-              header: Box::new(header),
-              proxy,
-            };
-            let settings = &self.settings;
-            serve_http(io, Wire::Http1, peer, None, &self.router, settings).await
-          }
-          Ok(Err(err)) => {
-            tracing::warn!("invalid PROXY protocol header from {proxy}: {err}");
-            return;
-          }
-          Err(_) => {
-            tracing::warn!("PROXY protocol header from {proxy} timed out");
-            return;
-          }
-        }
-      }
-    };
-    if let Err(err) = result {
-      tracing::debug!("connection failed: {err}");
-    }
-  }
-
-  async fn plain<S>(&self, io: S, wire: Wire, peer: Peer) -> io::Result<()>
-  where
-    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
-  {
-    #[cfg(feature = "signals")]
-    let label = peer.signal_label();
-    #[cfg(feature = "signals")]
-    if let Some(label) = &label {
-      signal_tx::emit_connection_opened(label, false, None).await;
-    }
-    let result = serve_http(io, wire, peer, None, &self.router, &self.settings).await;
-    #[cfg(feature = "signals")]
-    if let Some(label) = &label {
-      signal_tx::emit_connection_closed(label, false, None).await;
-    }
-    result
-  }
-
-  #[cfg(feature = "tls")]
-  async fn tls<S>(&self, io: S, peer: Peer, cancel: &CancellationToken) -> io::Result<()>
-  where
-    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
-  {
-    let Some(acceptor) = &self.acceptor else {
-      return Ok(());
-    };
-    let timeout = self.settings.tls_handshake_timeout;
-    let handshake = tokio::select! {
-      biased;
-      () = cancel.cancelled() => return Ok(()),
-      result = tokio::time::timeout(timeout, acceptor.accept(io)) => result,
-    };
-    let stream = match handshake {
-      Ok(Ok(stream)) => stream,
-      Ok(Err(err)) => {
-        tracing::debug!("TLS handshake failed: {err}");
-        return Ok(());
-      }
-      Err(_) => {
-        tracing::warn!("TLS handshake timed out after {timeout:?}");
-        return Ok(());
-      }
-    };
-    let (_, session) = stream.get_ref();
-    let alpn = session.alpn_protocol().map(bytes::Bytes::copy_from_slice);
-    let wire = Wire::from_alpn(alpn.as_deref());
-    let tls = tako_rs_core::conn_info::TlsInfo {
-      alpn,
-      sni: session.server_name().map(Arc::<str>::from),
-      version: session.protocol_version().map(tls_version),
-    };
-
-    #[cfg(feature = "signals")]
-    let label = peer.signal_label();
-    #[cfg(feature = "signals")]
-    if let Some(label) = &label {
-      signal_tx::emit_connection_opened(label, true, None).await;
-    }
-    let result = serve_http(stream, wire, peer, Some(tls), &self.router, &self.settings).await;
-    #[cfg(feature = "signals")]
-    if let Some(label) = &label {
-      signal_tx::emit_connection_closed(label, true, None).await;
-    }
-    result
-  }
-}
-
-#[cfg(feature = "tls")]
-fn tls_version(version: rustls::ProtocolVersion) -> &'static str {
-  match version {
-    rustls::ProtocolVersion::TLSv1_3 => "TLSv1.3",
-    rustls::ProtocolVersion::TLSv1_2 => "TLSv1.2",
-    rustls::ProtocolVersion::TLSv1_1 => "TLSv1.1",
-    rustls::ProtocolVersion::TLSv1_0 => "TLSv1.0",
-    _ => "unknown",
-  }
 }

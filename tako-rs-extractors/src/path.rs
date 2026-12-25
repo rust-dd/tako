@@ -27,6 +27,7 @@ use serde::de::DeserializeOwned;
 use tako_rs_core::extractors::Entries;
 use tako_rs_core::extractors::FromRequest;
 use tako_rs_core::extractors::FromRequestParts;
+use tako_rs_core::extractors::Ready;
 use tako_rs_core::extractors::params::Params;
 use tako_rs_core::extractors::params::ParamsError;
 use tako_rs_core::types::Request;
@@ -53,6 +54,7 @@ pub struct RawPath(pub String);
 
 impl<'a> FromRequest<'a> for RawPath {
   type Error = Infallible;
+  const READY: Ready = Ready::Always;
 
   fn from_request(
     req: &'a mut Request,
@@ -63,6 +65,7 @@ impl<'a> FromRequest<'a> for RawPath {
 
 impl<'a> FromRequestParts<'a> for RawPath {
   type Error = Infallible;
+  const READY: Ready = Ready::Always;
 
   fn from_request_parts(
     parts: &'a mut Parts,
@@ -101,6 +104,7 @@ where
 {
   type Error = ParamsError;
   const ENTRIES: Entries = Entries::PARAMS;
+  const READY: Ready = Ready::Always;
 
   fn from_request(
     req: &'a mut Request,
@@ -115,6 +119,7 @@ where
 {
   type Error = ParamsError;
   const ENTRIES: Entries = Entries::PARAMS;
+  const READY: Ready = Ready::Always;
 
   fn from_request_parts(
     parts: &'a mut Parts,

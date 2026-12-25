@@ -7,6 +7,7 @@ use http::StatusCode;
 use http::header;
 use tako_rs_core::middleware::Next;
 use tako_rs_core::responder::Responder;
+use tako_rs_core::router::Mode;
 use tako_rs_core::types::Request;
 use tako_rs_core::types::Response;
 
@@ -56,7 +57,11 @@ impl StoredCsrf {
     })
   }
 
-  pub(crate) async fn handle(&self, request: Request, next: Next) -> StoreResult<Response> {
+  pub(crate) async fn handle<M: Mode>(
+    &self,
+    request: Request,
+    next: Next<M>,
+  ) -> StoreResult<Response> {
     let Some(session) = request.extensions().get::<Session>().cloned() else {
       return Ok(
         (

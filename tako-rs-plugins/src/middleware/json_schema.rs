@@ -2,7 +2,6 @@
 //! `application/problem+json`. Bodies are buffered, so mount it only where needed.
 
 use std::future::Future;
-use std::pin::Pin;
 use std::sync::Arc;
 
 use http::HeaderValue;
@@ -12,8 +11,9 @@ use http_body_util::BodyExt;
 use jsonschema::Validator;
 use serde_json::Value;
 use tako_rs_core::body::TakoBody;
-use tako_rs_core::middleware::IntoMiddleware;
+use tako_rs_core::middleware::Middleware;
 use tako_rs_core::middleware::Next;
+use tako_rs_core::router::Mode;
 use tako_rs_core::types::Request;
 use tako_rs_core::types::Response;
 
@@ -88,85 +88,75 @@ fn problem(status: StatusCode, errors: &[String]) -> Response {
   resp
 }
 
-impl IntoMiddleware for JsonSchema {
-  fn into_middleware(
-    self,
-  ) -> impl Fn(Request, Next) -> Pin<Box<dyn Future<Output = Response> + Send + 'static>>
-  + Clone
-  + Send
-  + Sync
-  + 'static {
-    let validator = self.validator;
+impl<M: Mode> Middleware<M> for JsonSchema {
+  fn call(&self, req: Request, next: Next<M>) -> impl Future<Output = Response> + 'static {
+    let validator = self.validator.clone();
     let target = self.target;
     let max_bytes = self.max_bytes;
-
-    move |req: Request, next: Next| {
-      let validator = validator.clone();
-      Box::pin(async move {
-        match target {
-          ValidateTarget::Request => {
-            if !is_json(req.headers().get(CONTENT_TYPE)) {
-              return next.run(req).await;
-            }
-            let (parts, body) = req.into_parts();
-            let limited = http_body_util::Limited::new(body, max_bytes);
-            let collected = match limited.collect().await {
-              Ok(c) => c.to_bytes(),
-              Err(_) => {
-                return http::Response::builder()
-                  .status(StatusCode::PAYLOAD_TOO_LARGE)
-                  .body(TakoBody::empty())
-                  .expect("valid 413");
-              }
-            };
-            match serde_json::from_slice::<Value>(&collected) {
-              Ok(value) => {
-                let errors: Vec<String> = validator
-                  .iter_errors(&value)
-                  .map(|e| e.to_string())
-                  .collect();
-                if !errors.is_empty() {
-                  return problem(StatusCode::BAD_REQUEST, &errors);
-                }
-                let new_req = http::Request::from_parts(parts, TakoBody::from(collected));
-                next.run(new_req).await
-              }
-              Err(e) => problem(StatusCode::BAD_REQUEST, &[e.to_string()]),
-            }
+    async move {
+      match target {
+        ValidateTarget::Request => {
+          if !is_json(req.headers().get(CONTENT_TYPE)) {
+            return next.run(req).await;
           }
-          ValidateTarget::Response => {
-            let resp = next.run(req).await;
-            if !is_json(resp.headers().get(CONTENT_TYPE)) {
-              return resp;
+          let (parts, body) = req.into_parts();
+          let limited = http_body_util::Limited::new(body, max_bytes);
+          let collected = match limited.collect().await {
+            Ok(c) => c.to_bytes(),
+            Err(_) => {
+              return http::Response::builder()
+                .status(StatusCode::PAYLOAD_TOO_LARGE)
+                .body(TakoBody::empty())
+                .expect("valid 413");
             }
-            let (parts, body) = resp.into_parts();
-            let limited = http_body_util::Limited::new(body, max_bytes);
-            let collected = match limited.collect().await {
-              Ok(c) => c.to_bytes(),
-              Err(_) => {
-                // Partially consumed, so the original body cannot be replayed.
-                return http::Response::builder()
-                  .status(StatusCode::INTERNAL_SERVER_ERROR)
-                  .body(TakoBody::empty())
-                  .expect("valid 500");
+          };
+          match serde_json::from_slice::<Value>(&collected) {
+            Ok(value) => {
+              let errors: Vec<String> = validator
+                .iter_errors(&value)
+                .map(|e| e.to_string())
+                .collect();
+              if !errors.is_empty() {
+                return problem(StatusCode::BAD_REQUEST, &errors);
               }
-            };
-            match serde_json::from_slice::<Value>(&collected) {
-              Ok(value) => {
-                let errors: Vec<String> = validator
-                  .iter_errors(&value)
-                  .map(|e| e.to_string())
-                  .collect();
-                if !errors.is_empty() {
-                  return problem(StatusCode::INTERNAL_SERVER_ERROR, &errors);
-                }
-                http::Response::from_parts(parts, TakoBody::from(collected))
-              }
-              Err(_) => http::Response::from_parts(parts, TakoBody::from(collected)),
+              let new_req = http::Request::from_parts(parts, TakoBody::from(collected));
+              next.run(new_req).await
             }
+            Err(e) => problem(StatusCode::BAD_REQUEST, &[e.to_string()]),
           }
         }
-      })
+        ValidateTarget::Response => {
+          let resp = next.run(req).await;
+          if !is_json(resp.headers().get(CONTENT_TYPE)) {
+            return resp;
+          }
+          let (parts, body) = resp.into_parts();
+          let limited = http_body_util::Limited::new(body, max_bytes);
+          let collected = match limited.collect().await {
+            Ok(c) => c.to_bytes(),
+            Err(_) => {
+              // Partially consumed, so the original body cannot be replayed.
+              return http::Response::builder()
+                .status(StatusCode::INTERNAL_SERVER_ERROR)
+                .body(TakoBody::empty())
+                .expect("valid 500");
+            }
+          };
+          match serde_json::from_slice::<Value>(&collected) {
+            Ok(value) => {
+              let errors: Vec<String> = validator
+                .iter_errors(&value)
+                .map(|e| e.to_string())
+                .collect();
+              if !errors.is_empty() {
+                return problem(StatusCode::INTERNAL_SERVER_ERROR, &errors);
+              }
+              http::Response::from_parts(parts, TakoBody::from(collected))
+            }
+            Err(_) => http::Response::from_parts(parts, TakoBody::from(collected)),
+          }
+        }
+      }
     }
   }
 }

@@ -51,6 +51,16 @@ impl BodyDecoder {
     self.state == State::Done
   }
 
+  /// Body bytes still to come when the framing says how many; `None` for a chunked body.
+  #[must_use]
+  pub fn remaining(&self) -> Option<u64> {
+    match self.state {
+      State::Length(left) => Some(left),
+      State::Done => Some(0),
+      _ => None,
+    }
+  }
+
   /// Takes the next piece of body off `buf`. Data comes out as slices of the buffer.
   ///
   /// # Errors

@@ -7,6 +7,7 @@ use http::header;
 
 use crate::extractors::FromRequest;
 use crate::extractors::FromRequestParts;
+use crate::extractors::Ready;
 use crate::responder::Responder;
 use crate::types::Request;
 use crate::types::Response;
@@ -44,6 +45,7 @@ pub(super) fn negotiate(headers: &HeaderMap) -> Result<GraphQLProtocol, GraphQLP
 
 impl<'a> FromRequestParts<'a> for GraphQLProtocol {
   type Error = GraphQLProtocolRejection;
+  const READY: Ready = Ready::Always;
 
   fn from_request_parts(
     parts: &'a mut http::request::Parts,
@@ -54,6 +56,7 @@ impl<'a> FromRequestParts<'a> for GraphQLProtocol {
 
 impl<'a> FromRequest<'a> for GraphQLProtocol {
   type Error = GraphQLProtocolRejection;
+  const READY: Ready = Ready::Always;
 
   fn from_request(
     req: &'a mut Request,

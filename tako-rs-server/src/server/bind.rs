@@ -20,17 +20,14 @@ use crate::serve::Protocol;
 pub(crate) enum Serve<B: Runtime> {
   Http(Protocol),
   #[cfg(feature = "http3")]
-  H3(Arc<crate::h3_common::endpoint::ConnectionConfig>),
+  H3(Arc<crate::quic::ConnectionConfig>),
   Tcp(B::TcpHandler),
   #[cfg(feature = "udp")]
   Udp(B::UdpHandler),
   #[cfg(unix)]
   RawUnix(B::UnixHandler),
   #[cfg(feature = "http3")]
-  Quic(
-    Arc<crate::h3_common::endpoint::ConnectionConfig>,
-    B::QuicHandler,
-  ),
+  Quic(Arc<crate::quic::ConnectionConfig>, B::QuicHandler),
 }
 
 /// One worker's socket for a listener.
@@ -62,6 +59,7 @@ pub(crate) struct Bound<B: Runtime> {
 pub(crate) fn bind<B: Runtime>(
   listeners: Vec<(Spec<B>, Address)>,
   workers: usize,
+  #[cfg_attr(not(feature = "http3"), allow(unused_variables))] quic_drivers: usize,
   backlog: i32,
   #[cfg_attr(not(feature = "http3"), allow(unused_variables))] config: &crate::ServerConfig,
   #[cfg(feature = "http3-qlog")] qlog_dir: Option<&std::path::Path>,
@@ -80,7 +78,12 @@ pub(crate) fn bind<B: Runtime>(
       qlog_dir,
     )?;
     let sockets = if datagram {
-      datagram_sockets(place, workers)?
+      let (count, buffer, shareable) = match serve {
+        #[cfg(feature = "http3")]
+        Serve::H3(_) | Serve::Quic(..) => (quic_drivers, config.h3_socket_buffer, false),
+        _ => (workers, None, true),
+      };
+      datagram_sockets(place, count, buffer, shareable)?
     } else {
       stream_sockets(&serve, place, workers, backlog)?
     };
@@ -108,7 +111,7 @@ fn serve<B: Runtime>(
     #[cfg(feature = "http3")]
     Kind::H3(cert) => {
       let tls = crate::build_rustls_server_config(&cert, vec![b"h3".to_vec()])?;
-      let connections = crate::h3_common::endpoint::ConnectionConfig::for_listener(
+      let connections = crate::quic::ConnectionConfig::for_listener(
         &tls,
         config,
         #[cfg(feature = "http3-qlog")]
@@ -124,7 +127,7 @@ fn serve<B: Runtime>(
     #[cfg(feature = "http3")]
     Kind::Quic(cert, handler) => {
       let tls = crate::build_rustls_server_config(&cert, vec![b"h3".to_vec()])?;
-      let connections = crate::h3_common::endpoint::ConnectionConfig::for_raw(
+      let connections = crate::quic::ConnectionConfig::for_raw(
         &tls,
         config,
         #[cfg(feature = "http3-qlog")]
@@ -230,10 +233,15 @@ fn stream_sockets<B: Runtime>(
       );
       sockets
     }
+    #[cfg(any(feature = "http3", feature = "udp"))]
+    Where::UdpSocket(_) => return Err("HTTP, TCP and Unix listeners need a stream socket".into()),
     #[cfg(all(target_os = "linux", feature = "vsock"))]
     Where::Vsock { cid, port } => {
       if let Some(what) = tcp_only {
         return Err(format!("{what} need a TCP address").into());
+      }
+      if !B::VSOCK {
+        return Err("compio has no vsock sockets; `Vsock` listens on `Backend::Tokio` only".into());
       }
       if workers != 1 {
         return Err("vsock listeners need the multi-threaded server".into());
@@ -243,23 +251,42 @@ fn stream_sockets<B: Runtime>(
   })
 }
 
+/// `workers` sockets on one UDP address. An inherited socket goes to every worker only when
+/// `shareable`: a QUIC driver must see every datagram of its connections, so one reads it.
 #[cfg_attr(
   not(any(feature = "http3", feature = "udp")),
   allow(unused_variables, clippy::needless_pass_by_value)
 )]
-fn datagram_sockets(place: Where, workers: usize) -> Result<Vec<Socket>, ServerError> {
+fn datagram_sockets(
+  place: Where,
+  workers: usize,
+  buffer: Option<usize>,
+  shareable: bool,
+) -> Result<Vec<Socket>, ServerError> {
   #[cfg(any(feature = "http3", feature = "udp"))]
-  if let Where::Socket(addr) = place {
-    return Ok(
-      socket::bind_udp_group(addr?, workers)?
-        .into_iter()
-        .map(Socket::Udp)
-        .collect(),
-    );
+  match place {
+    Where::Socket(addr) => {
+      return Ok(
+        socket::bind_udp_group(addr?, workers, buffer)?
+          .into_iter()
+          .map(Socket::Udp)
+          .collect(),
+      );
+    }
+    Where::UdpSocket(udp) => {
+      udp.set_nonblocking(true)?;
+      let mut sockets = Vec::with_capacity(workers);
+      for _ in 1..if shareable { workers } else { 1 } {
+        sockets.push(Socket::Udp(udp.try_clone()?));
+      }
+      sockets.insert(0, Socket::Udp(udp));
+      return Ok(sockets);
+    }
+    _ => {}
   }
   Err(ServerError::from(io::Error::new(
     io::ErrorKind::InvalidInput,
-    "HTTP/3, QUIC and UDP listeners need a UDP socket address",
+    "HTTP/3, QUIC and UDP listeners need a UDP socket or address",
   )))
 }
 

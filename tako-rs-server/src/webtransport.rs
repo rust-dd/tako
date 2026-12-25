@@ -2,8 +2,6 @@
 //! and each QUIC connection carries one session while its other requests still reach the router.
 //!
 //! ```rust,no_run
-//! # #[cfg(not(feature = "compio"))]
-//! # mod example {
 //! use tako::Method;
 //! use tako::router::Router;
 //! use tako::webtransport::{WebTransport, WebTransportSession};
@@ -24,7 +22,6 @@
 //!   router.route(Method::CONNECT, "/echo", echo);
 //!   router
 //! }
-//! # }
 //! ```
 
 use std::future::Future;
@@ -38,20 +35,36 @@ use tako_rs_core::responder::Responder;
 use tako_rs_core::types::Request;
 use tako_rs_core::types::Response;
 
-mod capsule;
-mod driver;
-mod requests;
-mod session;
-mod stream;
+pub(crate) mod capsule;
+pub(crate) mod session;
 pub(crate) mod upgrade;
 
 pub use capsule::WebTransportClose;
-pub use h3::webtransport::SessionId;
 pub use session::WebTransportSession;
-pub use stream::BidiStream;
-pub use stream::RecvStream;
-pub use stream::SendStream;
-use upgrade::SessionSlot;
+use upgrade::SessionHandler;
+pub(crate) use upgrade::SessionSlot;
+
+/// Identifies a WebTransport session: the stream ID of its CONNECT request.
+#[derive(Debug, Copy, Clone, Eq, PartialEq, Ord, PartialOrd, Hash)]
+pub struct SessionId(pub(crate) u64);
+
+impl TryFrom<u64> for SessionId {
+  type Error = u64;
+
+  /// Fails, returning the value, above the largest QUIC stream ID.
+  fn try_from(id: u64) -> Result<Self, u64> {
+    if id > tako_rs_proto::h3::varint::MAX {
+      return Err(id);
+    }
+    Ok(Self(id))
+  }
+}
+
+impl From<SessionId> for u64 {
+  fn from(id: SessionId) -> Self {
+    id.0
+  }
+}
 
 /// Extractor for an HTTP/3 extended CONNECT with `:protocol = webtransport`; any other request is
 /// rejected with [`WebTransportRejection`].
@@ -62,29 +75,25 @@ pub struct WebTransport {
 impl WebTransport {
   /// Accepts the session and returns the handler's `200 OK`; `handler` runs once it is sent.
   /// Returning a non-2xx response instead rejects the session.
-  #[cfg(not(feature = "compio"))]
   pub fn on_session<F, Fut>(self, handler: F) -> Response
   where
     F: FnOnce(WebTransportSession) -> Fut + Send + 'static,
     Fut: Future<Output = ()> + Send + 'static,
   {
-    self
-      .slot
-      .fill(Box::new(move |session| Box::pin(handler(session))));
+    let handler = SessionHandler::Shared(Box::new(move |session| Box::pin(handler(session))));
+    self.slot.fill(handler);
     Response::new(TakoBody::empty())
   }
 
-  /// Accepts the session and returns the handler's `200 OK`; `handler` runs on the connection's
-  /// thread once it is sent, so need not be `Send`. A non-2xx response instead rejects the session.
-  #[cfg(feature = "compio")]
-  pub fn on_session<F, Fut>(self, handler: F) -> Response
+  /// [`Self::on_session`] for a handler whose future need not be `Send`: it runs on the
+  /// thread-per-core worker that serves the connection, and a multi-threaded server answers 500.
+  pub fn on_session_local<F, Fut>(self, handler: F) -> Response
   where
     F: FnOnce(WebTransportSession) -> Fut + Send + 'static,
     Fut: Future<Output = ()> + 'static,
   {
-    self
-      .slot
-      .fill(Box::new(move |session| Box::pin(handler(session))));
+    let handler = SessionHandler::Local(Box::new(move |session| Box::pin(handler(session))));
+    self.slot.fill(handler);
     Response::new(TakoBody::empty())
   }
 }

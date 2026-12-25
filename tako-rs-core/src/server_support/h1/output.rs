@@ -54,6 +54,14 @@ impl Output {
     piece.fits
   }
 
+  /// [`body`](Self::body) for bytes the response owns, copied unless they are large.
+  pub(super) fn body_owned(&mut self, encoder: &mut BodyEncoder, data: Vec<u8>) -> bool {
+    if data.len() > COPY_LIMIT {
+      return self.body(encoder, Bytes::from(data));
+    }
+    encoder.encode_slice(&mut self.buf, &data)
+  }
+
   /// Ends the body; `false` when it fell short of the declared length.
   pub(super) fn end_body(&mut self, encoder: BodyEncoder, trailers: Option<&HeaderMap>) -> bool {
     let fields = trailers

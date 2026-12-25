@@ -24,13 +24,12 @@ tako-rs-extractors = { workspace = true }
 tako-rs-macros = { workspace = true }
 tako-rs-plugins = { workspace = true }
 tako-rs-server = { workspace = true }
-tako-rs-streams = { workspace = true }
 tikv-jemallocator = { workspace = true, optional = true }
 
 [features]
 default = []
 ws = ["tako-rs-core/ws"]
-sse = ["tako-rs-streams/sse"]
+sse = ["tako-rs-core/sse"]
 proxy-protocol = ["tako-rs-server/proxy-protocol"]
 udp = ["tako-rs-server/udp"]
 queue-cron = ["tako-rs-core/queue-cron"]
@@ -49,10 +48,10 @@ http3-qlog = ["http3", "tako-rs-server/http3-qlog"]
 webtransport = ["http3", "tako-rs-server/webtransport", "tako-rs-core/webtransport"]
 
 # Compio runtime
-compio = ["tako-rs-core/compio", "tako-rs-extractors/compio", "tako-rs-server/compio", "tako-rs-streams/compio", "tako-rs-plugins/compio"]
+compio = ["tako-rs-core/compio", "tako-rs-extractors/compio", "tako-rs-server/compio", "tako-rs-plugins/compio"]
 
 # Body/streaming features
-file-stream = ["tako-rs-streams/file-stream", "tako-rs-core/file-stream"]
+file-stream = ["tako-rs-core/file-stream"]
 
 # Extractors
 multipart = ["tako-rs-extractors/multipart", "tako-rs-core/multipart"]
@@ -82,6 +81,8 @@ vespera = ["tako-rs-core/vespera"]
 tako-tracing = ["tako-rs-core/tako-tracing", "tako-rs-server/tako-tracing"]
 zstd = ["tako-rs-plugins/zstd", "tako-rs-core/zstd", "plugins"]
 jemalloc = ["dep:tikv-jemallocator"]
+# Thread-per-core servers run `Router::local()`, whose futures need not be `Send`; nightly only.
+local-router = ["tako-rs-core/local-router", "tako-rs-plugins/local-router", "tako-rs-server/local-router"]
 ip-filter = ["tako-rs-plugins/ip-filter"]
 hmac-signature = ["tako-rs-plugins/hmac-signature"]
 json-schema = ["tako-rs-plugins/json-schema"]

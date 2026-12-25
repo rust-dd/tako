@@ -25,35 +25,29 @@ pub use tls_cert::TlsCert;
 #[cfg(feature = "tls")]
 pub use tls_cert::build_rustls_server_config;
 
-mod h1_settings;
-#[cfg(feature = "http2")]
-mod h2_settings;
-
-#[cfg(feature = "compio")]
-mod server_compio;
-
 #[cfg(feature = "http3")]
-mod h3_common;
+mod h3;
+#[cfg(feature = "http3")]
+mod quic;
+#[cfg(feature = "http3")]
+pub use quic::BidiStream;
+#[cfg(feature = "http3")]
+pub use quic::DatagramError;
+#[cfg(feature = "http3")]
+pub use quic::QuicError;
+#[cfg(feature = "http3")]
+pub use quic::RawQuicSession;
+#[cfg(feature = "http3")]
+pub use quic::RecvStream;
+#[cfg(feature = "http3")]
+pub use quic::SendStream;
 
 #[cfg(feature = "webtransport")]
 #[cfg_attr(docsrs, doc(cfg(feature = "webtransport")))]
 pub mod webtransport;
 
-#[cfg(all(feature = "http3", not(feature = "compio")))]
-mod server_h3;
-
-#[cfg(feature = "http3")]
-mod server_quic;
-#[cfg(feature = "http3")]
-pub use server_quic::RawQuicSession;
-
-mod server_tcp;
-
 #[cfg(feature = "udp")]
 mod server_udp;
-
-#[cfg(unix)]
-mod server_unix;
 
 #[cfg(feature = "proxy-protocol")]
 #[cfg_attr(docsrs, doc(cfg(feature = "proxy-protocol")))]

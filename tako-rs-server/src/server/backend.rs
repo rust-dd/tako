@@ -1,10 +1,23 @@
 //! The runtimes a server runs on.
 
-use std::future::Future;
-use std::io;
-use std::net::SocketAddr;
-use std::pin::Pin;
-use std::sync::Arc;
+#[cfg(feature = "compio")]
+mod compio;
+pub(super) mod tokio;
+
+#[cfg(feature = "compio")]
+pub use self::compio::Compio;
+#[cfg(feature = "compio")]
+pub(crate) use self::compio::CompioTcpHandler;
+#[cfg(all(feature = "udp", feature = "compio"))]
+pub(crate) use self::compio::CompioUdpHandler;
+#[cfg(all(unix, feature = "compio"))]
+pub(crate) use self::compio::CompioUnixHandler;
+pub use self::tokio::Tokio;
+pub(crate) use self::tokio::TokioTcpHandler;
+#[cfg(feature = "udp")]
+pub(crate) use self::tokio::TokioUdpHandler;
+#[cfg(unix)]
+pub(crate) use self::tokio::TokioUnixHandler;
 
 /// Picks a server's runtime: `Backend::Tokio`, or `Backend::Compio` with the `compio` feature.
 #[derive(Debug, Clone, Copy)]
@@ -15,45 +28,56 @@ pub struct Backend;
   reason = "they read as enum variants where a server picks its runtime"
 )]
 impl Backend {
-  #[cfg(not(feature = "compio"))]
   pub const Tokio: Tokio = Tokio;
   #[cfg(feature = "compio")]
   pub const Compio: Compio = Compio;
 }
 
-/// Tokio: a current-thread runtime per core, or one work-stealing runtime.
-#[cfg(not(feature = "compio"))]
-#[derive(Debug, Clone, Copy, Default)]
-pub struct Tokio;
-
-/// Compio: a completion-based runtime per core, on `io_uring`, IOCP or kqueue.
-#[cfg(feature = "compio")]
-#[derive(Debug, Clone, Copy, Default)]
-pub struct Compio;
-
 pub(crate) mod sealed {
-  pub trait Sealed {}
-}
+  use std::sync::Arc;
 
-#[cfg(not(feature = "compio"))]
-impl sealed::Sealed for Tokio {}
-#[cfg(feature = "compio")]
-impl sealed::Sealed for Compio {}
+  use crate::serve::mode::ServeMode;
+  use crate::server::balance::WorkerBalance;
+  use crate::server::error::WorkerError;
+  use crate::server::handle::Supervisor;
+  use crate::server::per_core::WorkerListener;
+  use crate::server::run::Context;
+
+  #[allow(
+    private_interfaces,
+    private_bounds,
+    reason = "sealed: only this crate names, implements or calls it"
+  )]
+  pub trait Sealed: Sized {
+    type TcpHandler: Clone + Send + Sync + 'static;
+    #[cfg(feature = "udp")]
+    type UdpHandler: Clone + Send + Sync + 'static;
+    #[cfg(unix)]
+    type UnixHandler: Clone + Send + Sync + 'static;
+    #[cfg(feature = "http3")]
+    type QuicHandler: Clone + Send + Sync + 'static;
+
+    /// Whether a worker can hand an accepted connection to another one.
+    const MOVES_CONNECTIONS: bool;
+
+    /// Whether it has vsock sockets, which compio lacks.
+    #[cfg(all(target_os = "linux", feature = "vsock"))]
+    const VSOCK: bool;
+
+    /// Runs worker `id` on a runtime of its own until its listeners stop.
+    fn run_worker<M: ServeMode>(
+      id: usize,
+      listeners: Vec<WorkerListener<Self, WorkerBalance>>,
+      ctx: Context<M>,
+      supervisor: &Arc<Supervisor>,
+    ) -> Result<(), WorkerError>
+    where
+      Self: super::Runtime;
+  }
+}
 
 /// A runtime a thread-per-core server can run on.
-pub trait Runtime: sealed::Sealed + Copy + Send + 'static {
-  #[doc(hidden)]
-  type TcpHandler: Clone + Send + Sync + 'static;
-  #[doc(hidden)]
-  #[cfg(feature = "udp")]
-  type UdpHandler: Clone + Send + Sync + 'static;
-  #[doc(hidden)]
-  #[cfg(unix)]
-  type UnixHandler: Clone + Send + Sync + 'static;
-  #[doc(hidden)]
-  #[cfg(feature = "http3")]
-  type QuicHandler: Clone + Send + Sync + 'static;
-}
+pub trait Runtime: sealed::Sealed + Copy + Send + 'static {}
 
 /// A runtime whose threads share one task queue and steal from each other.
 #[diagnostic::on_unimplemented(
@@ -61,84 +85,3 @@ pub trait Runtime: sealed::Sealed + Copy + Send + 'static {
   label = "use `.thread_per_core(Backend::Compio)` instead"
 )]
 pub trait WorkStealing: Runtime {}
-
-#[cfg(not(feature = "compio"))]
-pub(crate) type TokioTcpHandler = Arc<
-  dyn Fn(tokio::net::TcpStream, SocketAddr) -> Pin<Box<dyn Future<Output = io::Result<()>> + Send>>
-    + Send
-    + Sync,
->;
-
-#[cfg(all(feature = "udp", not(feature = "compio")))]
-pub(crate) type TokioUdpHandler = Arc<
-  dyn Fn(Vec<u8>, SocketAddr, Arc<tokio::net::UdpSocket>) -> Pin<Box<dyn Future<Output = ()> + Send>>
-    + Send
-    + Sync,
->;
-
-#[cfg(all(unix, not(feature = "compio")))]
-pub(crate) type TokioUnixHandler = Arc<
-  dyn Fn(
-      tokio::net::UnixStream,
-      tako_rs_core::conn_info::UnixPeerAddr,
-    ) -> Pin<Box<dyn Future<Output = io::Result<()>> + Send>>
-    + Send
-    + Sync,
->;
-
-#[cfg(all(feature = "http3", not(feature = "compio")))]
-pub(crate) type TokioQuicHandler =
-  Arc<dyn Fn(crate::RawQuicSession) -> Pin<Box<dyn Future<Output = ()> + Send>> + Send + Sync>;
-
-#[cfg(not(feature = "compio"))]
-impl Runtime for Tokio {
-  type TcpHandler = TokioTcpHandler;
-  #[cfg(feature = "udp")]
-  type UdpHandler = TokioUdpHandler;
-  #[cfg(unix)]
-  type UnixHandler = TokioUnixHandler;
-  #[cfg(feature = "http3")]
-  type QuicHandler = TokioQuicHandler;
-}
-
-#[cfg(not(feature = "compio"))]
-impl WorkStealing for Tokio {}
-
-#[cfg(feature = "compio")]
-pub(crate) type CompioTcpHandler = Arc<
-  dyn Fn(compio::net::TcpStream, SocketAddr) -> Pin<Box<dyn Future<Output = io::Result<()>>>>
-    + Send
-    + Sync,
->;
-
-#[cfg(all(feature = "udp", feature = "compio"))]
-pub(crate) type CompioUdpHandler = Arc<
-  dyn Fn(Vec<u8>, SocketAddr, Arc<compio::net::UdpSocket>) -> Pin<Box<dyn Future<Output = ()>>>
-    + Send
-    + Sync,
->;
-
-#[cfg(all(unix, feature = "compio"))]
-pub(crate) type CompioUnixHandler = Arc<
-  dyn Fn(
-      compio::net::UnixStream,
-      tako_rs_core::conn_info::UnixPeerAddr,
-    ) -> Pin<Box<dyn Future<Output = io::Result<()>>>>
-    + Send
-    + Sync,
->;
-
-#[cfg(all(feature = "http3", feature = "compio"))]
-pub(crate) type CompioQuicHandler =
-  Arc<dyn Fn(crate::RawQuicSession) -> Pin<Box<dyn Future<Output = ()>>> + Send + Sync>;
-
-#[cfg(feature = "compio")]
-impl Runtime for Compio {
-  type TcpHandler = CompioTcpHandler;
-  #[cfg(feature = "udp")]
-  type UdpHandler = CompioUdpHandler;
-  #[cfg(unix)]
-  type UnixHandler = CompioUnixHandler;
-  #[cfg(feature = "http3")]
-  type QuicHandler = CompioQuicHandler;
-}

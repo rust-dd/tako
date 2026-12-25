@@ -5,10 +5,10 @@ use std::time::Duration;
 mod validation;
 pub use validation::ServerConfigError;
 
-/// QUIC congestion controller for HTTP/3, from `quinn::congestion` without a quinn dependency.
+/// QUIC congestion controller of HTTP/3 and raw QUIC connections.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum H3Congestion {
-  /// CUBIC — quinn's default and the most widely deployed.
+  /// CUBIC — the default and the most widely deployed.
   #[default]
   Cubic,
   /// `NewReno` — older, conservative.
@@ -36,13 +36,14 @@ pub struct ServerConfig {
   pub h2_max_send_buf_size: usize,
   /// HTTP/2 keep-alive ping interval. `None` or zero disables.
   pub h2_keep_alive_interval: Option<Duration>,
-  /// HTTP/3 cap on concurrent client-initiated bidirectional streams. Maps to
-  /// `quinn::TransportConfig::max_concurrent_bidi_streams`.
+  /// Cap on concurrent client-initiated bidirectional QUIC streams: HTTP/3 requests and
+  /// WebTransport streams.
   pub h3_max_concurrent_bidi_streams: u32,
-  /// HTTP/3 cap on concurrent client-initiated unidirectional streams. Maps to
-  /// `quinn::TransportConfig::max_concurrent_uni_streams`.
+  /// Cap on concurrent client-initiated unidirectional QUIC streams; HTTP/3 listeners allow at
+  /// least 3, for the client's control and QPACK streams.
   pub h3_max_concurrent_uni_streams: u32,
-  /// HTTP/3 idle timeout without QUIC packets in either direction; `None` keeps quinn's default.
+  /// Idle timeout without QUIC packets in either direction, 30 s by default; zero disables it
+  /// and `None` also means 30 s.
   pub h3_max_idle_timeout: Option<Duration>,
   /// HTTP/3 congestion controller, CUBIC by default.
   pub h3_congestion: H3Congestion,
@@ -52,9 +53,12 @@ pub struct ServerConfig {
   /// Sends a QUIC Retry to every unvalidated client address, which stops spoofed-source
   /// amplification at the cost of one round-trip per new client.
   pub h3_use_retry: bool,
-  /// How long in-flight HTTP/3 streams may finish after a connection's GOAWAY; capped at
-  /// `drain_timeout`.
+  /// How long in-flight HTTP/3 streams may finish after a connection's GOAWAY, and a session's
+  /// streams after its WebTransport or raw QUIC handler returns; capped at `drain_timeout`.
   pub h3_goaway_grace: Duration,
+  /// `SO_RCVBUF` and `SO_SNDBUF` of HTTP/3 and raw QUIC sockets, 2 MiB by default; `None` keeps
+  /// the kernel's. Linux caps them at `net.core.rmem_max` and `wmem_max`, and the server warns.
+  pub h3_socket_buffer: Option<usize>,
   /// Cap on concurrent connections, `None` for none; an upgraded connection such as a WebSocket
   /// counts until its socket closes. Raw TCP, Unix and QUIC connections count until their
   /// handler returns.
@@ -66,7 +70,8 @@ pub struct ServerConfig {
   /// Deadline for the client's TLS handshake, 10 s by default, so a stalled one (TLS slowloris)
   /// cannot hold a `max_connections` slot.
   pub tls_handshake_timeout: Duration,
-  /// Backoff schedule for `accept()` errors such as EMFILE.
+  /// Backoff schedule for `accept()` errors such as EMFILE, and for UDP receive errors such as
+  /// ENOBUFS that leave the socket open.
   pub accept_backoff: AcceptBackoff,
 }
 
@@ -87,6 +92,7 @@ impl Default for ServerConfig {
       h3_enable_datagrams: false,
       h3_use_retry: false,
       h3_goaway_grace: Duration::from_secs(10),
+      h3_socket_buffer: Some(2 << 20),
       max_connections: None,
       proxy_read_timeout: Duration::from_secs(10),
       tls_handshake_timeout: Duration::from_secs(10),
@@ -95,8 +101,8 @@ impl Default for ServerConfig {
   }
 }
 
-/// Exponential backoff for accept loops, whose errors (e.g. `EMFILE`) are transient rather than
-/// fatal to the listener.
+/// Exponential backoff for accept and UDP receive loops, whose errors (e.g. `EMFILE`) are transient
+/// rather than fatal to the listener.
 #[derive(Debug, Clone, Copy)]
 pub struct AcceptBackoff {
   current: Duration,
@@ -125,14 +131,14 @@ impl AcceptBackoff {
     self.current = Duration::from_millis(5);
   }
 
-  /// Sleeps for the current backoff on Tokio's timer and doubles it up to the cap.
+  /// Sleeps for the current backoff on the caller's runtime and doubles it up to the cap.
   pub async fn sleep_and_grow(&mut self) {
     let d = self.current_and_grow();
-    tokio::time::sleep(d).await;
+    tako_rs_core::rt::sleep(d).await;
   }
 
-  /// Returns the current backoff and doubles it up to the cap, for loops that sleep on another
-  /// timer such as `compio::time::sleep`.
+  /// Returns the current backoff and doubles it up to the cap, for loops that sleep on a timer
+  /// of their own.
   pub fn current_and_grow(&mut self) -> Duration {
     let d = self.current;
     self.current = (self.current * 2).min(self.max);

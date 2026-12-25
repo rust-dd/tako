@@ -11,16 +11,15 @@ use super::Settings;
 use super::frame;
 use super::hpack::Decoder;
 use super::hpack::Encoder;
-use super::hpack::Field;
+use crate::fields::Field;
+use crate::fields::RequestHead;
 
 mod output;
 mod recv;
-mod request;
 mod send;
 mod stream;
 
 pub use output::Output;
-pub use request::RequestHead;
 pub use send::StreamGone;
 pub use stream::IdHasher;
 use stream::RecentResets;
@@ -133,7 +132,7 @@ pub struct Connection {
   going_away: Option<u32>,
   header_buf: BytesMut,
   /// Emptied field lists handed back by [`Connection::recycle_fields`].
-  spare_fields: Vec<Vec<crate::h2::hpack::Field>>,
+  spare_fields: Vec<Vec<Field>>,
   /// Payload of our PING still waiting for its ACK.
   ping: Option<[u8; 8]>,
 }
@@ -189,15 +188,18 @@ impl Connection {
 
   /// The buffer the adapter reads socket bytes into before calling [`Self::process`].
   /// Takes back a request's field list once its fields are moved out, so the next request
-  /// head is decoded without allocating one.
-  pub fn recycle_fields(&mut self, mut fields: Vec<crate::h2::hpack::Field>) {
+  /// head is decoded without allocating one. One batch opens at most the concurrent stream
+  /// limit of streams, so that many lists are kept.
+  pub fn recycle_fields(&mut self, mut fields: Vec<Field>) {
     fields.clear();
-    if self.spare_fields.len() < 8 && fields.capacity() <= 64 {
+    if self.spare_fields.len() < self.config.max_concurrent_streams as usize
+      && fields.capacity() <= 64
+    {
       self.spare_fields.push(fields);
     }
   }
 
-  pub(crate) fn field_list(&mut self) -> Vec<crate::h2::hpack::Field> {
+  pub(crate) fn field_list(&mut self) -> Vec<Field> {
     self
       .spare_fields
       .pop()
@@ -253,7 +255,9 @@ impl Connection {
         }
         Err(frame::FrameError::Connection(reason)) => return Err(self.fail(reason)),
         Err(frame::FrameError::Stream { stream_id, reason }) => {
-          self.reset_stream(stream_id, reason, events);
+          if let Err(reason) = self.reset_stream(stream_id, reason, events) {
+            return Err(self.fail(reason));
+          }
         }
       }
     }

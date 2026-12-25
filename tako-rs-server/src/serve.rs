@@ -13,6 +13,7 @@ use tako_rs_core::conn_info::TlsInfo;
 use tako_rs_core::conn_info::Transport;
 #[cfg(unix)]
 use tako_rs_core::conn_info::UnixPeerAddr;
+use tako_rs_core::router::Mode;
 use tako_rs_core::router::Router;
 use tako_rs_core::server_support::H1Options;
 #[cfg(feature = "http2")]
@@ -20,6 +21,7 @@ use tako_rs_core::server_support::H2Options;
 use tako_rs_core::server_support::Http;
 use tako_rs_core::server_support::ShutdownSignal;
 use tako_rs_core::server_support::UpgradeRegistry;
+use tako_rs_core::server_support::UpgradeSupervisor;
 use tako_rs_core::server_support::connection_router;
 use tako_rs_core::server_support::respond;
 use tako_rs_core::server_support::serve_connection;
@@ -28,15 +30,12 @@ use tokio::io::AsyncRead;
 use tokio::io::AsyncWrite;
 
 use crate::ServerConfig;
-use crate::h1_settings::h1_options;
-#[cfg(feature = "http2")]
-use crate::h2_settings::h2_options;
 #[cfg(feature = "proxy-protocol")]
 use crate::proxy_protocol::ProxyHeader;
 
+pub(crate) mod mode;
 #[cfg(feature = "compio")]
 pub(crate) mod on_compio;
-#[cfg(not(feature = "compio"))]
 pub(crate) mod on_tokio;
 #[cfg(feature = "http2")]
 pub(crate) mod sniff;
@@ -118,10 +117,7 @@ pub(crate) enum Peer {
     proxy: SocketAddr,
   },
   /// A transport without a socket address, such as vsock.
-  #[cfg_attr(
-    not(all(target_os = "linux", feature = "vsock", not(feature = "compio"))),
-    allow(dead_code)
-  )]
+  #[cfg_attr(not(all(target_os = "linux", feature = "vsock")), allow(dead_code))]
   Other(String),
 }
 
@@ -148,7 +144,10 @@ impl Peer {
         tls,
       },
       #[cfg(unix)]
-      Self::Unix(peer) => ConnInfo::unix(peer.path.clone()),
+      Self::Unix(peer) => ConnInfo {
+        tls,
+        ..ConnInfo::unix(peer.path.clone())
+      },
       #[cfg(feature = "proxy-protocol")]
       Self::Proxy { header, proxy } => ConnInfo::tcp(header.source.unwrap_or(*proxy)),
       Self::Other(label) => ConnInfo {
@@ -191,11 +190,13 @@ impl Annotation {
   }
 }
 
-/// What one listener serves: the router, its protocol, and the `Alt-Svc` its TLS responses carry.
-pub(crate) struct Service {
-  pub(crate) router: Arc<Router>,
+/// What one HTTP listener serves: the router, its protocol, the `Alt-Svc` its TLS responses
+/// carry, and the supervisor of its upgraded connections.
+pub(crate) struct Service<M: Mode> {
+  pub(crate) router: Arc<Router<M>>,
   pub(crate) protocol: Protocol,
   pub(crate) alt_svc: Option<http::HeaderValue>,
+  pub(crate) upgrades: UpgradeSupervisor,
 }
 
 /// Per-connection settings, copied out of [`ServerConfig`] once per listener.
@@ -210,23 +211,70 @@ pub(crate) struct Settings {
   pub(crate) proxy_read_timeout: Duration,
   #[cfg(feature = "tls")]
   pub(crate) tls_handshake_timeout: Duration,
-  /// Added to every response, such as the `Alt-Svc` that points TLS clients at HTTP/3.
+  /// The `Alt-Svc` that points TLS clients at HTTP/3, on every response that has none.
   pub(crate) alt_svc: Option<http::HeaderValue>,
 }
 
 impl Settings {
-  pub(crate) fn new(config: &ServerConfig, upgrades: UpgradeRegistry) -> Self {
+  /// Settings from `config`; upgraded connections register with `upgrades`.
+  pub(crate) fn new(
+    config: &ServerConfig,
+    upgrades: UpgradeRegistry,
+    alt_svc: Option<http::HeaderValue>,
+  ) -> Self {
+    let idle_timeout = config
+      .header_read_timeout
+      .filter(|timeout| !timeout.is_zero());
     Self {
-      h1: h1_options(config, Some(upgrades)),
+      h1: H1Options {
+        keep_alive: config.keep_alive,
+        idle_timeout,
+        upgrades: Some(upgrades),
+        ..H1Options::default()
+      },
       #[cfg(feature = "http2")]
-      h2: h2_options(config),
+      h2: {
+        let mut h2 = H2Options {
+          stream_buffer: config.h2_max_send_buf_size,
+          keep_alive: config
+            .h2_keep_alive_interval
+            .filter(|interval| !interval.is_zero()),
+          idle_timeout,
+          ..H2Options::default()
+        };
+        h2.engine.max_concurrent_streams = config.h2_max_concurrent_streams;
+        h2.engine.max_header_list_size = config.h2_max_header_list_size;
+        h2
+      },
       stopping: Arc::default(),
       #[cfg(feature = "proxy-protocol")]
       proxy_read_timeout: config.proxy_read_timeout,
       #[cfg(feature = "tls")]
       tls_handshake_timeout: config.tls_handshake_timeout,
-      alt_svc: None,
+      // Every response clones the value; a copy per worker keeps its count off a shared line.
+      alt_svc: alt_svc.and_then(|value| http::HeaderValue::from_bytes(value.as_bytes()).ok()),
     }
+  }
+}
+
+/// What [`ConnInfo`] reports about a TLS session, the same on every runtime.
+#[cfg(feature = "tls")]
+pub(crate) fn tls_info(session: &rustls::ServerConnection) -> TlsInfo {
+  TlsInfo {
+    alpn: session.alpn_protocol().map(bytes::Bytes::copy_from_slice),
+    sni: session.server_name().map(Arc::<str>::from),
+    version: session.protocol_version().map(tls_version),
+  }
+}
+
+#[cfg(feature = "tls")]
+fn tls_version(version: rustls::ProtocolVersion) -> &'static str {
+  match version {
+    rustls::ProtocolVersion::TLSv1_3 => "TLSv1.3",
+    rustls::ProtocolVersion::TLSv1_2 => "TLSv1.2",
+    rustls::ProtocolVersion::TLSv1_1 => "TLSv1.1",
+    rustls::ProtocolVersion::TLSv1_0 => "TLSv1.0",
+    _ => "unknown",
   }
 }
 
@@ -247,12 +295,12 @@ where
 }
 
 /// Serves HTTP on an accepted, handshaken connection.
-pub(crate) async fn serve_http<S>(
+pub(crate) async fn serve_http<S, M: Mode>(
   io: S,
   wire: Wire,
   peer: Peer,
   tls: Option<TlsInfo>,
-  router: &Arc<Router>,
+  router: &Arc<Router<M>>,
   settings: &Settings,
 ) -> io::Result<()>
 where
@@ -268,7 +316,7 @@ where
   let router = connection_router(router);
   let annotation = peer.annotation();
   if annotation.is_none() && settings.alt_svc.is_none() {
-    let start = move |req| respond(Arc::clone(&router), req, &info);
+    let start = move |req| respond(&router, req, &info);
     return serve_connection(io, http, stopping, start).await;
   }
 
@@ -277,14 +325,15 @@ where
     if let Some(annotation) = &annotation {
       annotation.apply(&mut req);
     }
-    let pending = respond(Arc::clone(&router), req, &info);
+    let pending = respond(&router, req, &info);
     let alt_svc = alt_svc.clone();
     async move {
       let mut response = pending.await;
       if let Some(alt_svc) = alt_svc {
         response
           .headers_mut()
-          .insert(http::header::ALT_SVC, alt_svc);
+          .entry(http::header::ALT_SVC)
+          .or_insert(alt_svc);
       }
       response
     }
