@@ -9,13 +9,11 @@ use futures_util::future::AbortHandle;
 use futures_util::future::Abortable;
 use futures_util::future::Aborted;
 use futures_util::stream::FuturesUnordered;
-use http::StatusCode;
 use pin_project_lite::pin_project;
 use quinn_proto::StreamId;
-use tako_rs_core::body::TakoBody;
+use tako_rs_core::server_support::guard;
+use tako_rs_core::server_support::guard::internal_error;
 use tako_rs_core::types::Response;
-
-use crate::quic::guard;
 
 /// Where a request's handler future lives; emptied, it serves a later request.
 type Slot<F> = Pin<Box<Option<F>>>;
@@ -88,13 +86,6 @@ impl<F: Future<Output = Response>> Handlers<F> {
   pub(super) fn poll_next(&mut self, cx: &mut Context<'_>) -> Poll<Option<Finished>> {
     self.running.poll_next_unpin(cx)
   }
-}
-
-/// The answer of a handler that panicked.
-fn internal_error() -> Response {
-  let mut response = Response::new(TakoBody::empty());
-  *response.status_mut() = StatusCode::INTERNAL_SERVER_ERROR;
-  response
 }
 
 struct Running<F>(Slot<F>);

@@ -6,6 +6,7 @@ use std::net::SocketAddr;
 use std::pin::Pin;
 use std::sync::Arc;
 
+#[cfg(feature = "http3")]
 use tako_rs_core::router::Local;
 use tako_rs_core::types::BoxError;
 

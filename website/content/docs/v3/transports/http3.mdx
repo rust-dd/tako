@@ -112,7 +112,8 @@ accepted once shutdown starts. `ConnInfo` carries the SNI the client sent.
 The socket's driver polls request handlers in place, with no task per request.
 A handler that panics answers `500`, and a response body that panics resets its
 stream with `H3_INTERNAL_ERROR`, as a body that fails does. The panic is logged
-at error level, and the other requests on the connection go on.
+at error level, and the other requests on the connection go on, as on
+[HTTP/1.1 and HTTP/2](/docs/v3/transports/http#handler-panics).
 
 ## Tuning QUIC
 

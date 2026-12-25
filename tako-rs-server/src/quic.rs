@@ -4,7 +4,6 @@
 mod app;
 mod config;
 mod driver;
-pub(crate) mod guard;
 #[cfg(feature = "http3-qlog")]
 mod qlog;
 mod raw;
