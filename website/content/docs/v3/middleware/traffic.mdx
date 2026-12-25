@@ -87,7 +87,9 @@ Origin matching can also use `allow_origin_suffix(suffix)` or
 `plugins::compression::CompressionBuilder` negotiates response compression from
 the client `Accept-Encoding` header. gzip, brotli, and deflate are available by
 default; zstd requires the `zstd` feature. Compression is applied selectively
-by content type, response size, and status.
+by content type, response size, and status. The plugin registers a
+[hook](/docs/v3/middleware#hooks), so a response it does not compress costs no
+allocation; only compressing one boxes that work.
 
 ```rust
 use tako::plugins::compression::CompressionBuilder;

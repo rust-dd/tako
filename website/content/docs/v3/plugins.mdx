@@ -11,9 +11,9 @@ features: [plugins]
 # Plugins
 
 `tako-rs-plugins` is the crate that ships Tako's concrete middleware and
-plugins. The *traits* (`Middleware`, `IntoMiddleware`, `Next`, `TakoPlugin`)
-live in `tako-rs-core`; this crate hosts the ready-to-use implementations,
-re-exported through the umbrella crate under `tako::middleware::*` and
+plugins. The *traits* (`Middleware`, `Hook`, `IntoMiddleware`, `Next`,
+`TakoPlugin`) live in `tako-rs-core`; this crate hosts the ready-to-use
+implementations, re-exported through the umbrella crate under `tako::middleware::*` and
 `tako::plugins::*`.
 
 ## Middleware vs. plugin
@@ -23,15 +23,16 @@ which tells you how to register it.
 
 | | Middleware | Plugin |
 |---|---|---|
-| Trait | `Middleware<M>`, or a closure | `TakoPlugin<M>` |
-| Shape | `call(&self, req, next)` wrapping the rest of the chain | `setup(&self, router)` that installs onto the router |
-| Register | `router.wrap(x)` or `route.wrap(x)`; closures with `.middleware(..)` | `router.plugin(x)` or `route.plugin(x)` |
+| Trait | `Middleware<M>`, `Hook<M>`, or a closure | `TakoPlugin<M>` |
+| Shape | `call(&self, req, next)` wrapping the rest of the chain, or a hook's `before` and `after` around it | `setup(&self, router)` that installs onto the router |
+| Register | `router.wrap(x)` or `route.wrap(x)`; hooks with `.hook(..)`; closures with `.middleware(..)` | `router.plugin(x)` or `route.plugin(x)` |
 | Typical job | inspect / transform a single request-response | install middleware once, with setup that can fail |
 
 A **middleware** sits directly in the request path: it gets a `Request` and a
 `Next`, and either calls `next.run(req).await` or returns early. A **plugin** is
-a setup step: its `setup` hook runs once and registers middleware on the
-`&Router` it receives, and an error from it stops the server at `start`.
+a setup step: its `setup` runs once and registers middleware or
+[hooks](/docs/v3/middleware#hooks) on the `&Router` it receives, and an error
+from it stops the server at `start`.
 Routes and state need `&mut Router`, so a config type that mounts them does so
 itself before it registers its plugin: `PrometheusMetricsConfig::install` adds
 the `/metrics` route and the registry state, then the metrics plugin.
@@ -123,7 +124,8 @@ Every one of them implements `Middleware<M>` for both router modes. `Csrf`,
   [Traffic](/docs/v3/middleware/traffic). Their `build()` returns
   `CorsPlugin`, `CompressionPlugin`, `RateLimiterPlugin` and
   `IdempotencyPlugin`, which register `CorsLayer`, `CompressionLayer`,
-  `RateLimiterLayer` and `IdempotencyLayer`.
+  `RateLimiterLayer` and `IdempotencyLayer`. `CompressionLayer` is a hook, so
+  a response it leaves as it is costs no allocation.
 - `metrics::{PrometheusMetricsConfig, OtelMetricsConfig}` — see
   [Metrics & Observability](/docs/v3/middleware/metrics).
 
