@@ -76,13 +76,11 @@ pub(super) fn response(resp: &Response, cfg: &Config, authenticated: bool) -> Op
   let mut event_stream = false;
   if let Some(value) = content_type {
     let text = value.to_str().unwrap_or("");
-    if !cfg.content_types.matches(text) {
+    let mime = text.split(';').next().unwrap_or(text).trim();
+    if !cfg.content_types.matches(mime) {
       return None;
     }
-    event_stream = text
-      .split(';')
-      .next()
-      .is_some_and(|mime| mime.trim().eq_ignore_ascii_case("text/event-stream"));
+    event_stream = mime.eq_ignore_ascii_case("text/event-stream");
   }
   Some(Verdict {
     event_stream,
