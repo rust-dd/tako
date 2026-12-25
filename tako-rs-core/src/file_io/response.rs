@@ -51,17 +51,31 @@ impl FileMeta {
       .map(|ts| {
         HeaderValue::from_str(&format_http_date(ts.as_secs())).expect("HTTP date is visible ASCII")
       });
-    let content_type = mime_guess::from_path(original)
-      .first_or_octet_stream()
-      .as_ref()
-      .parse()
-      .unwrap_or(HeaderValue::from_static("application/octet-stream"));
+    let content_type = HeaderValue::from_static(
+      mime_guess::from_path(original)
+        .first_raw()
+        .unwrap_or("application/octet-stream"),
+    );
     Self {
       size,
       modified,
       etag,
       last_modified,
       content_type,
+    }
+  }
+
+  /// A copy whose header values have counts of their own, for one thread to clone.
+  pub(crate) fn thread_copy(&self) -> Self {
+    let copy = |value: &HeaderValue| {
+      HeaderValue::from_bytes(value.as_bytes()).unwrap_or_else(|_| value.clone())
+    };
+    Self {
+      size: self.size,
+      modified: self.modified,
+      etag: (self.etag.as_ref()).map(|(etag, value)| (etag.clone(), copy(value))),
+      last_modified: self.last_modified.as_ref().map(copy),
+      content_type: self.content_type.clone(),
     }
   }
 }
