@@ -1,5 +1,3 @@
-use std::sync::Arc;
-
 use async_graphql::BatchRequest as GqlBatchRequest;
 use async_graphql::http::MultipartOptions;
 use http::StatusCode;
@@ -10,7 +8,6 @@ use crate::extractors::body::BodyLimit;
 use crate::extractors::body::BodyReadError;
 use crate::extractors::body::declared_length;
 use crate::responder::Responder;
-use crate::router_state::RouterState;
 use crate::types::Request;
 use crate::types::Response;
 
@@ -106,10 +103,7 @@ fn resolve_opts(req: &Request) -> MultipartOptions {
   if let Some(opts) = extensions.get::<GraphQLOptions>() {
     return opts.multipart;
   }
-  extensions
-    .get::<Arc<RouterState>>()
-    .and_then(|state| state.get::<GraphQLOptions>())
-    .or_else(crate::state::get_state::<GraphQLOptions>)
+  crate::state::lookup::<GraphQLOptions>(extensions)
     .map(|opts| opts.multipart)
     .unwrap_or_default()
 }
