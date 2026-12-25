@@ -131,25 +131,7 @@ impl Responder for Cow<'static, str> {
 
 impl Responder for serde_json::Value {
   fn into_response(self) -> Response {
-    match serde_json::to_vec(&self) {
-      Ok(buf) => {
-        let mut res = new_response(TakoBody::from(buf));
-        res.headers_mut().insert(
-          http::header::CONTENT_TYPE,
-          HeaderValue::from_static(mime::APPLICATION_JSON.as_ref()),
-        );
-        res
-      }
-      Err(err) => {
-        let mut res = Response::new(TakoBody::from(err.to_string()));
-        *res.status_mut() = StatusCode::INTERNAL_SERVER_ERROR;
-        res.headers_mut().insert(
-          http::header::CONTENT_TYPE,
-          HeaderValue::from_static(mime::TEXT_PLAIN_UTF_8.as_ref()),
-        );
-        res
-      }
-    }
+    crate::extractors::json::Json(self).into_response()
   }
 }
 
