@@ -492,8 +492,11 @@ where
     if !self.writer.is_idle() {
       return false;
     }
+    // A client that closed can neither finish a request body nor open a flow-control window,
+    // so its streams end with it, as they do in h2.
     self.closing
-      || ((self.read_closed || self.engine.is_going_away())
+      || self.read_closed
+      || (self.engine.is_going_away()
         && self.engine.active_streams() == 0
         && self.handlers.is_empty()
         && self.bodies.is_empty())
