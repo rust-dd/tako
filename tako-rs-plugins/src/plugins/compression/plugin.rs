@@ -1,4 +1,3 @@
-use std::future::Future;
 use std::sync::Arc;
 
 use anyhow::Result;
@@ -11,9 +10,9 @@ use http::header::VARY;
 use http_body::Body;
 use http_body::Frame;
 use tako_rs_core::body::TakoBody;
-use tako_rs_core::middleware::Middleware;
-use tako_rs_core::middleware::Next;
-use tako_rs_core::middleware::Storable;
+use tako_rs_core::extractors::Entries;
+use tako_rs_core::middleware::After;
+use tako_rs_core::middleware::Hook;
 use tako_rs_core::plugins::TakoPlugin;
 use tako_rs_core::router::Mode;
 use tako_rs_core::router::Router;
@@ -64,16 +63,13 @@ pub struct CompressionPlugin {
   pub(crate) cfg: Config,
 }
 
-impl<M: Mode> TakoPlugin<M> for CompressionPlugin
-where
-  CompressionLayer: Storable<M>,
-{
+impl<M: Mode> TakoPlugin<M> for CompressionPlugin {
   fn name(&self) -> &'static str {
     "CompressionPlugin"
   }
 
   fn setup(&self, router: &Router<M>) -> Result<()> {
-    router.wrap(CompressionLayer {
+    router.hook(CompressionLayer {
       cfg: self.cfg.clone(),
       per_thread: ThreadLocal::new(),
     });
@@ -81,29 +77,34 @@ where
   }
 }
 
-/// The middleware a [`CompressionPlugin`] registers.
+/// The hook a [`CompressionPlugin`] registers.
 pub struct CompressionLayer {
   cfg: Config,
-  /// Each request holds its thread's copy, so no count is shared between worker threads.
+  /// A compressing response holds its thread's copy, so no count is shared between threads.
   per_thread: ThreadLocal<Arc<Config>>,
 }
 
-impl<M: Mode> Middleware<M> for CompressionLayer {
-  fn call(&self, req: Request, next: Next<M>) -> impl Future<Output = Response> + 'static {
-    let cfg = Arc::clone(self.per_thread.get_or(|| Arc::new(self.cfg.clone())));
-    let (chosen, authenticated) = fields::request(req.headers(), &cfg);
-    let response = next.run(req);
-    async move {
-      let mut resp = response.await;
-      if cfg.stream {
-        compress_stream(&mut resp, &cfg, chosen, authenticated);
-        return resp;
+impl<M: Mode> Hook<M> for CompressionLayer {
+  /// The coding the request accepts, and whether it carries credentials.
+  type Carry = (Option<Encoding>, bool);
+
+  const ENTRIES: Entries = Entries::NONE;
+
+  fn before(&self, req: &mut Request) -> Result<Self::Carry, Response> {
+    Ok(fields::request(req.headers(), &self.cfg))
+  }
+
+  fn after(&self, (chosen, authenticated): Self::Carry, mut resp: Response) -> After<M> {
+    if self.cfg.stream {
+      compress_stream(&mut resp, &self.cfg, chosen, authenticated);
+      return After::Ready(resp);
+    }
+    match buffered_encoding(&mut resp, &self.cfg, chosen, authenticated) {
+      Some(enc) => {
+        let cfg = Arc::clone(self.per_thread.get_or(|| Arc::new(self.cfg.clone())));
+        After::later(compress_buffered(resp, enc, cfg))
       }
-      match buffered_encoding(&mut resp, &cfg, chosen, authenticated) {
-        // Boxed, so a response that stays as it is carries no room for compressing one.
-        Some(enc) => Box::pin(compress_buffered(resp, enc, cfg)).await,
-        None => resp,
-      }
+      None => After::Ready(resp),
     }
   }
 }

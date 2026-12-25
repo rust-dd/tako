@@ -52,12 +52,9 @@ impl<M: Mode> Router<M> {
 
   /// This thread's copy of the global middleware, ending in the fallback.
   fn global_chain(&self) -> Arc<Chain<M>> {
-    self
-      .per_thread
-      .chain(self.middleware_version.get(), || Chain {
-        middlewares: self.middlewares.load().to_vec(),
-        endpoint: self.fallback.clone(),
-      })
+    self.per_thread.chain(self.middleware_version.get(), || {
+      Chain::new(self.middlewares.load().to_vec(), self.fallback.clone())
+    })
   }
 
   /// This thread's copy of the global and `route`'s middleware, ending in its handler.
@@ -66,12 +63,12 @@ impl<M: Mode> Router<M> {
       self.middleware_version.get(),
       route.middleware_version.get(),
     );
-    route.per_thread.chain(versions, || Chain {
-      middlewares: (self.middlewares.load().iter())
+    route.per_thread.chain(versions, || {
+      let steps = (self.middlewares.load().iter())
         .chain(route.middlewares.load().iter())
         .cloned()
-        .collect(),
-      endpoint: Some(route.handler.clone()),
+        .collect();
+      Chain::new(steps, Some(route.handler.clone()))
     })
   }
 

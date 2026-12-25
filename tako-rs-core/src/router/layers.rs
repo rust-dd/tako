@@ -9,10 +9,11 @@ use super::Mode;
 use super::Router;
 use crate::handler::BoxHandler;
 use crate::handler::RouteHandler;
+use crate::middleware::Hook;
 use crate::middleware::Next;
+use crate::middleware::Step;
 use crate::middleware::Storable;
 use crate::responder::Responder;
-use crate::types::BoxMiddleware;
 use crate::types::Request;
 use crate::types::Response;
 
@@ -98,16 +99,21 @@ impl<M: Mode> Router<M> {
     Fut: std::future::Future<Output = R> + IntoBoxFuture<M>,
     R: Responder + 'static,
   {
-    self.push_middleware(Arc::new(move |req, next| f(req, next).into_box()))
+    self.push_middleware(Step::closure(f))
   }
 
   /// Adds a named [`Middleware`](crate::middleware::Middleware), as [`Router::middleware`]
   /// adds a closure.
   pub fn wrap<W: Storable<M>>(&self, middleware: W) -> &Self {
-    self.push_middleware(middleware.into_boxed())
+    self.push_middleware(middleware.into_step())
   }
 
-  fn push_middleware(&self, mw: BoxMiddleware<M>) -> &Self {
+  /// Adds a [`Hook`], which runs in the order middleware does, without a boxed future.
+  pub fn hook<H: Hook<M>>(&self, hook: H) -> &Self {
+    self.push_middleware(Step::hook(hook))
+  }
+
+  fn push_middleware(&self, mw: Step<M>) -> &Self {
     // `rcu` retries on a concurrent update, so no registration is lost.
     self.middlewares.rcu(move |current| {
       let mut next = Vec::with_capacity(current.len() + 1);

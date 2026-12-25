@@ -1,5 +1,5 @@
-//! [`Next`], the rest of a middleware chain, the [`Middleware`] trait for named middleware,
-//! and the [`IntoMiddleware`] conversion.
+//! [`Next`], the rest of a middleware chain, the [`Middleware`] and [`Hook`] traits for named
+//! middleware, and the [`IntoMiddleware`] conversion.
 //!
 //! # Examples
 //!
@@ -13,19 +13,28 @@
 //! }
 //! ```
 
+mod hook;
 #[cfg(local_router)]
 mod local;
+mod run;
 
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 
-use futures_util::future::Either;
 use http::StatusCode;
 
+pub use self::hook::After;
+pub(crate) use self::hook::ErasedHook;
+pub use self::hook::Hook;
+use self::run::Entered;
+use self::run::Run;
+pub(crate) use self::run::Started;
+use crate::extractors::Entries;
 use crate::handler::BoxHandler;
 use crate::handler::HandlerFuture;
 use crate::router::Chain;
+use crate::router::IntoBoxFuture;
 use crate::router::Mode;
 use crate::router::Shared;
 use crate::router::empty_status_response;
@@ -110,17 +119,70 @@ pub trait Middleware<M: Mode = Shared>: Send + Sync + 'static {
 /// router, or a configuration that builds one.
 pub trait Storable<M: Mode> {
   #[doc(hidden)]
-  fn into_boxed(self) -> BoxMiddleware<M>;
+  fn into_step(self) -> Step<M>;
 }
 
 #[cfg(not(local_router))]
 impl<W: Middleware<Shared>> Storable<Shared> for W {
-  fn into_boxed(self) -> BoxMiddleware<Shared> {
-    Arc::new(
+  fn into_step(self) -> Step<Shared> {
+    Step::middleware(Arc::new(
       move |req, next| -> Pin<Box<dyn Future<Output = Response> + Send>> {
         Box::pin(self.call(req, next))
       },
-    )
+    ))
+  }
+}
+
+/// One step of a middleware chain: a middleware, which runs the rest itself, or a [`Hook`].
+#[doc(hidden)]
+pub struct Step<M: Mode>(StepKind<M>);
+
+enum StepKind<M: Mode> {
+  Middleware(BoxMiddleware<M>),
+  Hook(Arc<dyn ErasedHook<M>>),
+}
+
+impl<M: Mode> Clone for Step<M> {
+  fn clone(&self) -> Self {
+    Self(match &self.0 {
+      StepKind::Middleware(middleware) => StepKind::Middleware(Arc::clone(middleware)),
+      StepKind::Hook(hook) => StepKind::Hook(Arc::clone(hook)),
+    })
+  }
+}
+
+impl<M: Mode> Step<M> {
+  pub(crate) fn middleware(middleware: BoxMiddleware<M>) -> Self {
+    Self(StepKind::Middleware(middleware))
+  }
+
+  pub(crate) fn hook<H: Hook<M>>(hook: H) -> Self {
+    Self(StepKind::Hook(Arc::new(hook)))
+  }
+
+  /// A closure registered with `Router::middleware` or `Route::middleware`.
+  pub(crate) fn closure<F, Fut>(f: F) -> Self
+  where
+    F: Fn(Request, Next<M>) -> Fut + Send + Sync + 'static,
+    Fut: IntoBoxFuture<M>,
+  {
+    Self::middleware(Arc::new(move |req, next| f(req, next).into_box()))
+  }
+
+  /// The request entries the step reads: every one for a middleware, which may run any
+  /// extractor.
+  pub(crate) fn entries(&self) -> Entries {
+    match &self.0 {
+      StepKind::Middleware(_) => Entries::ALL,
+      StepKind::Hook(hook) => hook.entries(),
+    }
+  }
+
+  pub(crate) fn hook_ref(&self) -> Option<&dyn ErasedHook<M>> {
+    match &self.0 {
+      StepKind::Hook(hook) => Some(hook.as_ref()),
+      StepKind::Middleware(..) => None,
+    }
   }
 }
 
@@ -156,7 +218,7 @@ impl<M: Mode> std::fmt::Debug for Next<M> {
     f.debug_struct("Next")
       .field(
         "middlewares_remaining",
-        &self.chain.middlewares.len().saturating_sub(self.index),
+        &self.chain.steps.len().saturating_sub(self.index),
       )
       .finish_non_exhaustive()
   }
@@ -175,32 +237,69 @@ impl<M: Mode> Clone for Next<M> {
 impl<M: Mode> Next<M> {
   /// Executes the next middleware or endpoint in the chain.
   pub async fn run(self, req: Request) -> Response {
-    match self.start(req) {
-      Either::Left(middleware) => middleware.await,
-      Either::Right(endpoint) => endpoint.await,
-    }
+    self.start(req).await
   }
 
-  /// Starts the next step outside `run`'s future, so that future keeps no copy of its locals.
-  pub(crate) fn start(self, req: Request) -> Either<M::BoxFuture, HandlerFuture<M::Kind>> {
+  /// Starts the next middleware or the endpoint, or the hooks before them, outside `run`'s
+  /// future, so that future keeps no copy of its locals.
+  #[inline]
+  pub(crate) fn start(self, req: Request) -> Started<M> {
     let Self {
       chain,
       index,
       endpoint,
     } = self;
-    if let Some(mw) = chain.middlewares.get(index) {
-      let next = Self {
-        chain: Arc::clone(&chain),
-        index: index + 1,
-        endpoint,
-      };
-      return Either::Left(mw(req, next));
+    match chain.steps.get(index).map(|step| &step.0) {
+      Some(StepKind::Middleware(middleware)) => {
+        let next = Self {
+          chain: Arc::clone(&chain),
+          index: index + 1,
+          endpoint,
+        };
+        Started::Boxed {
+          future: middleware(req, next),
+        }
+      }
+      Some(StepKind::Hook(_)) => Self::start_hooks(chain, index, endpoint, req),
+      None => {
+        let future = if let Some(endpoint) = endpoint.as_ref().or(chain.endpoint.as_ref()) {
+          endpoint.call(req)
+        } else {
+          tracing::error!("a middleware chain ran out without an endpoint");
+          let response = empty_status_response(StatusCode::INTERNAL_SERVER_ERROR);
+          HandlerFuture::sendable(std::future::ready(response))
+        };
+        Started::Handler { future }
+      }
     }
-    if let Some(endpoint) = endpoint.as_ref().or(chain.endpoint.as_ref()) {
-      return Either::Right(endpoint.call(req));
-    }
-    tracing::error!("a middleware chain ran out without an endpoint");
-    let response = empty_status_response(StatusCode::INTERNAL_SERVER_ERROR);
-    Either::Right(HandlerFuture::sendable(std::future::ready(response)))
+  }
+
+  /// Runs the `before` of the hook at `index`, then starts the rest of the chain inside it.
+  #[inline(never)]
+  fn start_hooks(
+    chain: Arc<Chain<M>>,
+    index: usize,
+    endpoint: Option<BoxHandler<M>>,
+    mut req: Request,
+  ) -> Started<M> {
+    let Some(Step(StepKind::Hook(hook))) = chain.steps.get(index) else {
+      unreachable!("started at a hook");
+    };
+    let carry = match hook.before(&mut req) {
+      Ok(carry) => carry,
+      Err(response) => {
+        let future = HandlerFuture::sendable(std::future::ready(response));
+        return Started::Handler { future };
+      }
+    };
+    // Entered first, so a panic in the rest of the chain still drops the carry.
+    let entered = Entered::new(Arc::clone(&chain), index, carry);
+    let rest = Self {
+      chain,
+      index: index + 1,
+      endpoint,
+    };
+    let run = Run::new(entered, rest.start(req));
+    Started::Hooked { run }
   }
 }

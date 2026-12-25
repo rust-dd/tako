@@ -5,10 +5,10 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
-use futures_util::future::Either;
 use http::Extensions;
 use http::Method;
 
+use super::Chain;
 use super::Mode;
 use super::Router;
 use crate::conn_info::ConnInfo;
@@ -17,6 +17,7 @@ use crate::extractors::body::BodyLimit;
 use crate::extractors::params::PathParams;
 use crate::handler::HandlerFuture;
 use crate::middleware::Next;
+use crate::middleware::Started;
 use crate::recycle;
 use crate::route::Route;
 use crate::router_state::MatchedPath;
@@ -30,7 +31,7 @@ pub(crate) enum Dispatch<M: Mode = super::Shared> {
   /// The matched route's handler is running; the future yields its response.
   Handler(HandlerFuture<M::Kind>),
   /// The matched route's middleware is running, ahead of its handler.
-  Chain(M::BoxFuture),
+  Chain(Started<M>),
   /// The request needs a timeout, a guard, a response hook or a fallback;
   /// finish it with [`Router::dispatch_full`].
   Full(Request),
@@ -69,31 +70,45 @@ impl<M: Mode> Router<M> {
     match self.lane(route) {
       Lane::Plain => {}
       Lane::Chain => {
-        // Middleware may run any extractor, so it gets every entry.
-        self.attach_all(
+        let chain = self.chain_lane(
+          route,
           &mut parts.extensions,
           &parts.uri,
-          route,
           &matched.params,
           info,
         );
-        return self.start_chain(route, Request::from_parts(parts, body));
+        return Self::start_chain(chain, Request::from_parts(parts, body));
       }
       Lane::Full => return Dispatch::Full(with_info(Request::from_parts(parts, body), info)),
     }
     let needs = route.handler.entries();
-    if needs == Entries::ALL {
-      self.attach_all(
-        &mut parts.extensions,
-        &parts.uri,
-        route,
-        &matched.params,
-        info,
-      );
-    } else if needs != Entries::NONE {
-      self.attach_listed(&mut parts.extensions, route, &matched.params, info, needs);
-    }
+    self.attach(
+      &mut parts.extensions,
+      &parts.uri,
+      route,
+      &matched.params,
+      info,
+      needs,
+    );
     Dispatch::Handler(route.handler.call(Request::from_parts(parts, body)))
+  }
+
+  /// The entries in `needs`; every entry the full pipeline sets when it lists all of them.
+  #[inline]
+  fn attach(
+    &self,
+    extensions: &mut Extensions,
+    uri: &http::Uri,
+    route: &Route<M>,
+    params: &matchit::Params<'_, '_>,
+    info: Option<&ConnInfo>,
+    needs: Entries,
+  ) {
+    if needs == Entries::ALL {
+      self.attach_all(extensions, uri, route, params, info);
+    } else if needs != Entries::NONE {
+      self.attach_listed(extensions, route, params, info, needs);
+    }
   }
 
   /// Every entry the full pipeline sets.
@@ -114,18 +129,31 @@ impl<M: Mode> Router<M> {
     extensions.get_or_insert_with(|| crate::router_state::OriginalUriMarker(uri.clone()));
   }
 
-  /// Out of line, so the plain lane's code stays as small as before the chain lane.
+  /// The route's chain, after attaching the entries its steps and its handler read; out of
+  /// line, as is [`Self::start_chain`], so the plain lane's code stays as small as before.
   #[inline(never)]
-  fn start_chain(&self, route: &Route<M>, req: Request) -> Dispatch<M> {
+  fn chain_lane(
+    &self,
+    route: &Route<M>,
+    extensions: &mut Extensions,
+    uri: &http::Uri,
+    params: &matchit::Params<'_, '_>,
+    info: Option<&ConnInfo>,
+  ) -> Arc<Chain<M>> {
+    let chain = self.route_chain(route);
+    let needs = chain.entries.union(route.handler.entries());
+    self.attach(extensions, uri, route, params, info, needs);
+    chain
+  }
+
+  #[inline(never)]
+  fn start_chain(chain: Arc<Chain<M>>, req: Request) -> Dispatch<M> {
     let next = Next {
-      chain: self.route_chain(route),
+      chain,
       index: 0,
       endpoint: None,
     };
-    match next.start(req) {
-      Either::Left(middleware) => Dispatch::Chain(middleware),
-      Either::Right(handler) => Dispatch::Handler(handler),
-    }
+    Dispatch::Chain(next.start(req))
   }
 
   /// Attaches the listed entries; on a recycled map it also drops the

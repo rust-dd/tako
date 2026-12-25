@@ -218,6 +218,8 @@ pub use tako_rs_extractors::zero_copy_extractors;
 
 /// Middleware for processing requests and responses in a pipeline.
 pub mod middleware {
+  pub use tako_rs_core::middleware::After;
+  pub use tako_rs_core::middleware::Hook;
   pub use tako_rs_core::middleware::IntoMiddleware;
   pub use tako_rs_core::middleware::Middleware;
   pub use tako_rs_core::middleware::Next;

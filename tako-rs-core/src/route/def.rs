@@ -14,6 +14,7 @@ use thread_local::ThreadLocal;
 
 use crate::extractors::json::SimdJsonMode;
 use crate::handler::BoxHandler;
+use crate::middleware::Step;
 #[cfg(any(feature = "utoipa", feature = "vespera"))]
 use crate::openapi::RouteOpenApi;
 #[cfg(feature = "plugins")]
@@ -24,7 +25,6 @@ use crate::router::chain::PerThread;
 use crate::router::chain::Version;
 #[cfg(feature = "signals")]
 use crate::signals::SignalArbiter;
-use crate::types::BoxMiddleware;
 
 /// A registered route; chain its methods off the `Arc<Route>` that registration returns.
 #[doc(alias = "route")]
@@ -37,7 +37,7 @@ pub struct Route<M: Mode = Shared> {
   pub method: Method,
   pub(crate) handler: BoxHandler<M>,
   /// Every change must also set `has_middleware`, which dispatch checks to skip the chain.
-  pub(crate) middlewares: ArcSwap<Vec<BoxMiddleware<M>>>,
+  pub(crate) middlewares: ArcSwap<Vec<Step<M>>>,
   pub(crate) has_middleware: AtomicBool,
   pub(crate) middleware_version: Version,
   /// Per-thread copies of the middleware chain, ending in the handler, and of `scoped_state`.
