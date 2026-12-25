@@ -2,6 +2,7 @@
 
 mod date;
 mod graceful;
+pub mod guard;
 mod h1;
 #[cfg(feature = "http2")]
 mod h2;
