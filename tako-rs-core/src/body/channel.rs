@@ -105,6 +105,14 @@ impl BodySender {
     std::mem::take(&mut state.consumed)
   }
 
+  /// Bytes not yet returned to flow control, read or not, for a stream that will not report
+  /// them any more.
+  pub fn take_outstanding(&self) -> usize {
+    let mut state = self.shared.lock();
+    let unread = state.tail.len() + state.chunks.iter().map(Bytes::len).sum::<usize>();
+    std::mem::take(&mut state.consumed) + unread
+  }
+
   /// The handler dropped the body without reading it to the end.
   #[must_use]
   pub fn is_abandoned(&self) -> bool {
