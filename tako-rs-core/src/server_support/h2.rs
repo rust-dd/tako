@@ -198,7 +198,7 @@ where
   }
 
   fn poll_read(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-    if ready!(poll_read(&mut self.io, cx, self.engine.input()))? == 0 {
+    if ready!(poll_read(&mut self.io, cx, self.engine.input(), 16 << 10))? == 0 {
       self.read_closed = true;
       self.uploads.clear();
     }
