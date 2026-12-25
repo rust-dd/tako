@@ -4993,6 +4993,7 @@ dependencies = [
  "tako-rs",
  "tako-rs-core",
  "tako-rs-extractors",
+ "thread_local",
  "tokio",
  "tracing",
  "url",
