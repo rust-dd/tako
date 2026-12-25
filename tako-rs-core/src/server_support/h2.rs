@@ -193,6 +193,17 @@ where
     }
   }
 
+  /// Frees the read buffer of a connection without streams, which the next read allocates again.
+  fn release_input(&mut self) {
+    if self.engine.active_streams() > 0 {
+      return;
+    }
+    let input = self.engine.input();
+    if input.is_empty() && input.capacity() > 0 {
+      *input = bytes::BytesMut::new();
+    }
+  }
+
   fn graceful_shutdown(self: Pin<&mut Self>) {
     self.get_mut().engine.shutdown();
   }
@@ -489,6 +500,7 @@ where
         return this.linger.insert(Linger::default()).poll(&mut this.io, cx);
       }
       if !progress {
+        this.release_input();
         return Poll::Pending;
       }
     }

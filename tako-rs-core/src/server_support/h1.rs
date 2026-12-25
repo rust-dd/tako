@@ -10,6 +10,7 @@ use std::task::Poll;
 use std::time::Duration;
 
 use bytes::BufMut;
+use bytes::Bytes;
 use bytes::BytesMut;
 use http::StatusCode;
 use http_body::Body;
@@ -465,7 +466,10 @@ where
       return;
     };
     if let (Some(sender), Some(io)) = (exchange.upgrade, self.io.take()) {
-      let _ = sender.send(Upgraded::new(io, self.read.split().freeze()));
+      // Copied, so the upgraded connection does not keep the read buffer for as long as it lives.
+      let rest = Bytes::copy_from_slice(&self.read);
+      buffers::give_back(&mut self.read);
+      let _ = sender.send(Upgraded::new(io, rest));
     }
   }
 

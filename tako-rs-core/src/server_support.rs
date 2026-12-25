@@ -1,6 +1,6 @@
 //! Shared lifecycle primitives for the server crates.
 
-mod buffers;
+pub(crate) mod buffers;
 mod date;
 mod graceful;
 pub mod guard;
