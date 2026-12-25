@@ -6,7 +6,6 @@ use std::sync::Arc;
 
 use tako_rs_core::router::Locality;
 use tako_rs_core::router::Mode;
-use tako_rs_core::router::Router;
 use tako_rs_core::server_support::Leased;
 use tako_rs_core::server_support::UpgradeSupervisor;
 #[cfg(feature = "signals")]
@@ -20,6 +19,7 @@ use super::Serving;
 use crate::ServerConfig;
 use crate::serve::Peer;
 use crate::serve::Protocol;
+use crate::serve::RouterHandle;
 use crate::serve::Service;
 use crate::serve::Settings;
 use crate::serve::Wire;
@@ -28,12 +28,16 @@ use crate::serve::serve_http;
 
 /// What every HTTP connection of one listener shares.
 pub(crate) struct HttpServing<M: Mode> {
-  router: Arc<Router<M>>,
+  router: RouterHandle<M>,
+  /// Its connections stay on the thread that accepted them.
+  local: bool,
   protocol: Protocol,
   settings: Settings,
   #[cfg(feature = "tls")]
   acceptor: Option<tokio_rustls::TlsAcceptor>,
   upgrades: UpgradeSupervisor,
+  /// Ends the handshakes and PROXY headers still being read once the listener stops.
+  cancel: CancellationToken,
 }
 
 impl<S, M> Serving<S> for Arc<HttpServing<M>>
@@ -54,12 +58,12 @@ where
     &self,
     connections: &mut JoinSet<()>,
     connection: (S, Peer, G),
-    cancel: &CancellationToken,
   ) {
-    M::spawn_http::<Loc, _, _>(self, connections, connection, cancel);
+    M::spawn_http::<Loc, _, _>(self, connections, connection);
   }
 
   fn stop(&self) {
+    self.cancel.cancel();
     self.settings.stopping.trigger();
     self.upgrades.trigger();
   }
@@ -80,16 +84,16 @@ impl<M: Mode> HttpServing<M> {
     stream: S,
     peer: Peer,
     lease: G,
-    cancel: &CancellationToken,
   ) -> impl Future<Output = ()> + 'static
   where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
     G: Send + 'static,
   {
-    Arc::clone(self).connection(Leased::new(stream, lease), peer, cancel.clone())
+    Arc::clone(self).connection(Leased::new(stream, lease), peer)
   }
 
-  pub(crate) fn new(service: Service<M>, config: &ServerConfig) -> Self {
+  /// A listener's serving state; `local` when its connections stay on this thread.
+  pub(crate) fn new(service: Service<M>, config: &ServerConfig, local: bool) -> Self {
     let Service {
       router,
       protocol,
@@ -98,7 +102,8 @@ impl<M: Mode> HttpServing<M> {
     } = service;
     let alt_svc = alt_svc.filter(|_| protocol.is_tls());
     Self {
-      router,
+      router: Arc::new(router),
+      local,
       #[cfg(feature = "tls")]
       // Each listener gets its own config copy so handshakes do not share one reference count.
       acceptor: if let Protocol::Tls(config) = &protocol {
@@ -109,7 +114,12 @@ impl<M: Mode> HttpServing<M> {
       protocol,
       settings: Settings::new(config, upgrades.registry(), alt_svc),
       upgrades,
+      cancel: CancellationToken::new(),
     }
+  }
+
+  fn router(&self) -> RouterHandle<M> {
+    crate::serve::connection_handle(&self.router, self.local)
   }
 
   async fn connection<S>(
@@ -120,11 +130,6 @@ impl<M: Mode> HttpServing<M> {
     )]
     mut io: S,
     peer: Peer,
-    #[cfg_attr(
-      not(any(feature = "tls", feature = "proxy-protocol")),
-      allow(unused_variables)
-    )]
-    cancel: CancellationToken,
   ) where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
   {
@@ -142,7 +147,7 @@ impl<M: Mode> HttpServing<M> {
       Protocol::H2c => self.plain(io, Wire::H2, peer).await,
       // Boxed, or the task of every plain connection would be the size of the TLS state.
       #[cfg(feature = "tls")]
-      Protocol::Tls(_) => Box::pin(self.tls(io, peer, &cancel)).await,
+      Protocol::Tls(_) => Box::pin(self.tls(io, peer)).await,
       #[cfg(feature = "proxy-protocol")]
       Protocol::ProxyHttp1 => {
         let Peer::Tcp(proxy) = peer else {
@@ -150,7 +155,7 @@ impl<M: Mode> HttpServing<M> {
         };
         let read = crate::proxy_protocol::read_proxy_protocol(&mut io);
         let header = tokio::select! {
-          () = cancel.cancelled() => return,
+          () = self.cancel.cancelled() => return,
           header = tokio::time::timeout(self.settings.proxy_read_timeout, read) => header,
         };
         match header {
@@ -160,7 +165,7 @@ impl<M: Mode> HttpServing<M> {
               proxy,
             };
             let settings = &self.settings;
-            serve_http(io, Wire::Http1, peer, None, &self.router, settings).await
+            serve_http(io, Wire::Http1, peer, None, self.router(), settings).await
           }
           Ok(Err(err)) => {
             tracing::warn!("invalid PROXY protocol header from {proxy}: {err}");
@@ -188,7 +193,7 @@ impl<M: Mode> HttpServing<M> {
     if let Some(label) = &label {
       signal_tx::emit_connection_opened(label, false, None).await;
     }
-    let result = serve_http(io, wire, peer, None, &self.router, &self.settings).await;
+    let result = serve_http(io, wire, peer, None, self.router(), &self.settings).await;
     #[cfg(feature = "signals")]
     if let Some(label) = &label {
       signal_tx::emit_connection_closed(label, false, None).await;
@@ -197,7 +202,7 @@ impl<M: Mode> HttpServing<M> {
   }
 
   #[cfg(feature = "tls")]
-  async fn tls<S>(&self, io: S, peer: Peer, cancel: &CancellationToken) -> io::Result<()>
+  async fn tls<S>(&self, io: S, peer: Peer) -> io::Result<()>
   where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
   {
@@ -207,7 +212,7 @@ impl<M: Mode> HttpServing<M> {
     let timeout = self.settings.tls_handshake_timeout;
     let handshake = tokio::select! {
       biased;
-      () = cancel.cancelled() => return Ok(()),
+      () = self.cancel.cancelled() => return Ok(()),
       result = tokio::time::timeout(timeout, acceptor.accept(io)) => result,
     };
     let stream = match handshake {
@@ -230,7 +235,7 @@ impl<M: Mode> HttpServing<M> {
     if let Some(label) = &label {
       signal_tx::emit_connection_opened(label, true, None).await;
     }
-    let result = serve_http(stream, wire, peer, Some(tls), &self.router, &self.settings).await;
+    let result = serve_http(stream, wire, peer, Some(tls), self.router(), &self.settings).await;
     #[cfg(feature = "signals")]
     if let Some(label) = &label {
       signal_tx::emit_connection_closed(label, true, None).await;

@@ -1,3 +1,4 @@
+use std::ops::Deref;
 use std::sync::Arc;
 
 use futures_util::future::AbortHandle;
@@ -15,7 +16,19 @@ pub struct UpgradeSupervisor {
 
 /// Registers upgraded sessions with their server's shutdown lifecycle.
 #[derive(Clone, Default)]
-pub struct UpgradeRegistry(Arc<Inner>);
+pub struct UpgradeRegistry(Arc<Handle>);
+
+/// One counted handle on the registry: clones of a [`UpgradeRegistry::worker_handle`] count here.
+#[derive(Default)]
+struct Handle(Arc<Inner>);
+
+impl Deref for Handle {
+  type Target = Inner;
+
+  fn deref(&self) -> &Inner {
+    &self.0
+  }
+}
 
 #[derive(Default)]
 struct Inner {
@@ -79,6 +92,13 @@ impl Drop for UpgradeSupervisor {
 }
 
 impl UpgradeRegistry {
+  /// The same registry under a count of its own, for one worker's connections, whose clones
+  /// would otherwise all count on the one every worker shares.
+  #[must_use]
+  pub fn worker_handle(&self) -> Self {
+    Self(Arc::new(Handle(Arc::clone(&self.0.0))))
+  }
+
   /// Waits until all registered session futures have been dropped.
   pub async fn join(&self) {
     loop {

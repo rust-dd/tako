@@ -14,7 +14,6 @@ use futures_util::future::Either;
 #[cfg(feature = "tls")]
 use tako_rs_core::conn_info::TlsInfo;
 use tako_rs_core::router::Mode;
-use tako_rs_core::router::Router;
 use tako_rs_core::server_support::Leased;
 use tako_rs_core::server_support::UpgradeSupervisor;
 #[cfg(feature = "signals")]
@@ -26,6 +25,7 @@ use super::Serving;
 use crate::ServerConfig;
 use crate::serve::Peer;
 use crate::serve::Protocol;
+use crate::serve::RouterHandle;
 use crate::serve::Service;
 use crate::serve::Settings;
 use crate::serve::Wire;
@@ -33,12 +33,14 @@ use crate::serve::serve_http;
 
 /// What every HTTP connection of one listener shares.
 pub(crate) struct HttpServing<M: Mode> {
-  router: Arc<Router<M>>,
+  router: RouterHandle<M>,
   protocol: Protocol,
   settings: Settings,
   #[cfg(feature = "tls")]
   tls: Option<Arc<rustls::ServerConfig>>,
   upgrades: UpgradeSupervisor,
+  /// Ends the handshakes and PROXY headers still being read once the listener stops.
+  cancel: CancellationToken,
 }
 
 impl<S, M: Mode> Serving<S> for Rc<HttpServing<M>>
@@ -61,12 +63,12 @@ where
     stream: S,
     peer: Peer,
     lease: G,
-    cancel: &CancellationToken,
   ) -> impl Future<Output = ()> + 'static {
-    Rc::clone(self).connection(stream, peer, lease, cancel.clone())
+    Rc::clone(self).connection(stream, peer, lease)
   }
 
   fn stop(&self) {
+    self.cancel.cancel();
     self.settings.stopping.trigger();
     self.upgrades.trigger();
   }
@@ -90,7 +92,8 @@ impl<M: Mode> HttpServing<M> {
     } = service;
     let alt_svc = alt_svc.filter(|_| protocol.is_tls());
     Self {
-      router,
+      // A compio worker's connections stay on it, so they all share this handle's count.
+      router: Arc::new(router),
       #[cfg(feature = "tls")]
       // Each listener gets its own config copy so handshakes do not share one reference count.
       tls: if let Protocol::Tls(config) = &protocol {
@@ -101,6 +104,7 @@ impl<M: Mode> HttpServing<M> {
       protocol,
       settings: Settings::new(config, upgrades.registry(), alt_svc),
       upgrades,
+      cancel: CancellationToken::new(),
     }
   }
 
@@ -109,11 +113,6 @@ impl<M: Mode> HttpServing<M> {
     #[cfg_attr(not(feature = "proxy-protocol"), allow(unused_mut))] mut stream: S,
     peer: Peer,
     lease: G,
-    #[cfg_attr(
-      not(any(feature = "tls", feature = "proxy-protocol")),
-      allow(unused_variables)
-    )]
-    cancel: CancellationToken,
   ) where
     S: Splittable + AsyncRead + AsyncWrite + 'static,
     S::ReadHalf: AsyncRead + Unpin,
@@ -136,7 +135,7 @@ impl<M: Mode> HttpServing<M> {
       Protocol::H2c => self.plain(stream, Wire::H2, peer, lease).await,
       // Boxed, or the task of every plain connection would be the size of the TLS state.
       #[cfg(feature = "tls")]
-      Protocol::Tls(_) => Box::pin(self.tls(stream, peer, lease, &cancel)).await,
+      Protocol::Tls(_) => Box::pin(self.tls(stream, peer, lease)).await,
       #[cfg(feature = "proxy-protocol")]
       Protocol::ProxyHttp1 => {
         let Peer::Tcp(proxy) = peer else {
@@ -147,7 +146,7 @@ impl<M: Mode> HttpServing<M> {
             self.settings.proxy_read_timeout,
             crate::proxy_protocol::read_proxy_protocol_compio(&mut stream),
           ));
-          let cancelled = std::pin::pin!(cancel.cancelled());
+          let cancelled = std::pin::pin!(self.cancel.cancelled());
           match futures_util::future::select(cancelled, read).await {
             Either::Left(_) => return,
             Either::Right((Ok(Ok(header)), _)) => header,
@@ -166,7 +165,15 @@ impl<M: Mode> HttpServing<M> {
           proxy,
         };
         let io = Leased::new(HyperStream::new_plain(stream).compat(), lease);
-        serve_http(io, Wire::Http1, peer, None, &self.router, &self.settings).await
+        serve_http(
+          io,
+          Wire::Http1,
+          peer,
+          None,
+          Arc::clone(&self.router),
+          &self.settings,
+        )
+        .await
       }
     };
     if let Err(err) = result {
@@ -196,7 +203,15 @@ impl<M: Mode> HttpServing<M> {
     if let Some(label) = &label {
       signal_tx::emit_connection_opened(label, false, None).await;
     }
-    let result = serve_http(io, wire, peer, None, &self.router, &self.settings).await;
+    let result = serve_http(
+      io,
+      wire,
+      peer,
+      None,
+      Arc::clone(&self.router),
+      &self.settings,
+    )
+    .await;
     #[cfg(feature = "signals")]
     if let Some(label) = &label {
       signal_tx::emit_connection_closed(label, false, None).await;
@@ -205,13 +220,7 @@ impl<M: Mode> HttpServing<M> {
   }
 
   #[cfg(feature = "tls")]
-  async fn tls<S, G>(
-    &self,
-    stream: S,
-    peer: Peer,
-    lease: G,
-    cancel: &CancellationToken,
-  ) -> io::Result<()>
+  async fn tls<S, G>(&self, stream: S, peer: Peer, lease: G) -> io::Result<()>
   where
     S: Splittable + AsyncRead + AsyncWrite + 'static,
     S::ReadHalf: AsyncRead + Unpin,
@@ -223,7 +232,7 @@ impl<M: Mode> HttpServing<M> {
     };
     let timeout = self.settings.tls_handshake_timeout;
     let handshake = std::pin::pin!(compio::time::timeout(timeout, handshake(stream, config)));
-    let cancelled = std::pin::pin!(cancel.cancelled());
+    let cancelled = std::pin::pin!(self.cancel.cancelled());
     let (stream, mut tls) = match futures_util::future::select(cancelled, handshake).await {
       Either::Left(_) => return Ok(()),
       Either::Right((Ok(Ok(handshaken)), _)) => handshaken,
@@ -249,7 +258,15 @@ impl<M: Mode> HttpServing<M> {
       signal_tx::emit_connection_opened(label, true, None).await;
     }
     let io = Leased::new(HyperStream::new_tls(stream).compat(), lease);
-    let result = serve_http(io, wire, peer, Some(tls), &self.router, &self.settings).await;
+    let result = serve_http(
+      io,
+      wire,
+      peer,
+      Some(tls),
+      Arc::clone(&self.router),
+      &self.settings,
+    )
+    .await;
     #[cfg(feature = "signals")]
     if let Some(label) = &label {
       signal_tx::emit_connection_closed(label, true, None).await;

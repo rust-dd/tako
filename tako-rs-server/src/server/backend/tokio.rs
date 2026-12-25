@@ -126,7 +126,7 @@ pub(crate) async fn serve_socket<M: ServeMode, L: Locality>(
   use crate::serve::on_tokio::accept_loop;
 
   let config = &ctx.config;
-  let http = |protocol| Arc::new(HttpServing::new(ctx.service(protocol), config));
+  let http = |protocol| Arc::new(HttpServing::new(ctx.service(protocol), config, L::LOCAL));
   match (serve, socket) {
     (Serve::Http(protocol), Socket::Tcp(listener)) => {
       let listener = tokio::net::TcpListener::from_std(listener)?;

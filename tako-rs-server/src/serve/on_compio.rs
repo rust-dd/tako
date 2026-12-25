@@ -16,7 +16,6 @@ use futures_util::stream::FuturesUnordered;
 #[cfg(feature = "signals")]
 use tako_rs_core::signals::transport as signal_tx;
 use tako_rs_core::types::BoxError;
-use tokio_util::sync::CancellationToken;
 
 use super::Peer;
 use crate::ServerConfig;
@@ -137,7 +136,6 @@ pub(crate) trait Serving<S>: 'static {
     stream: S,
     peer: Peer,
     lease: G,
-    cancel: &CancellationToken,
   ) -> impl Future<Output = ()> + 'static;
 
   /// Asks every open connection to close gracefully.
@@ -169,7 +167,6 @@ impl Serving<compio::net::TcpStream> for RawTcp {
     stream: compio::net::TcpStream,
     peer: Peer,
     lease: G,
-    _: &CancellationToken,
   ) -> impl Future<Output = ()> + 'static {
     let handler = self.0.clone();
     async move {
@@ -193,7 +190,6 @@ impl Serving<compio::net::UnixStream> for RawUnix {
     stream: compio::net::UnixStream,
     peer: Peer,
     lease: G,
-    _: &CancellationToken,
   ) -> impl Future<Output = ()> + 'static {
     let handler = self.0.clone();
     async move {
@@ -230,7 +226,6 @@ where
     .max_connections
     .map(|n| Arc::new(tokio::sync::Semaphore::new(n)));
   let mut backoff = config.accept_backoff;
-  let cancel = CancellationToken::new();
   let mut connections = FuturesUnordered::new();
   let mut stop = std::pin::pin!(stop);
 
@@ -264,13 +259,12 @@ where
       None => None,
     };
 
-    let connection = serving.serve(stream, peer, (guard, permit), &cancel);
+    let connection = serving.serve(stream, peer, (guard, permit));
     connections.push(compio::runtime::spawn(connection));
     while connections.next().now_or_never().flatten().is_some() {}
   }
 
   tracing::debug!("{label}: shutting down, draining connections");
-  cancel.cancel();
   serving.stop();
   let drain = compio::time::timeout(config.drain_timeout, async {
     while connections.next().await.is_some() {}
