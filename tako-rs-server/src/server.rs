@@ -30,6 +30,7 @@ mod balance;
 mod bind;
 mod error;
 mod handle;
+pub(crate) mod handler;
 mod listen;
 mod multi;
 mod per_core;
@@ -119,6 +120,9 @@ mod mode {
   pub trait Sealed {
     #[doc(hidden)]
     type Runtime: super::Runtime;
+    /// Whether its raw handlers' futures stay on the worker that started them.
+    #[doc(hidden)]
+    type Locality: tako_rs_core::router::Locality;
     #[doc(hidden)]
     fn listeners(&mut self) -> &mut Vec<(super::Spec<Self::Runtime>, super::listen::Address)>;
   }
@@ -163,7 +167,7 @@ impl<M> ServerBuilder<M> {
 impl<M: Mode> ServerBuilder<M> {
   /// Adds a listener that speaks `protocol` on `address`. Every listener shares the router and
   /// the shutdown.
-  pub fn listen<P: Listen<M::Runtime>>(mut self, protocol: P, address: impl IntoAddress) -> Self {
+  pub fn listen<P: Listen<M>>(mut self, protocol: P, address: impl IntoAddress) -> Self {
     let entry = (
       listen::sealed::IntoSpec::into_spec(protocol),
       address.into_address(),
