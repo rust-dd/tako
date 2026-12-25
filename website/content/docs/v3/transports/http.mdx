@@ -198,10 +198,11 @@ fn main() -> Result<(), ServerError> {
 
 The certificate loads in `serve` or `start`, so a missing or invalid file is an
 error there. The HTTP/2 caps — `h2_max_concurrent_streams`,
-`h2_max_header_list_size`, `h2_max_send_buf_size` and `h2_keep_alive_interval` —
-live on `ServerConfig`, and the TLS handshake deadline is `tls_handshake_timeout`
-(10 s by default). Protection against rapid resets (CVE-2023-44487), CONTINUATION,
-PING and SETTINGS floods is built into tako's HTTP/2 engine.
+`h2_max_header_list_size`, `h2_max_send_buf_size`, `h2_keep_alive_interval` and
+`h2_max_stalled_bytes` — live on `ServerConfig`, and the TLS handshake deadline
+is `tls_handshake_timeout` (10 s by default). Protection against rapid resets
+(CVE-2023-44487), CONTINUATION, PING and SETTINGS floods is built into tako's
+HTTP/2 engine.
 
 A server that also has an [`H3` listener](/docs/v3/transports/http3) adds an
 `Alt-Svc` header to its TLS responses, so browsers move to HTTP/3. See
@@ -211,6 +212,27 @@ A server that also has an [`H3` listener](/docs/v3/transports/http3) adds an
 
 The `tls` feature works on its own; without `http2`, ALPN advertises only
 `http/1.1`. The same `Tls(cert)` listener applies.
+
+## Peers that stop reading
+
+An HTTP/2 response goes out as fast as the client's flow-control window allows.
+A client that opens streams and never opens its window (CVE-2019-9517) would have
+the server run every handler and hold every response. `h2_max_stalled_bytes` on
+`ServerConfig`, 64 MiB by default, bounds this for the whole process:
+
+- Under it, nothing changes.
+- Over it, a new stream is refused with `RST_STREAM(REFUSED_STREAM)` before its
+  handler runs, when its connection already holds response bytes its window keeps
+  back and the client opened no window in the last second. RFC 9113 §8.7 makes a
+  refused stream safe to retry.
+- A client that reads, and so keeps opening its window, keeps getting streams. So
+  does a connection that holds nothing, such as a new one with its first stream.
+
+A response's bytes count while they wait for the window, and stop counting when
+they go out, when the stream is reset, and when the connection closes. A client
+that opens several streams at once while its window is already used up, before
+it has read anything, can see the later ones refused; browsers, Go and gRPC
+clients retry them. `None` turns the budget off.
 
 ## TLS material
 

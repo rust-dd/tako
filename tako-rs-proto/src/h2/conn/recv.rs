@@ -130,7 +130,7 @@ impl Connection {
     if discarding {
       self.unreleased += data.flow_len;
       if stream.recv != Recv::Closed && stream.recv_window <= 0 {
-        self.streams.remove(&id);
+        self.remove_stream(id);
         self.send_reset(id, Reason::NO_ERROR);
       } else {
         self.finish_if_done(id);
@@ -290,7 +290,7 @@ impl Connection {
       return Err(Reason::PROTOCOL_ERROR);
     }
     self.peer_resets.insert(id);
-    if let Some(stream) = self.streams.remove(&id) {
+    if let Some(stream) = self.remove_stream(id) {
       if stream.send_open || !stream.pending.is_empty() {
         self.count_reset()?;
       }
@@ -335,7 +335,7 @@ impl Connection {
       if self.send_window > i64::from(MAX_WINDOW_SIZE) {
         return Err(Reason::FLOW_CONTROL_ERROR);
       }
-      self.flush();
+      self.flush_credit();
       return Ok(());
     }
     if id > self.last_stream_id {
@@ -352,7 +352,7 @@ impl Connection {
       stream.ready = true;
       self.ready.push_back(id);
     }
-    self.flush();
+    self.flush_credit();
     Ok(())
   }
 
@@ -363,7 +363,7 @@ impl Connection {
     reason: Reason,
     events: &mut Vec<Event>,
   ) -> Result<(), Reason> {
-    if self.streams.remove(&id).is_some() {
+    if self.remove_stream(id).is_some() {
       events.push(Event::Reset {
         stream_id: id,
         reason,
@@ -415,6 +415,6 @@ impl Connection {
         self.ready.push_back(id);
       }
     }
-    self.flush();
+    self.flush_credit();
   }
 }

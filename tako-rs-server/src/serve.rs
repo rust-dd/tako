@@ -263,6 +263,7 @@ impl Settings {
             .h2_keep_alive_interval
             .filter(|interval| !interval.is_zero()),
           idle_timeout,
+          max_stalled_bytes: config.h2_max_stalled_bytes,
           ..H2Options::default()
         };
         h2.engine.max_concurrent_streams = config.h2_max_concurrent_streams;

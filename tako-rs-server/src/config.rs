@@ -36,6 +36,9 @@ pub struct ServerConfig {
   pub h2_max_send_buf_size: usize,
   /// HTTP/2 keep-alive ping interval. `None` or zero disables.
   pub h2_keep_alive_interval: Option<Duration>,
+  /// HTTP/2 response bytes held for flow control, process-wide, past which a stalled connection's
+  /// new streams get `REFUSED_STREAM` before their handler runs (64 MiB; `None` disables).
+  pub h2_max_stalled_bytes: Option<usize>,
   /// Cap on concurrent client-initiated bidirectional QUIC streams: HTTP/3 requests and
   /// WebTransport streams.
   pub h3_max_concurrent_bidi_streams: u32,
@@ -85,6 +88,7 @@ impl Default for ServerConfig {
       h2_max_header_list_size: 16 * 1024,
       h2_max_send_buf_size: 1024 * 1024,
       h2_keep_alive_interval: None,
+      h2_max_stalled_bytes: Some(64 << 20),
       h3_max_concurrent_bidi_streams: 100,
       h3_max_concurrent_uni_streams: 8,
       h3_max_idle_timeout: Some(Duration::from_secs(30)),
