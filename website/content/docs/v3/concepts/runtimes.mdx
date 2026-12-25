@@ -143,7 +143,8 @@ wakeups and work stealing, and it is what the fastest results on the
 
 Because a worker never moves a future to another thread, a thread-per-core
 server can also run a [local router](/docs/v3/local-router), whose handler and
-middleware futures need not be `Send`.
+middleware futures need not be `Send`, and raw listener handlers whose futures
+need not be `Send`.
 
 ## Multi-threaded
 
@@ -177,8 +178,17 @@ both runtimes. Only vsock listeners are Tokio-only.
 ## `!Send` futures
 
 A route handler on a shared router returns a `Send` future on either runtime.
-Three places relax that:
+Four places relax that. Each follows the worker model, not the runtime: a
+thread-per-core worker never moves a future to another thread, Tokio's or
+Compio's, so its futures need not be `Send`; a multi-threaded server's must be.
 
+- **Raw listeners.** On a thread-per-core server, the futures of `Tcp`, `Udp`,
+  `RawUnix` and `Quic` handlers need not be `Send`, so they may hold an `Rc`.
+  Each runs on the worker that accepted its connection or datagram, on stable
+  and with a shared router. The handler closure stays `Send + Sync`, as every
+  worker shares it. On `multi_threaded` the future must be `Send`, and one that
+  is not fails to compile at `listen`. See
+  [TCP, UDP and Unix sockets](/docs/v3/transports/tcp-udp-unix#handlers-that-are-not-send).
 - **WebSocket sessions.** `WebSocketUpgrade::new_local` takes a session handler
   that need not be `Send`, so it may hold an `Rc` or Compio's owned-buffer I/O
   types. The session runs on the thread-per-core worker that accepted the
