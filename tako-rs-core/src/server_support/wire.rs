@@ -6,6 +6,7 @@ use std::io;
 use std::io::IoSlice;
 use std::pin::Pin;
 use std::sync::Arc;
+use std::sync::OnceLock;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
 use std::task::Context;
@@ -14,6 +15,7 @@ use std::task::Wake;
 use std::task::Waker;
 use std::task::ready;
 use std::time::Duration;
+use std::time::Instant;
 
 use bytes::Buf;
 use bytes::Bytes;
@@ -127,6 +129,7 @@ impl Writer {
 /// marks the alarm before waking the connection, so a busy connection does not poll it.
 pub(crate) struct Tick {
   period: Duration,
+  deadline: Instant,
   timer: crate::rt::Sleep,
   alarm: Arc<Alarm>,
   waker: Waker,
@@ -154,12 +157,30 @@ impl Wake for Alarm {
   }
 }
 
+/// Ticks fall on a grid of this fraction of their period, counted from one origin per process,
+/// so the ticks of every connection with that period fire together, not one wake-up apiece.
+const TICK_GRID: u32 = 64;
+
+fn on_grid(at: Instant, period: Duration) -> Instant {
+  static ORIGIN: OnceLock<Instant> = OnceLock::new();
+  let origin = *ORIGIN.get_or_init(crate::rt::now);
+  let grid = (period / TICK_GRID).as_nanos().max(1);
+  let Some(offset) = at.checked_duration_since(origin) else {
+    return at;
+  };
+  let steps = offset.as_nanos().div_ceil(grid);
+  let snapped = u64::try_from(steps * grid).unwrap_or(u64::MAX);
+  origin + Duration::from_nanos(snapped)
+}
+
 impl Tick {
   pub(crate) fn new(period: Duration) -> Self {
     let alarm = Arc::<Alarm>::default();
+    let deadline = on_grid(crate::rt::now() + period, period);
     Self {
       period,
-      timer: crate::rt::sleep(period),
+      deadline,
+      timer: crate::rt::sleep_until(deadline),
       waker: Waker::from(Arc::clone(&alarm)),
       alarm,
       task: None,
@@ -186,7 +207,13 @@ impl Tick {
     if Pin::new(&mut self.timer).poll(&mut timer_cx).is_pending() {
       return false;
     }
-    self.timer.reset(crate::rt::now() + self.period);
+    // From the last deadline, so the tick stays on its grid; a late one skips what it missed.
+    let now = crate::rt::now();
+    self.deadline += self.period;
+    if self.deadline <= now {
+      self.deadline = on_grid(now + self.period, self.period);
+    }
+    self.timer.reset(self.deadline);
     let _ = Pin::new(&mut self.timer).poll(&mut timer_cx);
     true
   }
