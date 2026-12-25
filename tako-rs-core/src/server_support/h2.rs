@@ -35,7 +35,6 @@ use super::wire::PollDate;
 use super::wire::Tick;
 use super::wire::WRITE_HIGH_WATER;
 use super::wire::Writer;
-use super::wire::poll_read;
 use crate::body::BodySender;
 use crate::body::InMemory;
 use crate::body::TakoBody;
@@ -96,6 +95,9 @@ where
 type StreamSet = HashSet<u32, BuildHasherDefault<IdHasher>>;
 
 const BODY: &str = "HTTP/2 response body";
+/// Read buffer bytes reserved when less than 4 KiB are free; a new connection reserves them with
+/// its first read.
+const INPUT: usize = 16 << 10;
 
 /// Moves out of `events` each request body that came whole, in one DATA frame, in the same
 /// batch as its head; that frame is left empty.
@@ -217,7 +219,17 @@ where
   }
 
   fn poll_read(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-    if ready!(poll_read(&mut self.io, cx, self.engine.input(), 16 << 10))? == 0 {
+    let input = self.engine.input();
+    if input.capacity() - input.len() < 4096 {
+      input.reserve(INPUT);
+    }
+    if ready!(tokio_util::io::poll_read_buf(
+      Pin::new(&mut self.io),
+      cx,
+      input
+    ))?
+      == 0
+    {
       self.read_closed = true;
       self.uploads.clear();
     }
@@ -455,6 +467,18 @@ where
     self.writer.poll_write(&mut self.io, cx)
   }
 
+  /// Drops all a finished connection holds but its socket, which may linger for a while.
+  fn shed(&mut self) {
+    self.engine.shed();
+    self.events = Vec::new();
+    self.handlers.clear();
+    self.uploads = StreamMap::default();
+    self.open = StreamSet::default();
+    self.whole = StreamMap::default();
+    self.bodies = Vec::new();
+    self.chunks = Vec::new();
+  }
+
   fn finished(&self) -> bool {
     if !self.writer.is_idle() {
       return false;
@@ -495,6 +519,7 @@ where
         progress |= result?;
       }
       if self.finished() {
+        self.shed();
         return self.linger.insert(Linger::default()).poll(&mut self.io, cx);
       }
       if !progress {

@@ -148,7 +148,7 @@ impl Connection {
     let mut conn = Self {
       config,
       phase: Phase::Preface,
-      input: BytesMut::with_capacity(16 << 10),
+      input: BytesMut::new(),
       output: Output::default(),
       remote: Settings::default(),
       decoder: Decoder::new(
@@ -231,6 +231,24 @@ impl Connection {
   /// Gives back the room in the stream table that streams no longer open still take.
   pub fn shrink_to_fit(&mut self) {
     self.streams.shrink_to_fit();
+  }
+
+  /// Frees the buffers, tables and streams of a connection that is over and whose output was
+  /// taken; it decodes and sends nothing more.
+  pub fn shed(&mut self) {
+    if !matches!(self.phase, Phase::Closed(_)) {
+      self.phase = Phase::Closed(Reason::NO_ERROR);
+    }
+    self.input = BytesMut::new();
+    self.output = Output::default();
+    self.decoder = Decoder::new(0, 0);
+    self.encoder = Encoder::new(0);
+    self.streams = Streams::default();
+    self.ready = VecDeque::new();
+    self.held = 0;
+    self.block = None;
+    self.header_buf = BytesMut::new();
+    self.spare_fields = Vec::new();
   }
 
   /// Decodes everything buffered in [`Self::input`] and appends what happened to `events`.
@@ -351,6 +369,8 @@ impl Connection {
   }
 
   fn fail(&mut self, reason: Reason) -> Closed {
+    self.block = None;
+    self.input = BytesMut::new();
     if !matches!(self.phase, Phase::Closed(_)) {
       frame::goaway(self.output.buf(), self.last_stream_id, reason, b"");
       self.phase = Phase::Closed(reason);
