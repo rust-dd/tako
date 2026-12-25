@@ -32,6 +32,7 @@ pub fn respond<M: Mode, R: Borrow<Arc<Arc<Router<M>>>>>(
   let multiplexed = matches!(req.version(), http::Version::HTTP_2 | http::Version::HTTP_3);
   let pending = match router.begin_with_info(req, Some(info)) {
     Dispatch::Handler(handler) => Either::Left(handler),
+    Dispatch::Chain(middleware) => Either::Right(middleware),
     Dispatch::Full(req) => Either::Right(M::dispatch_boxed(Arc::clone(router), req)),
   };
   Answer::<M> {
@@ -72,6 +73,7 @@ pub async fn dispatch_with_info<M: Mode>(
 ) -> Response {
   match router.begin_with_info(req, Some(info)) {
     Dispatch::Handler(handler) => handler.await,
+    Dispatch::Chain(middleware) => middleware.await,
     Dispatch::Full(req) => router.dispatch_full(req).await,
   }
 }
