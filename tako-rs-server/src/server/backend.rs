@@ -6,18 +6,7 @@ pub(super) mod tokio;
 
 #[cfg(feature = "compio")]
 pub use self::compio::Compio;
-#[cfg(feature = "compio")]
-pub(crate) use self::compio::CompioTcpHandler;
-#[cfg(all(feature = "udp", feature = "compio"))]
-pub(crate) use self::compio::CompioUdpHandler;
-#[cfg(all(unix, feature = "compio"))]
-pub(crate) use self::compio::CompioUnixHandler;
 pub use self::tokio::Tokio;
-pub(crate) use self::tokio::TokioTcpHandler;
-#[cfg(feature = "udp")]
-pub(crate) use self::tokio::TokioUdpHandler;
-#[cfg(unix)]
-pub(crate) use self::tokio::TokioUnixHandler;
 
 /// Picks a server's runtime: `Backend::Tokio`, or `Backend::Compio` with the `compio` feature.
 #[derive(Debug, Clone, Copy)]
@@ -49,13 +38,14 @@ pub(crate) mod sealed {
     reason = "sealed: only this crate names, implements or calls it"
   )]
   pub trait Sealed: Sized {
-    type TcpHandler: Clone + Send + Sync + 'static;
-    #[cfg(feature = "udp")]
-    type UdpHandler: Clone + Send + Sync + 'static;
+    /// What a raw TCP handler gets.
+    type TcpStream: 'static;
+    /// What a raw Unix-socket handler gets.
     #[cfg(unix)]
-    type UnixHandler: Clone + Send + Sync + 'static;
-    #[cfg(feature = "http3")]
-    type QuicHandler: Clone + Send + Sync + 'static;
+    type UnixStream: 'static;
+    /// What a raw UDP handler replies on.
+    #[cfg(feature = "udp")]
+    type UdpSocket: 'static;
 
     /// Whether a worker can hand an accepted connection to another one.
     const MOVES_CONNECTIONS: bool;

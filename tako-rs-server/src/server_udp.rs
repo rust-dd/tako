@@ -1,23 +1,19 @@
 //! Raw UDP loops that hand each datagram to a `Udp` listener's handler, one per runtime.
 
 use std::future::Future;
-use std::net::SocketAddr;
-use std::pin::Pin;
 use std::sync::Arc;
 
 use crate::ServerConfig;
+use crate::server::handler::UdpHandler;
 
-pub(crate) async fn run_socket<F, S>(
+/// Runs a task per datagram; a thread-per-core worker's stay on its `LocalSet`.
+pub(crate) async fn run_socket<S>(
   socket: tokio::net::UdpSocket,
-  handler: F,
+  handler: UdpHandler<crate::Tokio>,
   signal: S,
   config: ServerConfig,
 ) -> std::io::Result<()>
 where
-  F: Fn(Vec<u8>, SocketAddr, Arc<tokio::net::UdpSocket>) -> Pin<Box<dyn Future<Output = ()> + Send>>
-    + Send
-    + Sync
-    + 'static,
   S: Future<Output = ()> + Send + 'static,
 {
   config.validate()?;
@@ -35,7 +31,6 @@ where
   )
   .await;
 
-  let handler = Arc::new(handler);
   let mut buf = vec![0u8; 65535];
   let mut backoff = config.accept_backoff;
 
@@ -71,12 +66,7 @@ where
         }
 
         let data = buf[..len].to_vec();
-        let socket = Arc::clone(&socket);
-        let handler = Arc::clone(&handler);
-
-        tasks.spawn(async move {
-          handler(data, peer, socket).await;
-        });
+        handler.spawn(&mut tasks, (data, peer, Arc::clone(&socket)), drop);
       }
     }
   }
@@ -101,17 +91,13 @@ where
 }
 
 #[cfg(feature = "compio")]
-pub(crate) async fn run_socket_compio<F, S>(
+pub(crate) async fn run_socket_compio<S>(
   socket: compio::net::UdpSocket,
-  handler: F,
+  handler: UdpHandler<crate::Compio>,
   signal: S,
   config: ServerConfig,
 ) -> std::io::Result<()>
 where
-  F: Fn(Vec<u8>, SocketAddr, Arc<compio::net::UdpSocket>) -> Pin<Box<dyn Future<Output = ()>>>
-    + Send
-    + Sync
-    + 'static,
   S: Future<Output = ()> + 'static,
 {
   use futures_util::FutureExt;
@@ -135,7 +121,6 @@ where
   )
   .await;
 
-  let handler = Arc::new(handler);
   let signal = std::pin::pin!(signal);
   let mut signal = signal;
   let mut backoff = config.accept_backoff;
@@ -174,10 +159,9 @@ where
         let mut buf = buf_out;
         buf.truncate(len);
         let socket = Arc::clone(&socket);
-        let handler = Arc::clone(&handler);
-
+        let handler = handler.clone();
         tasks.push(compio::runtime::spawn(async move {
-          handler(buf, peer, socket).await;
+          handler.call_local((buf, peer, socket)).await;
         }));
       }
       futures_util::future::Either::Left(_) => {

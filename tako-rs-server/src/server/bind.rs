@@ -9,6 +9,13 @@ use std::sync::Arc;
 
 use super::backend::Runtime;
 use super::handle::ServerError;
+#[cfg(feature = "http3")]
+use super::handler::QuicHandler;
+use super::handler::TcpHandler;
+#[cfg(feature = "udp")]
+use super::handler::UdpHandler;
+#[cfg(unix)]
+use super::handler::UnixHandler;
 use super::listen::Address;
 use super::listen::Kind;
 use super::listen::Spec;
@@ -21,13 +28,13 @@ pub(crate) enum Serve<B: Runtime> {
   Http(Protocol),
   #[cfg(feature = "http3")]
   H3(Arc<crate::quic::ConnectionConfig>),
-  Tcp(B::TcpHandler),
+  Tcp(TcpHandler<B>),
   #[cfg(feature = "udp")]
-  Udp(B::UdpHandler),
+  Udp(UdpHandler<B>),
   #[cfg(unix)]
-  RawUnix(B::UnixHandler),
+  RawUnix(UnixHandler<B>),
   #[cfg(feature = "http3")]
-  Quic(Arc<crate::quic::ConnectionConfig>, B::QuicHandler),
+  Quic(Arc<crate::quic::ConnectionConfig>, QuicHandler),
 }
 
 /// One worker's socket for a listener.

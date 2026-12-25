@@ -26,7 +26,6 @@ pub(crate) use config::ConnectionConfig;
 use futures_util::StreamExt;
 use futures_util::stream::FuturesUnordered;
 pub use raw::QuicError;
-pub(crate) use raw::QuicHandler;
 pub(crate) use raw::Raw;
 pub use raw::RawQuicSession;
 pub use session::DatagramError;
@@ -35,7 +34,6 @@ pub use stream::BidiStream;
 pub use stream::RecvStream;
 pub use stream::SendStream;
 use tako_rs_core::router::Locality;
-#[cfg(any(feature = "compio", feature = "webtransport"))]
 use tako_rs_core::rt::NotLocal;
 #[cfg(feature = "signals")]
 use tako_rs_core::signals::transport as signal_tx;
@@ -51,7 +49,6 @@ use crate::ServerConfig;
 /// A boxed task that may move between threads.
 pub(crate) type SendTask = Pin<Box<dyn Future<Output = ()> + Send>>;
 /// A boxed task that stays on the thread that polls it.
-#[cfg(any(feature = "compio", feature = "webtransport"))]
 pub(crate) type LocalTask = Pin<Box<dyn Future<Output = ()>>>;
 
 /// Work besides requests a driver polls, such as lifecycle signals and session handlers.
@@ -59,7 +56,6 @@ pub(crate) trait Tasks {
   fn push(&mut self, task: SendTask);
 
   /// A `!Send` task, which a multi-threaded server's driver refuses.
-  #[cfg(any(feature = "compio", feature = "webtransport"))]
   fn push_local(&mut self, task: LocalTask) -> Result<(), NotLocal>;
 
   /// Whether `push_local` takes a task.
@@ -86,7 +82,6 @@ impl<L: Locality> Tasks for TaskSet<L> {
     self.0.push(L::task(task));
   }
 
-  #[cfg(any(feature = "compio", feature = "webtransport"))]
   fn push_local(&mut self, task: LocalTask) -> Result<(), NotLocal> {
     self.0.push(L::local_task(task)?);
     Ok(())

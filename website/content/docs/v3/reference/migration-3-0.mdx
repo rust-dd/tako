@@ -46,6 +46,7 @@ guides first, up to [2.6](/docs/v2/reference/migration-2-6), then the
 | SSE, file streaming, static files | `tako-rs-streams` | `tako-rs-core` |
 | Timers on either runtime | none | `tako::time` |
 | `!Send` handler futures | not possible | `Router::local()` on nightly, with the `local-router` feature |
+| Raw handler futures (`Tcp`, `Udp`, `RawUnix`, `Quic`) | `Send` on Tokio | `Send` on `multi_threaded` only; thread-per-core, on Tokio and Compio, need not be |
 | Named middleware | `IntoMiddleware` | `Middleware<M>` and `router.wrap(..)`; `IntoMiddleware` keeps working |
 | Socket activation | `ListenFds` returns Tokio sockets | `ListenFds` returns std sockets for `listen` |
 | WebSocket `max_frame_size` and `max_message_size` defaults | 16 MiB and 64 MiB | 1 MiB each |
@@ -108,6 +109,17 @@ Server::builder()
 | `serve_tls_with_rustls_config(listener, router, config, ..)`, custom ALPN | `.listen(Tls(TlsCert::rustls(config)), addr)`, which uses the config unchanged |
 | `bind_with_port_fallback(addr).await` returning a Tokio listener | `bind_with_port_fallback(addr)` returning a `std::net::TcpListener`, passed to `listen` |
 | `ListenFds::tcp_listener(i)`, `unix_listener(i)` returning Tokio listeners | the same methods returning `std::net::TcpListener` and `std::os::unix::net::UnixListener`, passed to `listen` |
+
+A raw handler's future follows the worker model, not the runtime. With
+`thread_per_core`, on Tokio and on Compio, it need not be `Send`: it runs on the
+worker that accepted its connection or datagram, so it may hold an `Rc` across
+an `.await`. With `multi_threaded` it must be `Send`, as a 2.8 Tokio raw
+handler's was, and one that is not fails to compile at `listen`. The handler
+closure stays `Send + Sync + 'static`. `Listen`, the trait behind `listen`, takes
+the worker model rather than the runtime, so a helper that accepts any protocol
+names one, as in `impl Listen<ThreadPerCore<Tokio>>` or
+`impl Listen<CurrentRuntime<Tokio>>`. See
+[Handlers that are not `Send`](/docs/v3/transports/tcp-udp-unix#handlers-that-are-not-send).
 
 With thread-per-core, `ServerConfig::max_connections` holds per worker and per
 listener. Readiness is gone: binding happens in `start`, and a worker that fails

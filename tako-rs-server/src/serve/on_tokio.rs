@@ -19,9 +19,10 @@ use tokio_util::sync::CancellationToken;
 
 use super::Peer;
 use crate::ServerConfig;
-use crate::server::backend::TokioTcpHandler;
+use crate::server::backend::Tokio;
+use crate::server::handler::TcpHandler;
 #[cfg(unix)]
-use crate::server::backend::TokioUnixHandler;
+use crate::server::handler::UnixHandler;
 
 mod http;
 pub(crate) use http::HttpServing;
@@ -187,13 +188,12 @@ pub(crate) trait Serving<S>: Send + Sync + 'static {
   fn abort(&self) {}
 }
 
-/// A `Tcp` listener's handler, wrapped because the bare `dyn` type's lifetimes fail the accept
-/// loop's `Send` proof.
-pub(crate) struct RawTcp(pub(crate) TokioTcpHandler);
+/// A `Tcp` listener's handler; its tasks are local exactly when the worker's are.
+pub(crate) struct RawTcp(pub(crate) TcpHandler<Tokio>);
 
 /// A `RawUnix` listener's handler.
 #[cfg(unix)]
-pub(crate) struct RawUnix(pub(crate) TokioUnixHandler);
+pub(crate) struct RawUnix(pub(crate) UnixHandler<Tokio>);
 
 impl Serving<TcpStream> for RawTcp {
   fn name(&self) -> &'static str {
@@ -206,11 +206,10 @@ impl Serving<TcpStream> for RawTcp {
     (stream, peer, lease): (TcpStream, Peer, G),
     _: &CancellationToken,
   ) {
-    let handler = Arc::clone(&self.0);
-    spawn::<Loc>(connections, async move {
-      let _lease = lease;
-      let Peer::Tcp(addr) = peer else { return };
-      if let Err(err) = handler(stream, addr).await {
+    let Peer::Tcp(addr) = peer else { return };
+    self.0.spawn(connections, (stream, addr), move |served| {
+      drop(lease);
+      if let Err(err) = served {
         tracing::error!("TCP connection error from {addr}: {err}");
       }
     });
@@ -229,11 +228,10 @@ impl Serving<tokio::net::UnixStream> for RawUnix {
     (stream, peer, lease): (tokio::net::UnixStream, Peer, G),
     _: &CancellationToken,
   ) {
-    let handler = Arc::clone(&self.0);
-    spawn::<Loc>(connections, async move {
-      let _lease = lease;
-      let Peer::Unix(peer) = peer else { return };
-      if let Err(err) = handler(stream, peer).await {
+    let Peer::Unix(peer) = peer else { return };
+    self.0.spawn(connections, (stream, peer), move |served| {
+      drop(lease);
+      if let Err(err) = served {
         tracing::error!("Unix socket connection error: {err}");
       }
     });

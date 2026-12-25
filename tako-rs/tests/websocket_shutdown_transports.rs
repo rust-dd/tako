@@ -56,7 +56,7 @@ fn endpoint() -> (Router, mpsc::Receiver<()>, Arc<AtomicBool>) {
 
 #[cfg(not(feature = "compio"))]
 fn start(
-  protocol: impl Listen<tako::server::Tokio>,
+  protocol: impl Listen<tako::server::CurrentRuntime<tako::server::Tokio>>,
   address: impl IntoAddress,
   router: Router,
 ) -> ServerHandle {
@@ -70,7 +70,7 @@ fn start(
 
 #[cfg(feature = "compio")]
 fn start(
-  protocol: impl Listen<tako::server::Compio>,
+  protocol: impl Listen<tako::server::ThreadPerCore<tako::server::Compio>>,
   address: impl IntoAddress,
   router: Router,
 ) -> ServerHandle {

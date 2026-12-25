@@ -30,10 +30,13 @@ platforms.
 | `RawUnix(handler)` | `Unix(path)` or a bound `std::os::unix::net::UnixListener` | `(UnixStream, UnixPeerAddr)`, returns `io::Result<()>` |
 
 The stream and socket types are Tokio's (`tokio::net::TcpStream`, …) on Tokio and
-Compio's on Compio. A handler is any `Fn` that is `Send + Sync + 'static` and
-returns a future; that future must be `Send` on Tokio and need not be on Compio.
-An `async fn` with the right arguments works as it is. The full signatures are on
-the [Server](/docs/v3/server#listeners) page.
+Compio's on Compio. A handler is any `Fn` that is `Send + Sync + 'static`, since
+every worker shares it, and returns a future. Whether that future must be `Send`
+depends on the worker model, not the runtime: with `thread_per_core` it need not
+be, on Tokio and on Compio; with `multi_threaded` it must be. See
+[Handlers that are not `Send`](#handlers-that-are-not-send). An `async fn` with
+the right arguments works as it is. The full signatures are on the
+[Server](/docs/v3/server#listeners) page.
 
 Raw listeners do not use the router, but `serve` and `start` still take one; pass
 `Router::new()` when a server has no HTTP listener. They share the server's
@@ -235,6 +238,61 @@ shutdown and must not be removed while processes may start or serve that socket
 path. The directory must allow creating this file, and the file must stay
 readable and writable by the server user. Abstract-namespace sockets use no
 lockfile.
+
+## Handlers that are not `Send`
+
+A thread-per-core worker runs a raw handler's future on the worker that accepted
+its connection or datagram, until it ends. The future may therefore hold an
+`Rc`, a `RefCell` borrow, or the worker's own state across an `.await`. That
+works on Tokio and on Compio, on stable, with no local router or feature. The
+handler itself must still be `Send + Sync`, as every worker calls the same one,
+so make the `Rc` inside the future or take it from a thread local, as here:
+
+```rust
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::io;
+use std::net::SocketAddr;
+use std::rc::Rc;
+use tako::router::Router;
+use tako::server::Tcp;
+use tako::{Backend, Server, ServerError};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpStream;
+
+thread_local! {
+  // Bytes echoed per peer, one table per worker and no lock.
+  static ECHOED: Rc<RefCell<HashMap<SocketAddr, u64>>> = Rc::default();
+}
+
+async fn echo(mut stream: TcpStream, peer: SocketAddr) -> io::Result<()> {
+  // An `Rc` held across `.await`: this future is not `Send`.
+  let echoed = ECHOED.with(Rc::clone);
+  let mut buf = vec![0u8; 4096];
+  loop {
+    let n = stream.read(&mut buf).await?;
+    if n == 0 {
+      echoed.borrow_mut().remove(&peer);
+      return Ok(());
+    }
+    *echoed.borrow_mut().entry(peer).or_default() += n as u64;
+    stream.write_all(&buf[..n]).await?;
+  }
+}
+
+fn main() -> Result<(), ServerError> {
+  Server::builder()
+    .thread_per_core(Backend::Tokio)
+    .listen(Tcp(echo), "127.0.0.1:9001")
+    .serve(Router::new())
+}
+```
+
+`RawUnix`, `Udp` and [`Quic`](/docs/v3/transports/webtransport#raw-quic-sessions)
+handlers work the same way. A multi-threaded server may move a future to another
+thread between polls, so there the future must be `Send`: the same `echo` on
+`multi_threaded(Backend::Tokio)` fails to compile at `listen`, with *future cannot
+be sent between threads safely*.
 
 ## Limits and shutdown
 
