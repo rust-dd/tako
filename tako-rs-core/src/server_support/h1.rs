@@ -44,6 +44,7 @@ mod response;
 mod upload;
 
 use output::Output;
+use upload::Failure;
 use upload::Upload;
 
 /// Response bytes waiting for the socket before a body is polled again.
@@ -290,6 +291,7 @@ where
   /// Answers a head that cannot be served, then closes.
   fn reject(&mut self, error: h1::Error) {
     response::rejection(self.output.buf(), error, self.date.get());
+    self.linger.cap();
     self.closing = true;
     self.want_input(false);
   }
@@ -297,7 +299,10 @@ where
   fn feed(&mut self, cx: &mut Context<'_>) -> bool {
     let fed = self.upload.feed(&mut self.read, cx);
     self.want_input(fed.needs_input);
-    if fed.failed {
+    if let Some(failure) = fed.failed {
+      if failure == Failure::Malformed {
+        self.linger.cap();
+      }
       self.abort();
     }
     fed.progress

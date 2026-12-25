@@ -275,6 +275,9 @@ impl PollDate {
 /// How long a closing connection waits for more input, and how long it lingers at most.
 const LINGER_QUIET: Duration = Duration::from_millis(200);
 const LINGER_MAX: Duration = Duration::from_secs(2);
+/// Input a connection closing on a protocol error drops at most: a peer that keeps sending past
+/// it is flooding, and reading on at full speed only grows its receive buffer.
+const LINGER_BYTES: usize = 64 << 10;
 
 /// Closes a connection without a reset. Dropping a socket that still has unread input makes the
 /// kernel send RST, which the peer reports as an error, so this sends FIN and then reads and
@@ -282,11 +285,18 @@ const LINGER_MAX: Duration = Duration::from_secs(2);
 #[derive(Default)]
 pub(crate) struct Linger {
   shut: bool,
+  capped: bool,
+  dropped: usize,
   quiet: Option<crate::rt::Sleep>,
   until: Option<std::time::Instant>,
 }
 
 impl Linger {
+  /// Also stops once `LINGER_BYTES` were dropped, for a peer that broke the protocol or a limit.
+  pub(crate) fn cap(&mut self) {
+    self.capped = true;
+  }
+
   pub(crate) fn poll<S: AsyncRead + AsyncWrite + Unpin>(
     &mut self,
     io: &mut S,
@@ -306,7 +316,13 @@ impl Linger {
       let mut buf = ReadBuf::new(&mut scratch);
       match Pin::new(&mut *io).poll_read(cx, &mut buf) {
         Poll::Ready(Ok(())) if buf.filled().is_empty() => return Poll::Ready(Ok(())),
-        Poll::Ready(Ok(())) => self.quiet = None,
+        Poll::Ready(Ok(())) => {
+          self.dropped += buf.filled().len();
+          if self.capped && self.dropped > LINGER_BYTES {
+            return Poll::Ready(Ok(()));
+          }
+          self.quiet = None;
+        }
         Poll::Ready(Err(_)) => return Poll::Ready(Ok(())),
         Poll::Pending => break,
       }

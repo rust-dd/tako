@@ -145,6 +145,8 @@ struct Driver<S, M, F> {
   chunks: Vec<Bytes>,
   read_closed: bool,
   closing: bool,
+  /// The engine failed on a protocol error.
+  failed: bool,
   /// Set once every stream finished, while the connection closes without a reset.
   linger: Option<Linger>,
   date: PollDate,
@@ -175,6 +177,7 @@ where
       chunks: Vec::new(),
       read_closed: false,
       closing: false,
+      failed: false,
       linger: None,
       date: PollDate::default(),
       stream_buffer: options.stream_buffer,
@@ -508,6 +511,7 @@ where
       }
       if !self.closing && self.engine.process(&mut self.events).is_err() {
         self.closing = true;
+        self.failed = true;
       }
       self.dispatch();
       self.release_uploads(cx);
@@ -520,7 +524,11 @@ where
       }
       if self.finished() {
         self.shed();
-        return self.linger.insert(Linger::default()).poll(&mut self.io, cx);
+        let linger = self.linger.insert(Linger::default());
+        if self.failed {
+          linger.cap();
+        }
+        return linger.poll(&mut self.io, cx);
       }
       if !progress {
         self.release_input();
