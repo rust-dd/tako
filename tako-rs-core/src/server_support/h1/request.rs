@@ -21,7 +21,10 @@ pub(super) fn build(head: &h1::RequestHead, body: TakoBody) -> Option<Request> {
   };
   let fields = head.fields();
   let mut headers = crate::recycle::take_headers();
-  headers.reserve(fields.len());
+  // A recycled map has room already, and checking costs less than `reserve` does.
+  if headers.capacity() < fields.len() {
+    headers.reserve(fields.len());
+  }
   for (name, value) in fields {
     // SAFETY: httparse accepted the value, and it admits the bytes HeaderValue does: HTAB,
     // space, visible ASCII and obs-text, never CR, LF or another control byte.

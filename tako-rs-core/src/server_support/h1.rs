@@ -198,7 +198,7 @@ where
           return progress;
         }
         match h1::RequestHead::parse(&mut self.read, &self.limits) {
-          Ok(Some(head)) => self.begin(head),
+          Ok(Some(ref head)) => self.begin(head),
           Ok(None) => {
             self.want_input(true);
             return progress;
@@ -220,7 +220,7 @@ where
     progress
   }
 
-  fn begin(&mut self, head: h1::RequestHead) {
+  fn begin(&mut self, head: &h1::RequestHead) {
     if let Some(idle) = &mut self.idle {
       idle.touch();
     }
@@ -252,7 +252,7 @@ where
         body
       }
     };
-    let Some(mut request) = request::build(&head, body) else {
+    let Some(mut request) = request::build(head, body) else {
       self.upload = Upload::Done;
       self.reject(h1::Error::Malformed);
       return;

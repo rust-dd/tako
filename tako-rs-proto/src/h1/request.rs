@@ -52,17 +52,22 @@ enum Fields {
 }
 
 impl Fields {
-  fn new(spans: impl ExactSizeIterator<Item = (Span, Span)>) -> Self {
-    if spans.len() > INLINE {
-      return Self::Heap(spans.collect());
+  fn with_capacity(len: usize) -> Self {
+    if len > INLINE {
+      return Self::Heap(Vec::with_capacity(len));
     }
-    let mut items = [(Span::default(), Span::default()); INLINE];
-    let mut len = 0;
-    for (slot, item) in items.iter_mut().zip(spans) {
-      *slot = item;
-      len += 1;
+    Self::Inline(0, [(Span::default(), Span::default()); INLINE])
+  }
+
+  fn push(&mut self, field: (Span, Span)) {
+    match self {
+      // `with_capacity` sized the variant, so an inline array has room.
+      Self::Inline(len, items) => {
+        items[*len] = field;
+        *len += 1;
+      }
+      Self::Heap(items) => items.push(field),
     }
-    Self::Inline(len, items)
   }
 
   fn as_slice(&self) -> &[(Span, Span)] {
@@ -120,21 +125,15 @@ impl RequestHead {
     };
     let method = span(request.method.unwrap_or_default().as_bytes());
     let target = span(request.path.unwrap_or_default().as_bytes());
-    let fields = Fields::new(
-      request
-        .headers
-        .iter()
-        .map(|header| (span(header.name.as_bytes()), span(header.value))),
-    );
+    let mut reading = Reading::default();
+    let mut fields = Fields::with_capacity(request.headers.len());
+    for header in &*request.headers {
+      reading.read(header.name.as_bytes(), header.value, version)?;
+      fields.push((span(header.name.as_bytes()), span(header.value)));
+    }
+    let semantics = reading.finish(version)?;
     // Splitting keeps the bytes where they are, so the spans stay valid.
     let bytes = buf.split_to(len).freeze();
-    let semantics = Semantics::of(
-      fields
-        .as_slice()
-        .iter()
-        .map(|&(name, value)| (&bytes[name.range()], &bytes[value.range()])),
-      version,
-    )?;
     Ok(Some(Self {
       bytes,
       method,
@@ -169,6 +168,25 @@ impl RequestHead {
   }
 }
 
+/// What the fields say about framing and the connection, read one field at a time.
+#[derive(Default)]
+struct Reading {
+  length: Option<u64>,
+  chunked: bool,
+  hosts: u32,
+  connection: Options,
+  upgrade_field: bool,
+  expect_continue: bool,
+}
+
+/// The `Connection` options that matter here.
+#[derive(Default)]
+struct Options {
+  close: bool,
+  keep_alive: bool,
+  upgrade: bool,
+}
+
 struct Semantics {
   framing: Framing,
   keep_alive: bool,
@@ -176,30 +194,25 @@ struct Semantics {
   upgrade: bool,
 }
 
-impl Semantics {
-  fn of<'a>(
-    fields: impl Iterator<Item = (&'a [u8], &'a [u8])>,
-    version: Version,
-  ) -> Result<Self, Error> {
-    let mut length = None;
-    let mut chunked = false;
-    let mut hosts = 0;
-    let mut close = false;
-    let mut keep_alive = false;
-    let mut connection_upgrade = false;
-    let mut upgrade_field = false;
-    let mut expect_continue = false;
-    for (name, value) in fields {
-      if name.eq_ignore_ascii_case(b"content-length") {
+impl Reading {
+  fn read(&mut self, name: &[u8], value: &[u8], version: Version) -> Result<(), Error> {
+    // The length picks the one name a field can be, so most fields cost one comparison.
+    match name.len() {
+      14 if name.eq_ignore_ascii_case(b"content-length") => {
         // Not a list rule: an empty value or element is invalid, not skipped.
         for part in value.split(|&byte| byte == b',').map(<[u8]>::trim_ascii) {
           let parsed = parse_length(part)?;
-          if length.replace(parsed).is_some_and(|seen| seen != parsed) {
+          if self
+            .length
+            .replace(parsed)
+            .is_some_and(|seen| seen != parsed)
+          {
             return Err(Error::Malformed);
           }
         }
-      } else if name.eq_ignore_ascii_case(b"transfer-encoding") {
-        if version == Version::Http10 || chunked {
+      }
+      17 if name.eq_ignore_ascii_case(b"transfer-encoding") => {
+        if version == Version::Http10 || self.chunked {
           return Err(Error::Malformed);
         }
         let mut codings = tokens(value).peekable();
@@ -208,50 +221,62 @@ impl Semantics {
             coding.eq_ignore_ascii_case(b"chunked"),
             codings.peek().is_none(),
           ) {
-            (true, true) => chunked = true,
+            (true, true) => self.chunked = true,
             // RFC 9112, section 6.3: chunked must be the final coding, applied once.
             (true, false) => return Err(Error::Malformed),
             (false, _) => return Err(Error::UnsupportedCoding),
           }
         }
-        if !chunked {
+        if !self.chunked {
           return Err(Error::Malformed);
         }
-      } else if name.eq_ignore_ascii_case(b"host") {
-        hosts += 1;
-        if !value.trim_ascii().iter().copied().all(is_authority_byte) {
-          return Err(Error::Malformed);
-        }
-      } else if name.eq_ignore_ascii_case(b"connection") {
-        for option in tokens(value) {
-          close |= option.eq_ignore_ascii_case(b"close");
-          keep_alive |= option.eq_ignore_ascii_case(b"keep-alive");
-          connection_upgrade |= option.eq_ignore_ascii_case(b"upgrade");
-        }
-      } else if name.eq_ignore_ascii_case(b"upgrade") {
-        upgrade_field = true;
-      } else if name.eq_ignore_ascii_case(b"expect") {
-        expect_continue = value.trim_ascii().eq_ignore_ascii_case(b"100-continue");
       }
+      4 if name.eq_ignore_ascii_case(b"host") => {
+        self.hosts += 1;
+        if !value
+          .trim_ascii()
+          .iter()
+          .all(|&byte| AUTHORITY[usize::from(byte)])
+        {
+          return Err(Error::Malformed);
+        }
+      }
+      10 if name.eq_ignore_ascii_case(b"connection") => {
+        for option in tokens(value) {
+          let options = &mut self.connection;
+          options.close |= option.eq_ignore_ascii_case(b"close");
+          options.keep_alive |= option.eq_ignore_ascii_case(b"keep-alive");
+          options.upgrade |= option.eq_ignore_ascii_case(b"upgrade");
+        }
+      }
+      7 if name.eq_ignore_ascii_case(b"upgrade") => self.upgrade_field = true,
+      6 if name.eq_ignore_ascii_case(b"expect") => {
+        self.expect_continue = value.trim_ascii().eq_ignore_ascii_case(b"100-continue");
+      }
+      _ => {}
     }
+    Ok(())
+  }
+
+  fn finish(self, version: Version) -> Result<Semantics, Error> {
     // RFC 9112, section 3.2: an HTTP/1.1 request carries exactly one Host field.
-    if hosts > 1 || (hosts == 0 && version == Version::Http11) {
+    if self.hosts > 1 || (self.hosts == 0 && version == Version::Http11) {
       return Err(Error::Malformed);
     }
-    let framing = match (chunked, length) {
+    let framing = match (self.chunked, self.length) {
       (true, Some(_)) => return Err(Error::Malformed),
       (true, None) => Framing::Chunked,
       (false, Some(0) | None) => Framing::None,
       (false, Some(len)) => Framing::Length(len),
     };
-    Ok(Self {
+    Ok(Semantics {
       framing,
       keep_alive: match version {
-        Version::Http11 => !close,
-        Version::Http10 => keep_alive && !close,
+        Version::Http11 => !self.connection.close,
+        Version::Http10 => self.connection.keep_alive && !self.connection.close,
       },
-      expect_continue: expect_continue && version == Version::Http11,
-      upgrade: connection_upgrade && upgrade_field,
+      expect_continue: self.expect_continue && version == Version::Http11,
+      upgrade: self.connection.upgrade && self.upgrade_field,
     })
   }
 }
@@ -263,9 +288,44 @@ fn tokens(value: &[u8]) -> impl Iterator<Item = &[u8]> {
     .filter(|part| !part.is_empty())
 }
 
+/// [`is_authority_byte`] for every byte.
+static AUTHORITY: [bool; 256] = {
+  let mut table = [false; 256];
+  let mut byte = 0;
+  loop {
+    table[byte as usize] = is_authority_byte(byte);
+    if byte == u8::MAX {
+      break table;
+    }
+    byte += 1;
+  }
+};
+
 /// A byte `uri-host [":" port]` may hold (RFC 3986, section 3.2.2): no userinfo, path or space.
-fn is_authority_byte(byte: u8) -> bool {
-  byte.is_ascii_alphanumeric() || b"-._~%!$&'()*+,;=:[]".contains(&byte)
+const fn is_authority_byte(byte: u8) -> bool {
+  byte.is_ascii_alphanumeric()
+    || matches!(
+      byte,
+      b'-'
+        | b'.'
+        | b'_'
+        | b'~'
+        | b'%'
+        | b'!'
+        | b'$'
+        | b'&'
+        | b'\''
+        | b'('
+        | b')'
+        | b'*'
+        | b'+'
+        | b','
+        | b';'
+        | b'='
+        | b':'
+        | b'['
+        | b']'
+    )
 }
 
 fn parse_length(value: &[u8]) -> Result<u64, Error> {
