@@ -45,7 +45,7 @@ cargo metadata --format-version 1 --no-deps \
 
 | Feature | Description | Gates |
 |---|---|---|
-| `compio` | Switch the whole build to the Compio runtime (io_uring / IOCP / kqueue): `Backend::Compio` replaces `Backend::Tokio`, and only `thread_per_core` servers exist. TLS on Compio is `compio` plus `tls`. | `tako-rs-core/compio`, `tako-rs-extractors/compio`, `tako-rs-server/compio`, `tako-rs-plugins/compio` |
+| `compio` | Add the Compio runtime (io_uring / IOCP / kqueue) next to Tokio: `Backend::Compio` for `thread_per_core` servers, and `read_proxy_protocol_compio`. `Backend::Tokio` and `multi_threaded` stay. TLS on Compio is `compio` plus `tls`. | `tako-rs-core/compio`, `tako-rs-extractors/compio`, `tako-rs-server/compio`, `tako-rs-plugins/compio` |
 | `local-router` | `Router::local()`, whose handler and middleware futures need not be `Send`; thread-per-core servers run it. Nightly only: on a stable compiler the feature builds shared routers alone and cargo prints a warning. | `tako-rs-core/local-router`, `tako-rs-plugins/local-router`, `tako-rs-server/local-router` |
 
 The thread-per-core server is always built; there is no feature for it. See
@@ -111,9 +111,8 @@ The thread-per-core server is always built; there is no feature for it. See
 
 ## Runtime and protocol combinations
 
-`--all-features` compiles and selects Compio for the HTTP server, middleware,
-signals, queues, and thread-per-core workers; on a stable compiler it leaves out
-the local router. h2c is available through `http2`,
+`--all-features` compiles both runtimes; on a stable compiler it leaves out the
+local router. h2c is available through `http2`,
 WebTransport through `webtransport`, HTTP/3 and raw QUIC through `http3`, PROXY
 protocol through `proxy-protocol`, Unix sockets on
 every unix target, and TLS with ALPN HTTP/2 through `compio` plus `tls` and `http2`.

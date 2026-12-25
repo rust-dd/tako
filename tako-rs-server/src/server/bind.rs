@@ -40,7 +40,7 @@ pub(crate) enum Socket {
     /// Removes the socket file after shutdown; only one worker's copy does.
     owner: bool,
   },
-  #[cfg(all(target_os = "linux", feature = "vsock", not(feature = "compio")))]
+  #[cfg(all(target_os = "linux", feature = "vsock"))]
   Vsock {
     cid: u32,
     port: u32,
@@ -235,10 +235,13 @@ fn stream_sockets<B: Runtime>(
     }
     #[cfg(any(feature = "http3", feature = "udp"))]
     Where::UdpSocket(_) => return Err("HTTP, TCP and Unix listeners need a stream socket".into()),
-    #[cfg(all(target_os = "linux", feature = "vsock", not(feature = "compio")))]
+    #[cfg(all(target_os = "linux", feature = "vsock"))]
     Where::Vsock { cid, port } => {
       if let Some(what) = tcp_only {
         return Err(format!("{what} need a TCP address").into());
+      }
+      if !B::VSOCK {
+        return Err("compio has no vsock sockets; `Vsock` listens on `Backend::Tokio` only".into());
       }
       if workers != 1 {
         return Err("vsock listeners need the multi-threaded server".into());

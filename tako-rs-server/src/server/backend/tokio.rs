@@ -7,10 +7,11 @@ use std::net::SocketAddr;
 use std::pin::Pin;
 use std::sync::Arc;
 
+use tako_rs_core::router::Local;
+use tako_rs_core::router::Locality;
 use tako_rs_core::types::BoxError;
 
 use crate::serve::mode::ServeMode;
-use crate::serve::on_tokio::Spawn;
 use crate::server::balance::WorkerBalance;
 use crate::server::bind::Serve;
 use crate::server::bind::Socket;
@@ -63,6 +64,9 @@ impl super::sealed::Sealed for Tokio {
 
   const MOVES_CONNECTIONS: bool = true;
 
+  #[cfg(all(target_os = "linux", feature = "vsock"))]
+  const VSOCK: bool = true;
+
   fn run_worker<M: ServeMode>(
     id: usize,
     listeners: Vec<WorkerListener<Self, WorkerBalance>>,
@@ -81,7 +85,7 @@ impl super::sealed::Sealed for Tokio {
       let mut tasks = tokio::task::JoinSet::new();
       for (serve, socket, balance) in listeners {
         let stop = supervisor.stopping();
-        let listener = serve_socket(serve, socket, ctx.clone(), stop, Spawn::Local, balance);
+        let listener = serve_socket::<_, Local>(serve, socket, ctx.clone(), stop, balance);
         tasks.spawn_local(listener);
       }
       let outcome = drive(id, &mut tasks, supervisor).await;
@@ -131,13 +135,13 @@ async fn drive(
   failure.map_or(Ok(()), Err)
 }
 
-/// Serves `socket` on Tokio until `stop` resolves.
-pub(crate) async fn serve_socket<M: ServeMode>(
+/// Serves `socket` on Tokio until `stop` resolves; its connections and QUIC driver tasks have
+/// locality `L`.
+pub(crate) async fn serve_socket<M: ServeMode, L: Locality>(
   serve: Serve<Tokio>,
   socket: Socket,
   ctx: Context<M>,
   stop: impl Future<Output = ()> + Send + 'static,
-  spawn: Spawn,
   balance: Option<WorkerBalance>,
 ) -> Result<(), BoxError> {
   use crate::serve::on_tokio::HttpServing;
@@ -155,10 +159,10 @@ pub(crate) async fn serve_socket<M: ServeMode>(
       let listener = tokio::net::TcpListener::from_std(listener)?;
       match balance {
         Some(balance) => {
-          let listener = crate::server::balance::Balanced::new(listener, balance)?;
-          accept_loop(listener, http(protocol), config, stop, spawn).await
+          let listener = crate::server::balance::on_tokio::Balanced::new(listener, balance)?;
+          accept_loop::<L, _, _>(listener, http(protocol), config, stop).await
         }
-        None => accept_loop(listener, http(protocol), config, stop, spawn).await,
+        None => accept_loop::<L, _, _>(listener, http(protocol), config, stop).await,
       }
     }
     #[cfg(unix)]
@@ -171,28 +175,28 @@ pub(crate) async fn serve_socket<M: ServeMode>(
       },
     ) => {
       let listener = UnixSocket::from_std(listener, path, owner)?;
-      accept_loop(listener, http(protocol), config, stop, spawn).await
+      accept_loop::<L, _, _>(listener, http(protocol), config, stop).await
     }
     #[cfg(all(target_os = "linux", feature = "vsock"))]
     (Serve::Http(protocol), Socket::Vsock { cid, port }) => {
       let listener = tokio_vsock::VsockListener::bind(tokio_vsock::VsockAddr::new(cid, port))?;
-      accept_loop(listener, http(protocol), config, stop, spawn).await
+      accept_loop::<L, _, _>(listener, http(protocol), config, stop).await
     }
     #[cfg(feature = "http3")]
     (Serve::H3(connections), Socket::Udp(socket)) => {
       let socket = crate::quic::TokioSocket::new(socket)?;
       let app = crate::h3::Http3::new(Arc::clone(&ctx.router), config);
-      crate::quic::serve(socket, connections, app, config, stop).await
+      crate::quic::serve::<_, _, L>(socket, connections, app, config, stop).await
     }
     #[cfg(feature = "http3")]
     (Serve::Quic(connections, handler), Socket::Udp(socket)) => {
       let socket = crate::quic::TokioSocket::new(socket)?;
       let app = crate::quic::Raw::new(handler, config);
-      crate::quic::serve(socket, connections, app, config, stop).await
+      crate::quic::serve::<_, _, L>(socket, connections, app, config, stop).await
     }
     (Serve::Tcp(handler), Socket::Tcp(listener)) => {
       let listener = tokio::net::TcpListener::from_std(listener)?;
-      accept_loop(listener, RawTcp(handler), config, stop, spawn).await
+      accept_loop::<L, _, _>(listener, RawTcp(handler), config, stop).await
     }
     #[cfg(unix)]
     (
@@ -204,7 +208,7 @@ pub(crate) async fn serve_socket<M: ServeMode>(
       },
     ) => {
       let listener = UnixSocket::from_std(listener, path, owner)?;
-      accept_loop(listener, RawUnix(handler), config, stop, spawn).await
+      accept_loop::<L, _, _>(listener, RawUnix(handler), config, stop).await
     }
     #[cfg(feature = "udp")]
     (Serve::Udp(handler), Socket::Udp(socket)) => {

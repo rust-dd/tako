@@ -53,18 +53,18 @@ accepted it. Settings:
 - `.pin_to_core(true)`: pins worker N to the Nth CPU the process may use. Off by
   default; turn it on when the server owns the machine.
 - `.backlog(n)`: the listen backlog of every TCP socket, 1024 by default.
-- `.balance_connections(bool)`, Tokio only: hands a new connection to the least
-  busy worker when its own is ahead, which evens out `SO_REUSEPORT` on kernels
-  that send every connection to one socket. On by default.
+- `.balance_connections(bool)`: hands a new connection to the least busy worker
+  when its own is ahead, which evens out `SO_REUSEPORT` on kernels that send
+  every connection to one socket. On by default; Compio on Windows ignores it.
 
 **Multi-threaded.** All listeners share one work-stealing runtime.
 `.worker_threads(n)` sizes it (Tokio's default is one thread per CPU), and
-`.backlog(n)` works as above. Only Tokio has this model: with the `compio`
-feature there is no `multi_threaded`.
+`.backlog(n)` works as above. Only Tokio has this model;
+`multi_threaded(Backend::Compio)` does not compile.
 
-The `compio` feature switches the whole build to Compio: `Backend::Compio`
-replaces `Backend::Tokio`, and the raw listener handlers take Compio streams.
-See [Runtimes](/docs/v3/concepts/runtimes).
+The `compio` feature adds `Backend::Compio` and keeps everything Tokio has, so
+one process can run servers on both runtimes. The raw listener handlers take the
+streams of their server's runtime. See [Runtimes](/docs/v3/concepts/runtimes).
 
 Thread-per-core servers also run a [local router](/docs/v3/local-router), whose
 handler futures need not be `Send`. `multi_threaded` takes only the shared
@@ -144,7 +144,7 @@ The second argument of `listen` is anything that implements `IntoAddress`:
 | `"host:port"` | `"0.0.0.0:8080"`, `"localhost:8080"` | A `&str` or `String`; a host name resolves to its first address |
 | `SocketAddr` | `([127, 0, 0, 1], 8080)` also works | Port 0 picks a free port; `ServerHandle::local_addr` reports it |
 | `Unix(path)` | `Unix("/run/app.sock")` | Unix only. A path that starts with `@` names a Linux abstract socket. The server removes the socket file after shutdown |
-| `Vsock { cid, port }` | `Vsock { cid: 3, port: 5000 }` | Linux with the `vsock` feature, on Tokio only: compio rejects it at compile time. Needs the multi-threaded server, or one thread-per-core worker |
+| `Vsock { cid, port }` | `Vsock { cid: 3, port: 5000 }` | Linux with the `vsock` feature, on Tokio only: a Compio server with one fails to start. Needs the multi-threaded server, or one thread-per-core worker |
 | `std::net::TcpListener` | from `bind_with_port_fallback` or socket activation | Already bound; every worker accepts from the same socket |
 | `std::os::unix::net::UnixListener` | from socket activation | Already bound; its socket file is left in place |
 | `std::net::UdpSocket` | from socket activation | Already bound, for `H3`, `Quic` and `Udp`; its kernel buffers are left as they are |

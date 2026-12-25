@@ -1,5 +1,4 @@
 [workspace]
-# tako's `compio` replaces the Tokio server, so compio examples gate their binary on their own `compio` feature.
 members = [
   "auth",
   "autobahn-echo",

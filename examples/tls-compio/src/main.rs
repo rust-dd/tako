@@ -1,6 +1,6 @@
 //! TLS example using compio runtime.
 //!
-//! Run with: cargo run --manifest-path examples/Cargo.toml -p tls-compio --features compio
+//! Run with: cargo run --manifest-path examples/Cargo.toml -p tls-compio
 //!
 //! Requires cert.pem and key.pem in the working directory.
 //! Generate self-signed certs for testing:

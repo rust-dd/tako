@@ -1,6 +1,5 @@
 //! Loopback HTTP/2 throughput with separate client and server runtimes.
 
-#[cfg(not(feature = "compio"))]
 mod tokio_benchmark {
 
   use std::net::SocketAddr;
@@ -126,8 +125,5 @@ mod tokio_benchmark {
 }
 
 fn main() {
-  #[cfg(not(feature = "compio"))]
   tokio_benchmark::benchmark();
-  #[cfg(feature = "compio")]
-  eprintln!("The HTTP/2 benchmark uses Tokio; run without the compio feature.");
 }

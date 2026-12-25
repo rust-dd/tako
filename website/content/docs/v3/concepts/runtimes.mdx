@@ -1,6 +1,6 @@
 ---
 title: Runtimes
-description: Tokio or Compio, thread-per-core or multi-threaded workers, which listeners each runtime serves, and the tako::time timers that work on both.
+description: Tokio and Compio in one build, thread-per-core or multi-threaded workers, which listeners each runtime serves, and timers that work on both.
 category: concept
 since: 2.0.0
 status: stable
@@ -9,9 +9,9 @@ runtime: both
 
 # Runtimes
 
-Tako runs on two async runtimes, chosen at build time. The application model,
-`Router`, handlers, extractors, middleware and responders, is the same on both.
-The server builder picks the runtime and the worker model in one call:
+Tako runs on two async runtimes. The application model, `Router`, handlers,
+extractors, middleware and responders, is the same on both. Each server picks
+its runtime and its worker model in one builder call:
 
 | Builder | Runtime | Build |
 | --- | --- | --- |
@@ -21,14 +21,19 @@ The server builder picks the runtime and the worker model in one call:
 
 [Server](/docs/v3/server#worker-models) covers every builder setting.
 
-## One runtime per build
+## Both runtimes in one build
 
-Without the `compio` feature, Tako serves on Tokio. With it, the whole build
-switches to Compio: `Backend::Compio` replaces `Backend::Tokio`, the
-multi-threaded model is gone, the raw listener handlers take Compio streams,
-and router timeouts, middleware, signals, queues and SSE keep-alive run on
-Compio timers. One binary cannot serve on both runtimes; build two binaries if a
-deployment needs both. `cargo build --all-features` compiles and selects Compio.
+Tokio is always compiled. The `compio` feature adds Compio next to it:
+`Backend::Compio`, its workers and its listeners. A build with `compio` still
+has `Backend::Tokio`, `multi_threaded` and `on_current_runtime`, so a Tokio
+server keeps working when the feature turns on, also when a dependency turns it
+on. One process can run a Tokio server and a Compio server side by side.
+
+Code that does not name a runtime follows the runtime of the thread it runs on:
+router timeouts, middleware, signals, queues, SSE keep-alive, static files and
+`tako::time` use Compio's timers and file I/O on a Compio worker and Tokio's
+everywhere else. The raw listener handlers take the stream types of the server's
+runtime. `cargo build --all-features` compiles both runtimes.
 
 <Tabs items={['Tokio','Compio']}>
 <Tab value="Tokio">
@@ -84,6 +89,39 @@ fn main() -> Result<(), ServerError> {
 Only the `Backend` changes. TLS on Compio is `compio` plus `tls`; there is no
 separate Compio TLS feature.
 
+### Feature checks in your own code
+
+Do not use `cfg(not(feature = "compio"))` to mean "this build serves on Tokio":
+any crate in the dependency graph can turn the feature on, and Tokio stays.
+Pick the runtime where you build the server, with `Backend::Tokio` or
+`Backend::Compio`, from configuration if both are wanted. Use
+`cfg(feature = "compio")` only around code that adds a Compio server or a
+Compio raw handler:
+
+```rust
+use tako::router::Router;
+use tako::server::Http1;
+use tako::{Backend, Server, ServerError};
+
+fn serve(router: Router, on_compio: bool) -> Result<(), ServerError> {
+    #[cfg(feature = "compio")]
+    if on_compio {
+        return Server::builder()
+            .thread_per_core(Backend::Compio)
+            .listen(Http1, "0.0.0.0:8080")
+            .serve(router);
+    }
+    let _ = on_compio;
+    Server::builder()
+        .thread_per_core(Backend::Tokio)
+        .listen(Http1, "0.0.0.0:8080")
+        .serve(router)
+}
+```
+
+The two builder chains have different types, so a `match` or an early return
+picks one; there is no runtime-erased builder.
+
 ## Thread-per-core
 
 A thread-per-core server starts one worker thread per CPU, or `.workers(n)`.
@@ -131,26 +169,24 @@ building one; see
 | `Udp` | yes | yes | `udp` |
 | `RawUnix`, and HTTP on `Unix` addresses | yes | yes | default, Unix only |
 | `Quic` | yes | yes | `http3` |
-| `Vsock` addresses | multi-threaded, or one thread-per-core worker | no | `vsock`, Linux |
+| `Vsock` addresses | multi-threaded, or one thread-per-core worker | no: the server fails to start | `vsock`, Linux |
 
-gRPC and SSE run over the HTTP listeners on both runtimes. A few pieces stay
-Tokio-only:
-
-- `tako::middleware::timeout::Timeout`; `router.timeout(..)` and
-  `route.timeout(..)` work on both.
-- GraphQL subscriptions over WebSocket.
-- vsock listeners.
+gRPC, SSE, GraphQL subscriptions and the `timeout::Timeout` middleware run on
+both runtimes. Only vsock listeners are Tokio-only.
 
 ## `!Send` futures
 
 A route handler on a shared router returns a `Send` future on either runtime.
-Two places relax that:
+Three places relax that:
 
 - **WebSocket sessions.** `WebSocketUpgrade::new_local` takes a session handler
   that need not be `Send`, so it may hold an `Rc` or Compio's owned-buffer I/O
   types. The session runs on the thread-per-core worker that accepted the
   connection, on Tokio and on Compio; a multi-threaded server answers `500`.
   `WebSocketUpgrade::new` needs a `Send` handler on both runtimes.
+- **WebTransport sessions.** `WebTransport::on_session_local` does the same for
+  a WebTransport session; `on_session` needs a `Send` future. See
+  [WebTransport](/docs/v3/transports/webtransport#handlers-that-are-not-send).
 - **Local routers.** On a thread-per-core server, `Router::local()` accepts
   handler and middleware futures that are not `Send`, on Tokio and on Compio.
   It needs the `local-router` feature and a nightly compiler; see
@@ -161,7 +197,7 @@ Two places relax that:
 `tako::time` holds timers that run on the runtime of the calling thread:
 Compio's on a Compio worker, Tokio's otherwise. Use them in handlers,
 middleware, plugins and spawned tasks instead of `tokio::time` or
-`compio::time`, so the same code builds with and without the `compio` feature.
+`compio::time`, so the same code serves on either runtime.
 
 | Item | Does |
 | --- | --- |

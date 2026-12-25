@@ -40,6 +40,7 @@ guides first, up to [2.6](/docs/v2/reference/migration-2-6), then the
 | PROXY v2 CRC32C mismatch | logged; `crc32c_verified` is `Some(false)` | header rejected; `crc32c_verified` is a `bool` |
 | PROXY v2 TLV past the end of the header | skipped | header rejected |
 | Thread-per-core on Compio | HTTP/1.1 | every listener kind but vsock |
+| The `compio` feature | replaces the Tokio server | adds Compio; `Backend::Tokio` and `multi_threaded` stay |
 | Thread-per-core server | `tako-rs-server-pt`, `per-thread` feature | always built into `tako-rs-server` |
 | SSE, file streaming, static files | `tako-rs-streams` | `tako-rs-core` |
 | Timers on either runtime | none | `tako::time` |
@@ -439,6 +440,28 @@ names; what changes:
 - An `H3` listener allows at least 3 client unidirectional streams.
 - `ConnInfo` carries the SNI on HTTP/3 too.
 - WebTransport sessions and streams are `Send` on Compio as well.
+- `WebTransport::on_session` needs a `Send` future on both runtimes. A session
+  whose future is not `Send` takes `on_session_local`, which runs it on the
+  thread-per-core worker that serves the connection, on Tokio and on Compio. A
+  multi-threaded server answers its CONNECT with `500`.
+
+## Tokio and Compio in one build
+
+In 2.x the `compio` feature replaced the Tokio server. In 3.0 it adds Compio:
+
+- `Backend::Tokio`, `multi_threaded`, `on_current_runtime`, `Tokio`,
+  `MultiThreaded` and `CurrentRuntime` exist in every build, and one process can
+  run a Tokio and a Compio server.
+- Every listener kind, `Tcp`, `Udp`, `RawUnix` and `Quic` included, listens on
+  both runtimes. Its handler takes the stream types of the server's runtime.
+- `proxy_protocol::read_proxy_protocol` reads a Tokio stream in every build;
+  `read_proxy_protocol_compio` reads a Compio one.
+- `Vsock` is an address in every build on Linux with the `vsock` feature. A
+  Compio server with a `Vsock` listener fails to start with a `ServerError`
+  instead of failing to compile.
+- `cfg(not(feature = "compio"))` no longer means the build serves on Tokio, as
+  any dependency can turn the feature on. Pick the runtime with `Backend::*`; see
+  [Feature checks in your own code](/docs/v3/concepts/runtimes#feature-checks-in-your-own-code).
 
 ## Thread-per-core on Compio
 

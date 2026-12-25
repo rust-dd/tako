@@ -6,11 +6,7 @@ edition = "2024"
 [[bin]]
 name = "hello-world-compio"
 path = "src/main.rs"
-required-features = ["compio"]
-
-[features]
-compio = ["tako-rs/compio"]
 
 [dependencies]
 anyhow = { workspace = true }
-tako-rs = { workspace = true }
+tako-rs = { workspace = true, features = ["compio"] }

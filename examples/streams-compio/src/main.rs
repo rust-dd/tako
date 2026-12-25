@@ -1,6 +1,6 @@
 //! Streaming / SSE example using compio runtime.
 //!
-//! Run with: cargo run --manifest-path examples/Cargo.toml -p streams-compio --features compio
+//! Run with: cargo run --manifest-path examples/Cargo.toml -p streams-compio
 
 use std::convert::Infallible;
 
