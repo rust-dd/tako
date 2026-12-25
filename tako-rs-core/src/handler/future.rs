@@ -84,6 +84,19 @@ where
 }
 
 impl<K> HandlerFuture<K> {
+  /// Erases `future` under kind `K`.
+  ///
+  /// # Safety
+  ///
+  /// `future` must be `Send` whenever `K` is.
+  pub(crate) unsafe fn erase<F>(future: F) -> Self
+  where
+    F: Future<Output = Response> + 'static,
+  {
+    // SAFETY: guaranteed by the caller.
+    unsafe { Self::store(future) }
+  }
+
   /// Erases a `Send` future under any kind.
   pub(crate) fn sendable<F>(future: F) -> Self
   where
