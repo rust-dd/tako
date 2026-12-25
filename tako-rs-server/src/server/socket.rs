@@ -56,6 +56,13 @@ pub(crate) fn bind_tcp(
   Ok(socket.into())
 }
 
+/// Turns Nagle's algorithm off on a listener. Unix sockets accepted from it inherit the option, so
+/// a connection needs no call of its own; elsewhere each still sets it.
+pub(crate) fn without_nagle(listener: std::net::TcpListener) -> std::net::TcpListener {
+  let _ = socket2::SockRef::from(&listener).set_tcp_nodelay(true);
+  listener
+}
+
 /// One socket per worker on one port: the first resolves port 0 and the rest bind its port.
 pub(crate) fn bind_tcp_group(
   addr: SocketAddr,

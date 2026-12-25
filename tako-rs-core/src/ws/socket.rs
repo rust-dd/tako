@@ -27,6 +27,7 @@ use super::runtime::Owner;
 use super::wake::Fanout;
 use crate::router::Locality;
 use crate::router::Shared;
+use crate::server_support::buffers;
 use crate::upgrade::Upgraded;
 
 #[derive(Clone, Copy, Debug)]
@@ -171,16 +172,28 @@ impl Core {
     if self.read_buf.is_empty() && self.read_buf.capacity() > MAX_READ_AHEAD {
       self.read_buf = BytesMut::new();
     }
+    if self.read_buf.capacity() == 0 {
+      self.read_buf = buffers::take();
+    }
     self.read_buf.reserve(want);
     let mut proxy = Context::from_waker(self.read_wake.register(cx));
-    let filled = {
+    let polled = {
       // Offering only `want` bytes bounds the work of transports that zero-fill the slice.
       let spare = self.read_buf.spare_capacity_mut();
       let len = spare.len().min(want);
       let mut buf = ReadBuf::uninit(&mut spare[..len]);
-      ready!(Pin::new(io).poll_read(&mut proxy, &mut buf))?;
-      buf.filled().len()
+      Pin::new(io)
+        .poll_read(&mut proxy, &mut buf)
+        .map_ok(|()| buf.filled().len())
     };
+    let Poll::Ready(filled) = polled else {
+      // A socket waiting for its peer holds no read buffer; the next read takes one again.
+      if self.read_buf.is_empty() {
+        buffers::give_back(&mut self.read_buf);
+      }
+      return Poll::Pending;
+    };
+    let filled = filled?;
     // SAFETY: the transport initialized `filled` bytes of the spare capacity.
     unsafe { self.read_buf.set_len(self.read_buf.len() + filled) };
     Poll::Ready(Ok(filled))

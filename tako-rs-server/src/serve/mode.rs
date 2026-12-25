@@ -11,7 +11,6 @@ use tako_rs_core::router::Shared;
 use tokio::io::AsyncRead;
 use tokio::io::AsyncWrite;
 use tokio::task::JoinSet;
-use tokio_util::sync::CancellationToken;
 
 use super::Peer;
 use super::on_tokio::HttpServing;
@@ -22,7 +21,6 @@ pub(crate) trait ServeMode: Mode {
     serving: &Arc<HttpServing<Self>>,
     connections: &mut JoinSet<()>,
     connection: (S, Peer, G),
-    cancel: &CancellationToken,
   ) where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
     G: Send + 'static;
@@ -33,12 +31,11 @@ impl ServeMode for Shared {
     serving: &Arc<HttpServing<Self>>,
     connections: &mut JoinSet<()>,
     (stream, peer, lease): (S, Peer, G),
-    cancel: &CancellationToken,
   ) where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
     G: Send + 'static,
   {
-    let connection = serving.serve(stream, peer, lease, cancel);
+    let connection = serving.serve(stream, peer, lease);
     super::on_tokio::spawn::<Loc>(connections, connection);
   }
 }
@@ -49,12 +46,11 @@ impl ServeMode for Local {
     serving: &Arc<HttpServing<Self>>,
     connections: &mut JoinSet<()>,
     (stream, peer, lease): (S, Peer, G),
-    cancel: &CancellationToken,
   ) where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
     G: Send + 'static,
   {
     // Only thread-per-core workers, which run a `LocalSet`, serve a local router.
-    connections.spawn_local(serving.serve(stream, peer, lease, cancel));
+    connections.spawn_local(serving.serve(stream, peer, lease));
   }
 }

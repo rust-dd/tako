@@ -10,6 +10,7 @@ use std::task::Poll;
 use std::time::Duration;
 
 use bytes::BufMut;
+use bytes::Bytes;
 use bytes::BytesMut;
 use http::StatusCode;
 use http_body::Body;
@@ -24,6 +25,7 @@ use tokio::sync::oneshot;
 use super::Graceful;
 use super::ShutdownSignal;
 use super::UpgradeRegistry;
+use super::buffers;
 use super::guard;
 use super::guard::internal_error;
 use super::wire::Idle;
@@ -82,19 +84,19 @@ impl Default for H1Options {
 }
 
 /// Serves one HTTP/1.1 connection with `start` answering each request.
-pub(super) async fn serve<S, M, F>(
+pub(super) fn serve<S, M, F>(
   io: S,
   options: H1Options,
   stopping: Arc<ShutdownSignal>,
   start: M,
-) -> io::Result<()>
+) -> impl Future<Output = io::Result<()>>
 where
   S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
   M: FnMut(Request) -> F + Unpin,
   F: Future<Output = Response>,
 {
   let driver = Driver::new(io, options, start);
-  Graceful::new(driver, Driver::graceful_shutdown, stopping).await
+  Graceful::new(driver, Driver::graceful_shutdown, stopping)
 }
 
 enum Phase {
@@ -148,7 +150,7 @@ where
   fn new(io: S, options: H1Options, start: M) -> Self {
     Self {
       io: Some(io),
-      read: BytesMut::with_capacity(8 << 10),
+      read: BytesMut::new(),
       output: Output::new(),
       start,
       handler: Box::pin(None),
@@ -464,7 +466,28 @@ where
       return;
     };
     if let (Some(sender), Some(io)) = (exchange.upgrade, self.io.take()) {
-      let _ = sender.send(Upgraded::new(io, self.read.split().freeze()));
+      // Copied, so the upgraded connection does not keep the read buffer for as long as it lives.
+      let rest = Bytes::copy_from_slice(&self.read);
+      buffers::give_back(&mut self.read);
+      let _ = sender.send(Upgraded::new(io, rest));
+    }
+  }
+
+  /// Gives back the buffers a connection waiting for its client does not need: the read buffer
+  /// between requests, the write buffer while no body is being written.
+  fn release_buffers(&mut self) {
+    let writing_body = matches!(
+      self.exchange,
+      Some(Exchange {
+        phase: Phase::Body(..),
+        ..
+      })
+    );
+    if !writing_body && self.output.is_idle() {
+      self.output.release();
+    }
+    if self.exchange.is_none() && self.read.is_empty() {
+      buffers::give_back(&mut self.read);
     }
   }
 
@@ -508,11 +531,20 @@ where
         && (this.closing || this.input == Input::Closed)
       {
         // Nothing read from here on is parsed, and a rejected head left the buffer at its largest.
-        this.read = BytesMut::new();
+        buffers::give_back(&mut this.read);
+        this.output.release();
+        // A client that closed first left nothing unread, so closing cannot send it a reset.
+        if this.input == Input::Closed {
+          return Poll::Ready(Ok(()));
+        }
         return this.linger.poll(io, cx);
       }
+      if this.input == Input::Wanted && this.read.capacity() == 0 {
+        this.read = buffers::take();
+      }
+      // Reserving 4 KiB reclaims a unique buffer in place, so it does not grow between requests.
       if this.input == Input::Wanted
-        && let Poll::Ready(result) = poll_read(io, cx, &mut this.read)
+        && let Poll::Ready(result) = poll_read(io, cx, &mut this.read, 4096)
       {
         if result? == 0 {
           this.read_eof();
@@ -520,6 +552,7 @@ where
         progress = true;
       }
       if !progress {
+        this.release_buffers();
         return Poll::Pending;
       }
     }

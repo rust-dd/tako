@@ -15,7 +15,6 @@ use tokio::io::AsyncWrite;
 use tokio::net::TcpListener;
 use tokio::net::TcpStream;
 use tokio::task::JoinSet;
-use tokio_util::sync::CancellationToken;
 
 use super::Peer;
 use crate::ServerConfig;
@@ -63,6 +62,7 @@ impl Listener for TcpListener {
 
   async fn accept(&mut self) -> io::Result<(TcpStream, Peer, ())> {
     let (stream, addr) = TcpListener::accept(self).await?;
+    #[cfg(not(unix))]
     let _ = stream.set_nodelay(true);
     Ok((stream, Peer::Tcp(addr), ()))
   }
@@ -173,7 +173,6 @@ pub(crate) trait Serving<S>: Send + Sync + 'static {
     &self,
     connections: &mut JoinSet<()>,
     connection: (S, Peer, G),
-    cancel: &CancellationToken,
   );
 
   /// Asks every open connection to close gracefully.
@@ -204,7 +203,6 @@ impl Serving<TcpStream> for RawTcp {
     &self,
     connections: &mut JoinSet<()>,
     (stream, peer, lease): (TcpStream, Peer, G),
-    _: &CancellationToken,
   ) {
     let Peer::Tcp(addr) = peer else { return };
     self.0.spawn(connections, (stream, addr), move |served| {
@@ -226,7 +224,6 @@ impl Serving<tokio::net::UnixStream> for RawUnix {
     &self,
     connections: &mut JoinSet<()>,
     (stream, peer, lease): (tokio::net::UnixStream, Peer, G),
-    _: &CancellationToken,
   ) {
     let Peer::Unix(peer) = peer else { return };
     self.0.spawn(connections, (stream, peer), move |served| {
@@ -264,7 +261,6 @@ where
     .max_connections
     .map(|n| Arc::new(tokio::sync::Semaphore::new(n)));
   let mut backoff = config.accept_backoff;
-  let cancel = CancellationToken::new();
   let mut connections = JoinSet::new();
   let mut stop = std::pin::pin!(stop);
 
@@ -299,12 +295,11 @@ where
     };
 
     let connection = (stream, peer, (guard, permit));
-    serving.start::<Loc, _>(&mut connections, connection, &cancel);
+    serving.start::<Loc, _>(&mut connections, connection);
     while connections.try_join_next().is_some() {}
   }
 
   tracing::debug!("{label}: shutting down, draining connections");
-  cancel.cancel();
   serving.stop();
   let drain = tokio::time::timeout(config.drain_timeout, async {
     while connections.join_next().await.is_some() {}

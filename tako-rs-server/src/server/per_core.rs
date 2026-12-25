@@ -95,8 +95,9 @@ impl<B: Runtime> ServerBuilder<ThreadPerCore<B>> {
     self
   }
 
-  /// Hands a connection to the least busy worker when its own is ahead, evening out kernels that
-  /// put all `SO_REUSEPORT` connections on one socket. On by default; compio on Windows ignores it.
+  /// Hands a connection to the least busy worker when its own has more than an eighth more live
+  /// connections, evening out kernels that put all `SO_REUSEPORT` connections on one socket. On
+  /// by default; compio on Windows ignores it.
   pub fn balance_connections(mut self, balance: bool) -> Self {
     self.mode.balance_connections = balance;
     self
