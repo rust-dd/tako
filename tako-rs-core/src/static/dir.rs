@@ -1,10 +1,10 @@
 use std::path::Path;
 use std::path::PathBuf;
-use std::sync::Arc;
 
 use http::HeaderValue;
 
 use super::cache::FileCache;
+use crate::local_arc::LocalArc;
 
 /// Default bytes of small files kept in memory per [`ServeDir`].
 const DEFAULT_CACHE_CAPACITY: u64 = 64 * 1024 * 1024;
@@ -15,7 +15,8 @@ const DEFAULT_CACHE_CAPACITY: u64 = 64 * 1024 * 1024;
 #[doc(alias = "static")]
 #[doc(alias = "serve_dir")]
 pub struct ServeDir {
-  pub(crate) config: Arc<DirectoryConfig>,
+  /// A clone on a worker counts on that worker's handle, as a handler clones it per request.
+  pub(crate) config: LocalArc<DirectoryConfig>,
 }
 
 pub(crate) struct DirectoryConfig {
@@ -132,7 +133,7 @@ impl ServeDirBuilder {
   pub fn build(mut self) -> ServeDir {
     self.config.cache = (self.cache_capacity > 0).then(|| FileCache::new(self.cache_capacity));
     ServeDir {
-      config: Arc::new(self.config),
+      config: LocalArc::new(self.config),
     }
   }
 }

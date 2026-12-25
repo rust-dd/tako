@@ -51,6 +51,7 @@ guides first, up to [2.6](/docs/v2/reference/migration-2-6), then the
 | WebSocket `max_frame_size` and `max_message_size` defaults | 16 MiB and 64 MiB | 1 MiB each |
 | Inherited UDP sockets | `ListenFds::udp_socket` returns one; HTTP/3 and QUIC bind their own address | `listen` takes it for `H3`, `Quic` and `Udp`; one QUIC driver serves it |
 | gzip and DEFLATE | flate2 on miniz_oxide | flate2 on zlib-rs |
+| `State<T>`'s field | `Arc<T>` | `StateRef<T>`, which derefs to `T` |
 
 ## One server builder
 
@@ -225,6 +226,13 @@ to `Ready::Never`; custom extractors need no change. An extractor that sets
 `Ready::Always`, or `Ready::IfBuffered` for one that needs the buffered body,
 lets the handler extract its arguments without boxing a future. The built-in
 extractors set it.
+
+`State(value): State<T>` binds a `tako::state::StateRef<T>` instead of an
+`Arc<T>`. It derefs to `T`, so field and method access compile unchanged; each
+worker thread counts its own handle, so requests on different cores no longer
+contend on one reference count. A `StateRef` moves into a spawned task as an
+`Arc` would; where code needs the `Arc<T>` itself, call
+`StateRef::to_arc(&value)`.
 
 ## hyper leaves the serving path
 

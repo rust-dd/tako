@@ -1,15 +1,20 @@
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::io;
 use std::io::Read;
 use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
 use std::time::SystemTime;
 
 use bytes::Bytes;
+use thread_local::ThreadLocal;
 
 use crate::file_io::response::FileMeta;
+use crate::types::BuildHasher;
 
 /// Larger files are always streamed from disk.
 pub(crate) const MAX_CACHED_FILE: u64 = 1024 * 1024;
@@ -17,17 +22,33 @@ pub(crate) const MAX_CACHED_FILE: u64 = 1024 * 1024;
 /// Encodings in slot order: the original first, then its sidecars.
 pub(crate) const ENCODINGS: [Option<&str>; 3] = [None, Some("br"), Some("gzip")];
 
+/// Entries one thread keeps its own copies of; past this its copies start over.
+const THREAD_ENTRIES: usize = 512;
+
 /// Request paths resolved to their files, small ones kept in memory.
 pub(crate) struct FileCache {
   entries: scc::HashMap<Box<str>, Arc<Entry>>,
   capacity: u64,
   used: AtomicU64,
+  /// Each thread's copies of the entries it served, with counts and header values of its own,
+  /// so a hit takes no lock and counts no reference that other threads share.
+  copies: ThreadLocal<Box<RefCell<Copies>>>,
+}
+
+type Copies = HashMap<Box<str>, ThreadCopy, BuildHasher>;
+
+struct ThreadCopy {
+  own: Arc<Entry>,
+  /// Kept to see when it is replaced or removed.
+  shared: Arc<Entry>,
 }
 
 /// One request path: the file it resolved to and the sidecars found next to it.
 pub(crate) struct Entry {
   pub(crate) original: PathBuf,
   pub(crate) slots: [Slot; 3],
+  /// Set once the shared entry is replaced or removed, so the threads' copies are dropped.
+  retired: AtomicBool,
 }
 
 pub(crate) enum Slot {
@@ -68,6 +89,25 @@ impl Variant {
   pub(crate) fn is_fresh(&self) -> bool {
     std::fs::metadata(&self.path).is_ok_and(|metadata| Stamp::of(&metadata) == self.stamp)
   }
+
+  fn thread_copy(&self) -> Self {
+    Self {
+      path: self.path.clone(),
+      stamp: self.stamp,
+      bytes: Bytes::from_owner(self.bytes.clone()),
+      meta: self.meta.thread_copy(),
+    }
+  }
+}
+
+impl Slot {
+  fn thread_copy(&self) -> Self {
+    match self {
+      Self::Missing => Self::Missing,
+      Self::Disk(path) => Self::Disk(path.clone()),
+      Self::Memory(variant) => Self::Memory(Box::new(variant.thread_copy())),
+    }
+  }
 }
 
 impl Entry {
@@ -84,7 +124,23 @@ impl Entry {
         Err(_) => Slot::Missing,
       },
     });
-    Self { original, slots }
+    Self {
+      original,
+      slots,
+      retired: AtomicBool::new(false),
+    }
+  }
+
+  fn thread_copy(&self) -> Self {
+    Self {
+      original: self.original.clone(),
+      slots: self.slots.each_ref().map(Slot::thread_copy),
+      retired: AtomicBool::new(false),
+    }
+  }
+
+  fn retire(&self) {
+    self.retired.store(true, Ordering::Release);
   }
 
   /// The slot to answer with: the most preferred sidecar present, else the original.
@@ -155,6 +211,7 @@ impl FileCache {
       entries: scc::HashMap::default(),
       capacity,
       used: AtomicU64::new(0),
+      copies: ThreadLocal::new(),
     }
   }
 
@@ -163,8 +220,26 @@ impl FileCache {
     MAX_CACHED_FILE.min(self.capacity)
   }
 
+  /// This thread's copy of the entry for `key`, made from the shared one on first use.
   pub(crate) fn get(&self, key: &str) -> Option<Arc<Entry>> {
-    self.entries.read_sync(key, |_, entry| Arc::clone(entry))
+    let mut copies = self.copies.get_or_default().borrow_mut();
+    if let Some(copy) = copies.get(key) {
+      if !copy.shared.retired.load(Ordering::Acquire) {
+        return Some(Arc::clone(&copy.own));
+      }
+      copies.remove(key);
+    }
+    let shared = self.entries.read_sync(key, |_, entry| Arc::clone(entry))?;
+    if copies.len() >= THREAD_ENTRIES {
+      copies.clear();
+    }
+    let own = Arc::new(shared.thread_copy());
+    let copy = ThreadCopy {
+      own: Arc::clone(&own),
+      shared,
+    };
+    copies.insert(key.into(), copy);
+    Some(own)
   }
 
   /// Keeps `entry` when it fits the capacity; either way it is returned for this request.
@@ -188,13 +263,18 @@ impl FileCache {
       }
     };
     if reserved && let Some(old) = self.entries.upsert_sync(key.into(), Arc::clone(&entry)) {
+      old.retire();
       self.used.fetch_sub(old.memory(), Ordering::Relaxed);
     }
     entry
   }
 
   pub(crate) fn remove(&self, key: &str) {
+    if let Some(copies) = self.copies.get() {
+      copies.borrow_mut().remove(key);
+    }
     if let Some((_, old)) = self.entries.remove_sync(key) {
+      old.retire();
       self.used.fetch_sub(old.memory(), Ordering::Relaxed);
     }
   }

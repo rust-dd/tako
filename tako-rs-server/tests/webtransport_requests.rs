@@ -87,11 +87,13 @@ async fn exercise(peer_close: bool) {
     let _ = done.send(());
   });
   timeout(started.notified(), "pending HTTP request never started").await;
+  // The route also holds a copy of the handler, and so of the marker, per worker thread.
+  let serving = Arc::strong_count(&marker);
   if peer_close {
     close_client.cancel();
     timeout(
       async {
-        while Arc::strong_count(&marker) != 2 {
+        while Arc::strong_count(&marker) != serving - 1 {
           tokio::time::sleep(Duration::from_millis(5)).await;
         }
       },

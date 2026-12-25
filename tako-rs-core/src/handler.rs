@@ -33,6 +33,7 @@ use std::sync::Arc;
 
 use futures_util::FutureExt;
 use http::StatusCode;
+use thread_local::ThreadLocal;
 
 pub(crate) use self::future::HandlerFuture;
 use crate::extractors::Entries;
@@ -115,8 +116,12 @@ pub trait RouteHandler<T, M: Mode>: Handler<T> + Clone {
 
 #[cfg(not(local_router))]
 impl<H: Handler<T> + Clone, T> RouteHandler<T, Shared> for H {
+  #[allow(
+    clippy::redundant_closure_for_method_calls,
+    reason = "the method's type names `T`, which would then have to be 'static"
+  )]
   fn into_box_handler(self) -> BoxHandler<Shared> {
-    BoxHandler::erasing(H::ENTRIES, move |req| self.clone().call_send(req))
+    BoxHandler::erasing(H::ENTRIES, self, |handler, req| handler.call_send(req))
   }
 }
 
@@ -133,9 +138,11 @@ impl<H: Handler<T> + Clone, T> SendHandler<T> for H {
   }
 }
 
+type Erased<K> = Arc<dyn Fn(Request) -> HandlerFuture<K> + Send + Sync>;
+
 /// A type-erased [`Handler`], cheap to clone.
 pub struct BoxHandler<M: Mode = Shared> {
-  inner: Arc<dyn Fn(Request) -> HandlerFuture<M::Kind> + Send + Sync>,
+  inner: Erased<M::Kind>,
   entries: Entries,
 }
 
@@ -171,18 +178,23 @@ impl<M: Mode> BoxHandler<M> {
   where
     H: SendHandler<T>,
   {
-    Self::erasing(H::ENTRIES, move |req| h.clone().call_send(req).retag())
+    Self::erasing(H::ENTRIES, h, |handler, req| handler.call_send(req).retag())
   }
 
-  /// The one type-erasure point; [`HandlerFuture`] keeps small futures inline, boxing the rest.
-  fn erasing(
+  /// The one type-erasure point. A handler with captures is cloned from its thread's copy, so a
+  /// capture whose clone counts per thread, as `ServeDir`'s does, stays off other threads' lines.
+  fn erasing<H: Clone + Send + Sync + 'static>(
     entries: Entries,
-    erase: impl Fn(Request) -> HandlerFuture<M::Kind> + Send + Sync + 'static,
+    handler: H,
+    call: impl Fn(H, Request) -> HandlerFuture<M::Kind> + Send + Sync + 'static,
   ) -> Self {
-    Self {
-      inner: Arc::new(erase),
-      entries,
-    }
+    let inner: Erased<M::Kind> = if size_of::<H>() == 0 {
+      Arc::new(move |req| call(handler.clone(), req))
+    } else {
+      let copies = ThreadLocal::<H>::new();
+      Arc::new(move |req| call(copies.get_or(|| handler.clone()).clone(), req))
+    };
+    Self { inner, entries }
   }
 
   /// Framework entries the handler's extractors read.
