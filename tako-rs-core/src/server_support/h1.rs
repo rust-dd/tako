@@ -529,6 +529,10 @@ where
         // Nothing read from here on is parsed, and a rejected head left the buffer at its largest.
         buffers::give_back(&mut this.read);
         this.output.release();
+        // A client that closed first left nothing unread, so closing cannot send it a reset.
+        if this.input == Input::Closed {
+          return Poll::Ready(Ok(()));
+        }
         return this.linger.poll(io, cx);
       }
       if this.input == Input::Wanted && this.read.capacity() == 0 {
