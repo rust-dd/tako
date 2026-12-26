@@ -2,7 +2,9 @@
 //! them carries no runtime feature branches of its own.
 
 use std::future::Future;
+use std::future::poll_fn;
 use std::pin::Pin;
+use std::pin::pin;
 use std::task::Context;
 use std::task::Poll;
 use std::time::Duration;
@@ -146,6 +148,35 @@ impl Future for Sleep {
       #[cfg(feature = "compio")]
       Inner::Compio(sleep) => sleep.as_mut().poll(cx),
     }
+  }
+}
+
+/// Whether the task used up its budget in this poll, so Tokio's resources answer `Pending` until
+/// the next one. Compio's tasks have no budget.
+#[must_use]
+pub fn is_spent() -> bool {
+  !tokio::task::coop::has_budget_remaining()
+}
+
+/// Calls `poll` without the task's budget if that is `spent`: a connection must read and write
+/// even when a handler in its task uses up the budget on every poll.
+#[inline]
+pub fn poll_past_budget<T>(
+  spent: bool,
+  cx: &mut Context<'_>,
+  mut poll: impl FnMut(&mut Context<'_>) -> Poll<T>,
+) -> Poll<T> {
+  #[cold]
+  fn past_budget<T>(
+    cx: &mut Context<'_>,
+    poll: &mut dyn FnMut(&mut Context<'_>) -> Poll<T>,
+  ) -> Poll<T> {
+    pin!(tokio::task::coop::unconstrained(poll_fn(poll))).poll(cx)
+  }
+  if spent {
+    past_budget(cx, &mut poll)
+  } else {
+    poll(cx)
   }
 }
 

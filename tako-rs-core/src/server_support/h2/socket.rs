@@ -11,6 +11,7 @@ use std::task::ready;
 use tako_rs_proto::h2::conn::Output;
 use tokio::io::AsyncWrite;
 
+use crate::rt;
 use crate::server_support::wire::MAX_IOV;
 
 /// An output buffer that grew past this is freed rather than kept.
@@ -59,10 +60,16 @@ impl<S: AsyncWrite + Unpin> Socket<S> {
   }
 
   /// Writes and flushes what the socket takes now and waits for it to take the rest; `true` when
-  /// some of `output` went out.
-  pub(super) fn write(&mut self, output: &mut Output, cx: &mut Context<'_>) -> io::Result<bool> {
+  /// some of `output` went out. `spent` is whether the task's budget is.
+  pub(super) fn write(
+    &mut self,
+    output: &mut Output,
+    spent: bool,
+    cx: &mut Context<'_>,
+  ) -> io::Result<bool> {
     let before = output.len();
-    if let Poll::Ready(result) = self.poll_flush(output, cx) {
+    let flushed = rt::poll_past_budget(spent, cx, |cx| self.poll_flush(output, cx));
+    if let Poll::Ready(result) = flushed {
       result?;
     }
     Ok(output.len() < before)

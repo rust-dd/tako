@@ -31,6 +31,7 @@ use super::wire::PollDate;
 use super::wire::WRITE_HIGH_WATER;
 use crate::body::InMemory;
 use crate::body::TakoBody;
+use crate::rt;
 use crate::types::Request;
 use crate::types::Response;
 
@@ -409,6 +410,12 @@ where
       self.wakes.begin(cx);
     }
     let buffer = self.budget.response_buffer();
+    let bodies_first = std::mem::take(&mut self.bodies.first);
+    if bodies_first {
+      self
+        .bodies
+        .poll(&mut self.engine, self.stream_buffer, buffer);
+    }
     for _ in 0..POLL_BUDGET {
       let mut again = false;
       let reading = !self.read_closed && !self.closing;
@@ -438,7 +445,8 @@ where
         self.take_woken();
         again |= self.handlers.has_due();
       }
-      if self.socket.write(self.engine.output(), cx)? {
+      let spent = self.is_waiting() && rt::is_spent();
+      if self.socket.write(self.engine.output(), spent, cx)? {
         self.budget.wrote();
         // The socket was full, so it has room only because the client took bytes.
         if std::mem::take(&mut held_back) {
@@ -466,6 +474,10 @@ where
       if !again && self.wakes.rest() {
         self.rest();
         return Poll::Pending;
+      }
+      if spent {
+        self.bodies.first = !bodies_first && self.bodies.has_due();
+        break;
       }
     }
     cx.waker().wake_by_ref();

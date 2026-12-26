@@ -106,6 +106,17 @@ A response body that panics is treated as one that fails. HTTP/1.1 closes the
 connection, so the client sees the body cut short, and HTTP/2 resets the stream
 with `INTERNAL_ERROR`. [HTTP/3](/docs/v3/transports/http3) does the same.
 
+## Handlers that are always busy
+
+Tokio gives a task a budget per poll, which its channels, timers and sockets draw
+on. A handler that never has to wait uses it up each time: one that drains a busy
+channel, or calls `tokio::task::consume_budget` while it computes. The connection
+still reads and writes then, its other streams take turns with the handler, and
+a timeout still ends it.
+
+A handler that computes without an `.await` stops its connection, and on HTTP/3
+every connection of its worker. Move such work to `tokio::task::spawn_blocking`.
+
 ## Clients that leave
 
 A handler or a streamed response whose client is gone is dropped, at the await

@@ -13,6 +13,7 @@ use quinn_proto::DatagramEvent;
 use quinn_proto::EndpointEvent;
 use quinn_proto::Incoming;
 use tako_rs_core::router::Locality;
+use tako_rs_core::rt;
 use tako_rs_core::rt::Sleep;
 
 use super::ConnectionConfig;
@@ -37,6 +38,14 @@ const RECV_BATCHES: usize = 2;
 /// Datagrams after which the next connection may send; checked between sends, so one full GSO
 /// batch is a turn.
 const TRANSMIT_BUDGET: usize = 20;
+
+/// What shares the task's budget in a driver turn.
+#[derive(Clone, Copy)]
+enum Work {
+  Handlers,
+  Tasks,
+  Streams,
+}
 
 /// The `ServerConfig` fields a driver reads.
 pub(super) struct Settings {
@@ -75,6 +84,8 @@ pub(super) struct Driver<A: App, S, St, L: Locality> {
   armed: Option<Instant>,
   tasks: TaskSet<L>,
   router: Option<Router>,
+  /// The order of a turn. What spent the budget goes to the end, so the rest comes first next.
+  work: [Work; 3],
   ready: Arc<Ready>,
   woken: Vec<Key>,
   datagrams: Vec<Datagram>,
@@ -120,6 +131,7 @@ impl<A: App, S: Socket, St: Future<Output = ()>, L: Locality> Driver<A, S, St, L
       armed: None,
       tasks: TaskSet::new(),
       router: seat.router,
+      work: [Work::Handlers, Work::Tasks, Work::Streams],
       ready: seat.ready,
       woken: Vec::new(),
       datagrams: Vec::new(),
@@ -138,9 +150,7 @@ impl<A: App, S: Socket, St: Future<Output = ()>, L: Locality> Driver<A, S, St, L
     for _ in 0..POLL_BUDGET {
       let now = Instant::now();
       let mut busy = self.receive(now, cx)?;
-      busy |= self.finish_handlers(now, cx);
-      self.tasks.poll(cx);
-      busy |= self.wake_streams(now, cx);
+      let spent = self.run(&mut busy, now, cx);
       self.expire(now);
       self.drain_step(now);
       busy |= self.flush(now, cx);
@@ -151,12 +161,31 @@ impl<A: App, S: Socket, St: Future<Output = ()>, L: Locality> Driver<A, S, St, L
       {
         return Poll::Ready(Ok(()));
       }
+      if spent {
+        break;
+      }
       if !busy && !self.arm_timer(now, cx) {
         return Poll::Pending;
       }
     }
     cx.waker().wake_by_ref();
     Poll::Pending
+  }
+
+  /// Polls what applications and streams have to do; `true` once that spent the task's budget.
+  fn run(&mut self, busy: &mut bool, now: Instant, cx: &mut Context<'_>) -> bool {
+    for turn in 0..self.work.len() {
+      if rt::is_spent() {
+        self.work.rotate_left(turn);
+        return true;
+      }
+      match self.work[turn] {
+        Work::Handlers => *busy |= self.finish_handlers(now, cx),
+        Work::Tasks => self.tasks.poll(cx),
+        Work::Streams => *busy |= self.wake_streams(now, cx),
+      }
+    }
+    rt::is_spent()
   }
 
   fn receive(&mut self, now: Instant, cx: &mut Context<'_>) -> io::Result<bool> {
@@ -316,7 +345,9 @@ impl<A: App, S: Socket, St: Future<Output = ()>, L: Locality> Driver<A, S, St, L
       woken,
       ..
     } = self;
-    for (key, id) in woken.drain(..) {
+    let mut looked_at = 0;
+    for &(key, id) in &*woken {
+      looked_at += 1;
       if let Some(slot) = conns.get_mut(key).and_then(Option::as_deref_mut) {
         let mut io = Io {
           key,
@@ -328,7 +359,11 @@ impl<A: App, S: Socket, St: Future<Output = ()>, L: Locality> Driver<A, S, St, L
         slot.conn.wake(id, app, &mut io);
         mark(dirty, key, slot);
       }
+      if rt::is_spent() {
+        break;
+      }
     }
+    woken.drain(..looked_at);
     busy
   }
 

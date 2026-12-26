@@ -15,6 +15,8 @@ use tako_rs_core::server_support::guard;
 use tako_rs_core::server_support::guard::internal_error;
 use tako_rs_core::types::Response;
 
+use crate::quic::Fair;
+
 /// Where a request's handler future lives; emptied, it serves a later request.
 type Slot<F> = Pin<Box<Option<F>>>;
 
@@ -26,7 +28,7 @@ const HANDLER: &str = "HTTP/3 request handler";
 /// Request handlers of every connection on one driver: most finish on their first poll, inline,
 /// and give their slot back; the rest wait here, each woken on its own.
 pub(super) struct Handlers<F> {
-  running: FuturesUnordered<Tagged<F>>,
+  running: FuturesUnordered<Fair<Tagged<F>>>,
   spare: Vec<Slot<F>>,
 }
 
@@ -66,11 +68,11 @@ impl<F: Future<Output = Response>> Handlers<F> {
     let response = match polled {
       Ok(Poll::Pending) => {
         let (handle, registration) = AbortHandle::new_pair();
-        self.running.push(Tagged {
+        self.running.push(Fair::new(Tagged {
           conn,
           id,
           future: Abortable::new(Running(slot), registration),
-        });
+        }));
         return Started::Running(handle);
       }
       Ok(Poll::Ready(response)) => response,

@@ -15,6 +15,7 @@ use quinn_udp::BATCH_SIZE;
 use quinn_udp::RecvMeta;
 use quinn_udp::UdpSockRef;
 use quinn_udp::UdpSocketState;
+use tako_rs_core::rt;
 
 /// The most one GRO receive holds: the kernel coalesces into at most 64 KiB.
 const RECV_SLOT: usize = 1 << 16;
@@ -58,12 +59,15 @@ impl Socket for TokioSocket {
     } else {
       tokio::io::Interest::READABLE
     };
+    let spent = rt::is_spent();
     loop {
-      if write {
-        ready!(self.0.poll_send_ready(cx))?;
-      } else {
-        ready!(self.0.poll_recv_ready(cx))?;
-      }
+      ready!(rt::poll_past_budget(spent, cx, |cx| {
+        if write {
+          self.0.poll_send_ready(cx)
+        } else {
+          self.0.poll_recv_ready(cx)
+        }
+      }))?;
       match self.0.try_io(interest, || op((&self.0).into())) {
         Err(error) if error.kind() == io::ErrorKind::WouldBlock => {}
         result => return Poll::Ready(result),

@@ -4,6 +4,7 @@
 mod app;
 mod config;
 mod driver;
+mod fair;
 mod flow;
 #[cfg(feature = "http3-qlog")]
 mod qlog;
@@ -27,6 +28,7 @@ pub(crate) use app::App;
 pub(crate) use app::Conn;
 pub(crate) use app::Io;
 pub(crate) use config::ConnectionConfig;
+pub(crate) use fair::Fair;
 pub(crate) use flow::Quic;
 use futures_util::StreamExt;
 use futures_util::stream::FuturesUnordered;
@@ -72,7 +74,7 @@ pub(crate) trait Tasks {
 }
 
 /// A driver's tasks, of the locality of its worker: local on a thread-per-core worker.
-pub(crate) struct TaskSet<L: Locality>(FuturesUnordered<L::Task>);
+pub(crate) struct TaskSet<L: Locality>(FuturesUnordered<Fair<L::Task>>);
 
 impl<L: Locality> TaskSet<L> {
   pub(crate) fn new() -> Self {
@@ -87,11 +89,11 @@ impl<L: Locality> TaskSet<L> {
 
 impl<L: Locality> Tasks for TaskSet<L> {
   fn push(&mut self, task: SendTask) {
-    self.0.push(L::task(task));
+    self.0.push(Fair::new(L::task(task)));
   }
 
   fn push_local(&mut self, task: LocalTask) -> Result<(), NotLocal> {
-    self.0.push(L::local_task(task)?);
+    self.0.push(Fair::new(L::local_task(task)?));
     Ok(())
   }
 

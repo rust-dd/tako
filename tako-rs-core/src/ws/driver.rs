@@ -11,6 +11,7 @@ use super::runtime::Sleep;
 use super::runtime::sleep;
 use super::socket::Core;
 use crate::router::Locality;
+use crate::rt;
 use crate::server_support::Watch;
 use crate::server_support::guard;
 
@@ -84,7 +85,7 @@ impl<L: Locality, F: Future<Output = ()>> Driver<L, F> {
     {
       let mut core = L::lock(&self.shared);
       core.owner.leave();
-      let _ = core.poll_write_out(cx);
+      let _ = rt::poll_past_budget(rt::is_spent(), cx, |cx| core.poll_write_out(cx));
     }
     match result {
       Poll::Pending => return Poll::Pending,

@@ -34,6 +34,7 @@ use super::wire::POLL_BUDGET;
 use super::wire::PollDate;
 use super::wire::RESPONSE_BUFFER;
 use crate::body::TakoBody;
+use crate::rt;
 use crate::types::Request;
 use crate::types::Response;
 use crate::upgrade::Upgraded;
@@ -126,6 +127,15 @@ struct Exchange {
   phase: Phase,
 }
 
+/// What a poll does first.
+#[derive(Default, PartialEq, Eq)]
+enum First {
+  #[default]
+  Exchange,
+  /// The exchange spent the task's budget in the last poll, which left none to read and write.
+  Socket,
+}
+
 struct Driver<S, M, F> {
   io: Option<S>,
   read: BytesMut,
@@ -143,6 +153,7 @@ struct Driver<S, M, F> {
   closing: bool,
   plain_tcp: bool,
   half_close: HalfClose,
+  first: First,
   linger: Linger,
   date: PollDate,
   idle: Option<Idle>,
@@ -170,6 +181,7 @@ where
       closing: false,
       plain_tcp: options.plain_tcp,
       half_close: HalfClose::new(options.half_close_timeout),
+      first: First::Exchange,
       linger: Linger::default(),
       date: PollDate::default(),
       idle: options.idle_timeout.map(Idle::new),
@@ -512,7 +524,8 @@ where
     // The last read was in this very poll, and took all the socket had.
     let mut drained = false;
     for _ in 0..POLL_BUDGET {
-      let mut progress = this.advance(cx);
+      let socket_first = std::mem::take(&mut this.first) == First::Socket;
+      let mut progress = !socket_first && this.advance(cx);
       let Some(io) = this.io.as_mut() else {
         return Poll::Ready(Ok(()));
       };
@@ -545,7 +558,10 @@ where
         drained = result?;
         progress = true;
       }
-      if !progress {
+      if !progress && !socket_first {
+        if this.exchange.is_some() && rt::is_spent() {
+          this.first = First::Socket;
+        }
         if this.input == Input::Closed && this.half_close.expired(cx) {
           return Poll::Ready(Err(io::ErrorKind::TimedOut.into()));
         }
