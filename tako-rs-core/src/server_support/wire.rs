@@ -227,6 +227,12 @@ impl Idle {
     self.busy = true;
   }
 
+  /// Whether a whole tick passed without activity, and none came since.
+  #[cfg(feature = "http2")]
+  pub(crate) fn is_quiet(&self) -> bool {
+    self.quiet_ticks > 0 && !self.busy
+  }
+
   /// Whether the connection has been idle for 1 to 1.5 times the timeout: two quiet ticks in a
   /// row. `active` says whether work is still in progress.
   pub(crate) fn expired(&mut self, cx: &Context<'_>, active: bool) -> bool {

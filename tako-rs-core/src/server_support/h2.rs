@@ -1,8 +1,6 @@
 //! HTTP/2 on tako's own engine: one task per connection, every stream polled inside it.
 
-use std::collections::HashSet;
 use std::future::Future;
-use std::hash::BuildHasherDefault;
 use std::io;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -19,8 +17,7 @@ use tako_rs_proto::h2::Reason;
 use tako_rs_proto::h2::conn::Config;
 use tako_rs_proto::h2::conn::Connection;
 use tako_rs_proto::h2::conn::Event;
-use tako_rs_proto::h2::conn::IdHasher;
-use tako_rs_proto::h2::conn::StreamMap;
+use tako_rs_proto::h2::conn::recycle_fields;
 use tokio::io::AsyncRead;
 use tokio::io::AsyncWrite;
 
@@ -39,13 +36,16 @@ use crate::body::TakoBody;
 use crate::types::Request;
 use crate::types::Response;
 
+mod batch;
 mod bodies;
 mod budget;
 mod handlers;
+mod slots;
 mod socket;
 mod uploads;
 mod wakes;
 
+use batch::Batch;
 use bodies::Bodies;
 use budget::Budget;
 use handlers::Handlers;
@@ -98,54 +98,16 @@ where
   Graceful::new(driver, Driver::graceful_shutdown, stopping)
 }
 
-/// Streams by ID, as `StreamMap` keys them.
-type StreamSet = HashSet<u32, BuildHasherDefault<IdHasher>>;
-
 /// Read buffer bytes reserved when less than 4 KiB are free while streams are open.
 const INPUT: usize = 16 << 10;
-
-/// Moves out of `events` each request body that came whole, in one DATA frame, in the same
-/// batch as its head; that frame is left empty.
-fn take_whole_bodies(events: &mut [Event], open: &mut StreamSet, whole: &mut StreamMap<Bytes>) {
-  for event in events {
-    match event {
-      Event::Request {
-        stream_id,
-        end_stream: false,
-        ..
-      } => {
-        open.insert(*stream_id);
-      }
-      Event::Data {
-        stream_id,
-        data,
-        end_stream,
-      } => {
-        if open.remove(stream_id) && *end_stream {
-          whole.insert(*stream_id, std::mem::take(data));
-        }
-      }
-      Event::Trailers { stream_id, .. } | Event::Reset { stream_id, .. } => {
-        open.remove(stream_id);
-      }
-      Event::Request { .. } | Event::GoAway { .. } => {}
-    }
-  }
-  open.clear();
-}
 
 struct Driver<S, M, F> {
   socket: Socket<S>,
   engine: Connection,
   start: M,
-  events: Vec<Event>,
   wakes: Wakes,
   handlers: Handlers<F>,
   uploads: Uploads,
-  /// Streams whose head the batch holds and whose body has not shown up in it yet.
-  open: StreamSet,
-  /// Bodies that came whole in the batch, by stream.
-  whole: StreamMap<Bytes>,
   bodies: Bodies,
   read_closed: bool,
   closing: bool,
@@ -171,12 +133,9 @@ where
       socket: Socket::new(io),
       engine: Connection::new(options.engine),
       start,
-      events: Vec::new(),
       wakes: Wakes::default(),
-      handlers: Handlers::new(options.engine.max_concurrent_streams as usize),
+      handlers: Handlers::new(),
       uploads: Uploads::default(),
-      open: StreamSet::default(),
-      whole: StreamMap::default(),
       bodies: Bodies::default(),
       read_closed: false,
       closing: false,
@@ -201,19 +160,25 @@ where
       }
     }
     let active = self.engine.active_streams() > 0 || !self.handlers.is_empty();
-    if let Some(idle) = &mut self.idle
-      && idle.expired(cx, active)
-    {
-      self.engine.shutdown();
-      self.closing = true;
+    if let Some(idle) = &mut self.idle {
+      if idle.expired(cx, active) {
+        self.engine.shutdown();
+        self.closing = true;
+      } else if idle.is_quiet() && !active {
+        self.handlers = Handlers::new();
+        self.bodies = Bodies::default();
+      }
     }
   }
 
-  /// Gives back the read buffer of a connection without streams; the next read takes one again.
-  fn release_input(&mut self) {
+  /// Gives back what only streams need: the next ones take it from the thread again.
+  fn rest(&mut self) {
+    self.handlers.trim();
+    self.bodies.trim();
     if self.engine.active_streams() > 0 {
       return;
     }
+    self.engine.rest();
     let input = self.engine.input();
     if input.is_empty() && input.capacity() > 0 {
       buffers::give_back(input);
@@ -245,11 +210,10 @@ where
     Poll::Ready(Ok(()))
   }
 
-  fn dispatch(&mut self) {
-    let mut events = std::mem::take(&mut self.events);
-    take_whole_bodies(&mut events, &mut self.open, &mut self.whole);
+  fn dispatch(&mut self, batch: &mut Batch) {
+    batch.find_whole_bodies();
     let mut refused = false;
-    for event in events.drain(..) {
+    for event in batch.events.drain(..) {
       match event {
         Event::Request {
           stream_id,
@@ -259,7 +223,7 @@ where
           if let Some(idle) = &mut self.idle {
             idle.touch();
           }
-          let whole = self.whole.remove(&stream_id);
+          let whole = batch.whole.remove(&stream_id);
           if self.budget.refuses(&self.engine) {
             refused = true;
             self.refuse(stream_id, whole);
@@ -298,10 +262,8 @@ where
     }
     // A refused burst keeps none of the room it took, so stalled peers stay cheap.
     if refused {
-      events.shrink_to_fit();
       self.engine.shrink_to_fit();
     }
-    self.events = events;
     self.respond_done();
   }
 
@@ -337,7 +299,7 @@ where
     };
     let mut head = head;
     let req = request::build(&mut head, body, http::Version::HTTP_2);
-    self.engine.recycle_fields(head.fields);
+    recycle_fields(head.fields);
     let Some(req) = req else {
       self.uploads.remove(stream_id);
       self.engine.reset(stream_id, Reason::PROTOCOL_ERROR);
@@ -424,11 +386,8 @@ where
   fn shed(&mut self) {
     buffers::give_back(self.engine.input());
     self.engine.shed();
-    self.events = Vec::new();
-    self.handlers.clear();
+    self.handlers = Handlers::new();
     self.uploads.clear();
-    self.open = StreamSet::default();
-    self.whole = StreamMap::default();
     self.bodies = Bodies::default();
   }
 
@@ -446,7 +405,7 @@ where
         && self.bodies.is_empty())
   }
 
-  fn poll_connection(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+  fn poll_connection(&mut self, batch: &mut Batch, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
     self.date.reset();
     self.poll_timers(cx);
     if self.is_waiting() {
@@ -464,11 +423,11 @@ where
         result?;
         again = true;
       }
-      if !self.closing && self.engine.process(&mut self.events).is_err() {
+      if !self.closing && self.engine.process(&mut batch.events).is_err() {
         self.closing = true;
         self.failed = true;
       }
-      self.dispatch();
+      self.dispatch(batch);
       if self.is_waiting() {
         self.wakes.begin(cx);
       }
@@ -497,7 +456,7 @@ where
       let backlog = self.engine.backlog();
       again |= self.bodies.has_due() && backlog < buffer || full && backlog < WRITE_HIGH_WATER;
       if !again && self.wakes.rest() {
-        self.release_input();
+        self.rest();
         return Poll::Pending;
       }
     }
@@ -538,7 +497,7 @@ where
     if this.engine.backlog() == 0 {
       *this.engine.output() = socket::take_output();
     }
-    let poll = this.poll_connection(cx);
+    let poll = Batch::with(|batch| this.poll_connection(batch, cx));
     this.wakes.leave(cx);
     if this.engine.backlog() == 0 {
       socket::give_back_output(std::mem::take(this.engine.output()));

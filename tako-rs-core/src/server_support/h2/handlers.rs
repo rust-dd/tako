@@ -6,8 +6,7 @@ use std::pin::Pin;
 use std::task::Context;
 use std::task::Poll;
 
-use tako_rs_proto::h2::conn::StreamMap;
-
+use super::slots::Slots;
 use super::wakes::Key;
 use super::wakes::KeyWake;
 use super::wakes::Wakes;
@@ -52,44 +51,28 @@ impl<F: Future<Output = Response>> Slot<F> {
 }
 
 pub(super) struct Handlers<F> {
-  slots: Vec<Option<Slot<F>>>,
-  idle: Vec<u32>,
-  holes: Vec<u32>,
-  /// Slots of the fresh and waiting handlers, by stream.
-  busy: StreamMap<u32>,
+  slots: Slots<Slot<F>>,
   /// Slots to poll next: woken, or fresh once their batch is dispatched.
   due: Vec<u32>,
   next: usize,
-  /// Idle slots kept for later streams: as many as the peer may have open at once.
-  spare: usize,
 }
 
 impl<F: Future<Output = Response>> Handlers<F> {
-  pub(super) fn new(spare: usize) -> Self {
+  pub(super) fn new() -> Self {
     Self {
-      slots: Vec::new(),
-      idle: Vec::new(),
-      holes: Vec::new(),
-      busy: StreamMap::default(),
+      slots: Slots::default(),
       due: Vec::new(),
       next: 0,
-      spare,
     }
-  }
-
-  /// Drops every handler and slot, for a connection that is over.
-  pub(super) fn clear(&mut self) {
-    self.slots = Vec::new();
-    self.idle = Vec::new();
-    self.holes = Vec::new();
-    self.busy = StreamMap::default();
-    self.due = Vec::new();
-    self.next = 0;
   }
 
   /// Whether no handler is fresh or waiting.
   pub(super) fn is_empty(&self) -> bool {
-    self.busy.is_empty()
+    self.slots.is_empty()
+  }
+
+  pub(super) fn trim(&mut self) {
+    self.slots.trim();
   }
 
   /// Makes `stream_id`'s handler future and, when `poll`, polls it once, both under one guard;
@@ -101,7 +84,7 @@ impl<F: Future<Output = Response>> Handlers<F> {
     make: impl FnOnce() -> F,
     poll: bool,
   ) -> Option<Response> {
-    let (index, slot) = self.acquire(wakes);
+    let (index, slot) = self.slots.acquire(|index| Slot::new(index, wakes));
     slot.stream_id = stream_id;
     let outcome = guard::catch(HANDLER, || {
       slot.future.set(Some(make()));
@@ -110,7 +93,7 @@ impl<F: Future<Output = Response>> Handlers<F> {
     match outcome {
       Ok(Poll::Pending) => {
         slot.state = if poll { State::Waiting } else { State::Fresh };
-        self.busy.insert(stream_id, index);
+        self.slots.bind(stream_id, index);
         if !poll {
           self.due.push(index);
         }
@@ -141,7 +124,11 @@ impl<F: Future<Output = Response>> Handlers<F> {
   pub(super) fn next_done(&mut self) -> Option<(u32, Response)> {
     while let Some(&index) = self.due.get(self.next) {
       self.next += 1;
-      let Some(slot) = self.slot(index).filter(|slot| slot.state != State::Idle) else {
+      let Some(slot) = self
+        .slots
+        .get(index)
+        .filter(|slot| slot.state != State::Idle)
+      else {
         continue;
       };
       let stream_id = slot.stream_id;
@@ -153,7 +140,7 @@ impl<F: Future<Output = Response>> Handlers<F> {
         Ok(Poll::Ready(response)) => response,
         Err(guard::Panicked) => internal_error(),
       };
-      self.busy.remove(&stream_id);
+      self.slots.unbind(stream_id);
       self.release(index);
       return Some((stream_id, response));
     }
@@ -164,40 +151,16 @@ impl<F: Future<Output = Response>> Handlers<F> {
 
   /// Drops the handler of a stream that was reset.
   pub(super) fn cancel(&mut self, stream_id: u32) {
-    if let Some(index) = self.busy.remove(&stream_id) {
+    if let Some(index) = self.slots.unbind(stream_id) {
       self.release(index);
     }
   }
 
-  fn slot(&mut self, index: u32) -> Option<&mut Slot<F>> {
-    self.slots.get_mut(index as usize)?.as_mut()
-  }
-
-  /// An idle slot, else a new one, which allocates its box and waker once.
-  fn acquire(&mut self, wakes: &Wakes) -> (u32, &mut Slot<F>) {
-    let index = self
-      .idle
-      .pop()
-      .or_else(|| self.holes.pop())
-      .unwrap_or_else(|| {
-        self.slots.push(None);
-        (self.slots.len() - 1) as u32
-      });
-    let slot = self.slots[index as usize].get_or_insert_with(|| Slot::new(index, wakes));
-    (index, slot)
-  }
-
   fn release(&mut self, index: u32) {
-    let Some(slot) = self.slot(index) else {
-      return;
-    };
-    slot.future.set(None);
-    slot.state = State::Idle;
-    if self.idle.len() < self.spare {
-      self.idle.push(index);
-    } else {
-      self.slots[index as usize] = None;
-      self.holes.push(index);
+    if let Some(slot) = self.slots.get(index) {
+      slot.future.set(None);
+      slot.state = State::Idle;
+      self.slots.release(index);
     }
   }
 }

@@ -10,8 +10,8 @@ use bytes::Bytes;
 use http_body::Body;
 use tako_rs_proto::h2::Reason;
 use tako_rs_proto::h2::conn::Connection;
-use tako_rs_proto::h2::conn::StreamMap;
 
+use super::slots::Slots;
 use super::wakes::Key;
 use super::wakes::KeyWake;
 use super::wakes::Wakes;
@@ -44,10 +44,7 @@ struct Slot {
 
 #[derive(Default)]
 pub(super) struct Bodies {
-  slots: Vec<Slot>,
-  idle: Vec<u32>,
-  /// Slots of the open bodies, by stream.
-  open: StreamMap<u32>,
+  slots: Slots<Slot>,
   due: VecDeque<u32>,
   blocked: Vec<u32>,
   /// [`Connection::credited`] when `blocked` was last looked at.
@@ -57,7 +54,11 @@ pub(super) struct Bodies {
 impl Bodies {
   /// Whether no body is open and no slot of a cancelled one is left for [`poll`](Self::poll).
   pub(super) fn is_empty(&self) -> bool {
-    self.open.is_empty() && self.due.is_empty()
+    self.slots.is_empty() && self.due.is_empty()
+  }
+
+  pub(super) fn trim(&mut self) {
+    self.slots.trim();
   }
 
   /// Whether the next [`poll`](Self::poll) has a body to poll.
@@ -66,26 +67,21 @@ impl Bodies {
   }
 
   pub(super) fn push(&mut self, wakes: &Wakes, stream_id: u32, body: TakoBody) {
-    let index = self.idle.pop().unwrap_or_else(|| {
-      let index = self.slots.len() as u32;
-      self.slots.push(Slot {
-        stream_id,
-        state: State::Idle,
-        body: None,
-        wake: wakes.waker(Key::Body(index)),
-      });
-      index
+    let (index, slot) = self.slots.acquire(|index| Slot {
+      stream_id,
+      state: State::Idle,
+      body: None,
+      wake: wakes.waker(Key::Body(index)),
     });
-    let slot = &mut self.slots[index as usize];
     slot.stream_id = stream_id;
     slot.body = Some(body);
     slot.state = State::Due;
-    self.open.insert(stream_id, index);
+    self.slots.bind(stream_id, index);
     self.due.push_back(index);
   }
 
   pub(super) fn woken(&mut self, index: u32) {
-    if let Some(slot) = self.slots.get_mut(index as usize)
+    if let Some(slot) = self.slots.get(index)
       && slot.state == State::Waiting
     {
       slot.state = State::Due;
@@ -93,12 +89,14 @@ impl Bodies {
     }
   }
 
-  /// Drops the body of a stream that was reset.
+  /// Drops the body of a stream that is gone.
   pub(super) fn cancel(&mut self, stream_id: u32) {
-    let Some(index) = self.open.remove(&stream_id) else {
+    let Some(index) = self.slots.unbind(stream_id) else {
       return;
     };
-    let slot = &mut self.slots[index as usize];
+    let Some(slot) = self.slots.get(index) else {
+      return;
+    };
     slot.body = None;
     match slot.state {
       // The next poll finds it empty.
@@ -107,7 +105,7 @@ impl Bodies {
       State::Waiting => {}
     }
     slot.state = State::Idle;
-    self.idle.push(index);
+    self.slots.release(index);
   }
 
   /// Takes one frame from each due body in turn, up to `TURN_FRAMES` or until `backlog` bytes wait
@@ -116,8 +114,10 @@ impl Bodies {
     if self.credited != engine.credited() {
       self.credited = engine.credited();
       for index in self.blocked.drain(..) {
-        self.slots[index as usize].state = State::Due;
-        self.due.push_back(index);
+        if let Some(slot) = self.slots.get(index) {
+          slot.state = State::Due;
+          self.due.push_back(index);
+        }
       }
     }
     for _ in 0..TURN_FRAMES {
@@ -127,17 +127,20 @@ impl Bodies {
       let Some(index) = self.due.pop_front() else {
         return;
       };
-      let slot = &mut self.slots[index as usize];
+      let Some(slot) = self.slots.get(index) else {
+        continue;
+      };
       slot.state = slot.step(engine, stream_buffer);
       match slot.state {
         State::Due => self.due.push_back(index),
         State::Blocked => self.blocked.push(index),
         State::Waiting => {}
         State::Idle => {
+          let stream_id = slot.stream_id;
           if slot.body.take().is_some() {
-            self.open.remove(&slot.stream_id);
+            self.slots.unbind(stream_id);
           }
-          self.idle.push(index);
+          self.slots.release(index);
         }
       }
     }
