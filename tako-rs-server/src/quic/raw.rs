@@ -109,6 +109,8 @@ impl RawConn {
       }
       Event::Stream(StreamEvent::Readable { id } | StreamEvent::Writable { id }) => self.pump(id),
       Event::Stream(StreamEvent::Stopped { id, error_code }) => {
+        // QUIC leaves the answer to us, and keeps the stream until its end is acknowledged.
+        let _ = self.quic.send_stream(id).reset(error_code);
         if let Some(pump) = self.streams.get_mut(&id) {
           pump.stopped(error_code);
         }

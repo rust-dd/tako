@@ -206,6 +206,10 @@ impl<M: Mode> Conn<M> {
         }
       }
       QuicEvent::Stream(StreamEvent::Stopped { id, error_code }) => {
+        // QUIC leaves the answer to us, and keeps the stream until its end is acknowledged.
+        if Some(id) != self.control {
+          let _ = self.core.quic.send_stream(id).reset(error_code);
+        }
         match self.streams.get_mut(&id) {
           Some(Stream::Request(exchange)) => {
             exchange.stopped(&mut self.core, id);
@@ -217,8 +221,6 @@ impl<M: Mode> Conn<M> {
           Some(Stream::Wt(stream)) => stream.stopped(error_code),
           None => {}
         }
-        #[cfg(not(feature = "webtransport"))]
-        let _ = error_code;
       }
       QuicEvent::Stream(StreamEvent::Available { dir: Dir::Uni }) if self.control.is_none() => {
         self.open_control();
