@@ -17,7 +17,6 @@ use tako_rs_proto::h2::Reason;
 use tako_rs_proto::h2::conn::Config;
 use tako_rs_proto::h2::conn::Connection;
 use tako_rs_proto::h2::conn::Event;
-use tako_rs_proto::h2::conn::recycle_fields;
 use tokio::io::AsyncRead;
 use tokio::io::AsyncWrite;
 
@@ -250,7 +249,7 @@ where
         },
         Event::Trailers { stream_id, fields } => {
           if let Some(sender) = self.uploads.get(stream_id) {
-            sender.finish(Some(request::trailers(fields)));
+            sender.finish(Some(fields));
           }
         }
         Event::Reset { stream_id, .. } => {
@@ -271,7 +270,7 @@ where
     self.respond_done();
   }
 
-  /// Turns a stream away before its handler runs; its field list is dropped, not kept for reuse.
+  /// Turns a stream away before its handler runs; its header map is dropped, not kept for reuse.
   fn refuse(&mut self, stream_id: u32, whole: Option<Bytes>) {
     if let Some(data) = whole {
       self.engine.release(stream_id, data.len());
@@ -301,14 +300,7 @@ where
         body
       }
     };
-    let mut head = head;
-    let req = request::build(&mut head, body, http::Version::HTTP_2);
-    recycle_fields(head.fields);
-    let Some(req) = req else {
-      self.uploads.remove(stream_id);
-      self.engine.reset(stream_id, Reason::PROTOCOL_ERROR);
-      return;
-    };
+    let req = request::build(head, body, http::Version::HTTP_2);
     let start = &mut self.start;
     if let Some(response) = self
       .handlers

@@ -4,8 +4,10 @@ use std::cell::RefCell;
 
 use http::HeaderMap;
 
-/// Maps kept per thread; enough for the requests one worker has in flight.
-const DEPTH: usize = 16;
+/// Maps kept per thread: a batch of HTTP/2 frames opens that many streams at most by default.
+const DEPTH: usize = 128;
+/// A map with room for more fields than this is freed rather than kept.
+const LARGEST: usize = 96;
 
 thread_local! {
   static HEADERS: RefCell<Vec<HeaderMap>> = const { RefCell::new(Vec::new()) };
@@ -13,7 +15,7 @@ thread_local! {
 
 /// Clears `headers` and keeps it for a later message on this thread.
 pub fn recycle_headers(mut headers: HeaderMap) {
-  if headers.capacity() == 0 {
+  if headers.capacity() == 0 || headers.capacity() > LARGEST {
     return;
   }
   headers.clear();

@@ -1,11 +1,11 @@
 use bytes::Bytes;
+use http::HeaderMap;
+use http::Method;
 
 use super::Connection;
 use super::Error;
-use crate::fields;
-use crate::fields::Field;
-use crate::fields::Malformed;
 use crate::fields::RequestHead;
+use crate::fields::Section;
 use crate::h3::Code;
 use crate::h3::frame;
 use crate::h3::frame::FrameReader;
@@ -19,7 +19,7 @@ pub enum Event {
   /// Request body bytes, a slice of the input.
   Data(Bytes),
   /// Trailers, which end the body.
-  Trailers(Vec<Field>),
+  Trailers(HeaderMap),
   /// The stream carries data of this WebTransport session from what is left of the input on;
   /// this side reads no more of it.
   WebTransport { session_id: u64 },
@@ -156,41 +156,34 @@ impl RequestStream {
   }
 
   fn on_headers(&mut self, conn: &mut Connection, block: &[u8]) -> Result<Event, Error> {
-    let mut fields = conn.field_list();
-    let fits = match conn.decoder.decode(block, &mut fields) {
-      Ok(fits) => fits,
-      Err(error) => {
-        conn.recycle_fields(fields);
-        return Err(match error {
-          DecodeError::IntegerOverflow => Error::Stream(Code::QPACK_DECOMPRESSION_FAILED),
-          _ => Error::Connection(Code::QPACK_DECOMPRESSION_FAILED),
-        });
-      }
-    };
+    let mut section = Section::default();
+    let fits = conn
+      .decoder
+      .decode(block, &mut section)
+      .map_err(|error| match error {
+        DecodeError::IntegerOverflow => Error::Stream(Code::QPACK_DECOMPRESSION_FAILED),
+        _ => Error::Connection(Code::QPACK_DECOMPRESSION_FAILED),
+      })?;
+    let malformed = |_| Error::Stream(Code::H3_MESSAGE_ERROR);
     if self.state == State::Body {
-      let error = if !fits {
-        Some(Code::H3_EXCESSIVE_LOAD)
-      } else if fields::trailers(&fields).is_err() || !self.length_matches() {
-        Some(Code::H3_MESSAGE_ERROR)
-      } else {
-        None
-      };
-      if let Some(code) = error {
-        conn.recycle_fields(fields);
-        return Err(Error::Stream(code));
+      if !fits {
+        return Err(Error::Stream(Code::H3_EXCESSIVE_LOAD));
       }
+      if !self.length_matches() {
+        return Err(Error::Stream(Code::H3_MESSAGE_ERROR));
+      }
+      let trailers = section.into_trailers().map_err(malformed)?;
       self.state = State::Trailers;
-      return Ok(Event::Trailers(fields));
+      return Ok(Event::Trailers(trailers));
     }
     if !fits {
-      conn.recycle_fields(fields);
       return Err(Error::HeadTooLarge);
     }
-    let malformed = |_| Error::Stream(Code::H3_MESSAGE_ERROR);
-    let (head, expected_len) =
-      fields::request(fields, conn.config.enable_connect_protocol).map_err(malformed)?;
-    check_authority(&head).map_err(malformed)?;
-    self.connect = &head.method[..] == b"CONNECT";
+    section.check_authority().map_err(malformed)?;
+    let (head, expected_len) = section
+      .into_request(conn.config.enable_connect_protocol)
+      .map_err(malformed)?;
+    self.connect = head.method == Method::CONNECT;
     self.expected_len = expected_len;
     self.state = State::Body;
     Ok(Event::Head(head))
@@ -200,28 +193,5 @@ impl RequestStream {
     self
       .expected_len
       .is_none_or(|expected| expected == self.received)
-  }
-}
-
-/// RFC 9114, section 4.3.1: an http or https request names its authority in `:authority` or
-/// `host`, neither empty, the same value when both are there.
-fn check_authority(head: &RequestHead) -> Result<(), Malformed> {
-  let Some(scheme) = &head.scheme else {
-    return Ok(());
-  };
-  if &scheme[..] != b"http" && &scheme[..] != b"https" {
-    return Ok(());
-  }
-  let host = head
-    .fields
-    .iter()
-    .find(|field| &field.name[..] == b"host")
-    .map(|field| &field.value);
-  match (&head.authority, host) {
-    (None, None) => Err(Malformed),
-    (Some(authority), _) if authority.is_empty() => Err(Malformed),
-    (_, Some(host)) if host.is_empty() => Err(Malformed),
-    (Some(authority), Some(host)) if authority != host => Err(Malformed),
-    _ => Ok(()),
   }
 }

@@ -494,7 +494,8 @@ These floods close the connection with `GOAWAY(ENHANCE_YOUR_CALM)`:
 
 - a header block that grows past twice `h2_max_header_list_size`, or 16 KiB
   when that is larger, across its CONTINUATION frames;
-- client resets of streams whose response is still going, beyond twice
+- client resets of streams whose response is still going, together with resets
+  that a client's own errors cause, such as malformed requests, beyond twice
   `h2_max_concurrent_streams` or 100, whichever is larger; each stream that
   completes earns one back;
 - more than 100 empty DATA frames that do not end their stream;

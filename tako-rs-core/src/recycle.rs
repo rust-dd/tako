@@ -200,14 +200,14 @@ mod tests {
 
   #[test]
   fn pools_hold_a_bounded_number_of_maps() {
-    for _ in 0..64 {
+    for _ in 0..256 {
       recycle_headers(HeaderMap::with_capacity(4));
     }
     let pooled = std::iter::from_fn(|| Some(take_headers()))
-      .take(64)
+      .take(256)
       .filter(|headers| headers.capacity() > 0)
       .count();
-    assert!(pooled > 0 && pooled < 64);
+    assert!(pooled > 0 && pooled < 256);
   }
 
   #[test]

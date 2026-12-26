@@ -5,13 +5,13 @@ use std::collections::VecDeque;
 
 use bytes::Bytes;
 use bytes::BytesMut;
+use http::HeaderMap;
 
 use super::Reason;
 use super::Settings;
 use super::frame;
 use super::hpack::Decoder;
 use super::hpack::Encoder;
-use crate::fields::Field;
 use crate::fields::RequestHead;
 
 mod output;
@@ -21,7 +21,6 @@ mod send;
 mod stream;
 
 pub use output::Output;
-pub use pool::recycle_fields;
 pub use send::StreamGone;
 pub use stream::IdHasher;
 use stream::RecentResets;
@@ -70,7 +69,7 @@ pub enum Event {
   },
   Trailers {
     stream_id: u32,
-    fields: Vec<Field>,
+    fields: HeaderMap,
   },
   /// The stream ended early: the peer reset it, or this side did after a stream error.
   Reset {

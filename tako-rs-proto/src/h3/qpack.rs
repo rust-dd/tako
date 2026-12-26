@@ -25,8 +25,3 @@ pub enum DecodeError {
   /// which a table capacity of 0 allows.
   DynamicTable,
 }
-
-/// A field's size as RFC 9114, section 4.2.2 counts it: name and value plus 32 bytes.
-pub(crate) fn field_size(name: &[u8], value: &[u8]) -> u64 {
-  (name.len() + value.len() + 32) as u64
-}

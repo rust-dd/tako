@@ -195,21 +195,42 @@ pub(crate) fn string(
   if raw.is_empty() {
     return Ok(Bytes::new());
   }
-  let room = if coded {
-    decoded_room(raw.len())
+  if coded {
+    decode_into(raw, arena, block)?;
   } else {
-    raw.len()
-  };
+    reserve(arena, raw.len(), block);
+    arena.extend_from_slice(raw);
+  }
+  Ok(arena.split().freeze())
+}
+
+/// Calls `read` with a field string, for which `arena` only lends room if it is `coded`.
+pub(crate) fn read<R>(
+  raw: &[u8],
+  coded: bool,
+  arena: &mut BytesMut,
+  block: usize,
+  read: impl FnOnce(&[u8]) -> R,
+) -> Result<R, InvalidHuffman> {
+  if !coded {
+    return Ok(read(raw));
+  }
+  decode_into(raw, arena, block)?;
+  let result = read(arena);
+  arena.clear();
+  Ok(result)
+}
+
+fn decode_into(raw: &[u8], arena: &mut BytesMut, block: usize) -> Result<(), InvalidHuffman> {
+  reserve(arena, decoded_room(raw.len()), block);
+  decode(raw, arena).inspect_err(|_| arena.clear())
+}
+
+/// Makes room in the empty `arena`, in what is left of its block or else in a new one.
+fn reserve(arena: &mut BytesMut, room: usize, block: usize) {
   if arena.capacity() < room && !arena.try_reclaim(room) {
     *arena = BytesMut::with_capacity(room.max(block));
   }
-  if !coded {
-    arena.extend_from_slice(raw);
-  } else if let Err(invalid) = decode(raw, arena) {
-    arena.clear();
-    return Err(invalid);
-  }
-  Ok(arena.split().freeze())
 }
 
 static CODES: [u32; 257] = codes();

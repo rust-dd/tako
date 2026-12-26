@@ -30,7 +30,6 @@ pub use http::dispatch_with_info;
 pub use http::respond;
 pub use lease::Leased;
 pub use request::build as build_request;
-pub use request::trailers as request_trailers;
 pub use shutdown::ShutdownSignal;
 #[cfg(feature = "ws")]
 pub(crate) use shutdown::Watch;

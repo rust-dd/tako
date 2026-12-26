@@ -4,6 +4,7 @@
 use bytes::Bytes;
 use bytes::BytesMut;
 use http::HeaderValue;
+use http::Method;
 use http::StatusCode;
 use quinn_proto::StreamId;
 use tako_rs_core::body::TakoBody;
@@ -52,7 +53,7 @@ impl Exchange {
 
   /// A slot for `on_session` when `head` is a WebTransport CONNECT this connection can take.
   pub(super) fn offer<M: Mode>(core: &mut Core<M>, head: &RequestHead) -> Option<SessionSlot> {
-    let session = &head.method[..] == b"CONNECT"
+    let session = head.method == Method::CONNECT
       && head.protocol.as_deref() == Some(&b"webtransport"[..])
       && core.h3.config().webtransport_sessions.is_some();
     if !session || core.offered {
