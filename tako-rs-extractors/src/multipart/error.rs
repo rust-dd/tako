@@ -1,4 +1,5 @@
 use http::StatusCode;
+use tako_rs_core::extractors::body::BodyReadError;
 use tako_rs_core::responder::Responder;
 
 /// Rejection of [`TakoMultipart`](crate::multipart::TakoMultipart).
@@ -88,6 +89,8 @@ pub enum TypedMultipartError {
   FieldError(String),
   /// The body exceeds the shared buffering cap or the multipart whole-request cap.
   BodyTooLarge,
+  /// The body was over the memory budget or arrived too slowly.
+  Refused(BodyReadError),
   /// The collected fields do not deserialize into the target type.
   DeserializationError(String),
   /// A part's content type is not in the configured allow-list.
@@ -99,16 +102,17 @@ pub enum TypedMultipartError {
 impl TypedMultipartError {
   pub(super) fn from_field(error: impl Into<anyhow::Error>) -> Self {
     let error = error.into();
-    if error.chain().any(|source| {
-      matches!(
-        source.downcast_ref::<multer::Error>(),
-        Some(multer::Error::StreamSizeExceeded { .. })
-      )
-    }) {
-      Self::BodyTooLarge
-    } else {
-      Self::FieldError(error.to_string())
+    for source in error.chain() {
+      if let Some(multer::Error::StreamSizeExceeded { .. }) = source.downcast_ref() {
+        return Self::BodyTooLarge;
+      }
+      match source.downcast_ref::<BodyReadError>() {
+        Some(BodyReadError::TooLarge) => return Self::BodyTooLarge,
+        Some(refused) => return Self::Refused(refused.clone()),
+        None => {}
+      }
     }
+    Self::FieldError(error.to_string())
   }
 }
 
@@ -138,6 +142,7 @@ impl Responder for TypedMultipartError {
         "multipart body exceeds the configured limit",
       )
         .into_response(),
+      TypedMultipartError::Refused(error) => error.into_response(),
       TypedMultipartError::DeserializationError(err) => (
         StatusCode::BAD_REQUEST,
         format!("Deserialization error: {err}"),

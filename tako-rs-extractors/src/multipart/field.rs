@@ -48,6 +48,12 @@ pub trait FromMultipartField: Serialize + Sized {
     Self::from_field(field)
   }
 
+  /// The most bytes of one field kept in memory, which count toward the
+  /// [memory budget](tako_rs_core::budget); a field past it is written to disk whole.
+  fn memory_limit(_config: &MultipartConfig) -> u64 {
+    u64::MAX
+  }
+
   /// Transfers a temp-file guard through typed deserialization. Custom wrappers around
   /// [`UploadedFile`] should delegate to the wrapped file; other types can use the default.
   fn take_cleanup(&mut self) -> TempFileCleanup {
@@ -113,6 +119,10 @@ impl UploadedFile {
 }
 
 impl FromMultipartField for UploadedFile {
+  fn memory_limit(_config: &MultipartConfig) -> u64 {
+    0
+  }
+
   fn take_cleanup(&mut self) -> TempFileCleanup {
     std::mem::take(&mut self.cleanup)
   }
@@ -171,6 +181,10 @@ pub enum BufferedUploadedFile {
 }
 
 impl FromMultipartField for BufferedUploadedFile {
+  fn memory_limit(config: &MultipartConfig) -> u64 {
+    config.disk_spill_threshold.unwrap_or(u64::MAX)
+  }
+
   fn take_cleanup(&mut self) -> TempFileCleanup {
     match self {
       Self::Memory(_) => TempFileCleanup::default(),
