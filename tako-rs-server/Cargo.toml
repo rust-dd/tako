@@ -21,7 +21,6 @@ arc-swap = { workspace = true }
 bytes = { workspace = true }
 compio = { workspace = true, optional = true }
 core_affinity = { workspace = true, optional = true }
-cyper-core = { workspace = true, optional = true }
 futures-util = { workspace = true }
 http = { workspace = true }
 http-body = { workspace = true }
@@ -30,6 +29,7 @@ pin-project-lite = { workspace = true }
 quinn-proto = { workspace = true, optional = true }
 quinn-udp = { workspace = true, optional = true }
 rustls = { workspace = true, optional = true }
+send_wrapper = { workspace = true, optional = true }
 socket2 = { workspace = true, features = ["all"] }
 tako-rs-core = { workspace = true }
 tako-rs-proto = { workspace = true, optional = true }
@@ -53,7 +53,7 @@ http3 = ["tako-rs/http3", "tls", "dep:quinn-proto", "dep:quinn-udp", "dep:tako-r
 http3-qlog = ["tako-rs/http3-qlog", "http3", "quinn-proto/qlog"]
 # W3C WebTransport sessions on the HTTP/3 server, on either runtime.
 webtransport = ["tako-rs/webtransport", "http3"]
-compio = ["tako-rs/compio", "dep:compio", "dep:cyper-core", "tako-rs-core/compio"]
+compio = ["tako-rs/compio", "dep:compio", "dep:send_wrapper", "tako-rs-core/compio"]
 # Thread-per-core workers run `Router<Local>`; nightly only.
 local-router = ["tako-rs/local-router", "tako-rs-core/local-router"]
 # Forwarded so cfg-gated PROXY-protocol code can compile when plugins is enabled.

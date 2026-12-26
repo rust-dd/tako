@@ -25,6 +25,7 @@ use crate::server::handler::TcpHandler;
 use crate::server::handler::UnixHandler;
 
 mod http;
+mod socket;
 pub(crate) use http::HttpServing;
 
 /// A compio listener the accept loop can drive.

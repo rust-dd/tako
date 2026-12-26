@@ -41,6 +41,8 @@ pub(crate) mod on_compio;
 pub(crate) mod on_tokio;
 #[cfg(feature = "http2")]
 pub(crate) mod sniff;
+#[cfg(feature = "tls")]
+mod tls;
 
 /// What a listener speaks on every connection it accepts.
 #[derive(Clone)]

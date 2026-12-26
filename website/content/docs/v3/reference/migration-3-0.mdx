@@ -291,12 +291,10 @@ protocol, the per-thread workers, and the Compio servers. The drivers parse and
 frame both protocols with `tako-rs-proto`, a new internal crate that does no
 I/O. Keep depending on `tako-rs`; the umbrella pulls the new crate in.
 
-No tako crate depends on hyper or h2. With the default features, and with every
-Tokio feature except `metrics-opentelemetry`, hyper is absent from the
-dependency graph. It still arrives through `cyper-core`, the Compio stream
-adapter, when `compio` is on, and through the OTLP exporter's HTTP client with
-`metrics-opentelemetry`; neither serves requests. The h2 crate is absent with
-every feature set.
+No tako crate depends on hyper or h2. With every feature except
+`metrics-opentelemetry`, on both runtimes, hyper is absent from the dependency
+graph. There it arrives through the OTLP exporter's HTTP client, which serves no
+requests. The h2 crate is absent with every feature set.
 
 ## Upgrades
 
@@ -730,7 +728,9 @@ and `dispatch_with_info` remain.
 `tako-rs-server` and always built, so the `per-thread` and `per-thread-compio`
 features are removed. Drop `per-thread` from your features; replace
 `per-thread-compio` with `compio`. The `compio-tls` feature is gone too: TLS on
-Compio is `compio` plus `tls`.
+Compio is `compio` plus `tls`, and it runs on `tokio-rustls` as on Tokio. Tako no
+longer turns on Compio's own `rustls` feature: code that uses `compio::tls`
+enables it on its own `compio` dependency.
 
 `tako-rs-streams` is folded into `tako-rs-core`, which now holds SSE, file
 streaming and static file serving behind the same `sse` and `file-stream`
