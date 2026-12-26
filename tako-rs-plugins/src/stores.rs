@@ -11,23 +11,23 @@ pub(crate) mod runtime;
 /// A backend failure. Middleware logs the cause and fails closed.
 pub type StoreResult<T> = Result<T, tako_rs_core::types::BoxError>;
 
-/// An opaque session blob and the generation used to reject writes after revocation.
+/// An opaque session blob and the version a write must name to replace it.
 #[derive(Debug, Clone)]
 pub struct StoredSession {
   pub data: Vec<u8>,
-  /// Created by the backend; never reused when an id is created again or rotated.
+  /// Issued by the backend, and never again for the same id.
   pub version: String,
 }
 
-/// Session mutations must be atomic in the backend, including rotation and revocation.
-/// Updates preserve the generation; missing, expired or replaced generations cannot be saved.
+/// Session backends. Each write compares the version and applies in one atomic step; it returns
+/// false, changing nothing, when the session is gone or was written since it was loaded.
 #[async_trait]
 pub trait SessionStore: Send + Sync + 'static {
-  /// Return only live sessions, with their current generation.
+  /// Return only live sessions, with their current version.
   async fn load(&self, id: &str) -> StoreResult<Option<StoredSession>>;
-  /// Create a fresh generation without overwriting a live id; return false on collision.
+  /// Store a session under a new version without overwriting a live id.
   async fn create(&self, id: &str, data: Vec<u8>, ttl: Duration) -> StoreResult<bool>;
-  /// Save only if the id is live and its generation matches. Never insert a missing id.
+  /// Replace the data and give it a new version. Never insert a missing id.
   async fn update(
     &self,
     id: &str,
@@ -35,8 +35,9 @@ pub trait SessionStore: Send + Sync + 'static {
     data: Vec<u8>,
     ttl: Duration,
   ) -> StoreResult<bool>;
-  /// Atomically move a matching live generation to an unused id with a fresh generation.
-  /// Return false without changing either id if the source or destination check fails.
+  /// Restart the lifetime and leave the data and the version as they are.
+  async fn touch(&self, id: &str, version: &str, ttl: Duration) -> StoreResult<bool>;
+  /// Replace the data and move it to an unused id, under a new version.
   async fn rotate(
     &self,
     id: &str,
@@ -45,7 +46,6 @@ pub trait SessionStore: Send + Sync + 'static {
     data: Vec<u8>,
     ttl: Duration,
   ) -> StoreResult<bool>;
-  /// Remove only the matching generation, so a stale request cannot remove its replacement.
   async fn remove(&self, id: &str, version: &str) -> StoreResult<bool>;
   /// Optional cleanup for expired entries; remote stores can use database TTLs.
   async fn sweep(&self) -> StoreResult<()> {

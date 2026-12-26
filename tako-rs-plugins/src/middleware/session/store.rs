@@ -19,9 +19,12 @@ impl Default for SessionTtl {
   }
 }
 
+pub(crate) type Values = serde_json::Map<String, serde_json::Value>;
+
+/// What stores keep as a session's data.
 #[derive(serde::Serialize, serde::Deserialize)]
-pub(crate) struct SessionRecord {
-  pub(crate) data: serde_json::Map<String, serde_json::Value>,
+pub(crate) struct SessionRecord<D> {
+  pub(crate) data: D,
   pub(crate) created_at: u64,
 }
 
@@ -45,7 +48,7 @@ impl SessionStoreHandle {
     F: FnMut(&str, &serde_json::Map<String, serde_json::Value>) -> bool,
   {
     self.store.retain(|key, bytes| {
-      serde_json::from_slice::<SessionRecord>(bytes)
+      serde_json::from_slice::<SessionRecord<Values>>(bytes)
         .is_ok_and(|record| !predicate(key, &record.data))
     });
   }

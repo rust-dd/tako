@@ -54,6 +54,9 @@ guides first, up to [2.6](/docs/v2/reference/migration-2-6), then the
 | WebSocket `max_frame_size` and `max_message_size` defaults | 16 MiB and 64 MiB | 1 MiB each |
 | Inherited UDP sockets | `ListenFds::udp_socket` returns one; HTTP/3 and QUIC bind their own address | `listen` takes it for `H3`, `Quic` and `Udp`; one QUIC driver serves it |
 | gzip and DEFLATE | flate2 on miniz_oxide | flate2 on zlib-rs |
+| Concurrent changes to one session | the last response replaces all of the data | changes to different keys are kept; a second change to one key gets a `409` |
+| A session nobody stored anything in | created on the first request | not created, no cookie |
+| `SessionStore` | an update keeps the version | every write changes the version; new `touch` |
 | `State<T>`'s field | `Arc<T>` | `StateRef<T>`, which derefs to `T` |
 
 ## One server builder
@@ -605,6 +608,31 @@ async fn ticker(req: Request) -> impl Responder {
 - A message in progress counts toward the
   [memory budget](/docs/v3/deployment#memory-budget). Without room for it the
   connection closes with 1013, and with 1008 when the message arrives too slowly.
+
+## Sessions
+
+In 2.8 every response wrote its request's copy of the session back, so a slow
+request that only read its session could undo what another one had stored since.
+Now only changes are stored, and only on the version of the session they were
+made to:
+
+- Two requests that change different keys both keep their change. When they
+  change the same key, the second gets `409 Conflict` instead of its handler's
+  response. So does a request that changed a session which was rotated, destroyed
+  or revoked while it ran; in 2.8 its change was dropped and the response sent.
+- If several requests of a page set one key, such as a last-seen time, switch it
+  to the new `Session::set_relaxed`, which never refuses a request.
+- A session without data is no longer created, so visitors get a session cookie
+  with the first value stored, not with their first response. A cookie whose
+  session is gone is left alone instead of replaced.
+- With a CSRF token store, a rejected request without a session no longer creates
+  one.
+
+Custom `SessionStore` backends need two changes: `update` must give the session a
+new version, and the new `touch(id, version, ttl)` extends the lifetime without
+one. Stored sessions stay readable. While 2.8 and 3.0 replicas share a store, the
+old ones can still overwrite a change; roll them together where that matters. See
+[Custom session stores](/docs/v3/middleware/security#custom-session-stores).
 
 ## Compression
 

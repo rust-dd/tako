@@ -26,6 +26,9 @@ impl SessionStore for Offline {
   async fn update(&self, _: &str, _: &str, _: Vec<u8>, _: Duration) -> StoreResult<bool> {
     offline()
   }
+  async fn touch(&self, _: &str, _: &str, _: Duration) -> StoreResult<bool> {
+    offline()
+  }
   async fn rotate(&self, _: &str, _: &str, _: &str, _: Vec<u8>, _: Duration) -> StoreResult<bool> {
     offline()
   }

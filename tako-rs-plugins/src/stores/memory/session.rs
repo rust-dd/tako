@@ -1,4 +1,6 @@
 use std::sync::Arc;
+use std::sync::atomic::AtomicU64;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 use std::time::Instant;
 
@@ -16,11 +18,18 @@ struct SessionEntry {
   expires_at: Instant,
 }
 
+impl SessionEntry {
+  fn is_live_at(&self, version: &str) -> bool {
+    self.session.version == version && self.expires_at > Instant::now()
+  }
+}
+
 #[derive(Default)]
 struct Inner {
   entries: SccHashMap<String, SessionEntry>,
   // Rotation and administrative revocation must exclude every other store operation.
   transaction: RwLock<()>,
+  versions: AtomicU64,
 }
 
 /// In-memory session backend.
@@ -64,10 +73,21 @@ impl SessionStore for MemorySessionStore {
     let Some(mut entry) = self.inner.entries.get_sync(id) else {
       return Ok(false);
     };
-    if entry.session.version != version || entry.expires_at <= Instant::now() {
+    if !entry.is_live_at(version) {
       return Ok(false);
     }
-    entry.get_mut().session.data = data;
+    *entry.get_mut() = self.fresh(data, ttl);
+    Ok(true)
+  }
+
+  async fn touch(&self, id: &str, version: &str, ttl: Duration) -> StoreResult<bool> {
+    let _transaction = self.inner.transaction.read();
+    let Some(mut entry) = self.inner.entries.get_sync(id) else {
+      return Ok(false);
+    };
+    if !entry.is_live_at(version) {
+      return Ok(false);
+    }
     entry.get_mut().expires_at = Instant::now() + ttl;
     Ok(true)
   }
@@ -81,9 +101,7 @@ impl SessionStore for MemorySessionStore {
     ttl: Duration,
   ) -> StoreResult<bool> {
     let _transaction = self.inner.transaction.write();
-    let matches = self.inner.entries.read_sync(id, |_, entry| {
-      entry.session.version == version && entry.expires_at > Instant::now()
-    });
+    let matches = (self.inner.entries).read_sync(id, |_, entry| entry.is_live_at(version));
     if id == new_id || matches != Some(true) || !self.insert_fresh(new_id, data, ttl) {
       return Ok(false);
     }
@@ -111,14 +129,19 @@ impl SessionStore for MemorySessionStore {
 }
 
 impl MemorySessionStore {
-  fn insert_fresh(&self, id: &str, data: Vec<u8>, ttl: Duration) -> bool {
-    let entry = SessionEntry {
+  fn fresh(&self, data: Vec<u8>, ttl: Duration) -> SessionEntry {
+    let version = self.inner.versions.fetch_add(1, Ordering::Relaxed);
+    SessionEntry {
       session: StoredSession {
         data,
-        version: uuid::Uuid::new_v4().simple().to_string(),
+        version: version.to_string(),
       },
       expires_at: Instant::now() + ttl,
-    };
+    }
+  }
+
+  fn insert_fresh(&self, id: &str, data: Vec<u8>, ttl: Duration) -> bool {
+    let entry = self.fresh(data, ttl);
     match self.inner.entries.entry_sync(id.to_owned()) {
       Entry::Vacant(slot) => {
         slot.insert_entry(entry);

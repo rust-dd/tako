@@ -85,39 +85,80 @@ session id while keeping the data — call it after login to defend against
 fixation. `SessionMiddleware::handle()` returns a handle with a `revoke_all`
 API for emergency purges.
 
-Session writes carry the generation returned by the store. If logout, rotation,
-expiry, or administrative revocation invalidates that generation while a request
-is running, its late response cannot restore the session and does not emit a
-session cookie. Already running handlers are not cancelled by revocation.
-Session-bound CSRF cookies are also emitted only after the session save succeeds,
-so a rejected late response cannot overwrite a rotated session's token.
+A session exists once a request stores something in it. A visitor whose requests
+only read theirs gets no cookie and takes no room in the store. `Csrf` stores its
+token in the session, so with it every visitor has one.
+
+### Requests that share a session
+
+What a request does to its session is stored after the handler returns, as one
+write:
+
+- A request that only read its session, or set a key to the value it already
+  had, writes no data. It extends the idle lifetime and refreshes the cookie.
+- When two requests change different keys, both changes are kept.
+- When two requests change the same key, the first is stored. The other gets
+  `409 Conflict` instead of its handler's response, and none of its session
+  changes are stored. The client can send the request again; its handler has
+  run, so whatever else it did stands.
+- A request that changed a session which was rotated, destroyed, revoked or
+  expired meanwhile gets the same `409`. It cannot restore the session, and it
+  sends no session cookie. If it changed nothing, its response goes out without a
+  session cookie.
+- `Session::destroy` removes the session whatever other requests write to it.
+
+A request sees the session as it was when the request started, so a value
+computed from a key another request changes meanwhile is not noticed unless
+both write that key.
+
+Requests of one page load often overlap. Do not `set` one key in each of them;
+for a value that may be lost, such as a last-seen time, use
+`Session::set_relaxed`: when another request changed the key meanwhile, its value
+stays and nothing is refused.
+
+```rust
+session.set("cart", &cart);                 // stored, or the client gets a 409
+session.set_relaxed("last_seen", unix_now()); // may give way to another request
+```
+
+Revocation does not cancel handlers that are already running. Session-bound CSRF
+cookies are sent only once the token they carry is stored, so a late response
+cannot overwrite a rotated session's token.
 
 ### Custom session stores
 
-`SessionStore::load` returns `StoredSession { data, version }`. The opaque
-`version` identifies one generation of an id; create and rotation must issue a
-fresh value, even when an expired or deleted id is reused. Ordinary updates
-preserve the version. Concurrent updates to the same live generation still use
-last-writer-wins semantics; this is revocation protection, not field merging.
-
-Custom stores must replace unconditional `store`/upsert implementations with
-these atomic operations:
+`SessionStore::load` returns `StoredSession { data, version }`. Every create,
+update and rotation gives the session a new `version`, one the id never had
+before, for example a UUID or a counter in the shared database. Writes name the
+version they were based on, so of two requests that loaded the same one only the
+first can write; the middleware then loads the session again and repeats the
+change of the other, or refuses it.
 
 | Operation | Required behavior |
 | --- | --- |
-| `create(id, data, ttl)` | Insert a fresh generation only if no live session owns the id. Return `false` on collision. |
-| `update(id, version, data, ttl)` | Match the live generation before updating; never recreate a missing or expired id. |
-| `rotate(id, version, new_id, data, ttl)` | In one transaction, validate the live source and unused destination, move the data, and assign a fresh generation. On rejection, leave both ids unchanged. |
-| `remove(id, version)` | Delete only the matching generation. A stale request must not delete its replacement. |
+| `create(id, data, ttl)` | Insert only if no live session owns the id. |
+| `update(id, version, data, ttl)` | Replace the data and the version; never recreate a missing or expired id. |
+| `touch(id, version, ttl)` | Restart the lifetime. Leave the data and the version as they are. |
+| `rotate(id, version, new_id, data, ttl)` | Move the session to an unused id with new data and a new version, and delete the old id. |
+| `remove(id, version)` | Delete the session. |
 
-Generation checks, expiry checks and writes must happen in the shared backend
-transaction or atomic script. A separate `load` followed by `store` is not
-sufficient across requests or application replicas. Bulk revocation must be
-atomic with rotation too. Backend failures still produce a generic 503;
-generation mismatches return `false` and discard only the stale session write.
-Persist the generation alongside the opaque data; do not generate a different
-version on every load. Existing shared-store records need a generation assigned
-once as part of the backend migration.
+Each operation but `create` applies only while the session is live and `version`
+is its current one; otherwise it returns `false` and changes nothing. The check
+and the write must be one step in the shared backend, a transaction or an atomic
+script: `load` followed by an unconditional write loses changes across requests
+and replicas. In Redis, for example, `update` is one script:
+
+```lua
+if redis.call('HGET', KEYS[1], 'version') ~= ARGV[1] then return 0 end
+redis.call('HSET', KEYS[1], 'data', ARGV[2], 'version', ARGV[3])
+redis.call('PEXPIRE', KEYS[1], ARGV[4])
+return 1
+```
+
+`load` should read the primary: a replica that lags returns a version writes no
+longer match. Such writes are repeated and in the end refused, never lost. Bulk
+revocation must be atomic with rotation too. A backend error answers a generic
+`503`.
 
 <Callout type="info">
   The default store is in-process and not shared across instances. For a
