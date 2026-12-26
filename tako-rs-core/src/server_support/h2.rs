@@ -26,6 +26,7 @@ use tokio::io::AsyncWrite;
 
 use super::Graceful;
 use super::ShutdownSignal;
+use super::buffers;
 use super::request;
 use super::wire::Idle;
 use super::wire::Linger;
@@ -100,8 +101,7 @@ where
 /// Streams by ID, as `StreamMap` keys them.
 type StreamSet = HashSet<u32, BuildHasherDefault<IdHasher>>;
 
-/// Read buffer bytes reserved when less than 4 KiB are free; a new connection reserves them with
-/// its first read.
+/// Read buffer bytes reserved when less than 4 KiB are free while streams are open.
 const INPUT: usize = 16 << 10;
 
 /// Moves out of `events` each request body that came whole, in one DATA frame, in the same
@@ -209,14 +209,14 @@ where
     }
   }
 
-  /// Frees the read buffer of a connection without streams, which the next read allocates again.
+  /// Gives back the read buffer of a connection without streams; the next read takes one again.
   fn release_input(&mut self) {
     if self.engine.active_streams() > 0 {
       return;
     }
     let input = self.engine.input();
     if input.is_empty() && input.capacity() > 0 {
-      *input = bytes::BytesMut::new();
+      buffers::give_back(input);
     }
   }
 
@@ -225,8 +225,11 @@ where
   }
 
   fn poll_read(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+    let idle = self.engine.active_streams() == 0;
     let input = self.engine.input();
-    if input.capacity() - input.len() < 4096 {
+    if idle && input.capacity() == 0 {
+      *input = buffers::take();
+    } else if input.capacity() - input.len() < 4096 {
       input.reserve(INPUT);
     }
     if ready!(tokio_util::io::poll_read_buf(
@@ -419,6 +422,7 @@ where
 
   /// Drops all a finished connection holds but its socket, which may linger for a while.
   fn shed(&mut self) {
+    buffers::give_back(self.engine.input());
     self.engine.shed();
     self.events = Vec::new();
     self.handlers.clear();
