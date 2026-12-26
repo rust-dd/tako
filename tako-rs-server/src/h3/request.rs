@@ -234,8 +234,7 @@ impl Exchange {
         Event::Data(data) => {
           if let Some(upload) = &mut self.upload {
             upload.unread += data.len();
-            // A copy, so a held body does not pin the receive buffer it came in.
-            upload.sender.send(Bytes::copy_from_slice(&data));
+            upload.sender.send_copy(&data);
           }
         }
         Event::Trailers(fields) => {
