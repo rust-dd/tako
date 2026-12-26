@@ -22,6 +22,7 @@ use crate::recycle;
 use crate::route::Route;
 use crate::router_state::MatchedPath;
 use crate::router_state::RouterState;
+use crate::router_state::StateEntry;
 use crate::types::Request;
 
 /// How [`Router::begin`] handled a request.
@@ -191,6 +192,7 @@ impl<M: Mode> Router<M> {
       && let Some(state) = self.state_for(Some(route))
     {
       set_state(extensions, state);
+      set = set.union(Entries::STATE);
       count += 1;
     }
     if needs.contains(Entries::BODY_LIMIT) {
@@ -321,11 +323,11 @@ fn set_info(extensions: &mut Extensions, info: &ConnInfo) {
 }
 
 fn set_state(extensions: &mut Extensions, state: &Arc<RouterState>) {
-  match extensions.get_mut::<Arc<RouterState>>() {
-    Some(current) if Arc::ptr_eq(current, state) => {}
-    Some(current) => *current = Arc::clone(state),
+  let state = Some(Arc::clone(state));
+  match extensions.get_mut::<StateEntry>() {
+    Some(entry) => entry.0 = state,
     None => {
-      extensions.insert(Arc::clone(state));
+      extensions.insert(StateEntry(state));
     }
   }
 }
@@ -341,6 +343,9 @@ fn drop_unset(extensions: &mut Extensions, set: Entries) {
   }
   if !set.contains(Entries::MATCHED_PATH) {
     extensions.remove::<MatchedPath>();
+  }
+  if !set.contains(Entries::STATE) {
+    extensions.remove::<StateEntry>();
   }
   if !set.contains(Entries::BODY_LIMIT) {
     extensions.remove::<BodyLimit>();

@@ -22,6 +22,11 @@ static VERSION: AtomicU64 = AtomicU64::new(0);
 #[derive(Debug, Clone)]
 pub struct OriginalUriMarker(pub http::Uri);
 
+/// The state a request reads; a recycled extension map keeps the entry, emptied, so attaching
+/// a state allocates nothing.
+#[derive(Clone)]
+pub(crate) struct StateEntry(pub(crate) Option<Arc<RouterState>>);
+
 /// Values keyed by type; a nested route's state also searches the states it was layered on.
 #[derive(Default)]
 pub struct RouterState {

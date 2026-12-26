@@ -20,6 +20,7 @@ use crate::recycle;
 use crate::router::Router;
 use crate::router_state::MatchedPath;
 use crate::router_state::RouterState;
+use crate::router_state::StateEntry;
 use crate::types::Request;
 use crate::types::Response;
 
@@ -51,7 +52,7 @@ fn describe(req: &Request) -> String {
       .iter()
       .map(|(k, v)| format!("{k}={v}"))
       .collect::<Vec<_>>()),
-    extensions.get::<Arc<RouterState>>().is_some(),
+    (extensions.get::<StateEntry>()).is_some_and(|entry| entry.0.is_some()),
     extensions.get::<BodyLimit>().map(|limit| limit.0),
   )
 }
@@ -86,7 +87,7 @@ fn pool_stale_map() {
   let mut params = PathParams::default();
   params.0.push(("id".into(), "stale".to_owned()));
   used.insert(params);
-  used.insert(Arc::new(RouterState::new()));
+  used.insert(StateEntry(Some(Arc::new(RouterState::new()))));
   used.insert(BodyLimit(Some(1)));
   recycle::recycle_extensions(used);
 }
@@ -98,7 +99,7 @@ fn stale(req: &mut Request) {
   *req.extensions_mut() = recycle::take_extensions();
   assert_eq!(
     req.extensions().len(),
-    5,
+    6,
     "framework entries must survive recycling"
   );
 }
