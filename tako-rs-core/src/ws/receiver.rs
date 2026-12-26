@@ -1,6 +1,3 @@
-use std::sync::atomic::AtomicUsize;
-use std::sync::atomic::Ordering;
-
 use bytes::Buf;
 use bytes::Bytes;
 use bytes::BytesMut;
@@ -22,14 +19,6 @@ pub(crate) const MAX_READ_AHEAD: usize = 64 * 1024;
 // Small payloads are copied out so a stored message never pins the read buffer.
 const COPY_THRESHOLD: usize = 4 * 1024;
 
-/// What each fragmented message may buffer outside [`PARTIAL_BUDGET`].
-const FREE_PARTIAL: usize = 64 << 10;
-/// Bytes fragmented messages may buffer past their free part, together across the process: many
-/// peers growing messages at once would otherwise each hold up to `max_message_size`.
-const PARTIAL_BUDGET: usize = 256 << 20;
-
-static PARTIAL_HELD: AtomicUsize = AtomicUsize::new(0);
-
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Limits {
   pub max_frame_size: usize,
@@ -48,8 +37,6 @@ struct Partial {
   text: bool,
   data: BytesMut,
   utf8: Utf8Validator,
-  /// This message's share of [`PARTIAL_HELD`].
-  charged: usize,
 }
 
 /// Turns client frames buffered in a `BytesMut` into messages and control frames.
@@ -100,6 +87,14 @@ impl Receiver {
     self.partial = None;
   }
 
+  /// Memory the fragments of the message in progress take.
+  pub(crate) fn held(&self) -> usize {
+    self
+      .partial
+      .as_ref()
+      .map_or(0, |partial| partial.data.capacity())
+  }
+
   /// Payload bytes the frame in progress still needs; 0 when no header is pending.
   pub(crate) fn wanted(&self, buf: &BytesMut) -> usize {
     self
@@ -146,7 +141,6 @@ impl Receiver {
           text: header.opcode == OpCode::Text,
           data: BytesMut::new(),
           utf8: Utf8Validator::default(),
-          charged: 0,
         };
         partial.push(&payload, self.limits.max_message_size)?;
         self.partial = Some(partial);
@@ -180,7 +174,6 @@ impl Partial {
     let needed = self.data.len() + payload.len();
     if needed > self.data.capacity() {
       let cap = (self.data.capacity() * 2).min(max).max(needed);
-      self.charge(cap)?;
       let mut grown = BytesMut::with_capacity(cap);
       grown.extend_from_slice(&self.data);
       self.data = grown;
@@ -189,23 +182,8 @@ impl Partial {
     Ok(())
   }
 
-  /// Brings this message's share of the budget to what a buffer of `cap` bytes takes.
-  fn charge(&mut self, cap: usize) -> Result<(), ProtocolError> {
-    let share = cap.saturating_sub(FREE_PARTIAL);
-    let more = share.saturating_sub(self.charged);
-    if more == 0 {
-      return Ok(());
-    }
-    if PARTIAL_HELD.fetch_add(more, Ordering::Relaxed) + more > PARTIAL_BUDGET {
-      PARTIAL_HELD.fetch_sub(more, Ordering::Relaxed);
-      return Err(ProtocolError::Overloaded);
-    }
-    self.charged = share;
-    Ok(())
-  }
-
-  fn finish(mut self) -> Result<Message, ProtocolError> {
-    let data = std::mem::take(&mut self.data).freeze();
+  fn finish(self) -> Result<Message, ProtocolError> {
+    let data = self.data.freeze();
     if !self.text {
       return Ok(Message::Binary(data));
     }
@@ -214,12 +192,6 @@ impl Partial {
     Ok(Message::Text(unsafe {
       Utf8Bytes::from_bytes_unchecked(data)
     }))
-  }
-}
-
-impl Drop for Partial {
-  fn drop(&mut self) {
-    PARTIAL_HELD.fetch_sub(self.charged, Ordering::Relaxed);
   }
 }
 

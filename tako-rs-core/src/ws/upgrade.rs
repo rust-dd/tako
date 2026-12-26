@@ -14,6 +14,7 @@ use super::runtime;
 use super::socket::Config;
 use super::socket::Core;
 use crate::body::TakoBody;
+use crate::extractors::body::Terms;
 use crate::responder::Responder;
 use crate::router::Local;
 use crate::router::Locality;
@@ -198,6 +199,7 @@ impl<H, Fut, L> WebSocketUpgrade<H, Fut, L> {
       max_lifetime,
       ..
     } = self;
+    let terms = Terms::of(request.extensions());
     let session = crate::upgrade::on(&mut request)
       .map(|on_upgrade| {
         let lease = match request.extensions().get::<UpgradeRegistry>() {
@@ -209,6 +211,7 @@ impl<H, Fut, L> WebSocketUpgrade<H, Fut, L> {
           on_upgrade,
           handler,
           config,
+          terms,
           upgrade_timeout,
           max_lifetime,
           lease,
@@ -228,6 +231,7 @@ pub(super) struct Session<H, L> {
   on_upgrade: OnUpgrade,
   handler: H,
   config: Config,
+  terms: Terms,
   upgrade_timeout: Option<Duration>,
   max_lifetime: Option<Duration>,
   lease: Option<UpgradeSession>,
@@ -271,7 +275,7 @@ impl<H, L: Locality> Session<H, L> {
       }
     };
 
-    let core = L::cell(Core::new(upgraded, self.config));
+    let core = L::cell(Core::new(upgraded, self.config).under(self.terms));
     let socket = WebSocket::new(core.clone());
     let mut driver = Driver::<L, _>::new(
       core,
@@ -308,6 +312,7 @@ impl<H, L: Locality> Session<H, L> {
 pub(crate) fn spawn_session<H, Fut>(
   on_upgrade: OnUpgrade,
   lease: Option<UpgradeSession>,
+  terms: Terms,
   handler: H,
 ) where
   H: FnOnce(WebSocket) -> Fut + Send + 'static,
@@ -317,6 +322,7 @@ pub(crate) fn spawn_session<H, Fut>(
     on_upgrade,
     handler,
     config: Config::default(),
+    terms,
     upgrade_timeout: None,
     max_lifetime: None,
     lease,
