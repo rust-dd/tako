@@ -5,25 +5,35 @@ use std::io::Read;
 use std::pin::Pin;
 use std::task::Context;
 use std::task::Poll;
-use std::task::ready;
 
 use bytes::Bytes;
 use futures_util::Stream;
 use tokio::task::JoinHandle;
 
+use super::page_cache;
+
 /// An HTTP/1.1 response whose client stalls holds up to five of these, so below 512 KiB.
 const BLOCK: u64 = 96 << 10;
 
-/// Reads each piece where it stays until it is sent, and the next one in the meantime.
+/// Hands out pieces the page cache holds as they are asked for. Others are read on a blocking
+/// thread, each one while the one before it is sent.
 pub(super) struct ReadAhead {
   state: State,
   left: u64,
+  /// Whether the file system can read from the page cache alone.
+  cache: bool,
 }
 
 enum State {
   Idle(File),
-  Reading(JoinHandle<io::Result<(File, Bytes)>>),
+  Reading(JoinHandle<io::Result<Piece>>),
   Done,
+}
+
+struct Piece {
+  file: File,
+  data: Vec<u8>,
+  cached: bool,
 }
 
 impl ReadAhead {
@@ -32,26 +42,14 @@ impl ReadAhead {
     Self {
       state: State::Idle(file),
       left: length,
+      cache: true,
     }
   }
 
-  fn read(&mut self, file: File) -> State {
+  fn next_len(&mut self) -> Option<usize> {
     let len = self.left.min(BLOCK);
-    if len == 0 {
-      return State::Done;
-    }
     self.left -= len;
-    State::Reading(tokio::task::spawn_blocking(move || {
-      let mut piece = Vec::with_capacity(len as usize);
-      (&file).take(len).read_to_end(&mut piece)?;
-      if piece.len() as u64 != len {
-        return Err(io::Error::new(
-          io::ErrorKind::UnexpectedEof,
-          "file truncated during transfer",
-        ));
-      }
-      Ok((file, Bytes::from(piece)))
-    }))
+    (len > 0).then_some(len as usize)
   }
 }
 
@@ -59,25 +57,74 @@ impl Stream for ReadAhead {
   type Item = io::Result<Bytes>;
 
   fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+    let this = &mut *self;
     loop {
-      let read = match &mut self.state {
-        State::Idle(_) => {
-          if let State::Idle(file) = std::mem::replace(&mut self.state, State::Done) {
-            self.state = self.read(file);
+      match std::mem::replace(&mut this.state, State::Done) {
+        State::Idle(file) => {
+          let Some(len) = this.next_len() else {
+            return Poll::Ready(None);
+          };
+          let cached = this.cache.then(|| page_cache::read(&file, len)).flatten();
+          this.cache = cached.is_some();
+          let data = cached.unwrap_or_default();
+          if data.len() == len {
+            this.state = State::Idle(file);
+            return Poll::Ready(Some(Ok(Bytes::from(data))));
           }
-          continue;
+          this.state = State::Reading(tokio::task::spawn_blocking(move || {
+            Piece::complete(file, data, len)
+          }));
         }
-        State::Reading(read) => ready!(Pin::new(read).poll(cx)),
+        State::Reading(mut read) => {
+          let Poll::Ready(piece) = Pin::new(&mut read).poll(cx) else {
+            this.state = State::Reading(read);
+            return Poll::Pending;
+          };
+          let piece = piece.unwrap_or_else(|_| Err(io::Error::other("file read failed")))?;
+          if piece.cached {
+            this.state = State::Idle(piece.file);
+          } else if let Some(len) = this.next_len() {
+            let cache = this.cache;
+            this.state = State::Reading(tokio::task::spawn_blocking(move || {
+              Piece::read(piece.file, len, cache)
+            }));
+          }
+          return Poll::Ready(Some(Ok(Bytes::from(piece.data))));
+        }
         State::Done => return Poll::Ready(None),
-      };
-      self.state = State::Done;
-      let piece = read
-        .unwrap_or_else(|_| Err(io::Error::other("file read failed")))
-        .map(|(file, piece)| {
-          self.state = self.read(file);
-          piece
-        });
-      return Poll::Ready(Some(piece));
+      }
     }
+  }
+}
+
+impl Piece {
+  fn read(file: File, len: usize, cache: bool) -> io::Result<Self> {
+    let data = cache.then(|| page_cache::read(&file, len)).flatten();
+    match data {
+      Some(data) if data.len() == len => Ok(Self {
+        file,
+        data,
+        cached: true,
+      }),
+      data => Self::complete(file, data.unwrap_or_default(), len),
+    }
+  }
+
+  /// Reads the rest of a piece of `len` bytes, waiting for the disk.
+  fn complete(file: File, mut data: Vec<u8>, len: usize) -> io::Result<Self> {
+    let rest = len - data.len();
+    data.reserve_exact(rest);
+    (&file).take(rest as u64).read_to_end(&mut data)?;
+    if data.len() != len {
+      return Err(io::Error::new(
+        io::ErrorKind::UnexpectedEof,
+        "file truncated during transfer",
+      ));
+    }
+    Ok(Self {
+      file,
+      data,
+      cached: false,
+    })
   }
 }

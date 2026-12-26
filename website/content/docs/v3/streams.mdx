@@ -108,6 +108,9 @@ Each worker thread answers from its own copy of an entry, sharing the file's
 bytes, so a cached response takes no lock and no count other workers touch.
 Larger files stream in chunks of up to 96 KiB, the next one read while the last
 is sent; a download whose client stalls holds less than 512 KiB over HTTP/1.1.
+On Linux with Tokio, chunks in the page cache are read on the worker itself, if
+the file system can tell what is cached: ext4 and XFS can, overlayfs and tmpfs
+cannot. In a container, serve large files from a volume rather than the image.
 A file cut short while it is sent ends the body with an error. Dotfiles are
 denied by default. Use an explicit fallback file path and keep served roots
 read-only to untrusted processes.

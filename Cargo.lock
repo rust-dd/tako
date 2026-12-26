@@ -4888,6 +4888,7 @@ dependencies = [
  "pin-project-lite",
  "prost",
  "prost-types",
+ "rustix",
  "rustls",
  "scc",
  "send_wrapper",

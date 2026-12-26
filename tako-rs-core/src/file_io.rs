@@ -16,6 +16,7 @@ use crate::body::TakoBody;
 pub(crate) mod conditional;
 pub(crate) mod date;
 pub(crate) mod etag;
+mod page_cache;
 pub(crate) mod range;
 mod read_ahead;
 pub(crate) mod response;
