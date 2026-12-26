@@ -29,6 +29,10 @@ use super::stream::SendStream;
 /// Datagrams a session keeps for its reader; the oldest goes when one more arrives.
 const DATAGRAM_QUEUE: usize = 64;
 
+/// Bytes of datagrams a session keeps for the driver to send, each with its queue entry; past
+/// this the oldest go. QUIC's own send queue, which they enter next, has the same limit.
+const OUTGOING: usize = 1 << 20;
+
 /// Why a datagram was not queued for sending.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
@@ -70,6 +74,7 @@ struct State {
   waiters: Vec<Waker>,
   /// Datagrams for the driver to send.
   outgoing: VecDeque<Bytes>,
+  outgoing_size: usize,
   opens: VecDeque<Arc<Open>>,
   max_datagram: Option<usize>,
 }
@@ -184,7 +189,8 @@ impl Session {
     }
   }
 
-  /// Queues `datagram` for the driver, which sends it as one QUIC datagram.
+  /// Queues `datagram` for the driver, which sends it as one QUIC datagram; the oldest queued
+  /// ones make room for it.
   pub(crate) fn send_datagram(&self, datagram: Bytes) -> Result<(), DatagramError> {
     if self.is_ended() {
       return Err(DatagramError::Closed);
@@ -196,7 +202,13 @@ impl Session {
       None => return Err(DatagramError::Unsupported),
     }
     let idle = state.outgoing.is_empty();
+    state.outgoing_size += queued_size(&datagram);
     state.outgoing.push_back(datagram);
+    while state.outgoing_size > OUTGOING
+      && let Some(oldest) = state.outgoing.pop_front()
+    {
+      state.outgoing_size -= queued_size(&oldest);
+    }
     drop(state);
     if idle {
       self.driver.wake_by_ref();
@@ -294,6 +306,7 @@ impl Session {
     let (datagrams, mut opens) = {
       let mut state = self.lock();
       state.max_datagram = quic.datagrams().max_size();
+      state.outgoing_size = 0;
       (
         std::mem::take(&mut state.outgoing),
         std::mem::take(&mut state.opens),
@@ -348,6 +361,11 @@ impl Session {
       open.complete(Handle::Lost);
     }
   }
+}
+
+/// An empty datagram counts too, so any number of them stays bounded.
+fn queued_size(datagram: &Bytes) -> usize {
+  datagram.len() + size_of::<Bytes>()
 }
 
 fn wake_all(waiters: &mut Vec<Waker>) {

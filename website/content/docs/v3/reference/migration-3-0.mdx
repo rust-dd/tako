@@ -527,6 +527,9 @@ names; what changes:
   `RecvStream`, `open_uni` a `SendStream`, errors are a `QuicError`, and
   `send_datagram` returns a `DatagramError`. `connection()` is gone; the session
   is `Clone` and `closed()` resolves with why it ended.
+- A WebTransport or raw QUIC session queues at most 1 MiB of unsent datagrams,
+  about 32 bytes of overhead each included. `send_datagram` drops the oldest to
+  make room, and still returns `Ok`.
 - When a raw QUIC handler returns, its connection closes once the data written
   to its streams is delivered, or after `h3_goaway_grace`.
 - An HTTP/3 handler that panics answers `500`, and a response body that panics

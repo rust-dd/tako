@@ -100,7 +100,8 @@ impl WebTransportSession {
     self.inner.quic.open_uni().await.ok_or_else(closed)
   }
 
-  /// Sends an unreliable datagram; it may be dropped or arrive out of order.
+  /// Queues an unreliable datagram, which may arrive out of order or not at all; past 1 MiB of
+  /// unsent ones the oldest are dropped.
   pub fn send_datagram(&self, payload: Bytes) -> Result<(), BoxError> {
     let mut datagram = BytesMut::with_capacity(8 + payload.len());
     // RFC 9297: the quarter stream ID of the CONNECT stream comes first.
