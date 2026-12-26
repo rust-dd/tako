@@ -146,11 +146,14 @@ hold while a fragmented message builds up: at 64 MiB, 64 clients sending
 continuation frames that never end fill a 4 GiB server. Raise both
 for larger messages; a browser sends each message as a single frame.
 
-Fragmented messages also share one budget across the process: past its first
-64 KiB, a message in progress counts against 256 MiB for all connections
-together. One that would grow past it closes its connection with 1013 (try again
-later), so thousands of clients each building a message near the cap cannot
-hold gigabytes between them.
+Messages in progress also count toward the
+[memory budget](/docs/v3/deployment#memory-budget) that they share with request
+bodies: once one holds more than 8 KiB, all of it counts while the server waits
+for the rest. A message that finds no room closes its connection with 1013 (try
+again later), and one that arrives slower than the router's
+[`BodyPace`](/docs/v3/extractors/body#memory-budget) with 1008. Thousands of
+clients each building a message near the cap cannot hold gigabytes between them.
+Idle connections are not affected.
 
 ```rust
 use std::time::Duration;

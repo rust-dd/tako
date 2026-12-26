@@ -50,6 +50,58 @@ this shared aggregate cap. Additional extractor limits still apply:
 Where several caps apply, the smallest wins. The borrowed `Bytes<'_>` stream
 and other manually consumed streams are responsible for their own limits.
 
+### Memory budget
+
+`BodyLimit` caps one request. What all unfinished bodies hold together is capped
+too: while a buffered extractor waits for more of a body, the bytes it already
+has count toward a budget that the whole process shares, 25% of its memory by
+default. A body that is already there when the extractor reads it is never
+counted.
+
+One body may hold at most as much as is still free, so when memory runs short
+large bodies are refused first and small ones still pass:
+
+| Outcome | Response |
+| --- | --- |
+| The budget has no room now | `503` with `Retry-After: 1` |
+| The body needs more than half the budget, so a retry cannot help | `413` |
+| The body arrives too slowly | `408`, and an HTTP/1.1 connection closes |
+
+This covers the extractors that `BodyLimit` covers, plus partial messages of
+gRPC streams, WebSocket messages in progress, and the plugins that buffer
+bodies. gRPC calls answer `Unavailable` or `DeadlineExceeded`. File fields that
+typed multipart writes to disk do not count.
+
+A router can have a budget of its own, and so can a request, through a
+`MemoryBudget` extension that a middleware inserts:
+
+```rust
+use std::sync::Arc;
+use std::time::Duration;
+use tako::budget::MemoryPool;
+use tako::extractors::body::BodyPace;
+use tako::router::Router;
+
+fn uploads() -> Router {
+  let mut router = Router::new();
+  router.memory_budget(Arc::new(MemoryPool::new(64 << 20)));
+  router.body_pace(BodyPace {
+    grace: Duration::from_secs(10),
+    bytes_per_second: 10_000,
+  });
+  router
+}
+```
+
+`BodyPace` is the slowest a body may arrive: `grace` first, then
+`bytes_per_second` on average. The default is 30 seconds and 500 bytes per
+second. `bytes_per_second: 0` makes `grace` a hard time limit, and
+`BodyPace::UNLIMITED` waits forever. A nested router's budget and pace take
+precedence over its parent's.
+
+To size the budget for a container or a fleet, see
+[Memory budget](/docs/v3/deployment#memory-budget).
+
 ## `Json<T>`
 
 The default JSON body extractor. `T` must implement `serde::Deserialize`.
