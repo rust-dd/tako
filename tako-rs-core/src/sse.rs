@@ -23,6 +23,7 @@ mod stream;
 mod timer;
 
 pub use event::SseEvent;
+pub use event::SseFrame;
 pub use stream::Sse;
 pub use stream::SseEvents;
 pub use stream::last_event_id;

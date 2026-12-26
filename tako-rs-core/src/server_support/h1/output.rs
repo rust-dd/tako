@@ -65,6 +65,10 @@ impl Output {
 
   /// Writes one piece of body; `false` when it ran past the declared length.
   pub(super) fn body(&mut self, encoder: &mut BodyEncoder, data: Bytes) -> bool {
+    // A large piece is queued as it is, so it needs no pooled buffer.
+    if self.buf.capacity() == 0 && data.len() <= COPY_LIMIT {
+      self.buf = buffers::take();
+    }
     let piece = encoder.encode(&mut self.buf, data);
     self.emit(piece.data);
     self.buf.put_slice(piece.suffix);
