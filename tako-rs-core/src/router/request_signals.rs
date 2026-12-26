@@ -21,9 +21,9 @@ pub(super) struct RequestSignals {
 
 /// Whether any app, router, or route listener wants request signals.
 pub(super) fn listening<M: Mode>(router: &SignalArbiter, route: Option<&Route<M>>) -> bool {
-  app_signals().has_listeners()
-    || router.has_listeners()
-    || route.is_some_and(|route| route.signals.has_listeners())
+  app_signals().wants_requests()
+    || router.wants_requests()
+    || route.is_some_and(|route| route.signals.wants_requests())
 }
 
 impl RequestSignals {

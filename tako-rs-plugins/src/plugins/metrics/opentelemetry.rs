@@ -7,6 +7,7 @@ pub mod opentelemetry_backend {
   use opentelemetry::KeyValue;
   use opentelemetry::metrics::Counter;
   use opentelemetry::metrics::Meter;
+  use tako_rs_core::router::Completed;
   use tako_rs_core::signals::Signal;
 
   use super::super::recorder::route_label;
@@ -38,32 +39,16 @@ pub mod opentelemetry_backend {
   }
 
   impl MetricsBackend for OtelMetricsBackend {
-    fn on_request_completed(&self, signal: &Signal) {
-      let method = signal.metadata.get("method").cloned().unwrap_or_default();
-      let route = route_label(signal).to_owned();
-      let status = signal.metadata.get("status").cloned().unwrap_or_default();
-      self.http_requests_total.add(
-        1,
-        &[
-          KeyValue::new("method", method),
-          KeyValue::new("route", route),
-          KeyValue::new("status", status),
-        ],
-      );
-    }
-
-    fn on_route_request_completed(&self, signal: &Signal) {
-      let method = signal.metadata.get("method").cloned().unwrap_or_default();
-      let route = route_label(signal).to_owned();
-      let status = signal.metadata.get("status").cloned().unwrap_or_default();
-      self.http_route_requests_total.add(
-        1,
-        &[
-          KeyValue::new("method", method),
-          KeyValue::new("route", route),
-          KeyValue::new("status", status),
-        ],
-      );
+    fn on_request_completed(&self, request: &Completed<'_>) {
+      let labels = [
+        KeyValue::new("method", request.method.to_string()),
+        KeyValue::new("route", route_label(request).to_owned()),
+        KeyValue::new("status", request.status.as_str().to_owned()),
+      ];
+      self.http_requests_total.add(1, &labels);
+      if request.route.is_some() {
+        self.http_route_requests_total.add(1, &labels);
+      }
     }
 
     fn on_connection_opened(&self, signal: &Signal) {

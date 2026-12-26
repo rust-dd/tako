@@ -1,4 +1,4 @@
-//! A started request's timeout and error handlers, without the full pipeline.
+//! A started request's timeout, error handlers and observers, without the full pipeline.
 
 use std::future::Future;
 use std::pin::Pin;
@@ -7,6 +7,7 @@ use std::sync::Arc;
 use std::task::Context;
 use std::task::Poll;
 use std::task::ready;
+use std::time::Instant;
 
 use super::Mode;
 use super::Router;
@@ -33,18 +34,20 @@ impl<M: Mode> Held<M> for Arc<Arc<Router<M>>> {
   }
 }
 
-/// The route of a guarded request.
+/// The route of a guarded request, and when it started if an observer asks.
 pub(crate) struct Guard<M: Mode> {
   route: NonNull<Route<M>>,
+  started: Option<Instant>,
 }
 
 // SAFETY: the pointer stands for a `&Route`, which is `Send` as routes are `Sync`.
 unsafe impl<M: Mode> Send for Guard<M> where Route<M>: Sync {}
 
 impl<M: Mode> Guard<M> {
-  pub(super) fn new(route: &Route<M>) -> Self {
+  pub(super) fn new(route: &Route<M>, observed: bool) -> Self {
     Self {
       route: NonNull::from(route),
+      started: observed.then(Instant::now),
     }
   }
 }
@@ -85,15 +88,21 @@ impl<M: Mode, R: Held<M>> Future for Guarded<M, R> {
     // SAFETY: by `new`, the route is one of `router`'s, which cannot drop or change it while
     // it is shared.
     let route = unsafe { this.guard.route.as_ref() };
-    if let Poll::Ready(response) = this.pending.as_mut().poll(cx) {
-      return Poll::Ready(router.maybe_apply_error_handler(response));
-    }
-    let (scope, Some(after)) = router.timeout_of(Some(route)) else {
-      return Poll::Pending;
+    let response = if let Poll::Ready(response) = this.pending.as_mut().poll(cx) {
+      response
+    } else {
+      let (scope, Some(after)) = router.timeout_of(Some(route)) else {
+        return Poll::Pending;
+      };
+      ready!(this.limit.poll(after, cx));
+      // The handler is dropped before its replacement answer is made.
+      this.pending.set(Started::never());
+      empty_status_response(scope.timeout_status)
     };
-    ready!(this.limit.poll(after, cx));
-    // The handler is dropped before its replacement answer is made.
-    this.pending.set(Started::never());
-    Poll::Ready(router.maybe_apply_error_handler(empty_status_response(scope.timeout_status)))
+    let response = router.maybe_apply_error_handler(response);
+    if let Some(started) = this.guard.started {
+      router.report(&route.method, Some(&route.path), response.status(), started);
+    }
+    Poll::Ready(response)
   }
 }

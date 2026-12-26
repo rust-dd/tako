@@ -2,6 +2,7 @@
 
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
+use std::time::Instant;
 
 use http::Method;
 use http::StatusCode;
@@ -141,6 +142,7 @@ impl<M: Mode> Router<M> {
 
     #[cfg(feature = "signals")]
     let signals = super::request_signals::RequestSignals::new(&self.signals, route, &req);
+    let observed = (self.observers.any()).then(|| (req.method().clone(), Instant::now()));
     let (timeout_router, effective_timeout) = self.timeout_of(route);
     let fallback_request =
       effective_timeout.and_then(|_| timeout_router.snapshot_for_timeout(&req));
@@ -157,12 +159,19 @@ impl<M: Mode> Router<M> {
       }
       response
     };
-    if let Ok(response) = super::timeout::run_with_timeout(lifecycle, effective_timeout).await {
+    let outcome = super::timeout::run_with_timeout(lifecycle, effective_timeout).await;
+    let response = if let Ok(response) = outcome {
       response
     } else {
       let response = timeout_router.handle_timeout(fallback_request).await;
       self.finish_response(response, is_head, request_parts.as_ref())
+    };
+    // Completion signal hooks can still time out, so only here is the client's answer known.
+    if let Some((method, started)) = observed {
+      let path = route.map(|route| &*route.path);
+      self.report(&method, path, response.status(), started);
     }
+    response
   }
 
   fn start_endpoint(&self, req: Request, route: Option<&Route<M>>, is_head: bool) -> Started<M> {

@@ -1,6 +1,7 @@
 //! Requests no route matches: the trailing-slash redirect, 405 and 404, or the fallback.
 
 use std::sync::atomic::Ordering;
+use std::time::Instant;
 
 use http::HeaderName;
 use http::HeaderValue;
@@ -48,8 +49,12 @@ impl<M: Mode> Router<M> {
     if self.has_global_middleware.load(Ordering::Acquire) || self.fallback.is_some() {
       return None;
     }
+    let started = self.observers.any().then(Instant::now);
     let miss = self.miss(req.method(), req.uri(), false);
     let response = self.maybe_apply_error_handler(miss.response());
+    if let Some(started) = started {
+      self.report(req.method(), None, response.status(), started);
+    }
     Some(Dispatch::Chain(Started::ready(response)))
   }
 

@@ -36,6 +36,7 @@ mod locality;
 mod method_map;
 mod mode;
 mod mounting;
+mod observe;
 #[cfg(all(test, feature = "plugins"))]
 mod plugin_tests;
 mod plugins;
@@ -66,3 +67,4 @@ pub use mode::Mode;
 pub(crate) use mode::Responding;
 pub use mode::Shared;
 pub use mounting::TAKO_ROUTES;
+pub use observe::Completed;

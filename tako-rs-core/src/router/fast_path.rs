@@ -93,7 +93,7 @@ impl<M: Mode> Router<M> {
           &matched.params,
           info,
         );
-        return Self::start_guarded(route, chain, Request::from_parts(parts, body));
+        return self.start_guarded(route, chain, Request::from_parts(parts, body));
       }
       Lane::Full => return Dispatch::Full(with_info(Request::from_parts(parts, body), info)),
     }
@@ -181,8 +181,13 @@ impl<M: Mode> Router<M> {
   }
 
   #[inline(never)]
-  fn start_guarded(route: &Route<M>, chain: Option<Arc<Chain<M>>>, req: Request) -> Dispatch<M> {
-    let guard = Guard::new(route);
+  fn start_guarded(
+    &self,
+    route: &Route<M>,
+    chain: Option<Arc<Chain<M>>>,
+    req: Request,
+  ) -> Dispatch<M> {
+    let guard = Guard::new(route, self.observers.any());
     let started = match chain {
       Some(chain) => Self::start_chain(chain, req),
       None => Started::Handler {
@@ -288,6 +293,7 @@ impl<M: Mode> Router<M> {
     } else if timeout.is_some()
       || self.error_handler.is_some()
       || self.client_error_handler.is_some()
+      || self.observers.any()
     {
       Lane::Guarded
     } else if self.runs_middleware(route) {
