@@ -344,8 +344,8 @@ fn main() -> Result<(), ServerError> {
 | `h3_max_concurrent_bidi_streams` | 100 | Concurrent client bidirectional QUIC streams |
 | `h3_max_concurrent_uni_streams` | 8 | Concurrent client unidirectional QUIC streams |
 | `h3_max_idle_timeout` | 30 s | QUIC idle timeout |
-| `h3_send_window` | 4 MiB | Bytes one QUIC connection sends before the client acknowledges them |
-| `h3_receive_window` | 8 MiB | Bytes one QUIC connection receives before they are read |
+| `h3_send_window` | 4 MiB | Most bytes one QUIC connection sends before the client acknowledges them. It starts with 64 KiB, and more counts in the [memory budget](/docs/v3/deployment#memory-budget) |
+| `h3_receive_window` | 8 MiB | Most bytes one QUIC connection receives before they are read. It grows as `h3_send_window` does |
 | `h3_stream_receive_window` | 1 MiB | The part of `h3_receive_window` one stream may use. See [Flow-control windows](/docs/v3/transports/http3#flow-control-windows) |
 | `h3_congestion` | `H3Congestion::Cubic` | QUIC congestion controller: `Cubic`, `NewReno` or `Bbr` |
 | `h3_enable_datagrams` | `false` | QUIC datagrams on HTTP/3; always on with `webtransport` and on raw `Quic` listeners |
@@ -361,7 +361,8 @@ An invalid value, such as `max_connections: Some(0)`, makes `start` fail with a
 `ServerError` that holds a `ServerConfigError`, whose `field()` and `reason()`
 name the problem. `ServerConfig::validate()` runs the same check up front. It
 also covers the `TAKO_MEMORY_BUDGET` variable, which sizes the
-[memory budget](/docs/v3/deployment#memory-budget) of request bodies.
+[memory budget](/docs/v3/deployment#memory-budget) of request bodies and QUIC
+connections.
 
 With the `http3-qlog` feature, `.h3_qlog_dir(path)` writes one qlog file per
 HTTP/3 connection into an existing directory.

@@ -25,6 +25,7 @@ use tako_rs_core::server_support::guard;
 use super::App;
 use super::Conn;
 use super::Io;
+use super::Quic;
 use super::Session;
 use super::StreamMap;
 use super::stream::Pump;
@@ -59,7 +60,7 @@ impl App for Raw {
     Duration::MAX
   }
 
-  fn connect(&mut self, mut quic: quinn_proto::Connection, io: &mut Io<'_, '_>) -> RawConn {
+  fn connect(&mut self, mut quic: Quic, io: &mut Io<'_, '_>) -> RawConn {
     let queues = Session::new(&mut quic, io.ready.conn_waker(io.key));
     RawConn {
       quic,
@@ -85,7 +86,7 @@ async fn finished(run: impl Future<Output = ()>, shared: Arc<Shared>) {
 }
 
 pub(crate) struct RawConn {
-  quic: quinn_proto::Connection,
+  quic: Quic,
   shared: Arc<Shared>,
   streams: StreamMap<Pump>,
   /// The handler runs, or ran.
@@ -213,7 +214,7 @@ impl RawConn {
       self.shared.quic.discard();
     }
     let until = *self.closing.get_or_insert(io.now + app.linger);
-    if io.now >= until || self.quic.streams().send_streams() == 0 {
+    if io.now >= until || self.quic.is_delivered() {
       self.close(VarInt::from_u32(0), Bytes::new(), io.now);
     }
   }
@@ -236,7 +237,7 @@ impl RawConn {
 }
 
 impl Conn<Raw> for RawConn {
-  fn quic(&mut self) -> &mut quinn_proto::Connection {
+  fn quic(&mut self) -> &mut Quic {
     &mut self.quic
   }
 

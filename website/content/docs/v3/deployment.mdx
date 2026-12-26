@@ -144,11 +144,11 @@ reports each worker as `Starting`, `Running`, `Stopped` or `Failed`.
 
 ### Memory budget
 
-Unfinished request bodies and WebSocket messages share a memory budget, so many
-clients that each send a little and then stall cannot fill the server. It is on
-by default and holds 25% of the memory the process may use: the cgroup limit of
-the container, or the machine's memory without one. On systems other than Linux
-that memory is taken as 4 GiB.
+Unfinished request bodies, WebSocket messages and the buffers of QUIC connections
+share a memory budget, so many clients that each send a little and then stall
+cannot fill the server. It is on by default and holds 25% of the memory the
+process may use: the cgroup limit of the container, or the machine's memory
+without one. On systems other than Linux that memory is taken as 4 GiB.
 
 `TAKO_MEMORY_BUDGET` changes it without a rebuild:
 
@@ -166,6 +166,18 @@ variable: `MemoryPool::process().resize(bytes)` changes the size at run time, an
 The budget counts the bytes received. The buffers behind an HTTP/1.1 body usually
 take up to 20% more, and about twice as much for a chunked body cut to waste
 them.
+
+HTTP/3, WebTransport and raw QUIC connections count with the
+[windows](/docs/v3/transports/http3#flow-control-windows) they have beyond the
+first 64 KiB each way, whether the client fills them or not. Together these take
+at most half of the budget, so the other half stays free for bodies. When that
+half is used up, connections keep the windows they have, and new ones stay at
+64 KiB: they are slower over long distances, but nothing is refused.
+
+Some memory is not counted, so leave room for it besides the budget: the first
+128 KiB of each QUIC connection, and what a handler leaves unread of a request
+body, which is about 256 KiB for an HTTP/1.1 request, 64 KiB for an HTTP/3 request
+and 1 MiB for all requests of an HTTP/2 connection.
 
 Each process has a budget of its own. When several share one machine or
 container, set the variable so that their budgets fit together.
@@ -192,10 +204,13 @@ fn main() {
 }
 ```
 
-`held()`, `limit()` and `refused()` also make good gauges. For a policy of your
-own, such as a share for each tenant, implement `tako::budget::Budget`; its
+`held()`, `limit()` and `refused()` also make good gauges. `held()` includes the
+windows of QUIC connections, and `refused()` does not count a window that could
+not grow. For a policy of your own, such as a share for each tenant, implement
+`tako::budget::Budget`; its
 [documentation](https://docs.rs/tako-rs/latest/tako/budget/trait.Budget.html)
-shows one that draws on the process pool. The body limits and the pace that
+shows one that draws on the process pool. It decides about bodies and messages;
+QUIC windows always count in the process pool. The body limits and the pace that
 clients must keep are described under
 [Body extractors](/docs/v3/extractors/body#memory-budget).
 

@@ -4,6 +4,7 @@
 mod app;
 mod config;
 mod driver;
+mod flow;
 #[cfg(feature = "http3-qlog")]
 mod qlog;
 mod raw;
@@ -26,6 +27,7 @@ pub(crate) use app::App;
 pub(crate) use app::Conn;
 pub(crate) use app::Io;
 pub(crate) use config::ConnectionConfig;
+pub(crate) use flow::Quic;
 use futures_util::StreamExt;
 use futures_util::stream::FuturesUnordered;
 pub use raw::QuicError;
@@ -140,6 +142,7 @@ pub(crate) async fn serve<A: App, S: Socket, L: Locality>(
     drain_timeout: config.drain_timeout,
     retry: config.h3_use_retry,
     max_connections: config.max_connections,
+    windows: flow::Windows::new(config),
   };
   let mut driver =
     driver::Driver::<_, _, _, L>::new(socket, seat, Arc::clone(&listener), settings, app, stop)?;

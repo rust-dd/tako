@@ -104,6 +104,7 @@ impl<M: Mode> Conn<M> {
       return;
     };
     self.control = Some(id);
+    self.core.quic.set_control(id);
     let mut out = BytesMut::new();
     self.core.h3.open_control(&mut out);
     self.control_out.push(out.freeze());
@@ -116,11 +117,7 @@ impl<M: Mode> Conn<M> {
     };
     // Writes until QUIC says Blocked: only that registers the stream for Writable.
     while !self.control_out.is_empty()
-      && let Ok(written) = self
-        .core
-        .quic
-        .send_stream(id)
-        .write_chunks(&mut self.control_out)
+      && let Ok(written) = self.core.quic.write(id, &mut self.control_out)
       && written.bytes > 0
     {
       self.control_out.drain(..written.chunks);

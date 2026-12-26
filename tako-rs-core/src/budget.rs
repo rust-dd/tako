@@ -1,5 +1,6 @@
-//! Memory that unfinished request bodies and WebSocket messages hold together: [`MemoryPool`]
-//! caps it for the process, and [`Budget`] puts another policy in its place.
+//! Memory that unfinished request bodies, WebSocket messages and the windows of QUIC connections
+//! hold together: [`MemoryPool`] caps it for the process, and [`Budget`] puts another policy in
+//! its place for bodies and messages.
 //!
 //! # Examples
 //!
@@ -124,8 +125,8 @@ impl MemoryPool {
     Self::new(memory::percent(percent))
   }
 
-  /// The pool of every router without a [`Budget`] of its own. [`MEMORY_BUDGET_ENV`] sizes it,
-  /// and it holds 25% of the process's memory without that.
+  /// The pool of every router without a [`Budget`] of its own, and of QUIC connections.
+  /// [`MEMORY_BUDGET_ENV`] sizes it, and it holds 25% of the process's memory without that.
   #[must_use]
   pub fn process() -> &'static Self {
     static PROCESS: LazyLock<MemoryPool> = LazyLock::new(|| {
@@ -160,6 +161,26 @@ impl MemoryPool {
     self.refused.load(Ordering::Relaxed)
   }
 
+  /// Reserves memory its holder can do without, such as a wider window: only what keeps half of
+  /// the pool free, and a refusal is no event to count or log.
+  #[doc(hidden)]
+  pub fn reserve_spare(&self, held: usize, more: usize) -> bool {
+    self.take(held, more, self.limit() / 2)
+  }
+
+  fn take(&self, held: usize, more: usize, limit: usize) -> bool {
+    // Read first, so refusals under a flood do not take the line from other workers.
+    if held.saturating_add(more) > limit.saturating_sub(self.held()) {
+      return false;
+    }
+    let before = self.held.fetch_add(more, Ordering::Relaxed);
+    let fits = before.saturating_add(more) <= limit;
+    if !fits {
+      self.release(more);
+    }
+    fits
+  }
+
   #[cold]
   fn refuse(&self, wanted: usize, limit: usize) -> Refusal {
     let refused = self.refused.fetch_add(1, Ordering::Relaxed) + 1;
@@ -184,17 +205,11 @@ impl MemoryPool {
 impl Budget for MemoryPool {
   fn reserve(&self, held: usize, more: usize) -> Result<(), Refusal> {
     let limit = self.limit();
-    let wanted = held.saturating_add(more);
-    // Read first, so refusals under a flood do not take the line from other workers.
-    if wanted > limit.saturating_sub(self.held()) {
-      return Err(self.refuse(wanted, limit));
+    if self.take(held, more, limit) {
+      Ok(())
+    } else {
+      Err(self.refuse(held.saturating_add(more), limit))
     }
-    let before = self.held.fetch_add(more, Ordering::Relaxed);
-    if before.saturating_add(more) > limit {
-      self.release(more);
-      return Err(self.refuse(wanted, limit));
-    }
-    Ok(())
   }
 
   fn release(&self, bytes: usize) {

@@ -23,6 +23,8 @@ use tako_rs_proto::h3::conn::encode_trailers;
 use tako_rs_proto::h3::frame;
 use tako_rs_proto::h3::qpack::encode_fields;
 
+use crate::quic::Quic;
+
 /// Body bytes copied behind their frame head into one chunk; larger ones go out as they are.
 const INLINE_BODY: usize = 4096;
 /// Body frames one stream writes before it lets the other streams run.
@@ -136,7 +138,7 @@ impl Out {
   /// body that is not ready. A first frame that is ready joins the head in one chunk.
   pub(super) fn drive(
     &mut self,
-    quic: &mut quinn_proto::Connection,
+    quic: &mut Quic,
     id: StreamId,
     buf: &mut BytesMut,
     waker: &mut Option<Waker>,
@@ -180,10 +182,7 @@ impl Out {
       self.seal(buf);
       // Writes until QUIC says Blocked: only that registers the stream for Writable.
       while self.queued > 0 {
-        match quic
-          .send_stream(id)
-          .write_chunks(&mut self.chunks[..self.queued])
-        {
+        match quic.write(id, &mut self.chunks[..self.queued]) {
           Ok(written) if written.bytes > 0 => self.consume(written.chunks),
           Ok(_) | Err(WriteError::Blocked) => return Progress::Waiting,
           Err(_) => return Progress::Failed,

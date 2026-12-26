@@ -21,6 +21,7 @@ use quinn_proto::Dir;
 use quinn_proto::StreamId;
 use tokio_util::sync::CancellationToken;
 
+use super::Quic;
 use super::stream::BidiStream;
 use super::stream::Pump;
 use super::stream::RecvStream;
@@ -114,7 +115,7 @@ impl Open {
 }
 
 impl Session {
-  pub(crate) fn new(quic: &mut quinn_proto::Connection, driver: Waker) -> Self {
+  pub(crate) fn new(quic: &mut Quic, driver: Waker) -> Self {
     let state = State {
       max_datagram: quic.datagrams().max_size(),
       ..State::default()
@@ -268,7 +269,7 @@ impl Session {
   /// A stream the peer opened joins the session's queue; its pump, while it has work left.
   pub(crate) fn accept(
     &self,
-    quic: &mut quinn_proto::Connection,
+    quic: &mut Quic,
     id: StreamId,
     rest: &[u8],
     waker: Waker,
@@ -298,7 +299,7 @@ impl Session {
   /// with `header`; `keep` takes the pump of every opened stream with work left.
   pub(crate) fn drive(
     &self,
-    quic: &mut quinn_proto::Connection,
+    quic: &mut Quic,
     header: impl Fn(bool) -> Option<Bytes>,
     waker: impl Fn(StreamId) -> Waker,
     mut keep: impl FnMut(StreamId, Pump),

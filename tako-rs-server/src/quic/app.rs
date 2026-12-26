@@ -6,6 +6,7 @@ use std::time::Instant;
 
 use quinn_proto::StreamId;
 
+use super::Quic;
 use super::Tasks;
 use super::wake::Ready;
 
@@ -22,7 +23,7 @@ pub(crate) trait App: Sized {
   fn grace(&self) -> Duration;
 
   /// A connection the endpoint accepted.
-  fn connect(&mut self, quic: quinn_proto::Connection, io: &mut Io<'_, '_>) -> Self::Conn;
+  fn connect(&mut self, quic: Quic, io: &mut Io<'_, '_>) -> Self::Conn;
 
   /// Called once per driver poll, before any connection's work.
   fn begin(&mut self) {}
@@ -33,7 +34,7 @@ pub(crate) trait App: Sized {
 
 /// One connection of an [`App`].
 pub(crate) trait Conn<A: App> {
-  fn quic(&mut self) -> &mut quinn_proto::Connection;
+  fn quic(&mut self) -> &mut Quic;
 
   /// Handles every event QUIC has for the connection.
   fn process(&mut self, app: &mut A, io: &mut Io<'_, '_>);

@@ -222,9 +222,7 @@ impl<M: Mode> Conn<M> {
       Some(Phase::Closing(_))
     );
     let settled = closing
-      && (self.closed
-        || !self.streams.contains_key(&connect)
-          && self.core.quic.streams().send_streams() <= usize::from(self.control.is_some()));
+      && (self.closed || !self.streams.contains_key(&connect) && self.core.quic.is_delivered());
     if expired || settled {
       self.session = None;
       self.close(Code::H3_NO_ERROR, now);
