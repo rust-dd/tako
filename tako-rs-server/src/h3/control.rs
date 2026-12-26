@@ -121,6 +121,7 @@ impl<M: Mode> Conn<M> {
       && written.bytes > 0
     {
       self.control_out.drain(..written.chunks);
+      self.core.quic.control_written();
     }
   }
 

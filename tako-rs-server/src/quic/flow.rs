@@ -1,6 +1,7 @@
 //! How much a QUIC connection buffers. Its windows start small and widen only while they hold the
 //! connection back, each step reserved in the process's memory budget before it is used.
 
+use std::collections::VecDeque;
 use std::ops::Deref;
 use std::ops::DerefMut;
 use std::time::Duration;
@@ -8,6 +9,8 @@ use std::time::Instant;
 
 use bytes::Buf;
 use bytes::Bytes;
+use quinn_proto::Event;
+use quinn_proto::StreamEvent;
 use quinn_proto::StreamId;
 use quinn_proto::VarInt;
 use quinn_proto::WriteError;
@@ -19,6 +22,9 @@ use tako_rs_core::budget::MemoryPool;
 const START: usize = 64 << 10;
 /// The first step up for receiving, past the slow start of most uploads.
 const SECOND: usize = 256 << 10;
+/// The most of one chunk that QUIC gets at once: it gives the room of a chunk back when all of it
+/// is acknowledged, and while other streams wait, one write is a stream's turn.
+const PART: usize = 128 << 10;
 /// How long a send window stays wide after the last write it held back, besides four round-trips.
 const LINGER: Duration = Duration::from_secs(1);
 
@@ -65,6 +71,8 @@ pub(crate) struct Quic {
   held: usize,
   /// This side's stream that stays open for as long as the connection.
   control: Option<StreamId>,
+  /// The client's credit for `control` is not used up, so only a full connection blocks it.
+  control_tells: bool,
 }
 
 struct Receiving {
@@ -88,6 +96,10 @@ struct Sending {
   blocked_at: Instant,
   /// The window grew by `more` reserved bytes from `window`, and nothing was written since.
   trial: Option<Trial>,
+  /// Streams with more to write, in the order they get to once there is room.
+  waiting: VecDeque<StreamId>,
+  /// The stream that wrote last, unless another one's turn has come since.
+  writer: Option<StreamId>,
 }
 
 struct Trial {
@@ -130,22 +142,63 @@ impl Quic {
         blocked: false,
         blocked_at: now,
         trial: None,
+        waiting: VecDeque::new(),
+        writer: None,
       },
       held: 0,
       control: None,
+      control_tells: false,
     }
   }
 
-  /// `write_chunks` on stream `id`.
+  /// The next event. QUIC alone would give all room to the stream that asked last, until its body
+  /// ends; here streams take turns, and one that just began to wait goes first.
+  pub(crate) fn poll(&mut self) -> Option<Event> {
+    loop {
+      match self.inner.poll() {
+        Some(Event::Stream(StreamEvent::Writable { id })) if Some(id) != self.control => {
+          // The one that waits longest is reported last, and so ends up first.
+          self.wait(id, VecDeque::push_front);
+        }
+        None => break,
+        event => return event,
+      }
+    }
+    if self.send.waiting.is_empty() {
+      return None;
+    }
+    if self.has_room() == Some(false) {
+      self.send.blocked = true;
+      return None;
+    }
+    self.send.writer = None;
+    let id = self.send.waiting.pop_front()?;
+    Some(Event::Stream(StreamEvent::Writable { id }))
+  }
+
+  /// Whether QUIC takes more, if the control stream can tell. After a no, QUIC reports that stream
+  /// as writable once it does; without an answer, each stream has to try.
+  fn has_room(&mut self) -> Option<bool> {
+    let control = self.control.filter(|_| self.control_tells)?;
+    let mut control = self.inner.send_stream(control);
+    Some(!matches!(
+      control.write_chunks(&mut []),
+      Err(WriteError::Blocked)
+    ))
+  }
+
+  /// `write_chunks` on stream `id`; also `Blocked` when its turn is over.
   pub(crate) fn write(
     &mut self,
     id: StreamId,
     chunks: &mut [Bytes],
   ) -> Result<Written, WriteError> {
+    if self.send.writer == Some(id) && !self.send.waiting.is_empty() {
+      self.wait(id, VecDeque::push_back);
+      return Err(WriteError::Blocked);
+    }
     let mut stream = self.inner.send_stream(id);
-    // QUIC keeps a chunk until all of it is acknowledged, so one as large as the window would
-    // stop the stream until then.
-    let part = (self.send.window / 4).max(1);
+    let part = (self.send.window / 4).clamp(1, PART);
     let whole = chunks.iter().take_while(|c| c.len() <= part).count();
     let written = match chunks.first_mut() {
       Some(first) if whole == 0 => {
@@ -159,6 +212,7 @@ impl Quic {
     };
     match &written {
       Ok(_) => {
+        self.send.writer = Some(id);
         self.send.trial = None;
         // QUIC took it within the window, so no more than that is unacknowledged.
         self.release_send(self.send.window);
@@ -167,6 +221,19 @@ impl Quic {
       Err(_) => {}
     }
     written
+  }
+
+  #[cold]
+  fn wait(&mut self, id: StreamId, push: fn(&mut VecDeque<StreamId>, StreamId)) {
+    let waiting = &mut self.send.waiting;
+    if waiting.contains(&id) {
+      return;
+    }
+    // A client may end streams that wait, as many as it likes while it leaves no room.
+    if waiting.len() >= self.inner.streams().send_streams() {
+      waiting.retain(|id| self.inner.send_stream(*id).priority().is_ok());
+    }
+    push(waiting, id);
   }
 
   /// `bytes` were read from streams.
@@ -186,6 +253,12 @@ impl Quic {
   /// This side opened its control stream.
   pub(crate) fn set_control(&mut self, id: StreamId) {
     self.control = Some(id);
+  }
+
+  /// This side wrote to its control stream.
+  pub(crate) fn control_written(&mut self) {
+    self.control_tells = true;
+    self.control_tells = self.has_room() == Some(true);
   }
 
   /// Every stream that ends has ended, with all its bytes acknowledged.
@@ -249,11 +322,9 @@ impl Quic {
         self.release_send(self.send.window);
       } else if now.duration_since(self.send.blocked_at) >= LINGER + self.inner.rtt() * 4 {
         self.set_send(self.max.first().send);
-        // A client that paused may leave nothing to write. Then QUIC takes an empty write only
-        // when less than the window is unacknowledged.
-        if let Some(control) = self.control
-          && let Ok(_) = self.inner.send_stream(control).write_chunks(&mut [])
-        {
+        // A client that paused may leave nothing to write, and so no other sign that less than
+        // the window is unacknowledged.
+        if self.has_room() == Some(true) {
           self.release_send(self.send.window);
         }
       }

@@ -203,6 +203,9 @@ goes back once the client has everything or has stopped reading, the receive
 window when the connection ends. Without room in the budget a window stays as it
 is: the connection is slower, but no request fails.
 
+Responses that wait for room in the send window take turns, and one that just
+began goes first.
+
 A window also caps speed, at window ÷ round-trip time:
 
 | Window | At most | Limit at 100 ms | Limit at 20 ms |
