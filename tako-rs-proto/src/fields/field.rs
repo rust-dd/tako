@@ -75,7 +75,7 @@ pub(crate) enum Field {
   Method(Method),
   Scheme {
     scheme: Scheme,
-    /// Sent as exactly `http` or `https`.
+    /// `http` or `https`, in any case.
     http: bool,
   },
   Authority(Authority),
@@ -100,7 +100,8 @@ impl Field {
     let parsed = match name {
       Name::Method => Method::from_bytes(&value).ok().map(Self::Method),
       Name::Scheme => {
-        let http = matches!(&value[..], b"http" | b"https");
+        let is = |web: &[u8]| value.eq_ignore_ascii_case(web);
+        let http = is(b"http") || is(b"https");
         let scheme = Scheme::try_from(&value[..]).ok();
         scheme.map(|scheme| Self::Scheme { scheme, http })
       }

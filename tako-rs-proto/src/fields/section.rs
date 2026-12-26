@@ -24,7 +24,7 @@ use crate::recycle;
 #[derive(Debug)]
 pub struct Section {
   method: Option<Method>,
-  /// With whether it was sent as exactly `http` or `https`.
+  /// With whether it is `http` or `https`, in any case.
   scheme: Option<(Scheme, bool)>,
   authority: Option<Authority>,
   /// With the first byte that was sent.
