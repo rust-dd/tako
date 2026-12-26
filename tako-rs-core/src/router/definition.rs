@@ -69,7 +69,7 @@ pub struct Router<M: Mode = Shared> {
   pub(crate) signals: SignalArbiter,
   pub(crate) timeout: Option<Duration>,
   pub(crate) timeout_status: http::StatusCode,
-  pub(crate) body_limit: Option<crate::extractors::body::BodyLimit>,
+  pub(crate) buffering: super::buffering::Buffering,
   pub(crate) timeout_fallback: Option<BoxHandler<M>>,
   /// Runs on 5xx responses.
   pub(crate) error_handler: Option<ErrorHandler>,
@@ -138,7 +138,7 @@ impl<M: Mode> Router<M> {
       signals: SignalArbiter::new(),
       timeout: None,
       timeout_status: http::StatusCode::GATEWAY_TIMEOUT,
-      body_limit: None,
+      buffering: super::buffering::Buffering::default(),
       timeout_fallback: None,
       error_handler: None,
       error_handler_with_parts: None,

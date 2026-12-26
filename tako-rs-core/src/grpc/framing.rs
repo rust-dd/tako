@@ -14,6 +14,8 @@ use super::status::GrpcStatus;
 use super::status::GrpcStatusCode;
 use super::status::build_grpc_error_response;
 use crate::body::TakoBody;
+use crate::extractors::body::BodyReadError;
+use crate::extractors::body::Intake;
 use crate::responder::Responder;
 use crate::types::Response;
 
@@ -34,6 +36,9 @@ pub enum GrpcError {
   /// A frame declares more than [`MAX_GRPC_MESSAGE_SIZE`]; sent as `ResourceExhausted`, as
   /// `grpc-go` and `tonic` do, so clients may back off and retry.
   MessageTooLarge,
+  /// The body or message was over the memory budget, sent as `Unavailable`, or arrived too
+  /// slowly, sent as `DeadlineExceeded`.
+  Refused(BodyReadError),
   /// A unary request exceeds its configured aggregate [`BodyLimit`](crate::extractors::body::BodyLimit).
   BodyTooLarge,
   DecodeError(String),
@@ -59,6 +64,14 @@ impl GrpcError {
         GrpcStatusCode::ResourceExhausted,
         "grpc request exceeds the configured body limit",
       ),
+      GrpcError::Refused(BodyReadError::TooSlow) => (
+        GrpcStatusCode::DeadlineExceeded,
+        "request body arrived too slowly",
+      ),
+      GrpcError::Refused(_) => (
+        GrpcStatusCode::Unavailable,
+        "the server holds too many unfinished messages",
+      ),
       GrpcError::DecodeError(_) => (
         GrpcStatusCode::InvalidArgument,
         "failed to decode protobuf message",
@@ -67,6 +80,16 @@ impl GrpcError {
         GrpcStatusCode::Unimplemented,
         "frame is compressed but no codec is configured",
       ),
+    }
+  }
+}
+
+impl From<BodyReadError> for GrpcError {
+  fn from(error: BodyReadError) -> Self {
+    match error {
+      BodyReadError::TooLarge => Self::BodyTooLarge,
+      BodyReadError::Read(error) => Self::BodyReadError(error),
+      error => Self::Refused(error),
     }
   }
 }
@@ -148,6 +171,7 @@ pub(crate) struct FrameDecoder<T> {
   done: bool,
   /// Body bytes still allowed, `None` for no limit.
   remaining: Option<usize>,
+  intake: Option<Intake>,
   message: PhantomData<fn() -> T>,
 }
 
@@ -164,14 +188,22 @@ impl<T> FrameDecoder<T> {
       buffer: BytesMut::new(),
       done: false,
       remaining: limit,
+      intake: None,
       message: PhantomData,
     }
+  }
+
+  /// Counts partial messages and their pace with `intake`.
+  pub(crate) fn watched(mut self, intake: Intake) -> Self {
+    self.intake = Some(intake);
+    self
   }
 
   fn finish(&mut self, item: Option<Result<T, GrpcError>>) -> Poll<Option<Result<T, GrpcError>>> {
     self.done = true;
     self.chunk = Bytes::new();
     self.buffer = BytesMut::new();
+    self.intake = None;
     Poll::Ready(item)
   }
 
@@ -250,24 +282,33 @@ impl<T: Message + Default> Stream for FrameDecoder<T> {
               };
               *remaining = left;
             }
+            if let Some(intake) = &mut this.intake {
+              intake.receive(data.len());
+            }
             this.chunk = data;
           }
         }
         Poll::Ready(Some(Err(error))) => {
-          let error = match crate::extractors::body::BodyReadError::from_boxed(error) {
-            crate::extractors::body::BodyReadError::TooLarge => GrpcError::BodyTooLarge,
-            crate::extractors::body::BodyReadError::Read(error) => GrpcError::BodyReadError(error),
-            error @ crate::extractors::body::BodyReadError::InvalidUtf8 => {
-              GrpcError::BodyReadError(error.to_string())
-            }
-          };
+          let error = BodyReadError::from_boxed(error).into();
           return this.finish(Some(Err(error)));
         }
         Poll::Ready(None) => {
           let truncated = !this.buffer.is_empty() || !this.chunk.is_empty();
           return this.finish(truncated.then_some(Err(GrpcError::InvalidFrame)));
         }
-        Poll::Pending => return Poll::Pending,
+        Poll::Pending => {
+          let held = match this.buffer.len() {
+            0 => 0,
+            _ => this.buffer.capacity(),
+          };
+          return match &mut this.intake {
+            Some(intake) => match intake.wait(cx, held) {
+              Ok(()) => Poll::Pending,
+              Err(error) => this.finish(Some(Err(error.into()))),
+            },
+            None => Poll::Pending,
+          };
+        }
       }
     }
   }

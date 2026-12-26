@@ -61,7 +61,7 @@ pub struct Route<M: Mode = Shared> {
   pub(crate) simd_json_mode: OnceLock<SimdJsonMode>,
   pub(crate) scoped_state: Option<Arc<crate::router_state::RouterState>>,
   pub(crate) scoped_timeout: Option<Arc<crate::router::Router<M>>>,
-  pub(crate) body_limit: Option<crate::extractors::body::BodyLimit>,
+  pub(crate) buffering: crate::router::Buffering,
 }
 
 impl<M: Mode> Route<M> {
@@ -94,7 +94,7 @@ impl<M: Mode> Route<M> {
       simd_json_mode: OnceLock::new(),
       scoped_state: None,
       scoped_timeout: None,
-      body_limit: None,
+      buffering: crate::router::Buffering::default(),
     }
   }
 
@@ -125,7 +125,7 @@ impl<M: Mode> Route<M> {
       names: ThreadLocal::new(),
       scoped_state: self.scoped_state.clone(),
       scoped_timeout: self.scoped_timeout.clone(),
-      body_limit: self.body_limit,
+      buffering: self.buffering.clone(),
       method: self.method.clone(),
       handler: self.handler.clone(),
       middlewares: ArcSwap::new(self.middlewares.load_full()),

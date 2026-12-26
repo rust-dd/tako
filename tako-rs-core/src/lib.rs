@@ -8,6 +8,7 @@
 //! Depend on the `tako-rs` umbrella crate instead; it re-exports these under `tako::*`.
 
 pub mod body;
+pub mod budget;
 pub mod config;
 pub mod conn_info;
 pub mod extractors;
