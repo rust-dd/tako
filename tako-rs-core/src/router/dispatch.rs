@@ -11,6 +11,7 @@ use smallvec::SmallVec;
 
 use super::Chain;
 use super::Dispatch;
+use super::Guarded;
 use super::Mode;
 use super::Router;
 use super::fast_path::clear_route_entries;
@@ -79,6 +80,8 @@ impl<M: Mode> Router<M> {
     match self.begin(req, None) {
       Dispatch::Handler(handler) => handler.await,
       Dispatch::Chain(middleware) => middleware.await,
+      // SAFETY: the guard comes from this router.
+      Dispatch::Guarded(started, guard) => unsafe { Guarded::new(started, self, guard) }.await,
       Dispatch::Full(req) => self.dispatch_full(req).await,
     }
   }
@@ -138,13 +141,7 @@ impl<M: Mode> Router<M> {
 
     #[cfg(feature = "signals")]
     let signals = super::request_signals::RequestSignals::new(&self.signals, route, &req);
-    let timeout_router = route
-      .and_then(|route| route.scoped_timeout.as_deref())
-      .unwrap_or(self);
-    let effective_timeout = route
-      .and_then(Route::get_timeout)
-      .or(timeout_router.timeout)
-      .or(self.timeout);
+    let (timeout_router, effective_timeout) = self.timeout_of(route);
     let fallback_request =
       effective_timeout.and_then(|_| timeout_router.snapshot_for_timeout(&req));
     let lifecycle = async {
@@ -186,10 +183,7 @@ impl<M: Mode> Router<M> {
         res
       } else {
         // Skip the chain when no middleware is registered.
-        let needs_chain = self.has_global_middleware.load(Ordering::Acquire)
-          || route.has_middleware.load(Ordering::Acquire);
-
-        if needs_chain {
+        if self.runs_middleware(route) {
           let next = Next {
             chain: self.route_chain(route),
             index: 0,
@@ -334,7 +328,7 @@ impl<M: Mode> Router<M> {
   }
 
   /// Hands 5xx responses to [`Router::error_handler`], 4xx to [`Router::client_error_handler`].
-  fn maybe_apply_error_handler(&self, response: Response) -> Response {
+  pub(super) fn maybe_apply_error_handler(&self, response: Response) -> Response {
     let status = response.status();
     if status.is_server_error() {
       if let Some(handler) = &self.error_handler {

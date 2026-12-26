@@ -212,6 +212,27 @@ answers and the rejections of built-in extractors — carry the
 `FrameworkGenerated` extension, so a hook can leave handler-built errors alone.
 `use_problem_json()` is a convenience preset.
 
+## Timeouts
+
+`router.timeout(duration)` limits every request without a limit of its own, and
+`route.timeout(duration)` replaces it for one route. A nested router's timeout
+applies to its routes, ahead of the outer one.
+
+```rust
+use std::time::Duration;
+use http::StatusCode;
+
+router.timeout(Duration::from_secs(30));
+router.timeout_status(StatusCode::SERVICE_UNAVAILABLE); // default: 504
+router.post("/reports", build_report).timeout(Duration::from_secs(120));
+```
+
+The clock starts when the request first has to wait, for its body, a database or
+a lock, so a request that never waits needs no timer. When the time is up, the
+handler is dropped at the point where it waits, and `timeout_fallback` or
+`timeout_status` answers. A handler that computes without an `.await` cannot be
+interrupted; move such work to `tokio::task::spawn_blocking`.
+
 ## Router modes
 
 `Router` is `Router<Shared>`: its handler and middleware futures are `Send`, so

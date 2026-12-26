@@ -192,8 +192,8 @@ impl<M: Mode> Router<M> {
     self
   }
 
-  /// Timeout for routes without their own [`Route::timeout`](crate::route::Route::timeout);
-  /// late requests get the [`Router::timeout_fallback`] or [`Router::timeout_status`].
+  /// Timeout for routes without their own [`Route::timeout`](crate::route::Route::timeout),
+  /// counted from a request's first wait; [`Router::timeout_status`] answers late ones.
   ///
   /// # Examples
   ///

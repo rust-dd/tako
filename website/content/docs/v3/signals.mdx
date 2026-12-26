@@ -86,7 +86,8 @@ skips it.
 ## Request hooks and deadlines
 
 Router and route timeouts cover request-start hooks, middleware, the handler,
-and request-completion hooks under one deadline. A pending hook is dropped when
+and request-completion hooks under one deadline, which starts when the first of
+them waits. A pending hook is dropped when
 the deadline expires or the caller cancels dispatch; no observer task is detached.
 The configured timeout response replaces any response waiting on completion hooks.
 

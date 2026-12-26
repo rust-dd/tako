@@ -39,6 +39,13 @@ impl<M: Mode> Future for Started<M> {
 }
 
 impl<M: Mode> Started<M> {
+  /// What a request that ran out of time leaves behind.
+  pub(crate) fn never() -> Self {
+    Self::Handler {
+      future: HandlerFuture::sendable(std::future::pending()),
+    }
+  }
+
   /// As one future of the mode's kind; a hook in a row after the first is boxed.
   fn erased(self) -> HandlerFuture<M::Kind> {
     match self {

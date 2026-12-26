@@ -121,6 +121,7 @@ async fn run(router: &Router, req: Request, peer: Option<SocketAddr>) -> String 
   let resp = match router.begin(req, peer) {
     Dispatch::Handler(handler) => handler.await,
     Dispatch::Chain(middleware) => middleware.await,
+    Dispatch::Guarded(..) => unreachable!("no router here is guarded"),
     Dispatch::Full(req) => router.dispatch_full(req).await,
   };
   text(resp).await
@@ -138,7 +139,7 @@ fn plain_routes_start_their_handler_immediately() {
 }
 
 #[test]
-fn routes_with_middleware_or_timeouts_take_the_full_pipeline() {
+fn routes_with_middleware_or_timeouts_start_no_bare_handler() {
   let mut router = Router::new();
   router
     .get("/mw", || async { "ok" })
@@ -160,7 +161,7 @@ fn routes_with_middleware_or_timeouts_take_the_full_pipeline() {
 }
 
 #[test]
-fn head_unmatched_and_error_hooked_requests_take_the_full_pipeline() {
+fn head_unmatched_and_error_hooked_requests_start_no_bare_handler() {
   let mut router = Router::new();
   router.get("/", || async { "ok" });
   assert!(!is_handler(&router.begin(request(Method::HEAD, "/"), None)));

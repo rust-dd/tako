@@ -52,6 +52,7 @@ guides first, up to [2.6](/docs/v2/reference/migration-2-6), then the
 | Middleware without a boxed future | none | `Hook<M>` and `router.hook(..)` |
 | CORS headers on responses other than preflights | methods, headers and max age included | only the origin and credentials |
 | `RequestIdValue`'s field | `String` | `Arc<str>` |
+| Timeouts | counted from the start of the request | counted from its first wait |
 | Socket activation | `ListenFds` returns Tokio sockets | `ListenFds` returns std sockets for `listen` |
 | WebSocket `max_frame_size` and `max_message_size` defaults | 16 MiB and 64 MiB | 1 MiB each |
 | Inherited UDP sockets | `ListenFds::udp_socket` returns one; HTTP/3 and QUIC bind their own address | `listen` takes it for `H3`, `Quic` and `Udp`; one QUIC driver serves it |
@@ -621,6 +622,13 @@ async fn ticker(req: Request) -> impl Responder {
 - A message in progress counts toward the
   [memory budget](/docs/v3/deployment#memory-budget). Without room for it the
   connection closes with 1013, and with 1008 when the message arrives too slowly.
+
+## Timeouts
+
+A router or route timeout now starts when the request first waits, not when it
+is dispatched. What it computes before that no longer counts, so it can take that
+much longer before it is cut off. A handler that never waits got no timeout in
+2.8 either.
 
 ## Sessions
 
