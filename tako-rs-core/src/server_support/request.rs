@@ -13,7 +13,6 @@ use tako_rs_proto::fields::Field;
 use tako_rs_proto::fields::RequestHead;
 use tako_rs_proto::names::Name;
 
-use super::names;
 use crate::body::TakoBody;
 use crate::types::Request;
 
@@ -48,7 +47,7 @@ fn headers(fields: impl ExactSizeIterator<Item = Field>) -> Option<HeaderMap> {
   map.reserve(fields.len());
   let mut cookie = None::<BytesMut>;
   for field in fields {
-    let name = names::header(Name::new(&field.name))?;
+    let name = Name::new(&field.name).header()?;
     if name == COOKIE {
       // RFC 9113, section 8.2.3: cookie crumbs are joined back into one field.
       let joined = cookie.get_or_insert_with(BytesMut::new);

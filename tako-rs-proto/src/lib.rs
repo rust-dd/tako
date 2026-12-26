@@ -8,3 +8,4 @@ pub mod h3;
 mod huffman;
 pub mod names;
 pub mod proxy;
+pub mod recycle;

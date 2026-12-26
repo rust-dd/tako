@@ -7,8 +7,9 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 
 use http::Extensions;
-use http::HeaderMap;
 use http::request::Parts;
+pub use tako_rs_proto::recycle::recycle_headers;
+pub use tako_rs_proto::recycle::take_headers;
 
 use crate::conn_info::ConnInfo;
 use crate::extractors::body::BodyLimit;
@@ -22,7 +23,6 @@ use crate::router_state::RouterState;
 const DEPTH: usize = 16;
 
 thread_local! {
-  static HEADERS: RefCell<Vec<HeaderMap>> = const { RefCell::new(Vec::new()) };
   static EXTENSIONS: RefCell<Vec<Extensions>> = const { RefCell::new(Vec::new()) };
   static ROUTER_ENTRIES: Cell<bool> = const { Cell::new(false) };
 }
@@ -31,27 +31,6 @@ thread_local! {
 pub fn recycle_parts(parts: Parts) {
   recycle_headers(parts.headers);
   recycle_extensions(parts.extensions);
-}
-
-/// Clears `headers` and keeps it for a later response on this thread.
-pub fn recycle_headers(mut headers: HeaderMap) {
-  if headers.capacity() == 0 {
-    return;
-  }
-  headers.clear();
-  HEADERS.with(|pool| {
-    let mut pool = pool.borrow_mut();
-    if pool.len() < DEPTH {
-      pool.push(headers);
-    }
-  });
-}
-
-/// Takes a cleared header map from this thread's pool, or a new empty one.
-pub fn take_headers() -> HeaderMap {
-  HEADERS
-    .with(|pool| pool.borrow_mut().pop())
-    .unwrap_or_default()
 }
 
 /// Pools `extensions` with the entries the servers and router overwrite on every request;

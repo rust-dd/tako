@@ -1,5 +1,7 @@
 //! The field names requests often carry, recognised in any case with one table lookup.
 
+use http::HeaderName;
+
 /// Which name a field has.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Name<'a> {
@@ -13,6 +15,17 @@ impl<'a> Name<'a> {
   #[must_use]
   pub fn new(name: &'a [u8]) -> Self {
     Self::from_id(known(name), || name)
+  }
+
+  /// The name as `http` has it, a known one without parsing or allocating; `None` when it is
+  /// not valid.
+  #[inline]
+  #[must_use]
+  pub fn header(self) -> Option<HeaderName> {
+    match self {
+      Self::Known(id) => Some(HEADERS[id].clone()),
+      Self::Other(name) => HeaderName::from_bytes(name).ok(),
+    }
   }
 
   #[inline]
@@ -106,6 +119,19 @@ pub const KNOWN: [&str; COUNT] = [
   "x-request-id",
   "x-requested-with",
 ];
+
+/// [`KNOWN`]; clones share its static memory.
+static HEADERS: [HeaderName; COUNT] = {
+  let mut headers = [const { HeaderName::from_static("te") }; COUNT];
+  let mut id = 0;
+  while id < COUNT {
+    let name = HeaderName::from_static(KNOWN[id]);
+    // Assigning would drop the name replaced, which a static cannot do.
+    std::mem::forget(std::mem::replace(&mut headers[id], name));
+    id += 1;
+  }
+  headers
+};
 
 pub(crate) const CONTENT_LENGTH: u8 = 0;
 pub(crate) const TRANSFER_ENCODING: u8 = 1;
