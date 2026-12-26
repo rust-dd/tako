@@ -10,7 +10,6 @@ use std::time::Instant;
 
 use quinn_proto::ConnectionHandle;
 use quinn_proto::DatagramEvent;
-use quinn_proto::EndpointConfig;
 use quinn_proto::EndpointEvent;
 use quinn_proto::Incoming;
 use tako_rs_core::router::Locality;
@@ -21,6 +20,8 @@ use super::TaskSet;
 use super::app::App;
 use super::app::Conn;
 use super::app::Io;
+use super::route::Router;
+use super::route::Seat;
 use super::udp::Datagram;
 use super::udp::Socket;
 use super::udp::Udp;
@@ -70,6 +71,7 @@ pub(super) struct Driver<A: App, S, St, L: Locality> {
   sleep: Option<Sleep>,
   armed: Option<Instant>,
   tasks: TaskSet<L>,
+  router: Option<Router>,
   ready: Arc<Ready>,
   woken: Vec<Key>,
   datagrams: Vec<Datagram>,
@@ -87,6 +89,7 @@ struct Shutdown {
 impl<A: App, S: Socket, St: Future<Output = ()>, L: Locality> Driver<A, S, St, L> {
   pub(super) fn new(
     socket: S,
+    seat: Seat,
     listener: Arc<ConnectionConfig>,
     settings: Settings,
     app: A,
@@ -94,7 +97,7 @@ impl<A: App, S: Socket, St: Future<Output = ()>, L: Locality> Driver<A, S, St, L
   ) -> io::Result<Self> {
     let udp = Udp::new(&socket)?;
     let endpoint = quinn_proto::Endpoint::new(
-      Arc::new(EndpointConfig::default()),
+      seat.endpoint,
       Some(listener.endpoint()),
       !udp.may_fragment(),
       None,
@@ -113,7 +116,8 @@ impl<A: App, S: Socket, St: Future<Output = ()>, L: Locality> Driver<A, S, St, L
       sleep: None,
       armed: None,
       tasks: TaskSet::new(),
-      ready: Arc::default(),
+      router: seat.router,
+      ready: seat.ready,
       woken: Vec::new(),
       datagrams: Vec::new(),
       response: Vec::new(),
@@ -156,12 +160,17 @@ impl<A: App, S: Socket, St: Future<Output = ()>, L: Locality> Driver<A, S, St, L
     let mut busy = false;
     for _ in 0..RECV_BATCHES {
       match self.udp.recv(&self.socket, cx, &mut self.datagrams) {
+        // `wake_streams` left some that came through another worker.
+        Poll::Pending if !self.datagrams.is_empty() => {}
         Poll::Pending => break,
         Poll::Ready(Err(error)) if error.kind() == io::ErrorKind::ConnectionReset => continue,
         Poll::Ready(Err(error)) => return Err(error),
         Poll::Ready(Ok(())) => busy = true,
       }
       let mut datagrams = std::mem::take(&mut self.datagrams);
+      if let Some(router) = &mut self.router {
+        datagrams.retain(|datagram| !router.hand_over(datagram));
+      }
       for datagram in datagrams.drain(..) {
         self.datagram(now, datagram, cx);
       }
@@ -292,8 +301,8 @@ impl<A: App, S: Socket, St: Future<Output = ()>, L: Locality> Driver<A, S, St, L
   }
 
   fn wake_streams(&mut self, now: Instant, cx: &mut Context<'_>) -> bool {
-    self.ready.take(&mut self.woken);
-    let busy = !self.woken.is_empty();
+    self.ready.take(&mut self.woken, &mut self.datagrams);
+    let busy = !self.woken.is_empty() || !self.datagrams.is_empty();
     let Self {
       conns,
       dirty,

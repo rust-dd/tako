@@ -105,7 +105,8 @@ Linux, and one socket elsewhere; the thread that owns a socket serves its
 connections. See [Worker models](/docs/v3/server#worker-models). A
 `std::net::UdpSocket` from [socket activation](/docs/v3/server#socket-activation)
 gets one driver on either model, which serves all of the listener's connections,
-and so does every HTTP/3 listener on Windows.
+and so does every HTTP/3 listener on Windows. A client that changes its address
+[stays on its worker](#clients-that-change-address).
 
 At `max_connections`, a new QUIC connection is refused at once, and none is
 accepted once shutdown starts. `ConnInfo` carries the SNI the client sent.
@@ -168,6 +169,20 @@ the total shutdown past the global drain budget.
 `h3_goaway_grace` larger than `drain_timeout` is a no-op beyond the global
 ceiling. Raise `drain_timeout` too if you need a longer overall drain window.
 </Callout>
+
+### Clients that change address
+
+A QUIC connection survives a change of the client's address: a phone that moves
+from Wi-Fi to mobile data, or a NAT that gives an idle client a new port. The
+kernel may then hand the client's packets to the socket of another worker. tako
+writes the worker's number into the connection IDs it issues, so the worker that
+gets such a packet passes it on. Requests, uploads, WebTransport
+and raw QUIC sessions go on; the client only checks its new path, which takes a
+round-trip.
+
+The number is encrypted with a key that the process draws at start, so the IDs
+look random and do not tell which worker a client is on. A packet with a made-up
+ID is dropped or answered as any other packet without a connection.
 
 ### Flow-control windows
 

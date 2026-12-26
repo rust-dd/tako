@@ -1,5 +1,6 @@
 //! Turns `listen` calls into sockets bound for every worker, before any worker starts.
 
+#[cfg(any(feature = "http3", feature = "udp"))]
 use std::io;
 use std::net::SocketAddr;
 #[cfg(unix)]
@@ -52,7 +53,9 @@ pub(crate) enum Socket {
     cid: u32,
     port: u32,
   },
-  #[cfg(any(feature = "http3", feature = "udp"))]
+  #[cfg(feature = "http3")]
+  Quic(std::net::UdpSocket, crate::quic::Seat),
+  #[cfg(feature = "udp")]
   Udp(std::net::UdpSocket),
 }
 
@@ -77,22 +80,28 @@ pub(crate) fn bind<B: Runtime>(
   let mut bound = Vec::with_capacity(listeners.len());
   let mut addrs = Vec::new();
   for (spec, Address(place)) in listeners {
-    let datagram = spec.0.is_datagram();
     let serve = serve(
       spec.0,
       config,
       #[cfg(feature = "http3-qlog")]
       qlog_dir,
     )?;
-    let sockets = if datagram {
-      let (count, buffer, shareable) = match serve {
-        #[cfg(feature = "http3")]
-        Serve::H3(_) | Serve::Quic(..) => (quic_drivers, config.h3_socket_buffer, false),
-        _ => (workers, None, true),
-      };
-      datagram_sockets(place, count, buffer, shareable)?
-    } else {
-      stream_sockets(&serve, place, workers, backlog)?
+    let sockets = match serve {
+      #[cfg(feature = "http3")]
+      Serve::H3(_) | Serve::Quic(..) => {
+        let sockets = datagram_sockets(place, quic_drivers, config.h3_socket_buffer, false)?;
+        let seats = crate::quic::Seat::for_workers(sockets.len());
+        let seated = sockets.into_iter().zip(seats);
+        seated
+          .map(|(socket, seat)| Socket::Quic(socket, seat))
+          .collect()
+      }
+      #[cfg(feature = "udp")]
+      Serve::Udp(_) => datagram_sockets(place, workers, None, true)?
+        .into_iter()
+        .map(Socket::Udp)
+        .collect(),
+      _ => stream_sockets(&serve, place, workers, backlog)?,
     };
     if let Some(addr) = sockets.first().and_then(local_addr) {
       addrs.push(addr);
@@ -261,51 +270,41 @@ fn stream_sockets<B: Runtime>(
 
 /// `workers` sockets on one UDP address. A single socket, inherited or on Windows, goes to every
 /// worker only when `shareable`: a QUIC driver must see every datagram of its connections.
-#[cfg_attr(
-  not(any(feature = "http3", feature = "udp")),
-  allow(unused_variables, clippy::needless_pass_by_value)
-)]
+#[cfg(any(feature = "http3", feature = "udp"))]
 fn datagram_sockets(
   place: Where,
   workers: usize,
   buffer: Option<usize>,
   shareable: bool,
-) -> Result<Vec<Socket>, ServerError> {
-  #[cfg(any(feature = "http3", feature = "udp"))]
-  {
-    let udp = match place {
-      Where::Socket(addr) if cfg!(unix) => {
-        return Ok(
-          socket::bind_udp_group(addr?, workers, buffer)?
-            .into_iter()
-            .map(Socket::Udp)
-            .collect(),
-        );
-      }
-      Where::Socket(addr) => Some(socket::bind_udp_group(addr?, 1, buffer)?.remove(0)),
-      Where::UdpSocket(udp) => Some(udp),
-      _ => None,
-    };
-    if let Some(udp) = udp {
-      udp.set_nonblocking(true)?;
-      let mut sockets = Vec::with_capacity(workers);
-      for _ in 1..if shareable { workers } else { 1 } {
-        sockets.push(Socket::Udp(udp.try_clone()?));
-      }
-      sockets.insert(0, Socket::Udp(udp));
-      return Ok(sockets);
+) -> Result<Vec<std::net::UdpSocket>, ServerError> {
+  let udp = match place {
+    Where::Socket(addr) if cfg!(unix) => {
+      return Ok(socket::bind_udp_group(addr?, workers, buffer)?);
     }
+    Where::Socket(addr) => socket::bind_udp_group(addr?, 1, buffer)?.remove(0),
+    Where::UdpSocket(udp) => udp,
+    _ => {
+      return Err(ServerError::from(io::Error::new(
+        io::ErrorKind::InvalidInput,
+        "HTTP/3, QUIC and UDP listeners need a UDP socket or address",
+      )));
+    }
+  };
+  udp.set_nonblocking(true)?;
+  let mut sockets = Vec::with_capacity(workers);
+  for _ in 1..if shareable { workers } else { 1 } {
+    sockets.push(udp.try_clone()?);
   }
-  Err(ServerError::from(io::Error::new(
-    io::ErrorKind::InvalidInput,
-    "HTTP/3, QUIC and UDP listeners need a UDP socket or address",
-  )))
+  sockets.insert(0, udp);
+  Ok(sockets)
 }
 
 fn local_addr(socket: &Socket) -> Option<SocketAddr> {
   match socket {
     Socket::Tcp(listener) => listener.local_addr().ok(),
-    #[cfg(any(feature = "http3", feature = "udp"))]
+    #[cfg(feature = "http3")]
+    Socket::Quic(socket, _) => socket.local_addr().ok(),
+    #[cfg(feature = "udp")]
     Socket::Udp(socket) => socket.local_addr().ok(),
     #[allow(
       unreachable_patterns,
