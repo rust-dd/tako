@@ -285,6 +285,10 @@ copies up to 72 KiB ahead of its socket. The buffer is freed once it is sent.
 - `TlsCert::rustls(config)` — a prebuilt `rustls::ServerConfig`, used unchanged;
   its ALPN list decides which HTTP versions the listener offers.
 
+Use an ECDSA P-256 certificate if your clients allow it. A connection with a full
+handshake and one request took 0.15 ms of CPU time with it and 0.70 ms with an
+RSA-2048 one, measured on Arm Linux; resumed sessions need no signature.
+
 Mutual TLS is a `ClientAuth` policy (`Optional` or `Required`) attached with
 `.with_client_auth(...)` to any variant but `rustls`, whose config keeps its own.
 Clone the `TlsCert` to serve the same certificate on several listeners. See
