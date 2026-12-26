@@ -7,6 +7,7 @@ use std::task::ready;
 
 use tokio::io::AsyncRead;
 use tokio::io::AsyncWrite;
+use tokio::io::ReadBuf;
 
 use super::Driver;
 use super::buffers;
@@ -18,6 +19,8 @@ use crate::types::Response;
 pub(super) enum Input {
   Wanted,
   Paused,
+  /// The client asked for the close, and all it sent has been read.
+  Finished,
   Closed,
 }
 
@@ -28,7 +31,7 @@ where
   F: Future<Output = Response>,
 {
   pub(super) fn want_input(&mut self, wanted: bool) {
-    if self.input != Input::Closed {
+    if matches!(self.input, Input::Wanted | Input::Paused) {
       self.input = if wanted { Input::Wanted } else { Input::Paused };
     }
   }
@@ -42,8 +45,13 @@ where
       && (self.exchange.as_ref()).is_some_and(|exchange| !exchange.upgrading)
   }
 
-  /// Reads once; `watching` when nothing but the client leaving is waited for.
-  pub(super) fn poll_fill(&mut self, cx: &mut Context<'_>, watching: bool) -> Poll<io::Result<()>> {
+  /// Reads once, `true` when that left nothing unread; `watching` when nothing but the client
+  /// leaving is waited for.
+  pub(super) fn poll_fill(
+    &mut self,
+    cx: &mut Context<'_>,
+    watching: bool,
+  ) -> Poll<io::Result<bool>> {
     let Some(io) = &mut self.io else {
       return Poll::Pending;
     };
@@ -66,7 +74,22 @@ where
       }
       Err(error) => return Poll::Ready(Err(error)),
     }
-    Poll::Ready(Ok(()))
+    Poll::Ready(Ok(self.read.len() < self.read.capacity()))
+  }
+
+  /// Whether the socket can be dropped at once: with input unread, that would send a reset and
+  /// lose what the client has not received yet.
+  pub(super) fn may_close(&mut self, drained: bool, cx: &mut Context<'_>) -> bool {
+    match self.input {
+      Input::Closed => return true,
+      Input::Finished if drained => return true,
+      Input::Finished => self.input = Input::Paused,
+      Input::Wanted | Input::Paused => return false,
+    }
+    let mut byte = [0];
+    let mut buf = ReadBuf::new(&mut byte);
+    let _ = (self.io.as_mut()).map(|io| Pin::new(io).poll_read(cx, &mut buf));
+    buf.filled().is_empty()
   }
 
   /// Gives back the buffers a waiting connection does not need: each one once it is empty.

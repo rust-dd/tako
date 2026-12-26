@@ -135,6 +135,15 @@ impl Peer {
     }
   }
 
+  fn is_tcp(&self) -> bool {
+    match self {
+      Self::Tcp(_) => true,
+      #[cfg(feature = "proxy-protocol")]
+      Self::Proxy { .. } => true,
+      _ => false,
+    }
+  }
+
   fn info(&self, wire: Wire, tls: Option<TlsInfo>) -> ConnInfo {
     let transport = match wire {
       Wire::Http1 => Transport::Http1,
@@ -335,10 +344,14 @@ pub(crate) fn serve_http<S, M: Mode>(
 where
   S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
+  let plain_tcp = tls.is_none() && peer.is_tcp();
   let info = peer.info(wire, tls);
   let stopping = Arc::clone(&settings.stopping);
   let http = match wire {
-    Wire::Http1 => Http::Http1(settings.h1.clone()),
+    Wire::Http1 => Http::Http1(H1Options {
+      plain_tcp,
+      ..settings.h1.clone()
+    }),
     #[cfg(feature = "http2")]
     Wire::H2 => Http::Http2(settings.h2),
   };

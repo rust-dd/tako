@@ -462,11 +462,13 @@ at error level.
 HTTP/1.1 and HTTP/2 connections close with FIN instead of RST. After the last
 response or GOAWAY, the server shuts down its write side and drops further input
 until the client closes, stays quiet for 200 ms, or 2 s pass, so a client does
-not see `ECONNRESET` right after a graceful close. When the connection closes on
-a protocol error, such as a rejected head, a malformed chunked body or an
-HTTP/2 connection error, it also stops once 64 KiB were dropped; a client still
-sending then gets RST. A closing HTTP/2 connection frees its streams, tables and
-buffers before it waits.
+not see `ECONNRESET` right after a graceful close. A cleartext HTTP/1.1
+connection skips that wait when its client asked for the close, with
+`Connection: close` or as HTTP/1.0, and all it sent has been read. When the
+connection closes on a protocol error, such as a rejected head, a malformed
+chunked body or an HTTP/2 connection error, it also stops once 64 KiB were
+dropped; a client still sending then gets RST. A closing HTTP/2 connection frees
+its streams, tables and buffers before it waits.
 
 ## HTTP/2
 

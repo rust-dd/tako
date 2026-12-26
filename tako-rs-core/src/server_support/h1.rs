@@ -76,6 +76,8 @@ pub struct H1Options {
   pub half_close_timeout: Option<Duration>,
   /// Where upgraded connections register for graceful shutdown.
   pub upgrades: Option<UpgradeRegistry>,
+  /// The connection is a TCP socket without TLS, which closing ends as a client expects.
+  pub plain_tcp: bool,
 }
 
 impl Default for H1Options {
@@ -86,6 +88,7 @@ impl Default for H1Options {
       idle_timeout: None,
       half_close_timeout: Some(Duration::from_secs(30)),
       upgrades: None,
+      plain_tcp: false,
     }
   }
 }
@@ -118,6 +121,8 @@ struct Exchange {
   upgrade: Option<oneshot::Sender<Upgraded>>,
   /// A `101` went out; the connection is handed over once it is flushed.
   upgrading: bool,
+  /// The client asked to close after this exchange, so it sends nothing more.
+  last: bool,
   phase: Phase,
 }
 
@@ -136,6 +141,7 @@ struct Driver<S, M, F> {
   input: Input,
   /// No request is started after the one in flight.
   closing: bool,
+  plain_tcp: bool,
   half_close: HalfClose,
   linger: Linger,
   date: PollDate,
@@ -162,6 +168,7 @@ where
       upload: Upload::Done,
       input: Input::Wanted,
       closing: false,
+      plain_tcp: options.plain_tcp,
       half_close: HalfClose::new(options.half_close_timeout),
       linger: Linger::default(),
       date: PollDate::default(),
@@ -265,6 +272,7 @@ where
       meta,
       upgrade: sender,
       upgrading: false,
+      last: !head.keep_alive,
       phase: Phase::Handler,
     });
     let handler = &mut self.handler;
@@ -320,6 +328,7 @@ where
     self.want_input(false);
     if let Some(exchange) = &mut self.exchange {
       exchange.meta.keep_alive = false;
+      exchange.last = false;
     }
   }
 
@@ -450,6 +459,10 @@ where
       return false;
     }
     if !exchange.meta.keep_alive {
+      let all_read = self.upload.is_done() && self.read.is_empty();
+      if self.plain_tcp && exchange.last && all_read && self.input != Input::Closed {
+        self.input = Input::Finished;
+      }
       self.upload = Upload::Done;
       self.closing = true;
     }
@@ -496,6 +509,8 @@ where
     let this = self.get_mut();
     this.date.reset();
     this.poll_timers(cx);
+    // The last read was in this very poll, and took all the socket had.
+    let mut drained = false;
     for _ in 0..POLL_BUDGET {
       let mut progress = this.advance(cx);
       let Some(io) = this.io.as_mut() else {
@@ -512,23 +527,22 @@ where
         return Poll::Ready(Ok(()));
       }
       let watching = !progress && this.watches_client();
-      let Some(io) = this.io.as_mut() else {
-        return Poll::Ready(Ok(()));
-      };
       if this.output.is_idle() && this.exchange.is_none() && this.closing {
         // Nothing read from here on is parsed, and a rejected head left the buffer at its largest.
         buffers::give_back(&mut this.read);
         this.output.release();
-        // A client that closed first left nothing unread, so closing cannot send it a reset.
-        if this.input == Input::Closed {
+        if this.may_close(drained, cx) {
           return Poll::Ready(Ok(()));
         }
+        let Some(io) = this.io.as_mut() else {
+          return Poll::Ready(Ok(()));
+        };
         return this.linger.poll(io, cx);
       }
       if (watching || this.input == Input::Wanted)
         && let Poll::Ready(result) = this.poll_fill(cx, watching)
       {
-        result?;
+        drained = result?;
         progress = true;
       }
       if !progress {
