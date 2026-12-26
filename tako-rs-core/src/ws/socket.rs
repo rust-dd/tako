@@ -31,6 +31,7 @@ use crate::extractors::body::Intake;
 use crate::extractors::body::Terms;
 use crate::router::Locality;
 use crate::router::Shared;
+use crate::server_support::Writer;
 use crate::server_support::buffers;
 use crate::upgrade::Upgraded;
 
@@ -71,6 +72,8 @@ const FREE: usize = buffers::BUFFER;
 pub(crate) struct Core {
   io: Option<Upgraded>,
   read_buf: BytesMut,
+  /// Frames in front of `write_buf`, whose large payloads go out from where they are.
+  writer: Writer,
   write_buf: BytesMut,
   protocol: Protocol,
   config: Config,
@@ -92,7 +95,8 @@ impl Core {
   pub(crate) fn new(io: Upgraded, config: Config) -> Self {
     Self {
       io: Some(io),
-      read_buf: BytesMut::with_capacity(config.read_buffer_size),
+      read_buf: BytesMut::new(),
+      writer: Writer::default(),
       write_buf: BytesMut::new(),
       protocol: Protocol::new(config.limits),
       config,
@@ -125,6 +129,7 @@ impl Core {
     self.intake = None;
     self.io = None;
     self.read_buf = BytesMut::new();
+    self.writer = Writer::default();
     self.write_buf = BytesMut::new();
     self.wake_waiting();
   }
@@ -146,7 +151,7 @@ impl Core {
           }
           // Queued now, a pong keeps its place before later replies; a full buffer coalesces it.
           if message.is_ping()
-            && (self.write_buf.is_empty() || self.write_buf.len() < self.config.write_buffer_size)
+            && (self.queued() == 0 || self.queued() < self.config.write_buffer_size)
           {
             self.protocol.drain_pong(&mut self.write_buf);
           }
@@ -263,11 +268,11 @@ impl Core {
     if self.finished {
       return Poll::Ready(Err(Error::Closed));
     }
-    if self.write_buf.len() < self.config.write_buffer_size {
+    if self.queued() < self.config.write_buffer_size {
       return Poll::Ready(Ok(()));
     }
     match self.poll_write_out(cx) {
-      Poll::Pending if self.write_buf.len() >= self.config.write_buffer_size => Poll::Pending,
+      Poll::Pending if self.queued() >= self.config.write_buffer_size => Poll::Pending,
       Poll::Pending => Poll::Ready(Ok(())),
       ready @ Poll::Ready(_) => ready,
     }
@@ -280,7 +285,19 @@ impl Core {
     if self.finished {
       return Err(Error::Closed);
     }
-    self.protocol.encode(message, &mut self.write_buf)
+    if self.write_buf.capacity() == 0 {
+      self.write_buf = buffers::take();
+    }
+    if let Some(payload) = self.protocol.encode(message, &mut self.write_buf)? {
+      self.writer.push(self.write_buf.split().freeze());
+      self.writer.push(payload);
+    }
+    Ok(())
+  }
+
+  /// Bytes the socket has not taken yet.
+  fn queued(&self) -> usize {
+    self.writer.backlog() + self.write_buf.len()
   }
 
   pub(crate) fn poll_write_out(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), Error>> {
@@ -294,11 +311,21 @@ impl Core {
     let mut proxy = Context::from_waker(self.write_wake.register(cx));
     let result = loop {
       // A peer that never reads leaves one pong waiting instead of growing the buffer.
-      if self.write_buf.is_empty() || self.write_buf.len() < self.config.write_buffer_size {
+      let queued = self.writer.backlog() + self.write_buf.len();
+      if queued == 0 || queued < self.config.write_buffer_size {
         self.protocol.drain_pong(&mut self.write_buf);
       }
       self.protocol.drain_close(&mut self.write_buf);
+      if !self.writer.is_idle() {
+        match ready!(self.writer.poll_write(io, &mut proxy)) {
+          Ok(_) => continue,
+          Err(error) => break Err(error),
+        }
+      }
       if self.write_buf.is_empty() {
+        if self.write_buf.capacity() > 0 {
+          buffers::give_back(&mut self.write_buf);
+        }
         break ready!(Pin::new(&mut *io).poll_flush(&mut proxy));
       }
       match ready!(Pin::new(&mut *io).poll_write(&mut proxy, &self.write_buf)) {

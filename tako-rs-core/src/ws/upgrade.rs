@@ -132,7 +132,7 @@ impl<H, Fut, L> WebSocketUpgrade<H, Fut, L> {
     self
   }
 
-  /// Initial read buffer capacity, 4 KiB by default; the buffer grows to fit larger frames.
+  /// Least room for one read, 4 KiB by default; the buffer grows to fit larger frames.
   /// Must be between 1 byte and 64 KiB.
   pub fn read_buffer_size(mut self, n: usize) -> Self {
     self.config.read_buffer_size = n;

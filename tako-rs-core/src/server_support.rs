@@ -38,6 +38,8 @@ pub use upgrades::UpgradeRegistry;
 #[cfg(feature = "ws")]
 pub(crate) use upgrades::UpgradeSession;
 pub use upgrades::UpgradeSupervisor;
+#[cfg(feature = "ws")]
+pub(crate) use wire::Writer;
 
 pub use crate::recycle::recycle_headers;
 use crate::router::Mode;
