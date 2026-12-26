@@ -23,6 +23,7 @@ pub mod prometheus_backend {
   use tako_rs_core::router::Completed;
   use tako_rs_core::signals::Signal;
 
+  use super::super::recorder::method_label;
   use super::super::recorder::route_label;
   use super::super::recorder::transport_label;
   use crate::plugins::metrics::DEFAULT_LATENCY_BUCKETS_SEC;
@@ -138,7 +139,7 @@ pub mod prometheus_backend {
   impl MetricsBackend for Arc<PrometheusMetricsBackend> {
     fn on_request_completed(&self, request: &Completed<'_>) {
       let labels = [
-        request.method.as_str(),
+        method_label(request),
         route_label(request),
         request.status.as_str(),
       ];

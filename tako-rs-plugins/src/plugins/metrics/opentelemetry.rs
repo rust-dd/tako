@@ -10,6 +10,7 @@ pub mod opentelemetry_backend {
   use tako_rs_core::router::Completed;
   use tako_rs_core::signals::Signal;
 
+  use super::super::recorder::method_label;
   use super::super::recorder::route_label;
   use super::super::recorder::transport_label;
   use crate::plugins::metrics::MetricsBackend;
@@ -41,7 +42,7 @@ pub mod opentelemetry_backend {
   impl MetricsBackend for OtelMetricsBackend {
     fn on_request_completed(&self, request: &Completed<'_>) {
       let labels = [
-        KeyValue::new("method", request.method.to_string()),
+        KeyValue::new("method", method_label(request).to_owned()),
         KeyValue::new("route", route_label(request).to_owned()),
         KeyValue::new("status", request.status.as_str().to_owned()),
       ];

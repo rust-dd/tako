@@ -52,6 +52,7 @@ guides first, up to [2.6](/docs/v2/reference/migration-2-6), then the
 | Middleware without a boxed future | none | `Hook<M>` and `router.hook(..)` |
 | CORS headers on responses other than preflights | methods, headers and max age included | only the origin and credentials |
 | `RequestIdValue`'s field | `String` | `Arc<str>` |
+| `method` label of a request without a route | whatever the client sent | `_OTHER` unless it is a standard method |
 | `MetricsBackend` | `on_request_completed` and `on_route_request_completed` take a `Signal` | one `on_request_completed`, which takes a `Completed` |
 | Timed-out requests in the metrics | missing | counted, with the status of the timeout answer |
 | Timeouts | counted from the start of the request | counted from its first wait |
