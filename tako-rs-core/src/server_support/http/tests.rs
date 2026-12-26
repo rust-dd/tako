@@ -87,7 +87,9 @@ async fn full_pipeline_keeps_metadata_for_head_and_fallback() {
     (Method::HEAD, "/", StatusCode::OK),
     (Method::GET, "/missing", StatusCode::NOT_FOUND),
   ] {
-    let response = respond(Arc::clone(&connection), request(method, path), &info).await;
+    let mut req = request(method, path);
+    *req.version_mut() = http::Version::HTTP_2;
+    let response = respond(Arc::clone(&connection), req, &info).await;
     assert_eq!(response.status(), status);
     assert_eq!(response.headers()["x-middleware"], "ran");
     if status == StatusCode::OK {

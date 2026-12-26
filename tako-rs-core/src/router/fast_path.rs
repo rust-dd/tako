@@ -60,15 +60,11 @@ impl<M: Mode> Router<M> {
 
   /// Attaches transport metadata only when the handler or full pipeline can read it.
   pub(crate) fn begin_with_info(&self, req: Request, info: Option<&ConnInfo>) -> Dispatch<M> {
-    if req.method() == Method::HEAD || !self.starts_routes() {
+    if !self.starts_routes() {
       return Dispatch::Full(with_info(req, info));
     }
     let (mut parts, body) = req.into_parts();
-    let Some(matched) = self
-      .inner
-      .get(&parts.method)
-      .and_then(|routes| routes.at(parts.uri.path()).ok())
-    else {
+    let Some(matched) = self.route_at(&parts.method, parts.uri.path()) else {
       let req = Request::from_parts(parts, body);
       return (self.begin_unmatched(&req)).unwrap_or_else(|| Dispatch::Full(with_info(req, info)));
     };
@@ -187,7 +183,7 @@ impl<M: Mode> Router<M> {
     chain: Option<Arc<Chain<M>>>,
     req: Request,
   ) -> Dispatch<M> {
-    let guard = Guard::new(route, self.observers.any());
+    let guard = Guard::new(route, *req.method() == Method::HEAD, self.observers.any());
     let started = match chain {
       Some(chain) => Self::start_chain(chain, req),
       None => Started::Handler {

@@ -136,6 +136,7 @@ fn plain_routes_start_their_handler_immediately() {
   let mut router = Router::new();
   router.get("/", || async { "ok" });
   assert!(is_handler(&router.begin(request(Method::GET, "/"), None)));
+  assert!(is_handler(&router.begin(request(Method::HEAD, "/"), None)));
 }
 
 #[test]
@@ -161,10 +162,9 @@ fn routes_with_middleware_or_timeouts_start_no_bare_handler() {
 }
 
 #[test]
-fn head_unmatched_and_error_hooked_requests_start_no_bare_handler() {
+fn unmatched_and_error_hooked_requests_start_no_bare_handler() {
   let mut router = Router::new();
   router.get("/", || async { "ok" });
-  assert!(!is_handler(&router.begin(request(Method::HEAD, "/"), None)));
   assert!(!is_handler(
     &router.begin(request(Method::GET, "/missing"), None)
   ));
