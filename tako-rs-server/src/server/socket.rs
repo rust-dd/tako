@@ -8,8 +8,8 @@ use socket2::Protocol;
 use socket2::Socket;
 use socket2::Type;
 
-/// Warns once off Linux, the only platform where `SO_REUSEPORT` balances load: macOS and the BSDs
-/// send every connection to the last binder, and Windows lacks the option.
+/// Warns once on macOS and the BSDs, where `SO_REUSEPORT` sends every connection to the last
+/// binder. Linux balances, and on Windows the workers accept from one shared socket.
 pub(crate) fn warn_reuseport_platform_once() {
   static WARNED: std::sync::Once = std::sync::Once::new();
   WARNED.call_once(|| {
@@ -23,15 +23,6 @@ pub(crate) fn warn_reuseport_platform_once() {
          `balance_connections`, use a single worker, or run on Linux."
       );
     }
-    #[cfg(windows)]
-    {
-      tracing::warn!(
-        "tako: SO_REUSEPORT does not exist on Windows. With \
-         `balance_connections` disabled, only the first worker accepts \
-         connections; subsequent worker binds fail with EADDRINUSE. Enable \
-         `balance_connections` or use a single worker on Windows."
-      );
-    }
   });
 }
 
@@ -42,11 +33,13 @@ pub(crate) fn bind_tcp(
   reuse_port: bool,
 ) -> io::Result<std::net::TcpListener> {
   let socket = Socket::new(Domain::for_address(addr), Type::STREAM, Some(Protocol::TCP))?;
-  socket.set_reuse_address(true)?;
-  // Windows has no `SO_REUSEPORT`.
+  // Windows has no `SO_REUSEPORT`, and its `SO_REUSEADDR` lets two servers take one port.
   #[cfg(unix)]
-  if reuse_port {
-    socket.set_reuse_port(true)?;
+  {
+    socket.set_reuse_address(true)?;
+    if reuse_port {
+      socket.set_reuse_port(true)?;
+    }
   }
   #[cfg(not(unix))]
   let _ = reuse_port;
