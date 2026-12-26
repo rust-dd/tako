@@ -124,11 +124,11 @@ pub(crate) enum Peer {
 }
 
 impl Peer {
-  /// The label lifecycle signals carry; only TCP peers emit them.
+  /// The address lifecycle signals carry; only TCP peers emit them.
   #[cfg(feature = "signals")]
-  pub(crate) fn signal_label(&self) -> Option<String> {
+  pub(crate) fn signal_addr(&self) -> Option<SocketAddr> {
     match self {
-      Self::Tcp(addr) => Some(addr.to_string()),
+      Self::Tcp(addr) => Some(*addr),
       _ => None,
     }
   }

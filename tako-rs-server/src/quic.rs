@@ -36,6 +36,8 @@ pub use stream::SendStream;
 use tako_rs_core::router::Locality;
 use tako_rs_core::rt::NotLocal;
 #[cfg(feature = "signals")]
+use tako_rs_core::signals::app_signals;
+#[cfg(feature = "signals")]
 use tako_rs_core::signals::transport as signal_tx;
 use tako_rs_core::types::BoxError;
 #[cfg(feature = "compio")]
@@ -161,15 +163,14 @@ pub(crate) fn signal(
   opened: bool,
   protocol: &'static str,
 ) {
-  if std::mem::replace(state, opened) == opened {
+  if std::mem::replace(state, opened) == opened || !app_signals().has_listeners() {
     return;
   }
-  let peer = peer.to_string();
   tasks.push(Box::pin(async move {
     if opened {
-      signal_tx::emit_connection_opened(&peer, true, Some(protocol)).await;
+      signal_tx::emit_connection_opened(peer, true, Some(protocol)).await;
     } else {
-      signal_tx::emit_connection_closed(&peer, true, Some(protocol)).await;
+      signal_tx::emit_connection_closed(peer, true, Some(protocol)).await;
     }
   }));
 }
