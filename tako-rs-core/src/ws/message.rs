@@ -73,7 +73,9 @@ impl TryFrom<Bytes> for Utf8Bytes {
   type Error = std::str::Utf8Error;
 
   fn try_from(bytes: Bytes) -> Result<Self, Self::Error> {
-    std::str::from_utf8(&bytes)?;
+    if simdutf8::basic::from_utf8(&bytes).is_err() {
+      std::str::from_utf8(&bytes)?;
+    }
     Ok(Self(bytes))
   }
 }

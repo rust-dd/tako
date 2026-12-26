@@ -24,7 +24,7 @@ impl Utf8Validator {
       }
       chunk = &chunk[take..];
     }
-    match std::str::from_utf8(chunk) {
+    match simdutf8::compat::from_utf8(chunk) {
       Ok(_) => Ok(()),
       Err(error) if error.error_len().is_none() => {
         let rest = &chunk[error.valid_up_to()..];

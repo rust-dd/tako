@@ -48,6 +48,7 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 sha1 = { workspace = true, optional = true }
 sha2 = { workspace = true, optional = true }
+simdutf8 = { workspace = true, optional = true }
 smallvec = { workspace = true }
 sonic-rs = { workspace = true, optional = true }
 tako-rs-macros = { workspace = true, optional = true }
@@ -68,7 +69,7 @@ metrics-prometheus = ["tako-rs/metrics-prometheus", "plugins", "signals"]
 metrics-opentelemetry = ["tako-rs/metrics-opentelemetry", "plugins", "signals"]
 graphiql = ["tako-rs/graphiql", "dep:async-graphql", "async-graphql/graphiql"]
 default = []
-ws = ["tako-rs/ws", "dep:base64", "dep:sha1", "dep:url", "futures-util/sink"]
+ws = ["tako-rs/ws", "dep:base64", "dep:sha1", "dep:simdutf8", "dep:url", "futures-util/sink"]
 file-stream = ["tako-rs/file-stream"]
 http2 = ["tako-rs/http2"]
 jemalloc = ["tako-rs/jemalloc"]
