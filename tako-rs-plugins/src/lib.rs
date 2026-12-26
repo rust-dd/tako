@@ -5,5 +5,6 @@
 
 pub mod extractors;
 pub mod middleware;
+mod per_thread;
 pub mod plugins;
 pub mod stores;

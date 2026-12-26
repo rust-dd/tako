@@ -79,8 +79,9 @@ meter_provider.shutdown()?;
 `request_id::RequestId` generates or propagates a unique request identifier via
 the `X-Request-ID` header. If the incoming request already carries the header
 it is preserved (capped at 256 bytes); otherwise a UUID v4 is generated. The ID
-is inserted into the request extensions as `RequestIdValue` and echoed in the
-response header.
+is inserted into the request extensions as `RequestIdValue`, which holds an
+`Arc<str>`, and echoed in the response header. Each UUID is read from the
+system's random source, so a forked process never repeats an ID.
 
 ```rust
 use tako::middleware::request_id::RequestId;

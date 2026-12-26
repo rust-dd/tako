@@ -5,8 +5,8 @@ use std::time::Instant;
 use tako_rs_core::body::TakoBody;
 use tako_rs_core::router::Router;
 
+use super::super::key::BucketKey;
 use super::Algorithm;
-use super::BucketKey;
 use super::RateLimiterBuilder;
 use super::evict_stale;
 use super::idle_retention;

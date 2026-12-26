@@ -123,12 +123,13 @@ router.wrap(Tag("v1"));
 builds one. `Csrf`, `JwtAuth`, `SessionMiddleware` and `IdempotencyPlugin` are
 such configurations; `wrap` prepares them once into `CsrfLayer`, `JwtLayer`,
 `SessionLayer` and `IdempotencyLayer`, which hold what each request needs.
+`RequestId` and `SecurityHeaders` are [hooks](#hooks), which `wrap` takes too.
 Every other bundled middleware implements `Middleware<M>` directly.
 
 ### `IntoMiddleware`
 
-The 2.x registration still compiles. Every shared-router `Middleware`, and
-each of those four configurations, implements `IntoMiddleware`, so
+The 2.x registration still compiles. Every shared-router `Middleware`, each of
+those four configurations and both hooks implement `IntoMiddleware`, so
 `router.middleware(x.into_middleware())` registers it as a closure:
 
 ```rust
@@ -142,7 +143,7 @@ router.middleware(RequestId::new().into_middleware());
 
 `IntoMiddleware` yields a closure over the shared `Next`, so it works on the
 shared `Router` only. Prefer `wrap`, which works on both modes and registers
-the middleware without the extra closure.
+the middleware without the extra closure, and a hook without a future.
 
 ## Hooks
 
@@ -205,8 +206,10 @@ router.hook(Tag("v1"));
 
 The router runs hooks inside its own future and keeps a carry of up to two
 words inline, so a hook costs no allocation per request. A larger carry is
-boxed, and a hook that directly follows another hook boxes the rest of the
-chain once. The compression plugin registers a hook.
+boxed, and so is the rest of the chain after every fourth hook in a row.
+`RequestId`, `SecurityHeaders` and the CORS and
+compression plugins are hooks, and so is the rate limiter unless it uses a
+shared store.
 
 ## Ordering
 

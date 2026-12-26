@@ -113,9 +113,11 @@ compression, rate-limiter, idempotency and metrics plugins implement
   `alt_svc::AltSvc`, plus feature-gated `ip_filter::IpFilter`,
   `hmac_signature::HmacSignature`, and `json_schema::JsonSchema`.
 
-Every one of them implements `Middleware<M>` for both router modes. `Csrf`,
-`JwtAuth` and `SessionMiddleware` are configurations: `wrap` turns them into
-`CsrfLayer`, `JwtLayer` and `SessionLayer`, which hold what each request needs.
+Every one of them works on both router modes. `Csrf`, `JwtAuth` and
+`SessionMiddleware` are configurations: `wrap` turns them into `CsrfLayer`,
+`JwtLayer` and `SessionLayer`, which hold what each request needs. `RequestId`
+and `SecurityHeaders` are [hooks](/docs/v3/middleware#hooks), so they need no
+future of their own.
 
 **Plugins** (`tako::plugins::*`):
 
@@ -123,9 +125,10 @@ Every one of them implements `Middleware<M>` for both router modes. `Csrf`,
   `rate_limiter::RateLimiterBuilder`, `idempotency::IdempotencyBuilder` — see
   [Traffic](/docs/v3/middleware/traffic). Their `build()` returns
   `CorsPlugin`, `CompressionPlugin`, `RateLimiterPlugin` and
-  `IdempotencyPlugin`, which register `CorsLayer`, `CompressionLayer`,
-  `RateLimiterLayer` and `IdempotencyLayer`. `CompressionLayer` is a hook, so
-  a response it leaves as it is costs no allocation.
+  `IdempotencyPlugin`. CORS, compression and the rate limiter's in-memory
+  store register [hooks](/docs/v3/middleware#hooks), so a request they let
+  through needs no future of its own; a shared rate-limit store and
+  idempotency register middleware.
 - `metrics::{PrometheusMetricsConfig, OtelMetricsConfig}` — see
   [Metrics & Observability](/docs/v3/middleware/metrics).
 

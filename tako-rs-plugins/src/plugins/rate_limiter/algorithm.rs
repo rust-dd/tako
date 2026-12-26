@@ -1,11 +1,19 @@
+use std::future::Future;
 use std::sync::Arc;
 use std::time::Instant;
 
+use http::HeaderMap;
+use http::HeaderName;
 use http::HeaderValue;
+use http::StatusCode;
 use http::header::RETRY_AFTER;
 use parking_lot::Mutex;
 use scc::HashMap as SccHashMap;
 use tako_rs_core::body::TakoBody;
+use tako_rs_core::extractors::Entries;
+use tako_rs_core::middleware::After;
+use tako_rs_core::middleware::Hook;
+use tako_rs_core::middleware::Middleware;
 use tako_rs_core::middleware::Next;
 use tako_rs_core::router::Mode;
 use tako_rs_core::types::Request;
@@ -16,7 +24,10 @@ use super::config::Config;
 use super::config::KeyFn;
 use super::config::UnkeyedBehavior;
 use super::key::BucketKey;
-use super::key::default_key;
+use super::key::Keyed;
+use super::key::Peer;
+use crate::per_thread::PerThreadValue;
+use crate::stores::RateLimitStore;
 
 pub(crate) struct Bucket {
   available: f64,
@@ -84,85 +95,151 @@ fn evaluate(cfg: &Config, bucket: &mut Bucket, now: Instant) -> Outcome {
   }
 }
 
-fn write_rate_limit_headers(headers: &mut http::HeaderMap, outcome: &Outcome) {
-  // Inner middleware decisions survive outer limiters on the response path.
-  headers
-    .entry("ratelimit-limit")
-    .or_insert(HeaderValue::from(outcome.limit));
-  headers
-    .entry("ratelimit-remaining")
-    .or_insert(HeaderValue::from(outcome.remaining));
-  headers
-    .entry("ratelimit-reset")
-    .or_insert(HeaderValue::from(outcome.reset_secs));
+const LIMIT: HeaderName = HeaderName::from_static("ratelimit-limit");
+const REMAINING: HeaderName = HeaderName::from_static("ratelimit-remaining");
+const RESET: HeaderName = HeaderName::from_static("ratelimit-reset");
+
+/// Inner middleware decisions survive outer limiters on the response path.
+fn write_headers(headers: &mut HeaderMap, limit: HeaderValue, remaining: u32, reset_secs: u64) {
+  headers.entry(LIMIT).or_insert(limit);
+  headers.entry(REMAINING).or_insert_with(|| remaining.into());
+  headers.entry(RESET).or_insert_with(|| reset_secs.into());
 }
 
-pub(crate) async fn handle<M: Mode>(
-  req: Request,
-  next: Next<M>,
+fn rejected(status: StatusCode) -> Response {
+  let mut resp = Response::new(TakoBody::empty());
+  *resp.status_mut() = status;
+  resp
+}
+
+fn over_limit(status: StatusCode, outcome: &Outcome) -> Response {
+  let mut resp = rejected(status);
+  let headers = resp.headers_mut();
+  write_headers(
+    headers,
+    outcome.limit.into(),
+    outcome.remaining,
+    outcome.reset_secs,
+  );
+  headers.insert(RETRY_AFTER, outcome.retry_after_secs.into());
+  resp
+}
+
+pub(crate) type Buckets = SccHashMap<BucketKey, Mutex<Bucket>>;
+
+/// The in-memory limiter, which never waits.
+pub(crate) struct MemoryLimit<K> {
   cfg: Config,
-  store: Arc<SccHashMap<BucketKey, Mutex<Bucket>>>,
-  key_fn: Option<KeyFn>,
-  backend: Option<Arc<dyn crate::stores::RateLimitStore>>,
-) -> Response {
-  let key = match key_fn.as_ref() {
-    Some(f) => f(&req).map(BucketKey::Custom),
-    None => default_key(&req, &cfg),
-  };
-  let Some(key) = key else {
-    return match cfg.on_unkeyed {
-      UnkeyedBehavior::Allow => next.run(req).await,
-      UnkeyedBehavior::Reject => http::Response::builder()
-        .status(cfg.status_on_limit)
-        .body(TakoBody::empty())
-        .expect("valid rate-limit response"),
-    };
-  };
+  limit: PerThreadValue,
+  key: K,
+  buckets: Arc<Buckets>,
+}
 
-  let outcome = if let Some(backend) = backend {
-    let decision = match backend.consume(&key.storage_key(), 1).await {
-      Ok(decision) => decision,
-      Err(error) => return crate::stores::runtime::unavailable(error),
-    };
-    let (allowed, snapshot) = match decision {
-      Ok(snapshot) => (true, snapshot),
-      Err(snapshot) => (false, snapshot),
-    };
-    Outcome {
-      limit: snapshot.limit,
-      allowed,
-      remaining: snapshot.remaining,
-      reset_secs: snapshot.reset_secs,
-      retry_after_secs: snapshot.retry_after_secs,
+impl<K: Keyed> MemoryLimit<K> {
+  pub(crate) fn new(cfg: Config, key: K, buckets: Arc<Buckets>) -> Self {
+    Self {
+      limit: PerThreadValue::new(cfg.max_requests.into()),
+      cfg,
+      key,
+      buckets,
     }
-  } else {
-    let entry = store.entry_async(key).await.or_insert_with(|| {
-      Mutex::new(Bucket {
-        available: match cfg.algorithm {
-          Algorithm::TokenBucket => f64::from(cfg.max_requests),
-          Algorithm::Gcra => 0.0,
-        },
-        last_refill: Instant::now(),
-      })
-    });
-    // The synchronous quota update never holds this guard across an await.
-    let mut bucket = entry.get().lock();
-    evaluate(&cfg, &mut bucket, Instant::now())
-  };
-
-  if !outcome.allowed {
-    let mut resp = http::Response::builder()
-      .status(cfg.status_on_limit)
-      .body(TakoBody::empty())
-      .expect("valid rate-limit response");
-    write_rate_limit_headers(resp.headers_mut(), &outcome);
-    resp
-      .headers_mut()
-      .insert(RETRY_AFTER, HeaderValue::from(outcome.retry_after_secs));
-    return resp;
   }
 
-  let mut resp = next.run(req).await;
-  write_rate_limit_headers(resp.headers_mut(), &outcome);
-  resp
+  fn consume(&self, key: BucketKey) -> Outcome {
+    let now = Instant::now();
+    let consume = |bucket: &Mutex<Bucket>| evaluate(&self.cfg, &mut bucket.lock(), now);
+    if let Some(outcome) = (self.buckets).read_sync(&key, |_, bucket| consume(bucket)) {
+      return outcome;
+    }
+    let bucket = (self.buckets.entry_sync(key)).or_insert_with(|| {
+      Mutex::new(Bucket {
+        available: match self.cfg.algorithm {
+          Algorithm::TokenBucket => f64::from(self.cfg.max_requests),
+          Algorithm::Gcra => 0.0,
+        },
+        last_refill: now,
+      })
+    });
+    consume(bucket.get())
+  }
+}
+
+impl<M: Mode, K: Keyed> Hook<M> for MemoryLimit<K> {
+  /// The requests left, unless the request has no key, and the seconds to a reset.
+  type Carry = (Option<u32>, u64);
+
+  const ENTRIES: Entries = K::ENTRIES;
+
+  fn before(&self, req: &mut Request) -> Result<Self::Carry, Response> {
+    let Some(key) = self.key.of(req, &self.cfg) else {
+      return match self.cfg.on_unkeyed {
+        UnkeyedBehavior::Allow => Ok((None, 0)),
+        UnkeyedBehavior::Reject => Err(rejected(self.cfg.status_on_limit)),
+      };
+    };
+    let outcome = self.consume(key);
+    if outcome.allowed {
+      Ok((Some(outcome.remaining), outcome.reset_secs))
+    } else {
+      Err(over_limit(self.cfg.status_on_limit, &outcome))
+    }
+  }
+
+  fn after(&self, (remaining, reset_secs): Self::Carry, mut response: Response) -> After<M> {
+    if let Some(remaining) = remaining {
+      let limit = self.limit.get();
+      write_headers(response.headers_mut(), limit, remaining, reset_secs);
+    }
+    After::Ready(response)
+  }
+}
+
+/// The limiter over a shared backend.
+pub struct RateLimiterLayer {
+  pub(crate) cfg: Config,
+  pub(crate) key_fn: Option<KeyFn>,
+  pub(crate) backend: Arc<dyn RateLimitStore>,
+}
+
+impl<M: Mode> Middleware<M> for RateLimiterLayer {
+  fn call(&self, req: Request, next: Next<M>) -> impl Future<Output = Response> + 'static {
+    let key = match &self.key_fn {
+      Some(key_fn) => key_fn.of(&req, &self.cfg),
+      None => Peer.of(&req, &self.cfg),
+    };
+    let backend = Arc::clone(&self.backend);
+    let status = self.cfg.status_on_limit;
+    let on_unkeyed = self.cfg.on_unkeyed;
+    async move {
+      let Some(key) = key else {
+        return match on_unkeyed {
+          UnkeyedBehavior::Allow => next.run(req).await,
+          UnkeyedBehavior::Reject => rejected(status),
+        };
+      };
+      let (allowed, snapshot) = match backend.consume(&key.storage_key(), 1).await {
+        Ok(Ok(snapshot)) => (true, snapshot),
+        Ok(Err(snapshot)) => (false, snapshot),
+        Err(error) => return crate::stores::runtime::unavailable(error),
+      };
+      let outcome = Outcome {
+        limit: snapshot.limit,
+        allowed,
+        remaining: snapshot.remaining,
+        reset_secs: snapshot.reset_secs,
+        retry_after_secs: snapshot.retry_after_secs,
+      };
+      if !outcome.allowed {
+        return over_limit(status, &outcome);
+      }
+      let mut resp = next.run(req).await;
+      write_headers(
+        resp.headers_mut(),
+        outcome.limit.into(),
+        outcome.remaining,
+        outcome.reset_secs,
+      );
+      resp
+    }
+  }
 }

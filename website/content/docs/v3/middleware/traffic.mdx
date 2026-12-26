@@ -76,6 +76,11 @@ let cors = CorsBuilder::new()
 router.plugin(cors);
 ```
 
+An allowed origin gets `Access-Control-Allow-Origin` and, when configured,
+`Access-Control-Allow-Credentials` on every response. The allowed methods, the
+allowed headers and `Access-Control-Max-Age` are only sent in answer to a
+preflight, because browsers read them nowhere else.
+
 Origin matching can also use `allow_origin_suffix(suffix)` or
 `allow_origin_predicate(closure)` for dynamic decisions, and
 `allow_private_network(true)` opts into the Private Network Access preflight.

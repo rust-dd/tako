@@ -70,11 +70,6 @@ impl Config {
     }
     Ok(())
   }
-
-  pub(crate) fn origin_allowed(&self, origin: &str) -> bool {
-    self.origins.iter().any(|p| p == origin)
-      || self.origin_matchers.iter().any(|m| m.matches(origin))
-  }
 }
 
 /// Errors produced when constructing an invalid [`CorsPlugin`](super::CorsPlugin) configuration.

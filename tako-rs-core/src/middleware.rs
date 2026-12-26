@@ -27,6 +27,7 @@ use http::StatusCode;
 pub use self::hook::After;
 pub(crate) use self::hook::ErasedHook;
 pub use self::hook::Hook;
+pub use self::hook::from_hook;
 use self::run::Entered;
 use self::run::Run;
 pub(crate) use self::run::Started;
@@ -156,7 +157,7 @@ impl<M: Mode> Step<M> {
     Self(StepKind::Middleware(middleware))
   }
 
-  pub(crate) fn hook<H: Hook<M>>(hook: H) -> Self {
+  pub fn hook<H: Hook<M>>(hook: H) -> Self {
     Self(StepKind::Hook(Arc::new(hook)))
   }
 
@@ -274,7 +275,8 @@ impl<M: Mode> Next<M> {
     }
   }
 
-  /// Runs the `before` of the hook at `index`, then starts the rest of the chain inside it.
+  /// Runs the `before` of each hook in the row at `index`, then starts the rest of the chain
+  /// inside them.
   #[inline(never)]
   fn start_hooks(
     chain: Arc<Chain<M>>,
@@ -282,21 +284,23 @@ impl<M: Mode> Next<M> {
     endpoint: Option<BoxHandler<M>>,
     mut req: Request,
   ) -> Started<M> {
-    let Some(Step(StepKind::Hook(hook))) = chain.steps.get(index) else {
-      unreachable!("started at a hook");
-    };
-    let carry = match hook.before(&mut req) {
-      Ok(carry) => carry,
-      Err(response) => {
-        let future = HandlerFuture::sendable(std::future::ready(response));
-        return Started::Handler { future };
+    // Entered one by one, so a panic further on still drops the carries.
+    let mut entered = Entered::new(Arc::clone(&chain), index);
+    while !entered.is_full()
+      && let Some(Step(StepKind::Hook(hook))) = chain.steps.get(entered.next())
+    {
+      match hook.before(&mut req) {
+        Ok(carry) => entered.push(carry),
+        Err(response) => {
+          let future = HandlerFuture::sendable(std::future::ready(response));
+          let run = Run::new(entered, Started::Handler { future });
+          return Started::Hooked { run };
+        }
       }
-    };
-    // Entered first, so a panic in the rest of the chain still drops the carry.
-    let entered = Entered::new(Arc::clone(&chain), index, carry);
+    }
     let rest = Self {
+      index: entered.next(),
       chain,
-      index: index + 1,
       endpoint,
     };
     let run = Run::new(entered, rest.start(req));
