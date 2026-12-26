@@ -21,6 +21,7 @@ use tako_rs_proto::h3::Code;
 use tako_rs_proto::h3::conn::encode_head;
 use tako_rs_proto::h3::conn::encode_trailers;
 use tako_rs_proto::h3::frame;
+use tako_rs_proto::h3::qpack::encode_fields;
 
 /// Body bytes copied behind their frame head into one chunk; larger ones go out as they are.
 const INLINE_BODY: usize = 4096;
@@ -46,14 +47,38 @@ pub(super) enum Progress {
   Failed,
 }
 
+/// The encoded `date` line of a driver's responses, encoded again only when the second changes.
+#[derive(Default)]
+pub(super) struct DateLine {
+  value: Option<HeaderValue>,
+  line: BytesMut,
+  /// The clock was read since the last [`expire`](Self::expire).
+  current: bool,
+}
+
+impl DateLine {
+  /// Makes the next response read the clock.
+  pub(super) fn expire(&mut self) {
+    self.current = false;
+  }
+
+  fn get(&mut self) -> &[u8] {
+    if !std::mem::replace(&mut self.current, true) {
+      let now = http_date();
+      if self.value.as_ref() != Some(&now) {
+        self.line.clear();
+        encode_fields([(&b"date"[..], now.as_bytes(), false)], &mut self.line);
+        self.value = Some(now);
+      }
+    }
+    &self.line
+  }
+}
+
 impl Out {
   /// Encodes the head into `buf`, the body behind it when it is at hand; `drive` must follow
   /// at once, as the head stays in `buf` until it splits it off.
-  pub(super) fn new(
-    response: Response,
-    buf: &mut BytesMut,
-    date: &mut Option<HeaderValue>,
-  ) -> Self {
+  pub(super) fn new(response: Response, buf: &mut BytesMut, date: &mut DateLine) -> Self {
     let (parts, body) = response.into_parts();
     head(parts.status.as_u16(), &parts.headers, buf, date);
     // Once encoded, the map serves a later request or response on this thread.
@@ -79,7 +104,7 @@ impl Out {
   }
 
   /// A response with only a status, such as 431 for a request head over the limit.
-  pub(super) fn status(status: u16, buf: &mut BytesMut, date: &mut Option<HeaderValue>) -> Self {
+  pub(super) fn status(status: u16, buf: &mut BytesMut, date: &mut DateLine) -> Self {
     head(status, &HeaderMap::new(), buf, date);
     Self {
       chunks: [Bytes::new(), Bytes::new()],
@@ -214,15 +239,16 @@ impl Out {
   }
 }
 
-fn head(status: u16, headers: &HeaderMap, buf: &mut BytesMut, date: &mut Option<HeaderValue>) {
+fn head(status: u16, headers: &HeaderMap, buf: &mut BytesMut, date: &mut DateLine) {
   if buf.capacity() < 1024 {
     buf.reserve(16 << 10);
   }
-  let date = (!headers.contains_key(DATE)).then(|| {
-    let value = date.get_or_insert_with(http_date);
-    (&b"date"[..], value.as_bytes(), false)
-  });
-  encode_head(status, date.into_iter().chain(fields(headers)), buf);
+  let date = if headers.contains_key(DATE) {
+    &[]
+  } else {
+    date.get()
+  };
+  encode_head(status, date, fields(headers), buf);
 }
 
 fn fields(headers: &HeaderMap) -> impl Iterator<Item = (&[u8], &[u8], bool)> {

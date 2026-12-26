@@ -180,14 +180,19 @@ impl Connection {
   }
 }
 
-/// Appends a HEADERS frame with a response head: `:status`, then `fields` as (name, value,
-/// sensitive), names lowercase.
+/// Appends a HEADERS frame with a response head: `:status`, then `lines`, which
+/// [`qpack::encode_fields`] made, then `fields` as (name, value, sensitive), names lowercase.
 pub fn encode_head<'a>(
   status: u16,
+  lines: &[u8],
   fields: impl IntoIterator<Item = (&'a [u8], &'a [u8], bool)>,
   out: &mut BytesMut,
 ) {
-  frame::headers(out, |out| qpack::encode(Some(status), fields, out));
+  frame::headers(out, |out| {
+    qpack::encode(Some(status), [], out);
+    out.extend_from_slice(lines);
+    qpack::encode_fields(fields, out);
+  });
 }
 
 /// Appends a HEADERS frame with trailers, which end the response.

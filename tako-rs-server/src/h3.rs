@@ -73,7 +73,7 @@ impl<M: Mode> crate::quic::App for Http3<M> {
   }
 
   fn begin(&mut self) {
-    self.scratch.date = None;
+    self.scratch.date.expire();
   }
 
   fn poll_done(&mut self, cx: &mut Context<'_>) -> Poll<Option<(usize, Self::Done)>> {
