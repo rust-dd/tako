@@ -67,7 +67,7 @@ impl<L: Locality, F: Future<Output = ()>> Driver<L, F> {
     self
       .lifetime
       .as_mut()
-      .is_some_and(|lifetime| Pin::new(lifetime).poll(cx).is_ready())
+      .is_some_and(|lifetime| lifetime.poll_deadline(cx).is_ready())
       || self
         .shutdown
         .as_mut()
@@ -113,7 +113,7 @@ impl<L: Locality, F: Future<Output = ()>> Driver<L, F> {
     if self
       .close_timer
       .as_mut()
-      .is_none_or(|timer| Pin::new(timer).poll(cx).is_ready())
+      .is_none_or(|timer| timer.poll_deadline(cx).is_ready())
     {
       self.phase = Phase::Done;
       return Poll::Ready(());

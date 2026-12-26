@@ -123,6 +123,18 @@ impl Sleep {
       Inner::Compio(_) => *self = sleep_until(deadline),
     }
   }
+
+  /// Polls the timer as a deadline on other work, which may have used up the task's budget:
+  /// Tokio's timers never elapse without one.
+  pub(crate) fn poll_deadline(&mut self, cx: &mut Context<'_>) -> Poll<()> {
+    match &mut self.0 {
+      Inner::Tokio(sleep) => {
+        Pin::new(&mut tokio::task::coop::unconstrained(sleep.as_mut())).poll(cx)
+      }
+      #[cfg(feature = "compio")]
+      Inner::Compio(sleep) => sleep.as_mut().poll(cx),
+    }
+  }
 }
 
 impl Future for Sleep {
@@ -162,7 +174,7 @@ impl<F: Future> Future for Timeout<F> {
     if let Poll::Ready(output) = this.future.poll(cx) {
       return Poll::Ready(Ok(output));
     }
-    Pin::new(this.sleep).poll(cx).map(|()| Err(Elapsed))
+    this.sleep.poll_deadline(cx).map(|()| Err(Elapsed))
   }
 }
 

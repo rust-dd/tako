@@ -1,7 +1,6 @@
 //! Pieces the HTTP/1.1 and HTTP/2 drivers share: buffered reads, vectored writes, timers.
 
 use std::collections::VecDeque;
-use std::future::Future;
 use std::io;
 use std::io::IoSlice;
 use std::pin::Pin;
@@ -191,7 +190,7 @@ impl Tick {
     self.alarm.rung.store(false, Ordering::Relaxed);
     self.armed = true;
     let mut timer_cx = Context::from_waker(&self.waker);
-    if Pin::new(&mut self.timer).poll(&mut timer_cx).is_pending() {
+    if self.timer.poll_deadline(&mut timer_cx).is_pending() {
       return false;
     }
     // From the last deadline, so the tick stays on its grid; a late one skips what it missed.
@@ -201,7 +200,7 @@ impl Tick {
       self.deadline = on_grid(now + self.period, self.period);
     }
     self.timer.reset(self.deadline);
-    let _ = Pin::new(&mut self.timer).poll(&mut timer_cx);
+    let _ = self.timer.poll_deadline(&mut timer_cx);
     true
   }
 }
@@ -323,6 +322,6 @@ impl Linger {
     let quiet = self
       .quiet
       .get_or_insert_with(|| crate::rt::sleep_until((now + LINGER_QUIET).min(until)));
-    Pin::new(quiet).poll(cx).map(|()| Ok(()))
+    quiet.poll_deadline(cx).map(|()| Ok(()))
   }
 }

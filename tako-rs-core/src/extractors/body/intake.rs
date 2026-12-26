@@ -1,4 +1,3 @@
-use std::pin::Pin;
 use std::task::Context;
 use std::time::Duration;
 use std::time::Instant;
@@ -109,7 +108,7 @@ impl Intake {
         return Ok(());
       };
       let timer = timer.get_or_insert_with(|| rt::sleep_until(deadline));
-      if Pin::new(&mut *timer).poll(cx).is_pending() {
+      if timer.poll_deadline(cx).is_pending() {
         return Ok(());
       }
       // The timer runs from the bytes of the wait that set it; more may have arrived since.

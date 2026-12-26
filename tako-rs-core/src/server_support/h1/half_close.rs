@@ -1,5 +1,3 @@
-use std::future::Future;
-use std::pin::Pin;
 use std::task::Context;
 use std::time::Duration;
 
@@ -26,7 +24,7 @@ impl HalfClose {
       return false;
     };
     let timer = self.timer.get_or_insert_with(|| crate::rt::sleep(timeout));
-    Pin::new(timer).poll(cx).is_ready()
+    timer.poll_deadline(cx).is_ready()
   }
 
   /// Response bytes went out.

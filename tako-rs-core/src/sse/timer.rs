@@ -1,5 +1,3 @@
-use std::future::Future;
-use std::pin::Pin;
 use std::task::Context;
 use std::task::Poll;
 use std::time::Duration;
@@ -33,6 +31,6 @@ impl KeepAliveTimer {
     let sleep = self
       .sleep
       .get_or_insert_with(|| crate::rt::sleep_until(deadline));
-    Pin::new(sleep).poll(cx)
+    sleep.poll_deadline(cx)
   }
 }
