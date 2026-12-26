@@ -96,8 +96,8 @@ pub(super) fn transport_label(signal: &Signal) -> &'static str {
 }
 
 /// The route template, or `unmatched`: raw paths would let scanners create unbounded series.
-pub(super) fn route_label<'a>(request: &Completed<'a>) -> &'a str {
-  request.route.unwrap_or("unmatched")
+pub(super) fn route_label(route: Option<&str>) -> &str {
+  route.unwrap_or("unmatched")
 }
 
 /// The method, or `_OTHER` for one that is neither standard nor a route's: clients can make up

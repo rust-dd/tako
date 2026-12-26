@@ -43,7 +43,7 @@ pub mod opentelemetry_backend {
     fn on_request_completed(&self, request: &Completed<'_>) {
       let labels = [
         KeyValue::new("method", method_label(request).to_owned()),
-        KeyValue::new("route", route_label(request).to_owned()),
+        KeyValue::new("route", route_label(request.route).to_owned()),
         KeyValue::new("status", request.status.as_str().to_owned()),
       ];
       self.http_requests_total.add(1, &labels);

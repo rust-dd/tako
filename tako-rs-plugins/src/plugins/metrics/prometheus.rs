@@ -1,3 +1,5 @@
+mod requests;
+
 use std::sync::Arc;
 
 use prometheus::Encoder;
@@ -14,8 +16,6 @@ use crate::plugins::metrics::MetricsPlugin;
 pub mod prometheus_backend {
   use std::sync::Arc;
 
-  use prometheus::HistogramOpts;
-  use prometheus::HistogramVec;
   use prometheus::IntCounterVec;
   use prometheus::Opts;
   use prometheus::Registry;
@@ -23,9 +23,8 @@ pub mod prometheus_backend {
   use tako_rs_core::router::Completed;
   use tako_rs_core::signals::Signal;
 
-  use super::super::recorder::method_label;
-  use super::super::recorder::route_label;
   use super::super::recorder::transport_label;
+  use super::requests::Requests;
   use crate::plugins::metrics::DEFAULT_LATENCY_BUCKETS_SEC;
   use crate::plugins::metrics::MetricsBackend;
 
@@ -51,9 +50,7 @@ pub mod prometheus_backend {
 
   pub struct PrometheusMetricsBackend {
     registry: Registry,
-    http_requests_total: IntCounterVec,
-    http_route_requests_total: IntCounterVec,
-    http_request_duration: HistogramVec,
+    requests: Requests,
     connections_opened_total: IntCounterVec,
     connections_closed_total: IntCounterVec,
   }
@@ -64,32 +61,10 @@ pub mod prometheus_backend {
       Self::with_buckets(registry, DEFAULT_LATENCY_BUCKETS_SEC.to_vec())
     }
 
-    /// Panics if registration fails for any reason other than the metric already existing.
+    /// Panics if the buckets are not ascending, or if registration fails for any reason other
+    /// than the metric already existing.
     pub fn with_buckets(registry: Registry, buckets: Vec<f64>) -> Self {
-      let http_requests_total = IntCounterVec::new(
-        Opts::new("tako_http_requests_total", "Total HTTP requests completed"),
-        &["method", "route", "status"],
-      )
-      .expect("failed to create http_requests_total metric");
-
-      let http_route_requests_total = IntCounterVec::new(
-        Opts::new(
-          "tako_route_requests_total",
-          "Total route-level HTTP requests completed",
-        ),
-        &["method", "route", "status"],
-      )
-      .expect("failed to create route_requests_total metric");
-
-      let http_request_duration = HistogramVec::new(
-        HistogramOpts::new(
-          "tako_http_request_duration_seconds",
-          "End-to-end HTTP request duration",
-        )
-        .buckets(buckets),
-        &["method", "route", "status"],
-      )
-      .expect("failed to create http_request_duration metric");
+      let requests = Requests::new(buckets);
 
       let connections_opened_total = IntCounterVec::new(
         Opts::new("tako_connections_opened_total", "Total connections opened"),
@@ -103,13 +78,7 @@ pub mod prometheus_backend {
       )
       .expect("failed to create connections_closed_total metric");
 
-      register_metric(&registry, &http_requests_total, "http_requests_total");
-      register_metric(
-        &registry,
-        &http_route_requests_total,
-        "http_route_requests_total",
-      );
-      register_metric(&registry, &http_request_duration, "http_request_duration");
+      register_metric(&registry, &requests, "http_requests");
       register_metric(
         &registry,
         &connections_opened_total,
@@ -123,9 +92,7 @@ pub mod prometheus_backend {
 
       Self {
         registry,
-        http_requests_total,
-        http_route_requests_total,
-        http_request_duration,
+        requests,
         connections_opened_total,
         connections_closed_total,
       }
@@ -138,21 +105,7 @@ pub mod prometheus_backend {
 
   impl MetricsBackend for Arc<PrometheusMetricsBackend> {
     fn on_request_completed(&self, request: &Completed<'_>) {
-      let labels = [
-        method_label(request),
-        route_label(request),
-        request.status.as_str(),
-      ];
-      self.http_requests_total.with_label_values(&labels).inc();
-      if request.route.is_some() {
-        (self.http_route_requests_total)
-          .with_label_values(&labels)
-          .inc();
-      }
-      // Prometheus wants seconds; whole microseconds keep the sum's digits few.
-      (self.http_request_duration)
-        .with_label_values(&labels)
-        .observe(request.elapsed.as_micros() as f64 / 1_000_000.0);
+      self.requests.record(request);
     }
 
     fn on_connection_opened(&self, signal: &Signal) {
