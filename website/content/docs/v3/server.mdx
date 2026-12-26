@@ -47,7 +47,8 @@ blocks until Ctrl+C or SIGTERM, then drains open connections.
 
 **Thread-per-core.** Each worker thread runs its own runtime and gets its own
 `SO_REUSEPORT` socket for every listener, so a connection stays on the core that
-accepted it. Settings:
+accepted it. Windows has no such option, so there the workers share one socket
+per listener, and one worker serves all of an `H3` or `Quic` listener. Settings:
 
 - `.workers(n)`: the number of workers, the number of logical CPUs by default.
 - `.pin_to_core(true)`: pins worker N to the Nth CPU the process may use. Off by

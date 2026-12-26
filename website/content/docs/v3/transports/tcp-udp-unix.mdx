@@ -110,7 +110,8 @@ fn main() -> Result<(), ServerError> {
 The UDP handler returns `()`, not a `Result` — there is no connection to tear
 down, so send errors are handled inside the handler (here ignored with `let _ =`).
 With `thread_per_core`, every worker binds its own `SO_REUSEPORT` socket on the
-port; on Linux the kernel spreads datagrams across them by sender address.
+port; on Linux the kernel spreads datagrams across them by sender address. On
+Windows the workers read from one shared socket.
 
 ## Unix domain sockets
 

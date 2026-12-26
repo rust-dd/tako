@@ -104,7 +104,8 @@ the listener's port, so a connection and its requests stay on one worker. A
 Linux, and one socket elsewhere; the thread that owns a socket serves its
 connections. See [Worker models](/docs/v3/server#worker-models). A
 `std::net::UdpSocket` from [socket activation](/docs/v3/server#socket-activation)
-gets one driver on either model, which serves all of the listener's connections.
+gets one driver on either model, which serves all of the listener's connections,
+and so does every HTTP/3 listener on Windows.
 
 At `max_connections`, a new QUIC connection is refused at once, and none is
 accepted once shutdown starts. `ConnInfo` carries the SNI the client sent.
