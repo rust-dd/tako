@@ -29,7 +29,6 @@ use super::wire::Idle;
 use super::wire::Linger;
 use super::wire::POLL_BUDGET;
 use super::wire::PollDate;
-use super::wire::Tick;
 use super::wire::WRITE_HIGH_WATER;
 use crate::body::InMemory;
 use crate::body::TakoBody;
@@ -40,6 +39,7 @@ mod batch;
 mod bodies;
 mod budget;
 mod handlers;
+mod keep_alive;
 mod slots;
 mod socket;
 mod uploads;
@@ -49,6 +49,7 @@ use batch::Batch;
 use bodies::Bodies;
 use budget::Budget;
 use handlers::Handlers;
+use keep_alive::KeepAlive;
 use socket::Socket;
 use uploads::Uploads;
 use wakes::Key;
@@ -60,7 +61,8 @@ pub struct H2Options {
   pub engine: Config,
   /// Response bytes a stream may have queued before its body is polled again.
   pub stream_buffer: usize,
-  /// PING interval; a PING still unanswered at the next one closes the connection.
+  /// PING interval. A client that neither answers nor sends anything until the next one loses
+  /// its connection; while the socket is full, it has three intervals to read some of it.
   pub keep_alive: Option<Duration>,
   /// A connection without a stream for 1 to 1.5 times this long gets a GOAWAY and closes;
   /// that includes one that never sends its preface.
@@ -117,7 +119,7 @@ struct Driver<S, M, F> {
   linger: Option<Linger>,
   date: PollDate,
   stream_buffer: usize,
-  keep_alive: Option<Tick>,
+  keep_alive: Option<KeepAlive>,
   idle: Option<Idle>,
   budget: Budget,
 }
@@ -143,21 +145,15 @@ where
       linger: None,
       date: PollDate::default(),
       stream_buffer: options.stream_buffer,
-      keep_alive: options.keep_alive.map(Tick::new),
+      keep_alive: options.keep_alive.map(KeepAlive::new),
       idle: options.idle_timeout.map(Idle::new),
       budget: Budget::new(options.max_stalled_bytes),
     }
   }
 
   fn poll_timers(&mut self, cx: &mut Context<'_>) {
-    if let Some(tick) = &mut self.keep_alive {
-      while tick.fired(cx) {
-        if self.engine.ping_outstanding() {
-          self.closing = true;
-          return;
-        }
-        self.engine.ping();
-      }
+    if let Some(keep_alive) = &mut self.keep_alive {
+      keep_alive.poll(&mut self.engine, cx);
     }
     let active = self.engine.active_streams() > 0 || !self.handlers.is_empty();
     if let Some(idle) = &mut self.idle {
@@ -206,8 +202,16 @@ where
     {
       self.read_closed = true;
       self.uploads.clear();
+    } else {
+      self.heard();
     }
     Poll::Ready(Ok(()))
+  }
+
+  fn heard(&mut self) {
+    if let Some(keep_alive) = &mut self.keep_alive {
+      keep_alive.heard();
+    }
   }
 
   fn dispatch(&mut self, batch: &mut Batch) {
@@ -407,6 +411,7 @@ where
 
   fn poll_connection(&mut self, batch: &mut Batch, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
     self.date.reset();
+    let mut held_back = self.engine.backlog() > 0;
     self.poll_timers(cx);
     if self.is_waiting() {
       self.wakes.begin(cx);
@@ -443,6 +448,10 @@ where
       }
       if self.socket.write(self.engine.output(), cx)? {
         self.budget.wrote();
+        // The socket was full, so it has room only because the client took bytes.
+        if std::mem::take(&mut held_back) {
+          self.heard();
+        }
       }
       if self.finished() {
         self.shed();
@@ -452,8 +461,15 @@ where
         }
         return linger.poll(&mut self.socket.io, cx);
       }
-      // Nothing else brings back bodies or reads that waited for the socket.
       let backlog = self.engine.backlog();
+      let lost = |keep_alive: &KeepAlive| keep_alive.is_lost(backlog > 0);
+      if self.keep_alive.as_ref().is_some_and(lost) {
+        return Poll::Ready(Err(io::Error::new(
+          io::ErrorKind::TimedOut,
+          "the client left a PING unanswered",
+        )));
+      }
+      // Nothing else brings back bodies or reads that waited for the socket.
       again |= self.bodies.has_due() && backlog < buffer || full && backlog < WRITE_HIGH_WATER;
       if !again && self.wakes.rest() {
         self.rest();

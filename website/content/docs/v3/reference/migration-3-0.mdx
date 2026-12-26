@@ -387,7 +387,9 @@ Unfinished bodies now share a [memory budget](/docs/v3/deployment#memory-budget)
   response byte once its client closed its side. 2.8 dropped such a request at
   once, which a zero timeout still does; `None` waits forever.
 - `h2_keep_alive_interval` works on both runtimes: a PING goes out each
-  interval, and a PING still unanswered at the next one closes the connection.
+  interval, and a client that neither answers nor sends anything until the next
+  one loses its connection. While response bytes wait for a full socket, it has
+  three intervals to read some of them.
 
 ## HTTP/1.1
 
