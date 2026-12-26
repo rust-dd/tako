@@ -87,24 +87,7 @@ impl Decoder {
       .and_then(|len| block.get(start..start.checked_add(len)?))
       .ok_or(DecodeError::Truncated)?;
     *pos += raw.len();
-    if raw.is_empty() {
-      return Ok(Bytes::new());
-    }
-    let room = if coded {
-      raw.len() * 8 / 5 + 1
-    } else {
-      raw.len()
-    };
-    if self.arena.capacity() - self.arena.len() < room {
-      self.arena.reserve(room.max(ARENA_BLOCK));
-    }
-    if !coded {
-      self.arena.extend_from_slice(raw);
-    } else if huffman::decode(raw, &mut self.arena).is_err() {
-      self.arena.clear();
-      return Err(DecodeError::Huffman);
-    }
-    Ok(self.arena.split().freeze())
+    huffman::string(raw, coded, &mut self.arena, ARENA_BLOCK).map_err(|_| DecodeError::Huffman)
   }
 }
 

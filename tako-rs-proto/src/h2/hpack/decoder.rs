@@ -1,3 +1,5 @@
+use std::ops::Range;
+
 use bytes::Bytes;
 use bytes::BytesMut;
 
@@ -16,9 +18,12 @@ pub struct Decoder {
   max_list_size: usize,
   /// Huffman output: strings are decoded here and split off, so they share one allocation.
   arena: BytesMut,
+  /// The strings of table entries, whose blocks only hold such strings: a small entry would
+  /// otherwise keep a whole read buffer or another request's strings alive.
+  table_arena: BytesMut,
 }
 
-/// Decoded Huffman bytes one arena allocation holds.
+/// String bytes one arena allocation holds.
 const ARENA_BLOCK: usize = 1024;
 
 impl Decoder {
@@ -31,6 +36,7 @@ impl Decoder {
       max_table_size,
       max_list_size,
       arena: BytesMut::new(),
+      table_arena: BytesMut::new(),
     }
   }
 
@@ -64,7 +70,7 @@ impl Decoder {
           sensitive: false,
         }
       } else if byte & 0x40 != 0 {
-        let (name, value) = self.literal(block, &mut pos, 6)?;
+        let (name, value) = self.table_literal(block, &mut pos)?;
         self.table.insert(name.clone(), value.clone());
         Field {
           name,
@@ -124,6 +130,31 @@ impl Decoder {
     };
     Ok((name, string(block, pos, &mut self.arena)?))
   }
+
+  /// A literal the table takes, with a name and value of their own.
+  fn table_literal(
+    &mut self,
+    block: &Bytes,
+    pos: &mut usize,
+  ) -> Result<(Bytes, Bytes), DecodeError> {
+    let arena = &mut self.table_arena;
+    let mut copy = |raw: &[u8], coded: bool| {
+      huffman::string(raw, coded, arena, ARENA_BLOCK).map_err(|_| DecodeError::Huffman)
+    };
+    let name = match integer(block, pos, 6)? {
+      0 => {
+        let (range, coded) = raw_string(block, pos)?;
+        copy(&block[range], coded)?
+      }
+      index @ 1..=61 => Bytes::from_static(STATIC[index - 1].0),
+      index => {
+        let entry = self.table.get(index - 62);
+        copy(&entry.ok_or(DecodeError::InvalidIndex)?.0, false)?
+      }
+    };
+    let (range, coded) = raw_string(block, pos)?;
+    Ok((name, copy(&block[range], coded)?))
+  }
 }
 
 fn integer(block: &[u8], pos: &mut usize, prefix: u8) -> Result<usize, DecodeError> {
@@ -150,6 +181,15 @@ fn integer(block: &[u8], pos: &mut usize, prefix: u8) -> Result<usize, DecodeErr
 }
 
 fn string(block: &Bytes, pos: &mut usize, arena: &mut BytesMut) -> Result<Bytes, DecodeError> {
+  let (range, coded) = raw_string(block, pos)?;
+  if !coded {
+    return Ok(block.slice(range));
+  }
+  huffman::string(&block[range], true, arena, ARENA_BLOCK).map_err(|_| DecodeError::Huffman)
+}
+
+/// Where the next string literal is in `block`, and whether it is Huffman-coded.
+fn raw_string(block: &[u8], pos: &mut usize) -> Result<(Range<usize>, bool), DecodeError> {
   let coded = block.get(*pos).ok_or(DecodeError::Truncated)? & 0x80 != 0;
   let len = integer(block, pos, 7)?;
   let start = *pos;
@@ -158,16 +198,5 @@ fn string(block: &Bytes, pos: &mut usize, arena: &mut BytesMut) -> Result<Bytes,
     .filter(|&end| end <= block.len())
     .ok_or(DecodeError::Truncated)?;
   *pos = end;
-  if !coded {
-    return Ok(block.slice(start..end));
-  }
-  let room = len * 8 / 5 + 1;
-  if arena.capacity() - arena.len() < room {
-    arena.reserve(room.max(ARENA_BLOCK));
-  }
-  if huffman::decode(&block[start..end], arena).is_err() {
-    arena.clear();
-    return Err(DecodeError::Huffman);
-  }
-  Ok(arena.split().freeze())
+  Ok((start..end, coded))
 }

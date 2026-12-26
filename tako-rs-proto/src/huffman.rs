@@ -1,6 +1,7 @@
 //! The Huffman code HPACK and QPACK share (RFC 7541, Appendix B; RFC 9204, section 4.1.2).
 
 use bytes::BufMut;
+use bytes::Bytes;
 use bytes::BytesMut;
 
 /// The input is not a valid Huffman string: an EOS symbol, or padding that is too long or not
@@ -119,9 +120,14 @@ const fn transitions() -> [u32; 256 * 16] {
 
 static TRANSITIONS: [u32; 256 * 16] = transitions();
 
+/// Bytes `len` coded ones may decode to; the shortest code takes 5 bits.
+const fn decoded_room(len: usize) -> usize {
+  len * 8 / 5 + 1
+}
+
 /// Appends the Huffman-decoded `src` to `out`.
-pub(crate) fn decode(src: &[u8], out: &mut BytesMut) -> Result<(), InvalidHuffman> {
-  out.reserve(src.len() * 8 / 5 + 1);
+fn decode(src: &[u8], out: &mut BytesMut) -> Result<(), InvalidHuffman> {
+  out.reserve(decoded_room(src.len()));
   let mut state = 0;
   let mut accept = true;
   for &byte in src {
@@ -138,6 +144,34 @@ pub(crate) fn decode(src: &[u8], out: &mut BytesMut) -> Result<(), InvalidHuffma
     }
   }
   if accept { Ok(()) } else { Err(InvalidHuffman) }
+}
+
+/// Copies a field string into `arena`, decoded if it is `coded`, and splits it off. Strings share
+/// blocks of at least `block` bytes, so most need no allocation.
+pub(crate) fn string(
+  raw: &[u8],
+  coded: bool,
+  arena: &mut BytesMut,
+  block: usize,
+) -> Result<Bytes, InvalidHuffman> {
+  if raw.is_empty() {
+    return Ok(Bytes::new());
+  }
+  let room = if coded {
+    decoded_room(raw.len())
+  } else {
+    raw.len()
+  };
+  if arena.capacity() < room && !arena.try_reclaim(room) {
+    *arena = BytesMut::with_capacity(room.max(block));
+  }
+  if !coded {
+    arena.extend_from_slice(raw);
+  } else if let Err(invalid) = decode(raw, arena) {
+    arena.clear();
+    return Err(invalid);
+  }
+  Ok(arena.split().freeze())
 }
 
 static CODES: [u32; 257] = codes();
