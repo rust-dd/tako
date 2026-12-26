@@ -134,7 +134,6 @@ pub struct Connection {
   calm: Calm,
   /// Highest stream ID still served after our GOAWAY.
   going_away: Option<u32>,
-  header_buf: BytesMut,
   /// Emptied field lists handed back by [`Connection::recycle_fields`].
   spare_fields: Vec<Vec<Field>>,
   /// Payload of our PING still waiting for its ACK.
@@ -169,7 +168,6 @@ impl Connection {
       block: None,
       calm: Calm::default(),
       going_away: None,
-      header_buf: BytesMut::new(),
       spare_fields: Vec::new(),
       ping: None,
     };
@@ -192,7 +190,6 @@ impl Connection {
     conn
   }
 
-  /// The buffer the adapter reads socket bytes into before calling [`Self::process`].
   /// Takes back a request's field list once its fields are moved out, so the next request
   /// head is decoded without allocating one. One batch opens at most the concurrent stream
   /// limit of streams, so that many lists are kept.
@@ -212,14 +209,21 @@ impl Connection {
       .unwrap_or_else(|| Vec::with_capacity(8))
   }
 
+  /// The buffer the adapter reads socket bytes into before calling [`Self::process`].
   pub fn input(&mut self) -> &mut BytesMut {
     &mut self.input
   }
 
-  /// Bytes to write to the socket; taking them also resets the control-frame flood counter.
+  /// Bytes to write to the socket; borrowing them also resets the control-frame flood counter.
   pub fn output(&mut self) -> &mut Output {
     self.calm.control = 0;
     &mut self.output
+  }
+
+  /// Bytes the socket has not taken yet.
+  #[must_use]
+  pub fn backlog(&self) -> usize {
+    self.output.len()
   }
 
   /// Streams opened by the peer that have not finished yet.
@@ -233,21 +237,19 @@ impl Connection {
     self.streams.shrink_to_fit();
   }
 
-  /// Frees the buffers, tables and streams of a connection that is over and whose output was
-  /// taken; it decodes and sends nothing more.
+  /// Frees the input, tables and streams of a connection that is over and whose output was
+  /// written; it decodes and sends nothing more.
   pub fn shed(&mut self) {
     if !matches!(self.phase, Phase::Closed(_)) {
       self.phase = Phase::Closed(Reason::NO_ERROR);
     }
     self.input = BytesMut::new();
-    self.output = Output::default();
     self.decoder = Decoder::new(0, 0);
     self.encoder = Encoder::new(0);
     self.streams = Streams::default();
     self.ready = VecDeque::new();
     self.held = 0;
     self.block = None;
-    self.header_buf = BytesMut::new();
     self.spare_fields = Vec::new();
   }
 

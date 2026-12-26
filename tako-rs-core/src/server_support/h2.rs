@@ -34,7 +34,6 @@ use super::wire::POLL_BUDGET;
 use super::wire::PollDate;
 use super::wire::Tick;
 use super::wire::WRITE_HIGH_WATER;
-use super::wire::Writer;
 use crate::body::BodySender;
 use crate::body::InMemory;
 use crate::body::TakoBody;
@@ -43,9 +42,11 @@ use crate::types::Response;
 
 mod budget;
 mod handlers;
+mod socket;
 
 use budget::Budget;
 use handlers::Handlers;
+use socket::Socket;
 
 /// HTTP/2 limits of [`super::serve_connection`].
 #[derive(Debug, Clone, Copy)]
@@ -130,7 +131,7 @@ fn take_whole_bodies(events: &mut [Event], open: &mut StreamSet, whole: &mut Str
 }
 
 struct Driver<S, M, F> {
-  io: S,
+  socket: Socket<S>,
   engine: Connection,
   start: M,
   events: Vec<Event>,
@@ -141,8 +142,6 @@ struct Driver<S, M, F> {
   /// Bodies that came whole in the batch, by stream.
   whole: StreamMap<Bytes>,
   bodies: Vec<(u32, TakoBody)>,
-  writer: Writer,
-  chunks: Vec<Bytes>,
   read_closed: bool,
   closing: bool,
   /// The engine failed on a protocol error.
@@ -164,7 +163,7 @@ where
 {
   fn new(io: S, options: H2Options, start: M) -> Self {
     Self {
-      io,
+      socket: Socket::new(io),
       engine: Connection::new(options.engine),
       start,
       events: Vec::new(),
@@ -173,8 +172,6 @@ where
       open: StreamSet::default(),
       whole: StreamMap::default(),
       bodies: Vec::new(),
-      writer: Writer::default(),
-      chunks: Vec::new(),
       read_closed: false,
       closing: false,
       failed: false,
@@ -227,7 +224,7 @@ where
       input.reserve(INPUT);
     }
     if ready!(tokio_util::io::poll_read_buf(
-      Pin::new(&mut self.io),
+      Pin::new(&mut self.socket.io),
       cx,
       input
     ))?
@@ -458,18 +455,6 @@ where
     progress
   }
 
-  /// Writes everything the engine produced; `Ok(true)` when some bytes went out.
-  fn poll_write(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<bool>> {
-    let output = self.engine.output();
-    if !output.is_empty() {
-      output.take(&mut self.chunks);
-      for chunk in self.chunks.drain(..) {
-        self.writer.push(chunk);
-      }
-    }
-    self.writer.poll_write(&mut self.io, cx)
-  }
-
   /// Drops all a finished connection holds but its socket, which may linger for a while.
   fn shed(&mut self) {
     self.engine.shed();
@@ -479,11 +464,10 @@ where
     self.open = StreamSet::default();
     self.whole = StreamMap::default();
     self.bodies = Vec::new();
-    self.chunks = Vec::new();
   }
 
   fn finished(&self) -> bool {
-    if !self.writer.is_idle() {
+    if self.engine.backlog() > 0 || !self.socket.is_flushed() {
       return false;
     }
     // A client that closed can neither finish a request body nor open a flow-control window,
@@ -503,7 +487,7 @@ where
       let mut progress = false;
       if !self.read_closed
         && !self.closing
-        && self.writer.backlog() < WRITE_HIGH_WATER
+        && self.engine.backlog() < WRITE_HIGH_WATER
         && let Poll::Ready(result) = self.poll_read(cx)
       {
         result?;
@@ -519,7 +503,7 @@ where
       progress |= self.handlers.take_woken(cx);
       progress |= self.respond_done();
       progress |= self.poll_bodies(cx);
-      if let Poll::Ready(result) = self.poll_write(cx) {
+      if let Poll::Ready(result) = self.socket.poll_write(self.engine.output(), cx) {
         progress |= result?;
       }
       if self.finished() {
@@ -528,7 +512,7 @@ where
         if self.failed {
           linger.cap();
         }
-        return linger.poll(&mut self.io, cx);
+        return linger.poll(&mut self.socket.io, cx);
       }
       if !progress {
         self.release_input();
@@ -567,9 +551,15 @@ where
   fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
     let this = self.get_mut();
     if let Some(linger) = &mut this.linger {
-      return linger.poll(&mut this.io, cx);
+      return linger.poll(&mut this.socket.io, cx);
+    }
+    if this.engine.backlog() == 0 {
+      *this.engine.output() = socket::take_output();
     }
     let poll = this.poll_connection(cx);
+    if this.engine.backlog() == 0 {
+      socket::give_back_output(std::mem::take(this.engine.output()));
+    }
     this.budget.charge(this.engine.held());
     poll
   }

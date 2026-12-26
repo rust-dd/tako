@@ -9,7 +9,6 @@ mod decode;
 mod encode;
 
 pub use decode::decode;
-pub use encode::data;
 pub use encode::data_head;
 pub use encode::goaway;
 pub use encode::headers;

@@ -31,7 +31,7 @@ use super::date::http_date_bytes;
 pub(crate) const WRITE_HIGH_WATER: usize = 1 << 20;
 /// Loop turns per poll before yielding, so one busy connection cannot starve its worker.
 pub(crate) const POLL_BUDGET: usize = 32;
-const MAX_IOV: usize = 64;
+pub(crate) const MAX_IOV: usize = 64;
 
 /// Chunks queued for the socket, written vectored without copying them together.
 #[derive(Debug, Default)]

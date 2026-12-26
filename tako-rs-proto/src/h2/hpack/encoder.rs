@@ -1,6 +1,4 @@
-use bytes::BufMut;
 use bytes::Bytes;
-use bytes::BytesMut;
 
 use super::static_table;
 use super::table::Table;
@@ -52,7 +50,7 @@ impl Encoder {
   }
 
   /// Starts a field block, signalling any table size change first (RFC 7541, section 4.2).
-  pub fn begin(&mut self, out: &mut BytesMut) {
+  pub fn begin(&mut self, out: &mut Vec<u8>) {
     if let Some((smallest, last)) = self.pending.take() {
       if smallest < last {
         integer(out, smallest, 5, 0x20);
@@ -61,7 +59,7 @@ impl Encoder {
     }
   }
 
-  pub fn status(&mut self, code: u16, out: &mut BytesMut) {
+  pub fn status(&mut self, code: u16, out: &mut Vec<u8>) {
     let index = match code {
       200 => 8,
       204 => 9,
@@ -85,7 +83,7 @@ impl Encoder {
   }
 
   /// Encodes one field; `name` must already be lowercase.
-  pub fn field(&mut self, name: &[u8], value: &[u8], sensitive: bool, out: &mut BytesMut) {
+  pub fn field(&mut self, name: &[u8], value: &[u8], sensitive: bool, out: &mut Vec<u8>) {
     let known = static_table::find(name, value);
     if sensitive {
       literal(out, 0x10, 4, known.map(|(index, _)| index), name, value);
@@ -111,28 +109,28 @@ impl Encoder {
   }
 }
 
-fn integer(out: &mut BytesMut, value: usize, prefix: u8, flags: u8) {
+fn integer(out: &mut Vec<u8>, value: usize, prefix: u8, flags: u8) {
   let max = (1usize << prefix) - 1;
   if value < max {
-    out.put_u8(flags | value as u8);
+    out.push(flags | value as u8);
     return;
   }
-  out.put_u8(flags | max as u8);
+  out.push(flags | max as u8);
   let mut rest = value - max;
   while rest >= 0x80 {
-    out.put_u8((rest & 0x7f) as u8 | 0x80);
+    out.push((rest & 0x7f) as u8 | 0x80);
     rest >>= 7;
   }
-  out.put_u8(rest as u8);
+  out.push(rest as u8);
 }
 
-fn string(out: &mut BytesMut, raw: &[u8]) {
+fn string(out: &mut Vec<u8>, raw: &[u8]) {
   integer(out, raw.len(), 7, 0x00);
-  out.put_slice(raw);
+  out.extend_from_slice(raw);
 }
 
 fn literal(
-  out: &mut BytesMut,
+  out: &mut Vec<u8>,
   flags: u8,
   prefix: u8,
   name_index: Option<usize>,
