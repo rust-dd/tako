@@ -9,8 +9,16 @@ use std::task::Waker;
 
 use smallvec::SmallVec;
 
-#[derive(Default)]
-struct Waiting(Mutex<SmallVec<[Waker; 2]>>);
+pub(crate) struct Waiting(Mutex<SmallVec<[Waker; 2]>>);
+
+impl Waiting {
+  fn add(&self, waker: &Waker) {
+    let mut waiting = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+    if !waiting.iter().any(|known| known.will_wake(waker)) {
+      waiting.push(waker.clone());
+    }
+  }
+}
 
 impl Wake for Waiting {
   fn wake(self: Arc<Self>) {
@@ -25,32 +33,39 @@ impl Wake for Waiting {
   }
 }
 
-pub(crate) struct Fanout {
-  waiting: Arc<Waiting>,
-  waker: Waker,
+/// One waiting task is woken directly; the shared list takes over once a second one waits.
+#[derive(Default)]
+pub(crate) enum Fanout {
+  #[default]
+  Nobody,
+  One(Waker),
+  Many(Arc<Waiting>, Waker),
 }
 
 impl Fanout {
-  pub(crate) fn new() -> Self {
-    let waiting = Arc::new(Waiting::default());
-    let waker = Waker::from(Arc::clone(&waiting));
-    Self { waiting, waker }
-  }
-
   /// Adds the task of `cx` to the waiters; poll the transport with the returned waker.
-  pub(crate) fn register(&self, cx: &Context<'_>) -> &Waker {
-    let mut waiting = self
-      .waiting
-      .0
-      .lock()
-      .unwrap_or_else(PoisonError::into_inner);
-    if !waiting.iter().any(|waker| waker.will_wake(cx.waker())) {
-      waiting.push(cx.waker().clone());
+  pub(crate) fn register<'a>(&'a mut self, cx: &Context<'_>) -> &'a Waker {
+    match self {
+      Self::Nobody => *self = Self::One(cx.waker().clone()),
+      Self::One(waker) if waker.will_wake(cx.waker()) => {}
+      Self::One(first) => {
+        let both = SmallVec::from_buf([first.clone(), cx.waker().clone()]);
+        let waiting = Arc::new(Waiting(Mutex::new(both)));
+        let waker = Waker::from(Arc::clone(&waiting));
+        *self = Self::Many(waiting, waker);
+      }
+      Self::Many(waiting, _) => waiting.add(cx.waker()),
     }
-    &self.waker
+    match self {
+      Self::One(waker) | Self::Many(_, waker) => waker,
+      Self::Nobody => unreachable!("registered above"),
+    }
   }
 
   pub(crate) fn wake_all(&self) {
-    self.waker.wake_by_ref();
+    match self {
+      Self::Nobody => {}
+      Self::One(waker) | Self::Many(_, waker) => waker.wake_by_ref(),
+    }
   }
 }

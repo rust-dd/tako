@@ -21,6 +21,7 @@ use crate::router::Locality;
 use crate::router::Shared;
 use crate::server_support::UpgradeRegistry;
 use crate::server_support::UpgradeSession;
+use crate::server_support::Watch;
 use crate::types::Request;
 use crate::types::Response;
 use crate::upgrade::OnUpgrade;
@@ -245,8 +246,8 @@ impl<H, L: Locality> Session<H, L> {
     Fut: Future<Output = ()>,
   {
     let lease = self.lease.take();
-    let registry = lease.as_ref().map(UpgradeSession::registry);
-    let run = self.run_socket(registry);
+    let stopping = lease.as_ref().map(UpgradeSession::stopping);
+    let run = self.run_socket(stopping);
 
     match lease {
       Some(lease) => lease.run(run).await,
@@ -254,39 +255,29 @@ impl<H, L: Locality> Session<H, L> {
     }
   }
 
-  async fn run_socket<Fut>(self, registry: Option<UpgradeRegistry>)
+  async fn run_socket<Fut>(self, mut stopping: Option<Watch>)
   where
     H: FnOnce(WebSocket<L>) -> Fut,
     Fut: Future<Output = ()>,
   {
     let upgraded = {
-      let stopping = async {
-        match &registry {
-          Some(registry) => registry.stopping().await,
-          None => std::future::pending().await,
-        }
-      };
-      let stopping = std::pin::pin!(stopping);
       let upgrade = std::pin::pin!(Self::upgrade(self.on_upgrade, self.upgrade_timeout));
-
-      match futures_util::future::select(upgrade, stopping).await {
-        Either::Left((Some(upgraded), _)) => upgraded,
-        _ => return,
+      match &mut stopping {
+        Some(stopping) => match futures_util::future::select(upgrade, stopping).await {
+          Either::Left((upgraded, _)) => upgraded,
+          Either::Right(_) => None,
+        },
+        None => upgrade.await,
       }
     };
+    let Some(upgraded) = upgraded else { return };
 
     let core = L::cell(Core::new(upgraded, self.config).under(self.terms));
     let socket = WebSocket::new(core.clone());
-    let mut driver = Driver::<L, _>::new(
-      core,
-      async move { (self.handler)(socket).await },
-      self.max_lifetime,
-    );
-    if let Some(registry) = registry {
-      driver = driver.with_shutdown(registry);
-    }
-
-    driver.await;
+    let handler = async move { (self.handler)(socket).await };
+    Driver::<L, _>::new(core, handler, self.max_lifetime)
+      .with_shutdown(stopping)
+      .await;
   }
 
   async fn upgrade(mut on_upgrade: OnUpgrade, timeout: Option<Duration>) -> Option<Upgraded> {
