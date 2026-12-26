@@ -31,7 +31,8 @@ use super::wake::Ready;
 const POLL_BUDGET: usize = 16;
 /// Receive batches per turn; responses to them go out before more is read.
 const RECV_BATCHES: usize = 2;
-/// quinn's `MAX_TRANSMIT_DATAGRAMS`: datagrams one connection sends before the next one's turn.
+/// Datagrams after which the next connection may send; checked between sends, so one full GSO
+/// batch is a turn.
 const TRANSMIT_BUDGET: usize = 20;
 
 /// The `ServerConfig` fields a driver reads.
@@ -384,7 +385,7 @@ impl<A: App, S: Socket, St: Future<Output = ()>, L: Locality> Driver<A, S, St, L
       let mut sent = 0;
       while sent < TRANSMIT_BUDGET && !udp.is_held() {
         udp.out.clear();
-        let max = udp.max_segments();
+        let max = udp.max_segments(quic.current_mtu());
         let Some(transmit) = quic.poll_transmit(now, max, &mut udp.out) else {
           break;
         };
