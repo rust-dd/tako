@@ -1,4 +1,7 @@
 use std::io;
+use std::io::Read;
+use std::io::Seek;
+use std::io::SeekFrom;
 use std::path::Path;
 use std::path::PathBuf;
 use std::time::SystemTime;
@@ -7,12 +10,14 @@ use bytes::Bytes;
 use futures_util::StreamExt;
 use futures_util::stream::BoxStream;
 
+use self::read_ahead::ReadAhead;
 use crate::body::TakoBody;
 
 pub(crate) mod conditional;
 pub(crate) mod date;
 pub(crate) mod etag;
 pub(crate) mod range;
+mod read_ahead;
 pub(crate) mod response;
 
 /// Bounded chunks of an open file; one opened on a compio thread is polled and dropped there.
@@ -28,7 +33,7 @@ pub(crate) struct OpenFile {
 }
 
 enum Source {
-  Tokio(tokio::fs::File),
+  File(std::fs::File),
   Read(Bytes),
   #[cfg(feature = "compio")]
   Compio(send_wrapper::SendWrapper<compio::fs::File>),
@@ -46,16 +51,10 @@ impl OpenFile {
     if crate::rt::on_compio() {
       return Self::open_compio(path).await;
     }
-    let file = tokio::fs::File::open(path).await?;
-    let metadata = file.metadata().await?;
-    if !metadata.is_file() {
-      return Err(not_regular());
-    }
-    Ok(Self {
-      source: Source::Tokio(file),
-      size: metadata.len(),
-      modified: metadata.modified().ok(),
-    })
+    let path = path.to_path_buf();
+    crate::rt::spawn_blocking(move || Self::open_blocking(&path, 0))
+      .await
+      .unwrap_or_else(|| Err(io::Error::other("opening the file failed")))
   }
 
   /// Opens `path` for a static response; off compio a blocking thread reads small files whole.
@@ -64,7 +63,7 @@ impl OpenFile {
     if crate::rt::on_compio() {
       return Self::open_compio(&path).await.ok();
     }
-    crate::rt::spawn_blocking(move || Self::open_blocking(&path).ok())
+    crate::rt::spawn_blocking(move || Self::open_blocking(&path, INLINE_READ_MAX).ok())
       .await
       .flatten()
   }
@@ -86,17 +85,17 @@ impl OpenFile {
     .await
   }
 
-  fn open_blocking(path: &Path) -> io::Result<Self> {
-    use std::io::Read;
+  /// Reads files of up to `inline` bytes whole.
+  fn open_blocking(path: &Path, inline: u64) -> io::Result<Self> {
     let file = std::fs::File::open(path)?;
     let metadata = file.metadata()?;
     if !metadata.is_file() {
       return Err(not_regular());
     }
     let modified = metadata.modified().ok();
-    if metadata.len() > INLINE_READ_MAX {
+    if metadata.len() > inline {
       return Ok(Self {
-        source: Source::Tokio(tokio::fs::File::from_std(file)),
+        source: Source::File(file),
         size: metadata.len(),
         modified,
       });
@@ -111,30 +110,25 @@ impl OpenFile {
   }
 
   /// The body for `length` bytes from `start`; a file already read becomes one buffer.
-  pub(crate) async fn into_body(self, start: u64, length: u64) -> io::Result<TakoBody> {
+  pub(crate) fn into_body(self, start: u64, length: u64) -> io::Result<TakoBody> {
     if let Source::Read(contents) = self.source {
       return Ok(TakoBody::from(
         contents.slice(start as usize..(start + length) as usize),
       ));
     }
-    Ok(TakoBody::from_stream(
-      self.into_stream(start, length).await?,
-    ))
+    Ok(TakoBody::from_stream(self.into_stream(start, length)?))
   }
 
-  pub(crate) async fn into_stream(self, start: u64, length: u64) -> io::Result<FileByteStream> {
+  pub(crate) fn into_stream(self, start: u64, length: u64) -> io::Result<FileByteStream> {
     match self.source {
-      Source::Tokio(mut file) => {
-        use tokio::io::AsyncReadExt;
-        use tokio::io::AsyncSeekExt;
-        if start != 0 {
-          file.seek(std::io::SeekFrom::Start(start)).await?;
-        }
-        Ok(tokio_util::io::ReaderStream::with_capacity(file.take(length), 64 * 1024).boxed())
+      Source::File(mut file) => {
+        // Only moves the cursor, so it does not block.
+        file.seek(SeekFrom::Start(start))?;
+        Ok(ReadAhead::new(file, length).boxed())
       }
       Source::Read(contents) => {
         let range = contents.slice(start as usize..(start + length) as usize);
-        Ok(futures_util::stream::once(std::future::ready(Ok(range))).boxed())
+        Ok(futures_util::stream::iter((!range.is_empty()).then_some(Ok(range))).boxed())
       }
       #[cfg(feature = "compio")]
       Source::Compio(file) => Ok(compio_stream(file, start, length)),

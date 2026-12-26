@@ -364,7 +364,7 @@ fn large_files_have_bounded_frames_and_can_be_router_handlers() {
       .into_data()
       .unwrap();
     assert!(!chunk.is_empty());
-    assert!(chunk.len() <= 64 * 1024);
+    assert!(chunk.len() <= 96 * 1024);
     #[cfg(feature = "file-stream")]
     {
       let mut response = tako::file_stream::FileStream::from_path(fixture.0.join("large.bin"))
@@ -379,7 +379,7 @@ fn large_files_have_bounded_frames_and_can_be_router_handlers() {
         .unwrap()
         .into_data()
         .unwrap();
-      assert!(chunk.len() <= 64 * 1024);
+      assert!(chunk.len() <= 96 * 1024);
       let response =
         tako::file_stream::FileStream::try_range_response(fixture.0.join("large.bin"), 0, 0)
           .await

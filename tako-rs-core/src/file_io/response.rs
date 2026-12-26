@@ -151,7 +151,7 @@ pub(crate) async fn respond(
       }
       if request.method != Method::HEAD {
         *response.body_mut() = match contents {
-          Contents::File(file) => file.into_body(start, length).await?,
+          Contents::File(file) => file.into_body(start, length)?,
           Contents::Memory(bytes) => {
             TakoBody::from(bytes.slice(start as usize..(start + length) as usize))
           }
