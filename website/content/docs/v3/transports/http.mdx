@@ -215,24 +215,31 @@ The `tls` feature works on its own; without `http2`, ALPN advertises only
 
 ## Peers that stop reading
 
-An HTTP/2 response goes out as fast as the client's flow-control window allows.
-A client that opens streams and never opens its window (CVE-2019-9517) would have
-the server run every handler and hold every response. `h2_max_stalled_bytes` on
-`ServerConfig`, 64 MiB by default, bounds this for the whole process:
+A streamed response body is produced only as fast as the client takes it: on
+HTTP/1.1 and HTTP/2, a body is not polled while 256 KiB of the connection's
+responses wait for its socket.
+
+An HTTP/2 response also waits for the client's flow-control windows. A client
+that opens streams and never opens its window (CVE-2019-9517), or opens it wide
+and never reads its socket, would have the server run every handler and hold
+every response. `h2_max_stalled_bytes` on `ServerConfig`, 64 MiB by default,
+bounds this for the whole process:
 
 - Under it, nothing changes.
 - Over it, a new stream is refused with `RST_STREAM(REFUSED_STREAM)` before its
-  handler runs, when its connection already holds response bytes its window keeps
-  back and the client opened no window in the last second. RFC 9113 §8.7 makes a
+  handler runs, when its connection holds response bytes and the client let none
+  of them out in the last second: it opened no window while bytes wait for one,
+  or its socket took nothing while bytes wait for that. RFC 9113 §8.7 makes a
   refused stream safe to retry.
+- Over it, streamed bodies also wait at 16 KiB per connection instead of 256 KiB.
 - A client that reads, and so keeps opening its window, keeps getting streams. So
   does a connection that holds nothing, such as a new one with its first stream.
 
-A response's bytes count while they wait for the window, and stop counting when
-they go out, when the stream is reset, and when the connection closes. A client
-that opens several streams at once while its window is already used up, before
-it has read anything, can see the later ones refused; browsers, Go and gRPC
-clients retry them. `None` turns the budget off.
+A response's bytes count while they wait for the window or the socket, and stop
+counting when they go out, when the stream is reset, and when the connection
+closes. A client that opens several streams at once while its window is already
+used up, before it has read anything, can see the later ones refused; browsers,
+Go and gRPC clients retry them. `None` turns the budget off.
 
 On Linux, HTTP listeners set `TCP_NOTSENT_LOWAT` to 16 KiB, and the sockets they
 accept inherit it: a socket stops taking responses once that much waits unsent,
