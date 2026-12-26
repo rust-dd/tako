@@ -86,7 +86,7 @@ async fn traceparent_propagates_inbound() {
   let mut router = Router::new();
   router.route(Method::GET, "/", |req: Request| async move {
     let ctx = req.extensions().get::<TraceContext>().cloned();
-    ctx.map(|c| c.trace_id).unwrap_or_default()
+    ctx.map(|c| c.trace_id.to_string()).unwrap_or_default()
   });
   router.middleware(Traceparent::new().into_middleware());
 

@@ -5,12 +5,20 @@
 //! traceparent: <version>-<trace-id>-<parent-id>-<flags>
 //! ```
 
+use std::fmt;
 use std::future::Future;
+use std::pin::Pin;
 
 use http::HeaderName;
 use http::HeaderValue;
-use tako_rs_core::middleware::Middleware;
+use tako_rs_core::extractors::Entries;
+use tako_rs_core::middleware::After;
+use tako_rs_core::middleware::Hook;
+use tako_rs_core::middleware::IntoMiddleware;
 use tako_rs_core::middleware::Next;
+use tako_rs_core::middleware::Step;
+use tako_rs_core::middleware::Storable;
+use tako_rs_core::middleware::from_hook;
 use tako_rs_core::router::Mode;
 use tako_rs_core::types::Request;
 use tako_rs_core::types::Response;
@@ -20,23 +28,81 @@ pub const TRACEPARENT: HeaderName = HeaderName::from_static("traceparent");
 /// Header carrying vendor-specific trace state.
 pub const TRACESTATE: HeaderName = HeaderName::from_static("tracestate");
 
-/// Ids are lowercase hex; `parent_id` is set only when a valid `traceparent` arrived.
+/// An id of `N` bytes, at most 16; displayed as lowercase hex.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Id<const N: usize>(pub [u8; N]);
+
+/// Shared by every span of a trace.
+pub type TraceId = Id<16>;
+/// One hop of a trace.
+pub type SpanId = Id<8>;
+
+impl<const N: usize> Id<N> {
+  /// `None` for anything but `2 * N` hex digits that are not all zero.
+  fn parse(hex: &[u8]) -> Option<Self> {
+    let mut id = [0; N];
+    if hex.len() != 2 * N {
+      return None;
+    }
+    for (byte, pair) in id.iter_mut().zip(hex.as_chunks::<2>().0) {
+      *byte = parse_byte(*pair)?;
+    }
+    (id != [0; N]).then_some(Self(id))
+  }
+
+  fn write_hex(&self, out: &mut [u8]) {
+    for (pair, byte) in out.as_chunks_mut::<2>().0.iter_mut().zip(self.0) {
+      *pair = hex_byte(byte);
+    }
+  }
+}
+
+impl<const N: usize> fmt::Display for Id<N> {
+  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    const { assert!(N <= 16) };
+    let mut hex = [0; 32];
+    self.write_hex(&mut hex);
+    f.pad(std::str::from_utf8(&hex[..2 * N]).expect("hex digits are ASCII"))
+  }
+}
+
+impl<const N: usize> fmt::Debug for Id<N> {
+  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    fmt::Display::fmt(self, f)
+  }
+}
+
+fn hex_byte(byte: u8) -> [u8; 2] {
+  const DIGITS: &[u8; 16] = b"0123456789abcdef";
+  [byte >> 4, byte & 15].map(|digit| DIGITS[usize::from(digit)])
+}
+
+fn parse_byte(pair: [u8; 2]) -> Option<u8> {
+  let [high, low] = pair.map(|digit| char::from(digit).to_digit(16));
+  Some((high? << 4 | low?) as u8)
+}
+
+/// `parent_id` is set only when a valid `traceparent` arrived.
 #[derive(Debug, Clone)]
 pub struct TraceContext {
-  /// 16 bytes, shared by every span of the trace.
-  pub trace_id: String,
-  /// 8 bytes, fresh for this hop.
-  pub span_id: String,
-  pub parent_id: Option<String>,
+  pub trace_id: TraceId,
+  /// Fresh for this hop.
+  pub span_id: SpanId,
+  pub parent_id: Option<SpanId>,
   /// Only the `sampled` bit is specified.
   pub flags: u8,
-  pub tracestate: Option<String>,
+  /// The inbound `tracestate` as it came, when it is visible ASCII.
+  pub tracestate: Option<HeaderValue>,
 }
 
 impl TraceContext {
   /// Renders the W3C `traceparent` wire format.
-  pub fn to_header(&self) -> String {
-    format!("00-{}-{}-{:02x}", self.trace_id, self.span_id, self.flags)
+  pub fn to_header(&self) -> HeaderValue {
+    let mut header = *b"00-00000000000000000000000000000000-0000000000000000-00";
+    self.trace_id.write_hex(&mut header[3..35]);
+    self.span_id.write_hex(&mut header[36..52]);
+    header[53..].copy_from_slice(&hex_byte(self.flags));
+    HeaderValue::from_bytes(&header).expect("hex digits and dashes are valid")
   }
 }
 
@@ -65,94 +131,78 @@ impl Traceparent {
   }
 }
 
-/// OS-random UUID v4 bytes as lowercase hex; `bytes` is at most 16.
-fn rand_hex(bytes: usize) -> String {
-  let mut hex = uuid::Uuid::new_v4().simple().to_string();
-  hex.truncate(bytes * 2);
-  hex
-}
-
-fn parse_traceparent(value: &str) -> Option<(String, String, u8)> {
-  // `00-<32 hex>-<16 hex>-<2 hex>`
-  let mut parts = value.split('-');
-  let version = parts.next()?;
-  if version != "00" {
+/// `00-<32 hex>-<16 hex>-<2 hex>`
+fn parse_traceparent(value: &HeaderValue) -> Option<(TraceId, SpanId, u8)> {
+  let value = value.as_bytes();
+  if value.len() != 55 || value[..3] != *b"00-" || value[35] != b'-' || value[52] != b'-' {
     return None;
   }
-  let trace_id = parts.next()?;
-  let parent_id = parts.next()?;
-  let flags = parts.next()?;
-  if parts.next().is_some() {
-    return None;
-  }
-  if trace_id.len() != 32 || !trace_id.chars().all(|c| c.is_ascii_hexdigit()) {
-    return None;
-  }
-  if parent_id.len() != 16 || !parent_id.chars().all(|c| c.is_ascii_hexdigit()) {
-    return None;
-  }
-  if flags.len() != 2 || !flags.chars().all(|c| c.is_ascii_hexdigit()) {
-    return None;
-  }
-  // All-zero trace-id / parent-id are invalid per spec.
-  if trace_id.bytes().all(|b| b == b'0') {
-    return None;
-  }
-  if parent_id.bytes().all(|b| b == b'0') {
-    return None;
-  }
-  let flags_u8 = u8::from_str_radix(flags, 16).ok()?;
   Some((
-    trace_id.to_ascii_lowercase(),
-    parent_id.to_ascii_lowercase(),
-    flags_u8,
+    Id::parse(&value[3..35])?,
+    Id::parse(&value[36..52])?,
+    parse_byte([value[53], value[54]])?,
   ))
 }
 
-impl<M: Mode> Middleware<M> for Traceparent {
-  fn call(&self, mut req: Request, next: Next<M>) -> impl Future<Output = Response> + 'static {
-    let emit_tracestate = self.emit_tracestate;
-    async move {
-      let inbound = req
-        .headers()
-        .get(TRACEPARENT)
-        .and_then(|v| v.to_str().ok())
-        .map(str::to_string);
-      let inbound_state = req
-        .headers()
-        .get(TRACESTATE)
-        .and_then(|v| v.to_str().ok())
-        .map(str::to_string);
+/// The first eight of 16 bytes from the system.
+fn half(bytes: [u8; 16]) -> SpanId {
+  let mut span = [0; 8];
+  span.copy_from_slice(&bytes[..8]);
+  Id(span)
+}
 
-      let parsed = inbound.as_ref().and_then(|h| parse_traceparent(h));
-      let (trace_id, parent_id, flags) = match parsed {
-        Some((tid, pid, fl)) => (tid, Some(pid), fl),
-        None => (rand_hex(16), None, 0u8),
-      };
-      let span_id = rand_hex(8);
+impl<M: Mode> Hook<M> for Traceparent {
+  /// `traceparent` and `tracestate` for the response.
+  type Carry = (HeaderValue, Option<HeaderValue>);
 
-      let ctx = TraceContext {
-        trace_id,
-        span_id,
-        parent_id,
-        flags,
-        tracestate: inbound_state.clone(),
-      };
-      let header_value = ctx.to_header();
-      req.extensions_mut().insert(ctx);
+  const ENTRIES: Entries = Entries::NONE;
 
-      let mut resp = next.run(req).await;
-      if let Ok(v) = HeaderValue::from_str(&header_value) {
-        resp.headers_mut().insert(TRACEPARENT, v);
-      }
-      if emit_tracestate
-        && let Some(state) = inbound_state
-        && let Ok(v) = HeaderValue::from_str(&state)
-      {
-        resp.headers_mut().insert(TRACESTATE, v);
-      }
+  fn before(&self, req: &mut Request) -> Result<Self::Carry, Response> {
+    let random = uuid::Uuid::new_v4().into_bytes();
+    let inbound = req.headers().get(TRACEPARENT).and_then(parse_traceparent);
+    let (trace_id, parent_id, flags) = match inbound {
+      Some((trace, parent, flags)) => (trace, Some(parent), flags),
+      None => (Id(random), None, 0),
+    };
+    let tracestate = (req.headers().get(TRACESTATE)).filter(|state| state.to_str().is_ok());
+    let context = TraceContext {
+      trace_id,
+      // A new trace's first span may share the trace's bytes, as with B3.
+      span_id: half(random),
+      parent_id,
+      flags,
+      tracestate: tracestate.cloned(),
+    };
+    let echo = context.tracestate.clone().filter(|_| self.emit_tracestate);
+    let header = context.to_header();
+    req.extensions_mut().insert(context);
+    Ok((header, echo))
+  }
 
-      resp
+  fn after(&self, (parent, state): Self::Carry, mut response: Response) -> After<M> {
+    let headers = response.headers_mut();
+    headers.insert(TRACEPARENT, parent);
+    if let Some(state) = state {
+      headers.insert(TRACESTATE, state);
     }
+    After::Ready(response)
+  }
+}
+
+impl<M: Mode> Storable<M> for Traceparent {
+  fn into_step(self) -> Step<M> {
+    Step::hook(self)
+  }
+}
+
+impl IntoMiddleware for Traceparent {
+  fn into_middleware(
+    self,
+  ) -> impl Fn(Request, Next) -> Pin<Box<dyn Future<Output = Response> + Send + 'static>>
+  + Clone
+  + Send
+  + Sync
+  + 'static {
+    from_hook(self)
   }
 }
