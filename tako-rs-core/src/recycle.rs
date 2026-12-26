@@ -4,6 +4,7 @@
 use std::cell::Cell;
 use std::cell::RefCell;
 use std::net::SocketAddr;
+use std::sync::Arc;
 
 use http::Extensions;
 use http::HeaderMap;
@@ -12,9 +13,10 @@ use http::request::Parts;
 use crate::conn_info::ConnInfo;
 use crate::extractors::body::BodyLimit;
 use crate::extractors::params::PathParams;
+use crate::router_state;
 use crate::router_state::MatchedPath;
 use crate::router_state::OriginalUriMarker;
-use crate::router_state::StateEntry;
+use crate::router_state::RouterState;
 
 /// Maps kept per thread; enough for the requests one worker has in flight.
 const DEPTH: usize = 16;
@@ -103,9 +105,9 @@ fn framework_entries(extensions: &mut Extensions) -> Entries {
     remaining -= usize::from(has(extensions));
   }
   if remaining > 0
-    && let Some(entry) = extensions.get_mut::<StateEntry>()
+    && let Some(state) = extensions.get_mut::<Arc<RouterState>>()
   {
-    entry.0 = None;
+    *state = router_state::placeholder();
     remaining -= 1;
   }
   if remaining == 0 {
@@ -144,7 +146,6 @@ mod tests {
   use crate::router_state::MatchedPath;
   use crate::router_state::OriginalUriMarker;
   use crate::router_state::RouterState;
-  use crate::router_state::StateEntry;
 
   fn peer() -> SocketAddr {
     "127.0.0.1:4000".parse().unwrap()
@@ -201,7 +202,7 @@ mod tests {
     let state = Arc::new(RouterState::new());
     let mut extensions = Extensions::new();
     extensions.insert(ConnInfo::tcp(peer()));
-    extensions.insert(StateEntry(Some(Arc::clone(&state))));
+    extensions.insert(Arc::clone(&state));
     recycle_extensions(extensions);
     assert_eq!(Arc::strong_count(&state), 1);
     let reused = take_extensions();

@@ -23,7 +23,6 @@ use crate::recycle;
 use crate::route::Route;
 use crate::router_state::MatchedPath;
 use crate::router_state::RouterState;
-use crate::router_state::StateEntry;
 use crate::types::Request;
 
 /// How [`Router::begin`] handled a request.
@@ -299,11 +298,12 @@ impl<M: Mode> Router<M> {
     }
   }
 
-  /// Sets the state and body entries for `route`, or for an unmatched request; recycling
-  /// already emptied the state entry of a used map.
+  /// Sets the state and body entries for `route`, or for an unmatched request.
   pub(super) fn set_route_entries(&self, extensions: &mut Extensions, route: Option<&Route<M>>) {
     if let Some(state) = self.state_for(route) {
       set_state(extensions, state);
+    } else if (extensions.get::<Arc<RouterState>>()).is_some_and(|state| state.is_placeholder()) {
+      extensions.remove::<Arc<RouterState>>();
     }
     let scoped = route.map(|route| &route.buffering);
     self.buffering.attach(scoped, extensions);
@@ -373,11 +373,11 @@ fn set_info(extensions: &mut Extensions, info: &ConnInfo) {
 }
 
 fn set_state(extensions: &mut Extensions, state: &Arc<RouterState>) {
-  let state = Some(Arc::clone(state));
-  match extensions.get_mut::<StateEntry>() {
-    Some(entry) => entry.0 = state,
+  let state = Arc::clone(state);
+  match extensions.get_mut::<Arc<RouterState>>() {
+    Some(current) => *current = state,
     None => {
-      extensions.insert(StateEntry(state));
+      extensions.insert(state);
     }
   }
 }
@@ -395,7 +395,7 @@ fn drop_unset(extensions: &mut Extensions, set: Entries) {
     extensions.remove::<MatchedPath>();
   }
   if !set.contains(Entries::STATE) {
-    extensions.remove::<StateEntry>();
+    extensions.remove::<Arc<RouterState>>();
   }
   if !set.contains(Entries::BODY_LIMIT) {
     extensions.remove::<BodyLimit>();
