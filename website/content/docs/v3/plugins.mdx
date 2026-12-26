@@ -114,10 +114,10 @@ compression, rate-limiter, idempotency and metrics plugins implement
   `hmac_signature::HmacSignature`, and `json_schema::JsonSchema`.
 
 Every one of them works on both router modes. `Csrf`, `JwtAuth` and
-`SessionMiddleware` are configurations: `wrap` turns them into `CsrfLayer`,
-`JwtLayer` and `SessionLayer`, which hold what each request needs. `RequestId`
-and `SecurityHeaders` are [hooks](/docs/v3/middleware#hooks), so they need no
-future of their own.
+`SessionMiddleware` are configurations: `wrap` turns them into the layer that
+runs. `RequestId`, `SecurityHeaders`, `AccessLog`, `Traceparent` and
+`CircuitBreaker` are [hooks](/docs/v3/middleware#hooks), so they need no future
+of their own, and neither does a `JwtAuth` that waits for nothing.
 
 **Plugins** (`tako::plugins::*`):
 

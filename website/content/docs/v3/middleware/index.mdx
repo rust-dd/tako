@@ -121,15 +121,16 @@ router.wrap(Tag("v1"));
 
 `wrap` takes any `Storable<M>`: a `Middleware<M>`, or a configuration that
 builds one. `Csrf`, `JwtAuth`, `SessionMiddleware` and `IdempotencyPlugin` are
-such configurations; `wrap` prepares them once into `CsrfLayer`, `JwtLayer`,
-`SessionLayer` and `IdempotencyLayer`, which hold what each request needs.
-`RequestId` and `SecurityHeaders` are [hooks](#hooks), which `wrap` takes too.
-Every other bundled middleware implements `Middleware<M>` directly.
+such configurations; `wrap` prepares them once into the layer that runs.
+`RequestId`, `SecurityHeaders`, `AccessLog`, `Traceparent` and `CircuitBreaker`
+are [hooks](#hooks), which `wrap` takes too, and `JwtAuth` becomes one unless it
+has a key provider or an introspection. Every other bundled middleware
+implements `Middleware<M>` directly.
 
 ### `IntoMiddleware`
 
 The 2.x registration still compiles. Every shared-router `Middleware`, each of
-those four configurations and both hooks implement `IntoMiddleware`, so
+those four configurations and each of the hooks implement `IntoMiddleware`, so
 `router.middleware(x.into_middleware())` registers it as a closure:
 
 ```rust
