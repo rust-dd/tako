@@ -315,6 +315,7 @@ impl Connection {
       && !stream.send_open
       && stream.pending.is_empty()
     {
+      // Any earlier, and the client would lose the response (RFC 9113, section 8.1).
       self.remove_stream(id);
       self.send_reset(id, Reason::NO_ERROR);
     }

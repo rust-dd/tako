@@ -313,8 +313,8 @@ impl Connection {
     self.flush_connection_window();
   }
 
-  /// The rest of this stream's request body is read and dropped, still checked against its
-  /// `content-length`; once its window runs out the peer gets `RST_STREAM(NO_ERROR)`.
+  /// Drops the rest of this stream's request body, still checked against its `content-length`.
+  /// With the response complete and the window used up, the peer gets `RST_STREAM(NO_ERROR)`.
   pub fn stop_receiving(&mut self, stream_id: u32) {
     if let Some(stream) = self.streams.get_mut(&stream_id)
       && stream.recv == Recv::Open

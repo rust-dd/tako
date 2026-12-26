@@ -129,12 +129,7 @@ impl Connection {
     }
     if discarding {
       self.unreleased += data.flow_len;
-      if stream.recv != Recv::Closed && stream.recv_window <= 0 {
-        self.remove_stream(id);
-        self.send_reset(id, Reason::NO_ERROR);
-      } else {
-        self.finish_if_done(id);
-      }
+      self.finish_if_done(id);
       return Ok(());
     }
     let padding = data.flow_len as usize - data.payload.len();
