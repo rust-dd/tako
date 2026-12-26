@@ -3,6 +3,7 @@
 use std::future::Future;
 use std::time::Duration;
 
+use super::Mode;
 use super::Router;
 use super::dispatch::empty_status_response;
 use crate::types::Request;
@@ -15,22 +16,10 @@ pub(super) async fn run_with_timeout(
   let Some(duration) = timeout_duration else {
     return Ok(work.await);
   };
-  #[cfg(not(feature = "compio"))]
-  {
-    tokio::time::timeout(duration, work).await.map_err(|_| ())
-  }
-  #[cfg(feature = "compio")]
-  {
-    let sleep = std::pin::pin!(compio::time::sleep(duration));
-    let work = std::pin::pin!(work);
-    match futures_util::future::select(work, sleep).await {
-      futures_util::future::Either::Left((response, _)) => Ok(response),
-      futures_util::future::Either::Right(((), _)) => Err(()),
-    }
-  }
+  crate::rt::timeout(duration, work).await.map_err(|_| ())
 }
 
-impl Router {
+impl<M: Mode> Router<M> {
   pub(super) fn snapshot_for_timeout(&self, req: &Request) -> Option<Request> {
     self.timeout_fallback.as_ref().map(|_| {
       let mut saved = Request::default();

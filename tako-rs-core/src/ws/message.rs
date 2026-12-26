@@ -119,6 +119,8 @@ impl CloseCode {
   pub const EXTENSION: Self = Self(1010);
   /// 1011: the server hit an unexpected condition.
   pub const INTERNAL: Self = Self(1011);
+  /// 1013: the server is overloaded; the client may try again later.
+  pub const TRY_AGAIN_LATER: Self = Self(1013);
 
   pub const fn new(code: u16) -> Self {
     Self(code)

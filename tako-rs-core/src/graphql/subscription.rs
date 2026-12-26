@@ -11,10 +11,10 @@ use async_graphql::http::default_on_ping;
 use http::HeaderValue;
 use http::StatusCode;
 use http::header;
-use hyper::upgrade::OnUpgrade;
 
 use super::GraphQLWebSocket;
 use crate::body::TakoBody;
+use crate::extractors::body::Terms;
 use crate::responder::Responder;
 use crate::types::Request;
 use crate::types::Response;
@@ -141,7 +141,7 @@ where
       on_ping,
       keepalive_timeout,
     } = self;
-    if let Some(on_upgrade) = request.extensions_mut().remove::<OnUpgrade>() {
+    if let Some(on_upgrade) = crate::upgrade::on(&mut request) {
       let lease = match request
         .extensions()
         .get::<crate::server_support::UpgradeRegistry>()
@@ -153,7 +153,8 @@ where
         None => None,
       };
 
-      ws::spawn_session(on_upgrade, lease, move |socket| {
+      let terms = Terms::of(request.extensions());
+      ws::spawn_session(on_upgrade, lease, terms, move |socket| {
         GraphQLWebSocket::new(socket, executor, protocol)
           .with_data(data)
           .on_connection_init(on_connection_init)

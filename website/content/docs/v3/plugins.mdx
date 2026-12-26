@@ -1,0 +1,165 @@
+---
+title: Plugins
+description: The tako-rs-plugins crate — bundled middleware and plugins, the plugins feature flag, and how plugins differ from middleware.
+category: plugin
+crate: tako-rs-plugins
+since: 2.0.0
+status: stable
+features: [plugins]
+---
+
+# Plugins
+
+`tako-rs-plugins` is the crate that ships Tako's concrete middleware and
+plugins. The *traits* (`Middleware`, `Hook`, `IntoMiddleware`, `Next`,
+`TakoPlugin`) live in `tako-rs-core`; this crate hosts the ready-to-use
+implementations, re-exported through the umbrella crate under `tako::middleware::*` and
+`tako::plugins::*`.
+
+## Middleware vs. plugin
+
+Tako has two extension mechanisms, and the catalog uses both. Knowing which is
+which tells you how to register it.
+
+| | Middleware | Plugin |
+|---|---|---|
+| Trait | `Middleware<M>`, `Hook<M>`, or a closure | `TakoPlugin<M>` |
+| Shape | `call(&self, req, next)` wrapping the rest of the chain, or a hook's `before` and `after` around it | `setup(&self, router)` that installs onto the router |
+| Register | `router.wrap(x)` or `route.wrap(x)`; hooks with `.hook(..)`; closures with `.middleware(..)` | `router.plugin(x)` or `route.plugin(x)` |
+| Typical job | inspect / transform a single request-response | install middleware once, with setup that can fail |
+
+A **middleware** sits directly in the request path: it gets a `Request` and a
+`Next`, and either calls `next.run(req).await` or returns early. A **plugin** is
+a setup step: its `setup` runs once and registers middleware or
+[hooks](/docs/v3/middleware#hooks) on the `&Router` it receives, and an error
+from it stops the server at `start`.
+Routes and state need `&mut Router`, so a config type that mounts them does so
+itself before it registers its plugin: `PrometheusMetricsConfig::install` adds
+the `/metrics` route and the registry state, then the metrics plugin.
+
+```rust
+use tako::middleware::request_id::RequestId;
+use tako::plugins::cors::CorsBuilder;
+
+// Middleware: build it, wrap the router with it.
+router.wrap(RequestId::new());
+
+// Plugin: build it, register it directly.
+router.plugin(CorsBuilder::new().build());
+```
+
+Both can be scoped: `Router::wrap` / `Router::plugin` apply globally, while
+`Route::wrap` / `Route::plugin` apply to a single route. A router plugin's
+`setup` runs once, when the server starts or on the first request; a route
+plugin's runs on the route's first request, against a scratch router whose
+middleware then moves to the route. The 2.x form
+`router.middleware(x.into_middleware())` still compiles, through a blanket
+`IntoMiddleware` impl for every shared-router `Middleware`. See
+[Middleware](/docs/v3/middleware#named-middleware).
+
+## Router modes
+
+`TakoPlugin<M: Mode = Shared>` takes the router's mode, so `TakoPlugin` alone
+means a plugin for the shared `Router`. Its `setup` receives a `&Router<M>`:
+
+```rust
+use anyhow::Result;
+use tako::middleware::request_id::RequestId;
+use tako::plugins::TakoPlugin;
+use tako::router::{Mode, Router};
+
+#[derive(Clone)]
+struct Tracing;
+
+impl<M: Mode> TakoPlugin<M> for Tracing
+where
+  RequestId: tako::middleware::Storable<M>,
+{
+  fn name(&self) -> &'static str {
+    "tracing"
+  }
+
+  fn setup(&self, router: &Router<M>) -> Result<()> {
+    router.wrap(RequestId::new());
+    Ok(())
+  }
+}
+```
+
+The `where` clause states that `RequestId` can be stored on a router of mode
+`M`, as the bundled plugins do for their own middleware.
+
+A plugin must be `Clone + Send + Sync + 'static` to register. The bundled CORS,
+compression, rate-limiter, idempotency and metrics plugins implement
+`TakoPlugin<M>` for both modes, so they also work on a
+[local router](/docs/v3/local-router).
+
+## What's bundled
+
+**Middleware** (`tako::middleware::*`):
+
+- **Auth** — `basic_auth::BasicAuth`, `bearer_auth::BearerAuth`,
+  `api_key_auth::ApiKeyAuth`, `jwt_auth::JwtAuth`. See
+  [Authentication](/docs/v3/middleware/auth).
+- **Security** — `csrf::Csrf`, `session::SessionMiddleware`,
+  `security_headers::SecurityHeaders`, `body_limit::BodyLimit`. See
+  [Security](/docs/v3/middleware/security).
+- **Observability** — `request_id::RequestId`, `upload_progress::UploadProgress`,
+  `access_log::AccessLog`, `traceparent::Traceparent`. See
+  [Metrics & Observability](/docs/v3/middleware/metrics).
+- **Cross-cutting** — `etag::ETag`, `timeout::Timeout` (not built with
+  `compio`), `tenant::TenantMiddleware`, `circuit_breaker::CircuitBreaker`,
+  `problem_json::ProblemJson`, `healthcheck::Healthcheck`,
+  `alt_svc::AltSvc`, plus feature-gated `ip_filter::IpFilter`,
+  `hmac_signature::HmacSignature`, and `json_schema::JsonSchema`.
+
+Every one of them implements `Middleware<M>` for both router modes. `Csrf`,
+`JwtAuth` and `SessionMiddleware` are configurations: `wrap` turns them into
+`CsrfLayer`, `JwtLayer` and `SessionLayer`, which hold what each request needs.
+
+**Plugins** (`tako::plugins::*`):
+
+- `cors::CorsBuilder`, `compression::CompressionBuilder`,
+  `rate_limiter::RateLimiterBuilder`, `idempotency::IdempotencyBuilder` — see
+  [Traffic](/docs/v3/middleware/traffic). Their `build()` returns
+  `CorsPlugin`, `CompressionPlugin`, `RateLimiterPlugin` and
+  `IdempotencyPlugin`, which register `CorsLayer`, `CompressionLayer`,
+  `RateLimiterLayer` and `IdempotencyLayer`. `CompressionLayer` is a hook, so
+  a response it leaves as it is costs no allocation.
+- `metrics::{PrometheusMetricsConfig, OtelMetricsConfig}` — see
+  [Metrics & Observability](/docs/v3/middleware/metrics).
+
+## Enabling the set
+
+Most of the middleware (auth, CSRF, sessions, security headers, request ID,
+body limit, upload progress) compile without any extra flag. The **plugins** —
+CORS, compression, rate limiter, idempotency — require the `plugins` feature:
+
+```toml
+[dependencies]
+tako-rs = { git = "https://github.com/rust-dd/tako", branch = "v3", features = ["plugins"] }
+```
+
+A few capabilities layer on top of `plugins`:
+
+| Feature | Adds |
+|---|---|
+| `plugins` | CORS, compression (gzip/brotli/deflate), rate limiter, idempotency |
+| `zstd` | zstd compression in the compression plugin |
+| `metrics-prometheus` | Prometheus metrics export (pulls in `signals`) |
+| `metrics-opentelemetry` | OpenTelemetry metrics export (pulls in `signals`) |
+
+`metrics-prometheus` and `metrics-opentelemetry` both imply `plugins` and
+`signals`. See the [feature reference](/docs/v3/reference/features) for the
+complete graph.
+
+## Stores
+
+Stateful middleware — sessions, rate limiting, idempotency, JWKS rotation, CSRF
+— keep their persistence behind the `tako_rs_plugins::stores` traits. The
+default backend is an in-process `scc::HashMap`; companion crates can implement
+the same traits to move state into Redis or Postgres without changing any
+handler or middleware code.
+
+For how the chain is assembled and ordered, start with the
+[middleware model](/docs/v3/middleware).

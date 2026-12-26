@@ -1,9 +1,11 @@
 use anyhow::Result;
 use serde::Serialize;
+use tako::Backend;
 use tako::Method;
+use tako::Server;
 use tako::extractors::json::Json;
 use tako::router::Router;
-use tokio::net::TcpListener;
+use tako::server::Http1;
 
 #[derive(Serialize)]
 pub struct HealthCheck {
@@ -16,19 +18,14 @@ async fn health() -> Json<HealthCheck> {
   })
 }
 
-#[tokio::main]
-async fn main() -> Result<()> {
-  let listener = TcpListener::bind("127.0.0.1:8080").await?;
-
+fn main() -> Result<()> {
   let mut router = Router::new();
   router.route(Method::GET, "/health", health);
 
-  tako::Server::builder()
-    .build()
-    .spawn_http(listener, router)
-    .result()
-    .await
-    .expect("HTTP server failed");
+  Server::builder()
+    .thread_per_core(Backend::Tokio)
+    .listen(Http1, "127.0.0.1:8080")
+    .serve(router)?;
 
   Ok(())
 }

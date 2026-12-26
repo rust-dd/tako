@@ -39,7 +39,7 @@ impl From<ServerConfigError> for std::io::Error {
 }
 
 impl ServerConfig {
-  /// Validates limits and deadlines before startup.
+  /// Validates limits and deadlines before startup, and the size in `TAKO_MEMORY_BUDGET`.
   ///
   /// Zero shutdown and handshake deadlines expire immediately; zero disables HTTP/3 idle timeout.
   /// Protocol stream, header, and send-buffer limits may also be zero.
@@ -60,6 +60,15 @@ impl ServerConfig {
       ));
     }
 
+    if let Some(size) = self.h3_socket_buffer
+      && (size == 0 || i32::try_from(size).is_err())
+    {
+      return Err(ServerConfigError::new(
+        "h3_socket_buffer",
+        "must be between 1 and i32::MAX",
+      ));
+    }
+
     if let Some(timeout) = self.h3_max_idle_timeout
       && timeout.as_millis() > (1_u128 << 62) - 1
     {
@@ -68,6 +77,9 @@ impl ServerConfig {
         "must fit in a QUIC variable-length integer of milliseconds",
       ));
     }
+
+    tako_rs_core::budget::check_env()
+      .map_err(|reason| ServerConfigError::new(tako_rs_core::budget::MEMORY_BUDGET_ENV, reason))?;
 
     let now = Instant::now();
     for (field, timeout) in [

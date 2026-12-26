@@ -1,0 +1,74 @@
+use std::path::PathBuf;
+
+use http::HeaderValue;
+use http::StatusCode;
+
+use crate::file_io::OpenFile;
+use crate::file_io::response;
+use crate::responder::Responder;
+use crate::types::Request;
+use crate::types::Response;
+
+/// One file with cache validators and byte ranges, served whatever the request path.
+#[doc(alias = "serve_file")]
+pub struct ServeFile {
+  path: PathBuf,
+  cache_control: Option<HeaderValue>,
+}
+
+#[must_use]
+pub struct ServeFileBuilder {
+  file: ServeFile,
+}
+
+impl ServeFileBuilder {
+  /// The path is used as is, without traversal checks.
+  pub fn new(path: impl Into<PathBuf>) -> Self {
+    Self {
+      file: ServeFile {
+        path: path.into(),
+        cache_control: None,
+      },
+    }
+  }
+
+  /// Set Cache-Control on successful and not-modified responses.
+  pub fn cache_control(mut self, value: HeaderValue) -> Self {
+    self.file.cache_control = Some(value);
+    self
+  }
+
+  pub fn build(self) -> ServeFile {
+    self.file
+  }
+}
+
+impl ServeFile {
+  pub fn builder(path: impl Into<PathBuf>) -> ServeFileBuilder {
+    ServeFileBuilder::new(path)
+  }
+
+  /// Serves GET and HEAD and answers other methods with 405.
+  pub async fn handle(&self, request: Request) -> Response {
+    let (parts, _) = request.into_parts();
+    if let Some(response) = response::method_error(&parts) {
+      return response;
+    }
+    let Some(file) = OpenFile::open_static(self.path.clone()).await else {
+      return StatusCode::NOT_FOUND.into_response();
+    };
+    response::serve(
+      file,
+      &self.path,
+      None,
+      false,
+      self.cache_control.as_ref(),
+      &parts,
+    )
+    .await
+    .unwrap_or_else(|error| {
+      tracing::debug!(%error, "could not stream static file");
+      StatusCode::INTERNAL_SERVER_ERROR.into_response()
+    })
+  }
+}

@@ -1,0 +1,156 @@
+---
+title: State
+description: Share database pools, configuration, and handles with handlers via per-router State<T> or process-global state in Tako.
+category: guide
+since: 2.0.0
+status: stable
+crate: tako-rs-core
+---
+
+# State
+
+Tako gives handlers access to shared application state — database
+pools, configuration, signal arbiters, queue handles — through two
+mechanisms:
+
+- **Per-router state** via `Router::with_state(value)`. Each `Router`
+  carries its own typed store, so two routers in the same process can
+  hold different values of the same type.
+- **Process-global state** via `tako::state::{get_or_init_state, get_state}`.
+  The store is keyed by `TypeId`, so there is only one slot per `T` per
+  process.
+
+The `State<T>` extractor reads from the per-router store first and
+falls back to the process-global store, so most code only needs to
+care about one of the two paths at a time.
+
+## Per-router state (recommended)
+
+```rust
+use tako::Method;
+use tako::extractors::state::State;
+use tako::responder::Responder;
+use tako::router::Router;
+use tako::server::Http;
+use tako::{Backend, Server, ServerError};
+
+#[derive(Clone)]
+struct AppConfig {
+  greeting: &'static str,
+}
+
+async fn hello(State(cfg): State<AppConfig>) -> impl Responder {
+  format!("{}, world!", cfg.greeting)
+}
+
+fn main() -> Result<(), ServerError> {
+  let mut router = Router::new();
+  router.with_state(AppConfig { greeting: "Hello" });
+  router.route(Method::GET, "/", hello);
+
+  Server::builder()
+    .thread_per_core(Backend::Tokio)
+    .listen(Http, "127.0.0.1:8080")
+    .serve(router)
+}
+```
+
+`with_state` writes into the router's `Arc<RouterState>`. The
+`State<T>` extractor surfaces the stored value as a `tako::state::StateRef<T>`,
+which derefs to `T`; a missing value answers `500`. Values must be
+`Clone + Send + Sync + 'static`, on [local routers](/docs/v3/local-router) too.
+When no caller ever invoked `with_state`, the router skips attaching its state
+to requests.
+
+Each worker thread keeps its own handle to every value it has read, so
+extracting `State<T>` takes no lock and changes no reference count that other
+workers touch. A later `with_state` or `router_state().insert(...)` reaches the
+next request on every thread. `StateRef::to_arc(&value)` returns the stored
+`Arc<T>` for code that needs one; its count is the one all threads share.
+
+Prefer `State<T>` to a value captured in a handler closure: the closure is
+cloned for every request, so a captured `Arc` counts every request on every
+worker in one place.
+
+You can call `with_state` multiple times, once per type:
+
+```rust
+let mut router = Router::new();
+router
+  .with_state(db_pool)
+  .with_state(redis_pool)
+  .with_state(metrics);
+```
+
+Each handler can extract any subset:
+
+```rust
+async fn handler(
+  State(db): State<DbPool>,
+  State(metrics): State<MetricsHandle>,
+) -> impl Responder { ... }
+```
+
+## Multiple routers, distinct state
+
+Every listener of one server shares its router. To serve two routers — for
+example a public API on port `8080` and an internal admin API on `8081`, each
+with its own state — start two servers:
+
+```rust
+let mut public = Router::new();
+public.with_state(public_cfg);
+public.get("/", hello);
+
+let mut admin = Router::new();
+admin.with_state(admin_cfg);
+admin.get("/metrics", scrape_metrics);
+
+let admin_server = Server::builder()
+  .thread_per_core(Backend::Tokio)
+  .workers(1)
+  .listen(Http, "127.0.0.1:8081")
+  .start(admin)?;
+
+// Blocks until Ctrl+C or SIGTERM, then drains the public server.
+Server::builder()
+  .thread_per_core(Backend::Tokio)
+  .listen(Http, "0.0.0.0:8080")
+  .serve(public)?;
+
+admin_server.trigger();
+admin_server.wait()?;
+```
+
+Both routers carry an `AppConfig`, but the values differ. A nested router
+keeps its own state too: `nest` layers the child's store over the parent's.
+See [Server](/docs/v3/server#starting-and-stopping) for `start`, `trigger`
+and `wait`.
+
+## Process-global state
+
+The global store is useful when you don't have a `Router` in hand
+(background tasks, signal handlers, queue workers):
+
+```rust
+use tako::state::{get_or_init_state, get_state};
+
+#[derive(Clone)]
+struct Counter(u64);
+
+get_or_init_state(|| Counter(0));
+
+// later, from a background task:
+if let Some(counter) = get_state::<Counter>() {
+  println!("count = {}", counter.0);
+}
+```
+
+`get_or_init_state` stores the value its closure returns the first time
+a `T` is requested and returns the stored `Arc<T>` afterwards;
+`get_state::<T>()` returns `Option<Arc<T>>`. Because the store is global
+and keyed by `TypeId`, there is one value per type per process. Reach for
+`with_state` whenever the value belongs to a single router.
+
+See [`examples/with-state`](https://github.com/rust-dd/tako/tree/v3/examples/with-state)
+for a runnable demonstration.

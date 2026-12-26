@@ -83,6 +83,10 @@ pub enum ProtocolError {
   },
   /// The peer closed the transport without a close frame.
   ResetWithoutClosingHandshake,
+  /// The [memory budget](crate::budget) had no room left for the message in progress.
+  Overloaded,
+  /// A message arrived slower than its [`BodyPace`](crate::extractors::body::BodyPace).
+  TooSlow,
 }
 
 impl ProtocolError {
@@ -90,6 +94,8 @@ impl ProtocolError {
     match self {
       Self::InvalidUtf8 => CloseCode::INVALID_PAYLOAD,
       Self::FrameTooLarge { .. } | Self::MessageTooLarge { .. } => CloseCode::TOO_BIG,
+      Self::Overloaded => CloseCode::TRY_AGAIN_LATER,
+      Self::TooSlow => CloseCode::POLICY,
       _ => CloseCode::PROTOCOL_ERROR,
     }
   }
@@ -118,6 +124,8 @@ impl fmt::Display for ProtocolError {
       Self::ResetWithoutClosingHandshake => {
         f.write_str("connection reset without a closing handshake")
       }
+      Self::Overloaded => f.write_str("the server holds too many unfinished messages"),
+      Self::TooSlow => f.write_str("message arrived too slowly"),
     }
   }
 }

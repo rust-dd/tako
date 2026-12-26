@@ -41,11 +41,14 @@ use serde::de::DeserializeOwned;
 use crate::body::TakoBody;
 use crate::extractors::Entries;
 use crate::extractors::FromRequest;
+use crate::extractors::Ready;
 use crate::extractors::body::collect_body;
 use crate::extractors::is_json_content_type;
 use crate::responder::Responder;
 use crate::types::Request;
 use crate::types::Response;
+
+pub(crate) mod write;
 
 /// When `Json<T>` parses with `sonic-rs` (feature `simd-sonic`), set per route by
 /// [`Route::simd_json`](crate::route::Route::simd_json); prefer `Never` for untrusted input.
@@ -120,9 +123,7 @@ impl Responder for JsonError {
         "Invalid content type; expected application/json",
       )
         .into_response(),
-      JsonError::BodyReadError(err) => {
-        (err.status(), format!("Failed to read request body: {err}")).into_response()
-      }
+      JsonError::BodyReadError(err) => err.respond(format!("Failed to read request body: {err}")),
       JsonError::DeserializationError(err) => (
         StatusCode::BAD_REQUEST,
         format!("Failed to deserialize JSON: {err}"),
@@ -138,6 +139,7 @@ where
 {
   type Error = JsonError;
   const ENTRIES: Entries = Entries::BODY_LIMIT.union(Entries::SIMD_JSON);
+  const READY: Ready = Ready::IfBuffered;
 
   /// Requires a JSON `Content-Type` and a non-empty body.
   fn from_request(
@@ -187,6 +189,9 @@ where
   }
 }
 
+/// A constant, so its bytes are checked at compile time rather than on every answer.
+const JSON: HeaderValue = HeaderValue::from_static("application/json");
+
 thread_local! {
   // Recent body sizes on this thread, so serialization rarely regrows its buffer.
   static JSON_SIZE_HINT: std::cell::Cell<usize> = const { std::cell::Cell::new(128) };
@@ -209,14 +214,11 @@ where
   fn into_response(self) -> Response {
     let hint = JSON_SIZE_HINT.get();
     let mut buf = Vec::with_capacity(hint);
-    match serde_json::to_writer(&mut buf, &self.0) {
+    match write::to_writer(&mut buf, &self.0) {
       Ok(()) => {
         JSON_SIZE_HINT.set(next_size_hint(hint, buf.len()));
         let mut res = crate::responder::new_response(TakoBody::from(buf));
-        res.headers_mut().insert(
-          http::header::CONTENT_TYPE,
-          HeaderValue::from_static(mime::APPLICATION_JSON.as_ref()),
-        );
+        res.headers_mut().insert(http::header::CONTENT_TYPE, JSON);
         res
       }
       Err(err) => {

@@ -64,8 +64,10 @@ fn local_ignores_the_family_protocol_and_payload() {
 
 #[test]
 fn unspecified_family_or_protocol_does_not_supply_an_address() {
+  let mut noop = vec![0x04, 0, 213];
+  noop.resize(216, 0x11);
   for family_protocol in [0x00, 0x01, 0x02, 0x10, 0x20, 0x30] {
-    let header = parse(&wire(1, family_protocol, &[0x11; 216])).unwrap();
+    let header = parse(&wire(1, family_protocol, &noop)).unwrap();
     assert_eq!(header.transport, ProxyTransport::Unknown);
     assert!(header.source.is_none());
     assert!(header.source_unix.is_none());
@@ -106,9 +108,9 @@ fn crc_tlv_verifies_the_complete_header_after_validation() {
   let mut bytes = wire(1, 0x11, &payload);
   let checksum = crc32c::crc32c(&bytes);
   bytes[31..35].copy_from_slice(&checksum.to_be_bytes());
-  assert_eq!(parse(&bytes).unwrap().crc32c_verified, Some(true));
+  assert!(parse(&bytes).unwrap().crc32c_verified);
   bytes[16] = 1;
-  assert_eq!(parse(&bytes).unwrap().crc32c_verified, Some(false));
+  assert!(parse(&bytes).is_err());
 }
 
 fn metadata_wire(command: u8, family_protocol: u8) -> Vec<u8> {
@@ -130,13 +132,11 @@ fn unspecified_proxy_preserves_tlvs_and_verifies_crc_without_addresses() {
     assert!(header.source_unix.is_none());
     assert!(header.destination_unix.is_none());
     assert_eq!(header.alpn.as_deref(), Some(b"h2".as_slice()));
-    assert_eq!(header.crc32c_verified, Some(true));
+    assert!(header.crc32c_verified);
     assert_eq!(header.tlvs.len(), 2);
 
     bytes[20] = b'3';
-    let corrupt = parse(&bytes).unwrap();
-    assert_eq!(corrupt.alpn.as_deref(), Some(b"h3".as_slice()));
-    assert_eq!(corrupt.crc32c_verified, Some(false));
+    assert!(parse(&bytes).is_err());
   }
 }
 
@@ -145,7 +145,7 @@ fn local_ignores_tlvs_and_crc_even_when_the_payload_is_valid() {
   for family_protocol in [0x00, 0xff] {
     let header = parse(&metadata_wire(0, family_protocol)).unwrap();
     assert!(header.alpn.is_none());
-    assert!(header.crc32c_verified.is_none());
+    assert!(!header.crc32c_verified);
     assert!(header.tlvs.is_empty());
     assert!(header.source.is_none());
     assert!(header.destination.is_none());

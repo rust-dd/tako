@@ -9,12 +9,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "fe438c63458706e03479442743baae6c88256498e6431708f6dfc520a26515d3"
 
 [[package]]
-name = "adler2"
-version = "2.0.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "320119579fcad9c21884f5c4861d16174d0e06250625266f50fe6898340abefa"
-
-[[package]]
 name = "aead"
 version = "0.5.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -561,12 +555,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "175812e0be2bccb6abe50bb8d566126198344f707e304f45c648fd8f2cc0365e"
 
 [[package]]
-name = "bytemuck"
-version = "1.25.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "95832e849adfb21180ccb6826a99da14e5d266ae5c2e668e1602cf234f153797"
-
-[[package]]
 name = "byteorder"
 version = "1.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -786,7 +774,6 @@ dependencies = [
  "compio-log",
  "compio-macros",
  "compio-net",
- "compio-quic",
  "compio-runtime",
  "compio-tls",
  "compio-ws",
@@ -870,7 +857,6 @@ version = "0.10.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c3a354e085c4046dd8d2d9d514cf8c15c615eb8adf6c5f41dbf7899420457e9b"
 dependencies = [
- "bytemuck",
  "compio-buf",
  "futures-util",
  "libc",
@@ -921,31 +907,6 @@ dependencies = [
  "socket2",
  "synchrony",
  "widestring",
- "windows-sys 0.61.2",
-]
-
-[[package]]
-name = "compio-quic"
-version = "0.8.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "65b1501ba168bfd2cf63ffc120d81a015a1d78cc853bbd9b4f2a7cb85cd2ab9a"
-dependencies = [
- "cfg_aliases",
- "compio-buf",
- "compio-io",
- "compio-log",
- "compio-net",
- "compio-runtime",
- "flume",
- "futures-util",
- "h3",
- "h3-datagram",
- "libc",
- "quinn-proto",
- "rustc-hash",
- "rustls",
- "synchrony",
- "thiserror 2.0.21",
  "windows-sys 0.61.2",
 ]
 
@@ -1116,15 +1077,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7f132a176423ee852e8f0a35d43088d1850966b50745be818a88b76f64b1c6cb"
 dependencies = [
  "rustc_version",
-]
-
-[[package]]
-name = "crc32fast"
-version = "1.5.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "01a7799fd6b852db0e61728dde9a204c423b44d689dbd432522543614b490e78"
-dependencies = [
- "cfg-if",
 ]
 
 [[package]]
@@ -1708,8 +1660,6 @@ version = "1.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "626d4928326b646e70f65ed36fc7cf9f206bdb68a0019ee7c6b4709da4e084c4"
 dependencies = [
- "crc32fast",
- "miniz_oxide",
  "zlib-rs",
 ]
 
@@ -1739,8 +1689,6 @@ version = "0.12.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5e139bc46ca777eb5efaf62df0ab8cc5fd400866427e56c68b22e414e53bd3be"
 dependencies = [
- "futures-core",
- "futures-sink",
  "spin",
 ]
 
@@ -2085,17 +2033,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "h3-datagram"
-version = "0.0.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9d2c9f77921668673721ae40f17c729fc48b9e38a663858097cea547484fdf0f"
-dependencies = [
- "bytes",
- "h3",
- "pin-project-lite",
-]
-
-[[package]]
 name = "h3-quinn"
 version = "0.0.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2104,7 +2041,6 @@ dependencies = [
  "bytes",
  "futures",
  "h3",
- "h3-datagram",
  "quinn",
  "tokio",
  "tokio-util",
@@ -2338,7 +2274,6 @@ dependencies = [
  "http",
  "http-body",
  "httparse",
- "httpdate",
  "itoa",
  "pin-project-lite",
  "smallvec",
@@ -2905,16 +2840,6 @@ name = "minimal-lexical"
 version = "0.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "68354c5c6bd36d73ff3feceb05efa59b6acb7626617f4962be322a825e61f79a"
-
-[[package]]
-name = "miniz_oxide"
-version = "0.9.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b63fbc4a50860e98e7b2aa7804ded1db5cbc3aff9193adaff57a6931bf7c4b4c"
-dependencies = [
- "adler2",
- "simd-adler32",
-]
 
 [[package]]
 name = "mio"
@@ -4242,7 +4167,6 @@ dependencies = [
  "aws-lc-rs",
  "log",
  "once_cell",
- "ring",
  "rustls-pki-types",
  "rustls-webpki",
  "subtle",
@@ -4618,12 +4542,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "simd-adler32"
-version = "0.3.10"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3a219298ac11a56ea9a6d2120044824d6f01aeb034955e7af7bc16858527deea"
-
-[[package]]
 name = "simd-json"
 version = "0.18.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4935,8 +4853,6 @@ dependencies = [
  "tako-rs-macros",
  "tako-rs-plugins",
  "tako-rs-server",
- "tako-rs-server-pt",
- "tako-rs-streams",
  "tikv-jemallocator",
  "tokio",
  "tonic",
@@ -4962,7 +4878,7 @@ dependencies = [
  "http",
  "http-body",
  "http-body-util",
- "hyper",
+ "httpdate",
  "hyper-util",
  "jiff",
  "linkme",
@@ -4970,6 +4886,7 @@ dependencies = [
  "mime",
  "mime_guess",
  "parking_lot 0.13.0",
+ "percent-encoding",
  "pin-project-lite",
  "prost",
  "prost-types",
@@ -4984,8 +4901,10 @@ dependencies = [
  "sonic-rs",
  "tako-rs",
  "tako-rs-macros",
+ "tako-rs-proto",
  "thread_local",
  "tokio",
+ "tokio-util",
  "tracing",
  "tracing-subscriber",
  "url",
@@ -5074,11 +4993,20 @@ dependencies = [
  "tako-rs",
  "tako-rs-core",
  "tako-rs-extractors",
+ "thread_local",
  "tokio",
  "tracing",
  "url",
  "uuid",
  "zstd",
+]
+
+[[package]]
+name = "tako-rs-proto"
+version = "2.8.1"
+dependencies = [
+ "bytes",
+ "httparse",
 ]
 
 [[package]]
@@ -5089,11 +5017,11 @@ dependencies = [
  "arc-swap",
  "bytes",
  "compio",
+ "core_affinity",
  "crc32c",
  "cyper-core",
  "futures-util",
  "h3",
- "h3-datagram",
  "h3-quinn",
  "http",
  "http-body",
@@ -5107,66 +5035,17 @@ dependencies = [
  "quinn-udp",
  "rcgen",
  "rustls",
- "send_wrapper",
  "serde_json",
  "socket2",
  "tako-rs",
  "tako-rs-core",
+ "tako-rs-proto",
  "tokio",
  "tokio-rustls",
  "tokio-util",
  "tokio-vsock",
  "tracing",
  "wtransport",
-]
-
-[[package]]
-name = "tako-rs-server-pt"
-version = "2.8.1"
-dependencies = [
- "bytes",
- "compio",
- "core_affinity",
- "cyper-core",
- "futures-util",
- "hyper",
- "hyper-util",
- "rustls",
- "socket2",
- "tako-rs",
- "tako-rs-core",
- "tokio",
- "tokio-rustls",
- "tokio-util",
- "tracing",
-]
-
-[[package]]
-name = "tako-rs-streams"
-version = "2.8.1"
-dependencies = [
- "anyhow",
- "bytes",
- "compio",
- "futures-util",
- "http",
- "http-body",
- "http-body-util",
- "httpdate",
- "mime_guess",
- "percent-encoding",
- "pin-project-lite",
- "quinn",
- "quinn-proto",
- "quinn-udp",
- "rustls",
- "scc",
- "send_wrapper",
- "tako-rs",
- "tako-rs-core",
- "tokio",
- "tokio-util",
- "tracing",
 ]
 
 [[package]]
@@ -5374,7 +5253,6 @@ dependencies = [
  "futures-core",
  "futures-io",
  "futures-sink",
- "futures-util",
  "libc",
  "pin-project-lite",
  "tokio",

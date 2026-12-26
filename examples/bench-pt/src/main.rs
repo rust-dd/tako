@@ -2,10 +2,12 @@ use std::env;
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
 
+use tako::Backend;
 use tako::Method;
-use tako::PerThreadConfig;
+use tako::Server;
 use tako::responder::Responder;
 use tako::router::Router;
+use tako::server::Http1;
 
 // Per-worker request counter so we can see if SO_REUSEPORT is actually load-balancing.
 thread_local! {
@@ -58,42 +60,36 @@ fn main() {
   spawn_reporter();
 
   match mode.as_str() {
-    #[cfg(not(feature = "compio"))]
     "multi" => {
-      let rt = tokio::runtime::Runtime::new().expect("tokio rt");
-      rt.block_on(async {
-        let listener = tokio::net::TcpListener::bind(&addr).await.expect("bind");
-        tako::Server::builder()
-          .build()
-          .spawn_http(listener, build_router())
-          .result()
-          .await
-          .expect("HTTP server failed");
-      });
+      Server::builder()
+        .multi_threaded(Backend::Tokio)
+        .listen(Http1, addr.as_str())
+        .serve(build_router())
+        .expect("HTTP server failed");
     }
-    #[cfg(not(feature = "compio"))]
     "pt-tokio" => {
-      let cfg = PerThreadConfig {
-        workers,
-        pin_to_core: false,
-        backlog: 1024,
-        ..Default::default()
-      };
-      tako::serve_per_thread(&addr, build_router(), cfg).expect("serve_per_thread");
+      Server::builder()
+        .thread_per_core(Backend::Tokio)
+        .workers(workers)
+        .pin_to_core(false)
+        .backlog(1024)
+        .listen(Http1, addr.as_str())
+        .serve(build_router())
+        .expect("HTTP server failed");
     }
-    #[cfg(feature = "compio")]
     "pt-compio" => {
-      let cfg = PerThreadConfig {
-        workers,
-        pin_to_core: false,
-        backlog: 1024,
-        ..Default::default()
-      };
-      tako::serve_per_thread(&addr, build_router(), cfg).expect("serve_per_thread");
+      Server::builder()
+        .thread_per_core(Backend::Compio)
+        .workers(workers)
+        .pin_to_core(false)
+        .backlog(1024)
+        .listen(Http1, addr.as_str())
+        .serve(build_router())
+        .expect("HTTP server failed");
     }
     _ => {
       eprintln!(
-        "unsupported mode {mode:?}; default build: multi | pt-tokio; --features compio: pt-compio"
+        "unsupported mode {mode:?}: multi | pt-tokio | pt-compio"
       );
       std::process::exit(2);
     }

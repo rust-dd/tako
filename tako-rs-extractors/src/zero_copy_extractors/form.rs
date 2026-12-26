@@ -25,9 +25,7 @@ impl Responder for FormBorrowedError {
         "invalid content type; expected application/x-www-form-urlencoded",
       )
         .into_response(),
-      Self::BodyReadError(e) => {
-        (e.status(), format!("failed to read request body: {e}")).into_response()
-      }
+      Self::BodyReadError(e) => e.respond(format!("failed to read request body: {e}")),
       Self::DeserializationError(e) => (
         StatusCode::BAD_REQUEST,
         format!("failed to deserialize form: {e}"),

@@ -6,7 +6,7 @@
 //!
 //! Run this example with:
 //! ```sh
-//! cargo run --example metrics-opentelemetry --features metrics-opentelemetry
+//! cargo run --manifest-path examples/Cargo.toml -p metrics-opentelemetry
 //! ```
 //!
 //! To test with Prometheus:
@@ -16,11 +16,13 @@
 //! Then update the endpoint to "http://localhost:9090/api/v1/otlp/v1/metrics"
 
 use anyhow::Result;
+use tako::Backend;
 use tako::Method;
+use tako::Server;
 use tako::plugins::metrics::OtelMetricsConfig;
 use tako::responder::Responder;
 use tako::router::Router;
-use tokio::net::TcpListener;
+use tako::server::Http1;
 
 async fn hello() -> impl Responder {
   "Hello from metrics example".into_response()
@@ -30,10 +32,7 @@ async fn health() -> impl Responder {
   "OK".into_response()
 }
 
-#[tokio::main]
-async fn main() -> Result<()> {
-  let listener = TcpListener::bind("127.0.0.1:8080").await?;
-
+fn main() -> Result<()> {
   let mut router = Router::new();
   router.route(Method::GET, "/", hello);
   router.route(Method::GET, "/health", health);
@@ -47,12 +46,10 @@ async fn main() -> Result<()> {
   println!("Server running on http://127.0.0.1:8080");
   println!("Metrics being exported via OTLP to http://localhost:4318/v1/metrics");
 
-  tako::Server::builder()
-    .build()
-    .spawn_http(listener, router)
-    .result()
-    .await
-    .expect("HTTP server failed");
+  Server::builder()
+    .thread_per_core(Backend::Tokio)
+    .listen(Http1, "127.0.0.1:8080")
+    .serve(router)?;
 
   // Shutdown the meter provider to flush remaining metrics
   meter_provider.shutdown()?;

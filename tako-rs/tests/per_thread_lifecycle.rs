@@ -1,14 +1,16 @@
-#![cfg(all(unix, feature = "per-thread", feature = "plugins"))]
+#![cfg(all(unix, feature = "plugins"))]
 
 use std::sync::Arc;
 use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
-use tako::PerThreadConfig;
+use tako::Backend;
+use tako::Server;
+use tako::ServerConfig;
 use tako::plugins::TakoPlugin;
 use tako::router::Router;
-use tako::spawn_per_thread;
+use tako::server::Http1;
 use tokio::io::AsyncReadExt;
 use tokio::io::AsyncWriteExt;
 
@@ -42,26 +44,24 @@ async fn per_thread_initializes_plugins_once_and_drains_idle_connections() {
   router.plugin(tako::plugins::rate_limiter::RateLimiterBuilder::new().build());
   router.timeout(Duration::from_secs(1));
   router.get("/", || async { "ok" });
-  let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-  let address = listener.local_addr().unwrap();
-  drop(listener);
-  let (threads, shutdown) = spawn_per_thread(
-    &address.to_string(),
-    router,
-    PerThreadConfig {
-      workers: 2,
-      pin_to_core: false,
+  #[cfg(not(feature = "compio"))]
+  let backend = Backend::Tokio;
+  #[cfg(feature = "compio")]
+  let backend = Backend::Compio;
+  let handle = Server::builder()
+    .thread_per_core(backend)
+    .workers(2)
+    .pin_to_core(false)
+    .config(ServerConfig {
       drain_timeout: Duration::from_secs(5),
       max_connections: Some(2),
       header_read_timeout: Some(Duration::from_millis(100)),
-      ..PerThreadConfig::default()
-    },
-  )
-  .unwrap();
-  tokio::time::timeout(Duration::from_secs(2), shutdown.wait_for_bind_outcome(2))
-    .await
-    .unwrap()
+      ..ServerConfig::default()
+    })
+    .listen(Http1, "127.0.0.1:0")
+    .start(router)
     .unwrap();
+  let address = handle.local_addr().unwrap();
   let mut stream = tokio::net::TcpStream::connect(address).await.unwrap();
   stream
     .write_all(b"GET / HTTP/1.1\r\nHost: localhost\r\n\r\n")
@@ -80,16 +80,13 @@ async fn per_thread_initializes_plugins_once_and_drains_idle_connections() {
     .await
     .unwrap()
     .unwrap();
-  shutdown.trigger();
+  handle.trigger();
   tokio::time::timeout(
     Duration::from_secs(1),
-    tokio::task::spawn_blocking(move || {
-      for thread in threads {
-        thread.join().unwrap();
-      }
-    }),
+    tokio::task::spawn_blocking(move || handle.wait()),
   )
   .await
+  .unwrap()
   .unwrap()
   .unwrap();
   assert_eq!(calls.load(Ordering::SeqCst), 1);

@@ -18,9 +18,9 @@ mod wake;
 
 pub use error::Error;
 pub use error::ProtocolError;
-#[cfg(all(feature = "async-graphql", not(feature = "compio")))]
+#[cfg(feature = "async-graphql")]
 pub(crate) use handshake::accept;
-#[cfg(all(feature = "async-graphql", not(feature = "compio")))]
+#[cfg(feature = "async-graphql")]
 pub(crate) use handshake::rejection;
 pub use message::CloseCode;
 pub use message::CloseFrame;
@@ -28,7 +28,7 @@ pub use message::Message;
 pub use message::Utf8Bytes;
 pub use socket::WebSocket;
 pub use upgrade::WebSocketUpgrade;
-#[cfg(all(feature = "async-graphql", not(feature = "compio")))]
+#[cfg(feature = "async-graphql")]
 pub(crate) use upgrade::spawn_session;
 
 /// Feeds `data` to the frame decoder in two pieces, as a fuzz target does.

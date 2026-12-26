@@ -45,13 +45,21 @@ use http_body_util::StreamBody;
 use crate::types::BoxBody;
 use crate::types::BoxError;
 
-/// `Full`, `Empty`, hyper's `Incoming` and data followed by trailers are stored unboxed; any
-/// other body is boxed.
+mod channel;
+
+pub use channel::BodyAborted;
+pub use channel::BodySender;
+
+/// `Full`, `Empty`, connection-fed request bodies and data followed by trailers are stored
+/// unboxed; any other body is boxed.
 enum BodyInner {
   Full(Full<Bytes>),
+  /// A `Vec` or `String`, which the connection copies out; a `Bytes` of one with spare
+  /// capacity would allocate a shared header.
+  Owned(Vec<u8>),
   Empty(Empty<Bytes>),
-  Incoming(hyper::body::Incoming),
   Trailed(Option<Bytes>, Option<http::HeaderMap>),
+  Channel(channel::Receiver),
   Boxed(BoxBody),
 }
 
@@ -89,7 +97,38 @@ impl std::fmt::Debug for TakoBody {
 impl TakoBody {
   /// Whether the body is buffered and cannot contain trailers.
   pub(crate) fn is_buffered(&self) -> bool {
-    matches!(self.0, BodyInner::Full(_) | BodyInner::Empty(_))
+    matches!(
+      self.0,
+      BodyInner::Full(_) | BodyInner::Owned(_) | BodyInner::Empty(_)
+    )
+  }
+
+  /// The bytes of a buffered body, which is left empty.
+  pub(crate) fn take_buffered(&mut self) -> Option<Bytes> {
+    if !self.is_buffered() {
+      return None;
+    }
+    std::mem::take(self).into_full_bytes()
+  }
+
+  /// The bytes of a body built from a `Vec` or `String`, for a connection to copy out.
+  #[doc(hidden)]
+  pub fn into_owned(self) -> Result<Vec<u8>, Self> {
+    match self.0 {
+      BodyInner::Owned(data) => Ok(data),
+      inner => Err(Self(inner)),
+    }
+  }
+
+  /// The frames of a `Full` or [`with_trailers`](Self::with_trailers) body, which a connection
+  /// sends at once; any other body comes back.
+  #[cfg(feature = "http2")]
+  pub(crate) fn into_in_memory(self) -> Result<InMemory, Self> {
+    match self.0 {
+      BodyInner::Full(_) => Ok(InMemory::Data(self.into_full_bytes().unwrap_or_default())),
+      BodyInner::Trailed(data, trailers) => Ok(InMemory::Trailed(data, trailers)),
+      inner => Err(Self(inner)),
+    }
   }
 
   /// The trailers of a [`with_trailers`](Self::with_trailers) body not yet sent.
@@ -111,6 +150,7 @@ impl TakoBody {
           _ => Some(Bytes::new()),
         }
       }
+      BodyInner::Owned(data) => Some(Bytes::from(data)),
       BodyInner::Empty(_) => Some(Bytes::new()),
       _ => None,
     }
@@ -134,11 +174,12 @@ impl TakoBody {
     Self(BodyInner::Full(body))
   }
 
-  /// Wraps a `hyper::body::Incoming` **without heap-boxing**.
-  #[inline]
+  /// A request body the connection feeds as frames arrive, **without heap-boxing**.
   #[doc(hidden)]
-  pub fn incoming(body: hyper::body::Incoming) -> Self {
-    Self(BodyInner::Incoming(body))
+  #[must_use]
+  pub fn channel() -> (BodySender, Self) {
+    let (sender, receiver) = channel::channel();
+    (sender, Self(BodyInner::Channel(receiver)))
   }
 
   /// Creates a body from a stream of byte results.
@@ -179,6 +220,13 @@ impl TakoBody {
   }
 }
 
+/// The frames of a body already in memory.
+#[cfg(feature = "http2")]
+pub(crate) enum InMemory {
+  Data(Bytes),
+  Trailed(Option<Bytes>, Option<http::HeaderMap>),
+}
+
 impl Default for TakoBody {
   fn default() -> Self {
     Self::empty()
@@ -193,19 +241,19 @@ impl From<()> for TakoBody {
 
 impl From<&str> for TakoBody {
   fn from(buf: &str) -> Self {
-    Self::full(Full::from(Bytes::from(buf.to_owned())))
+    Self(BodyInner::Owned(buf.as_bytes().to_vec()))
   }
 }
 
 impl From<String> for TakoBody {
   fn from(buf: String) -> Self {
-    Self::full(Full::from(Bytes::from(buf)))
+    Self(BodyInner::Owned(buf.into_bytes()))
   }
 }
 
 impl From<Vec<u8>> for TakoBody {
   fn from(buf: Vec<u8>) -> Self {
-    Self::full(Full::from(Bytes::from(buf)))
+    Self(BodyInner::Owned(buf))
   }
 }
 
@@ -223,13 +271,6 @@ fn map_infallible_frame(
   poll.map(|opt| opt.map(|res| res.map_err(|e| match e {})))
 }
 
-#[inline]
-fn map_hyper_frame(
-  poll: Poll<Option<Result<Frame<Bytes>, hyper::Error>>>,
-) -> Poll<Option<Result<Frame<Bytes>, BoxError>>> {
-  poll.map(|opt| opt.map(|res| res.map_err(Into::into)))
-}
-
 impl Body for TakoBody {
   type Data = Bytes;
   type Error = BoxError;
@@ -242,8 +283,11 @@ impl Body for TakoBody {
     // All variants are Unpin, so get_mut is safe.
     match &mut self.get_mut().0 {
       BodyInner::Full(body) => map_infallible_frame(Pin::new(body).poll_frame(cx)),
+      BodyInner::Owned(data) if data.is_empty() => Poll::Ready(None),
+      BodyInner::Owned(data) => {
+        Poll::Ready(Some(Ok(Frame::data(Bytes::from(std::mem::take(data))))))
+      }
       BodyInner::Empty(body) => map_infallible_frame(Pin::new(body).poll_frame(cx)),
-      BodyInner::Incoming(body) => map_hyper_frame(Pin::new(body).poll_frame(cx)),
       BodyInner::Trailed(data, trailers) => Poll::Ready(
         data
           .take()
@@ -251,6 +295,7 @@ impl Body for TakoBody {
           .or_else(|| trailers.take().map(Frame::trailers))
           .map(Ok),
       ),
+      BodyInner::Channel(body) => body.poll_frame(cx),
       BodyInner::Boxed(body) => Pin::new(body).poll_frame(cx),
     }
   }
@@ -259,13 +304,14 @@ impl Body for TakoBody {
   fn size_hint(&self) -> SizeHint {
     match &self.0 {
       BodyInner::Full(body) => body.size_hint(),
+      BodyInner::Owned(data) => SizeHint::with_exact(data.len() as u64),
       BodyInner::Empty(body) => body.size_hint(),
-      BodyInner::Incoming(body) => body.size_hint(),
       BodyInner::Trailed(data, _) => {
         let mut hint = SizeHint::new();
         hint.set_lower(data.as_ref().map_or(0, |data| data.len() as u64));
         hint
       }
+      BodyInner::Channel(_) => SizeHint::new(),
       BodyInner::Boxed(body) => body.size_hint(),
     }
   }
@@ -274,9 +320,10 @@ impl Body for TakoBody {
   fn is_end_stream(&self) -> bool {
     match &self.0 {
       BodyInner::Full(body) => body.is_end_stream(),
+      BodyInner::Owned(data) => data.is_empty(),
       BodyInner::Empty(body) => body.is_end_stream(),
-      BodyInner::Incoming(body) => body.is_end_stream(),
       BodyInner::Trailed(data, trailers) => data.is_none() && trailers.is_none(),
+      BodyInner::Channel(body) => body.is_end_stream(),
       BodyInner::Boxed(body) => body.is_end_stream(),
     }
   }

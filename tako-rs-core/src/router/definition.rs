@@ -10,15 +10,19 @@ use std::time::Duration;
 use arc_swap::ArcSwap;
 
 use super::ErrorHandler;
+use super::Mode;
+use super::Shared;
+use super::chain::PerThread;
+use super::chain::Version;
 use super::method_map::MethodMap;
 use crate::handler::BoxHandler;
+use crate::middleware::Step;
 #[cfg(feature = "plugins")]
 use crate::plugins::TakoPlugin;
 use crate::route::Route;
 use crate::router_state::RouterState;
 #[cfg(feature = "signals")]
 use crate::signals::SignalArbiter;
-use crate::types::BoxMiddleware;
 
 /// Matches requests by method and path, then runs them through middleware to a handler.
 ///
@@ -41,19 +45,23 @@ use crate::types::BoxMiddleware;
 /// router.with_state("MyApp".to_string());
 /// ```
 #[doc(alias = "router")]
-pub struct Router {
-  pub(crate) inner: MethodMap<matchit::Router<Arc<Route>>>,
+pub struct Router<M: Mode = Shared> {
+  pub(crate) inner: MethodMap<matchit::Router<Arc<Route<M>>>>,
   /// Routes in registration order for introspection; each one is also held by `inner`.
-  pub(crate) routes: MethodMap<Vec<Weak<Route>>>,
+  pub(crate) routes: MethodMap<Vec<Weak<Route<M>>>>,
   /// Prefix that [`Router::scope`] and [`Router::mount_all_into`] add while they run.
   pub(crate) pending_prefix: Option<String>,
-  pub(crate) nested_routers: Vec<Arc<Router>>,
-  pub(crate) middlewares: ArcSwap<Vec<BoxMiddleware>>,
+  pub(crate) nested_routers: Vec<Arc<Router<M>>>,
+  pub(crate) middlewares: ArcSwap<Vec<Step<M>>>,
   /// Lets dispatch skip the `ArcSwap` load while no global middleware is registered.
   pub(crate) has_global_middleware: AtomicBool,
-  pub(crate) fallback: Option<BoxHandler>,
+  pub(crate) middleware_version: Version,
+  /// Per-thread copies of the global middleware, ending in the fallback, and of the state;
+  /// boxed, since a `ThreadLocal` is half a kilobyte.
+  pub(crate) per_thread: Box<PerThread<M, usize>>,
+  pub(crate) fallback: Option<BoxHandler<M>>,
   #[cfg(feature = "plugins")]
-  pub(crate) plugins: Vec<Box<dyn TakoPlugin>>,
+  pub(crate) plugins: Vec<Box<dyn TakoPlugin<M>>>,
   /// Publishes plugin initialization before concurrent callers can proceed.
   #[cfg(feature = "plugins")]
   pub(crate) plugins_initialized: OnceLock<Result<(), String>>,
@@ -61,8 +69,8 @@ pub struct Router {
   pub(crate) signals: SignalArbiter,
   pub(crate) timeout: Option<Duration>,
   pub(crate) timeout_status: http::StatusCode,
-  pub(crate) body_limit: Option<crate::extractors::body::BodyLimit>,
-  pub(crate) timeout_fallback: Option<BoxHandler>,
+  pub(crate) buffering: super::buffering::Buffering,
+  pub(crate) timeout_fallback: Option<BoxHandler<M>>,
   /// Runs on 5xx responses.
   pub(crate) error_handler: Option<ErrorHandler>,
   pub(crate) error_handler_with_parts: Option<super::ErrorHandlerWithParts>,
@@ -84,6 +92,34 @@ impl Default for Router {
 impl Router {
   #[must_use]
   pub fn new() -> Self {
+    Self::empty()
+  }
+}
+
+#[cfg(local_router)]
+impl Router<super::Local> {
+  /// A router whose handler and middleware futures need not be `Send`; thread-per-core
+  /// servers run it, each future staying on the worker that started it.
+  ///
+  /// ```rust
+  /// use std::rc::Rc;
+  /// use tako::router::Router;
+  ///
+  /// let mut router = Router::local();
+  /// router.get("/", || async {
+  ///     let visits = Rc::new(1);
+  ///     tako::time::sleep(std::time::Duration::from_millis(1)).await;
+  ///     visits.to_string()
+  /// });
+  /// ```
+  #[must_use]
+  pub fn local() -> Self {
+    Self::empty()
+  }
+}
+
+impl<M: Mode> Router<M> {
+  pub(crate) fn empty() -> Self {
     let router = Self {
       inner: MethodMap::new(),
       routes: MethodMap::new(),
@@ -91,6 +127,8 @@ impl Router {
       nested_routers: Vec::new(),
       middlewares: ArcSwap::new(Arc::default()),
       has_global_middleware: AtomicBool::new(false),
+      middleware_version: Version::default(),
+      per_thread: Box::new(PerThread::new()),
       fallback: None,
       #[cfg(feature = "plugins")]
       plugins: Vec::new(),
@@ -100,7 +138,7 @@ impl Router {
       signals: SignalArbiter::new(),
       timeout: None,
       timeout_status: http::StatusCode::GATEWAY_TIMEOUT,
-      body_limit: None,
+      buffering: super::buffering::Buffering::default(),
       timeout_fallback: None,
       error_handler: None,
       error_handler_with_parts: None,

@@ -1,72 +1,65 @@
-use tako::webtransport::RawQuicSession;
-use tako::webtransport::serve_webtransport;
+use anyhow::Result;
+use tako::Backend;
+use tako::Server;
+use tako::TlsCert;
+use tako::router::Router;
+use tako::server::Quic;
+use tako::server::RawQuicSession;
+use tokio::io::AsyncWriteExt;
 
 async fn handle_session(session: RawQuicSession) {
   let remote = session.remote_address();
-  println!("New WebTransport session from {remote}");
+  println!("New QUIC session from {remote}");
 
-  // Handle bidirectional streams (echo server)
   loop {
     tokio::select! {
-      // Accept bidirectional streams
-      result = session.accept_bi() => {
-        match result {
-          Ok((mut send, mut recv)) => {
-            println!("[{remote}] New bidirectional stream");
-            tokio::spawn(async move {
-              let mut buf = vec![0u8; 4096];
-              loop {
-                match recv.read(&mut buf).await {
-                  Ok(Some(n)) => {
-                    println!("[stream] Echoing {n} bytes");
-                    if send.write_all(&buf[..n]).await.is_err() {
-                      break;
-                    }
-                  }
-                  _ => break,
-                }
-              }
-            });
-          }
-          Err(e) => {
-            println!("[{remote}] Connection closed: {e}");
-            break;
-          }
+      result = session.accept_bi() => match result {
+        Ok(stream) => {
+          println!("[{remote}] New bidirectional stream");
+          tokio::spawn(async move {
+            let (mut send, mut recv) = stream.split();
+            if let Ok(n) = tokio::io::copy(&mut recv, &mut send).await {
+              println!("[stream] Echoed {n} bytes");
+            }
+            let _ = send.shutdown().await;
+          });
         }
-      }
-      // Read unreliable datagrams
-      result = session.read_datagram() => {
-        match result {
-          Ok(data) => {
-            println!("[{remote}] Datagram: {} bytes", data.len());
-            // Echo datagram back
-            let _ = session.send_datagram(data);
-          }
-          Err(e) => {
-            println!("[{remote}] Datagram error: {e}");
-            break;
-          }
+        Err(e) => {
+          println!("[{remote}] Connection closed: {e}");
+          break;
         }
-      }
+      },
+      result = session.read_datagram() => match result {
+        Ok(data) => {
+          println!("[{remote}] Datagram: {} bytes", data.len());
+          let _ = session.send_datagram(data);
+        }
+        Err(e) => {
+          println!("[{remote}] Connection closed: {e}");
+          break;
+        }
+      },
     }
   }
 
   println!("Session closed: {remote}");
 }
 
-#[tokio::main]
-async fn main() {
+fn main() -> Result<()> {
   tracing_subscriber::fmt::init();
 
-  println!("WebTransport echo server on [::]:4433");
+  println!("Raw QUIC echo server on [::]:4433");
   println!("Requires TLS certificates: cert.pem and key.pem");
   println!();
   println!("Generate self-signed certs for testing:");
   println!("  openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 \\");
   println!("    -keyout key.pem -out cert.pem -days 365 -nodes -subj '/CN=localhost'");
 
-  serve_webtransport("[::]:4433", "cert.pem", "key.pem", |session| {
-    Box::pin(handle_session(session))
-  })
-  .await;
+  let cert = TlsCert::pem_paths("cert.pem", "key.pem");
+  Server::builder()
+    .thread_per_core(Backend::Tokio)
+    .listen(Quic(cert, handle_session), "[::]:4433")
+    .serve(Router::new())?;
+
+  Ok(())
 }

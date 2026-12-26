@@ -3,10 +3,11 @@
 use std::sync::Arc;
 use std::sync::Weak;
 
+use super::Mode;
 use super::Router;
 use crate::route::Route;
 
-impl Router {
+impl<M: Mode> Router<M> {
   /// Every registered route with its final, prefixed path: grouped by method (GET, POST, …
   /// first), then in registration order. Allocates, so keep it off the hot path.
   ///
@@ -24,7 +25,7 @@ impl Router {
   /// assert!(paths.iter().any(|path| path.as_ref() == "/health"));
   /// ```
   #[must_use]
-  pub fn routes(&self) -> Vec<Arc<Route>> {
+  pub fn routes(&self) -> Vec<Arc<Route<M>>> {
     self
       .routes
       .iter()

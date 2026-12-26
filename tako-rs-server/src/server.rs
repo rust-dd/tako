@@ -1,162 +1,255 @@
-//! Tokio HTTP/1 accept loop behind `Server::spawn_http`.
+//! One server builder for every runtime, worker model and protocol.
+//!
+//! ```no_run
+//! # fn main() -> Result<(), tako_rs_server::ServerError> {
+//! use tako_rs_core::router::Router;
+//! use tako_rs_server::{Backend, Http1, Server};
+//!
+//! let mut router = Router::new();
+//! router.get("/", || async { "hello" });
+//! Server::builder()
+//!   .thread_per_core(Backend::Tokio)
+//!   .listen(Http1, "0.0.0.0:8080")
+//!   .serve(router)
+//! # }
+//! ```
 
-use std::future::Future;
+#[cfg(feature = "http3-qlog")]
+use std::path::PathBuf;
 use std::sync::Arc;
 
-use hyper::server::conn::http1;
 use tako_rs_core::router::Router;
-use tako_rs_core::server_support::ConnCtx;
-use tako_rs_core::server_support::ConnDriver;
-use tako_rs_core::server_support::Http1Io;
-use tako_rs_core::server_support::Leased;
-use tako_rs_core::server_support::ShutdownSignal;
-use tako_rs_core::server_support::UpgradeSupervisor;
-use tako_rs_core::server_support::tcp_service;
-#[cfg(feature = "signals")]
-use tako_rs_core::signals::transport as signal_tx;
-use tako_rs_core::types::BoxError;
-use tokio::net::TcpListener;
-use tokio::sync::Semaphore;
-use tokio::task::JoinSet;
-use tokio_util::sync::CancellationToken;
+use tako_rs_core::server_support::UpgradeRegistry;
 
 use crate::ServerConfig;
+use crate::serve::mode::ServeMode;
 
-/// Serves until `signal` resolves, then drains connections for at most `config.drain_timeout`.
-pub(crate) async fn run(
-  listener: TcpListener,
-  router: Router,
-  signal: impl Future<Output = ()> + Send + 'static,
+mod affinity;
+pub(crate) mod backend;
+mod balance;
+mod bind;
+mod error;
+mod handle;
+pub(crate) mod handler;
+mod listen;
+mod multi;
+mod per_core;
+mod run;
+mod socket;
+
+pub use backend::Backend;
+#[cfg(feature = "compio")]
+pub use backend::Compio;
+pub use backend::Runtime;
+pub use backend::Tokio;
+pub use backend::WorkStealing;
+pub use error::WorkerError;
+pub use error::WorkerErrorKind;
+pub use handle::ServerError;
+pub use handle::ServerHandle;
+pub use handle::WorkerState;
+pub use listen::Address;
+#[cfg(feature = "http2")]
+pub use listen::H2c;
+#[cfg(feature = "http3")]
+pub use listen::H3;
+pub use listen::Http;
+pub use listen::Http1;
+pub use listen::IntoAddress;
+pub use listen::Listen;
+#[cfg(feature = "proxy-protocol")]
+pub use listen::Proxy;
+#[cfg(feature = "http3")]
+pub use listen::Quic;
+#[cfg(unix)]
+pub use listen::RawUnix;
+pub use listen::Tcp;
+#[cfg(feature = "tls")]
+pub use listen::Tls;
+#[cfg(feature = "udp")]
+pub use listen::Udp;
+#[cfg(unix)]
+pub use listen::Unix;
+#[cfg(all(target_os = "linux", feature = "vsock"))]
+pub use listen::Vsock;
+pub use multi::CurrentRuntime;
+pub use multi::MultiThreaded;
+pub use per_core::ThreadPerCore;
+#[cfg(unix)]
+pub use tako_rs_core::conn_info::UnixPeerAddr;
+
+use self::bind::Bound;
+use self::listen::Spec;
+use self::run::Context;
+
+/// Builds servers: `Server::builder()`, then a worker model, then listeners.
+#[derive(Debug, Clone, Copy)]
+pub struct Server;
+
+impl Server {
+  pub fn builder() -> ServerBuilder<Unset> {
+    ServerBuilder {
+      mode: Unset,
+      common: Common::default(),
+    }
+  }
+}
+
+/// A server being built; `M` is its worker model.
+#[must_use = "a server runs once `start` or `serve` is called"]
+pub struct ServerBuilder<M> {
+  mode: M,
+  common: Common,
+}
+
+#[derive(Default)]
+struct Common {
   config: ServerConfig,
-  upgrades: UpgradeSupervisor,
-) -> Result<(), BoxError> {
-  config.validate()?;
+  #[cfg(feature = "http3-qlog")]
+  qlog_dir: Option<PathBuf>,
+}
 
-  #[cfg(feature = "tako-tracing")]
-  tako_rs_core::tracing::init_tracing();
+/// No worker model picked yet.
+#[derive(Debug, Clone, Copy)]
+pub struct Unset;
 
-  let router = Arc::new(router);
+/// A worker model that holds listeners.
+pub trait Mode: mode::Sealed {}
 
-  #[cfg(feature = "plugins")]
-  router.setup_plugins_once()?;
+mod mode {
+  pub trait Sealed {
+    #[doc(hidden)]
+    type Runtime: super::Runtime;
+    /// Whether its raw handlers' futures stay on the worker that started them.
+    #[doc(hidden)]
+    type Locality: tako_rs_core::router::Locality;
+    #[doc(hidden)]
+    fn listeners(&mut self) -> &mut Vec<(super::Spec<Self::Runtime>, super::listen::Address)>;
+  }
+}
 
-  let addr_str = listener.local_addr()?.to_string();
-
-  #[cfg(feature = "signals")]
-  signal_tx::emit_server_started(&addr_str, "tcp", false).await;
-
-  tracing::debug!("Tako listening on {}", addr_str);
-
-  let mut join_set = JoinSet::new();
-  let mut accept_backoff = config.accept_backoff;
-  let max_conn_semaphore = config.max_connections.map(|n| Arc::new(Semaphore::new(n)));
-  let keep_alive = config.keep_alive;
-  let header_read_timeout = config.header_read_timeout;
-  let drain_timeout = config.drain_timeout;
-
-  let cancel = CancellationToken::new();
-  let stopping = Arc::new(ShutdownSignal::default());
-  let mut signal_tasks = JoinSet::new();
-  let cancel_for_signal = cancel.clone();
-  signal_tasks.spawn(async move {
-    signal.await;
-    cancel_for_signal.cancel();
-  });
-
-  loop {
-    tokio::select! {
-      result = listener.accept() => {
-        let (stream, addr) = match result {
-          Ok(v) => { accept_backoff.reset(); v }
-          Err(err) => {
-
-            tracing::warn!("accept failed: {err}; backing off");
-            tokio::select! {
-              () = cancel.cancelled() => break,
-              () = accept_backoff.sleep_and_grow() => {},
-            }
-            continue;
-          }
-        };
-
-        let permit = if let Some(sem) = &max_conn_semaphore {
-          tokio::select! {
-            biased;
-            () = cancel.cancelled() => break,
-            permit = sem.clone().acquire_owned() => match permit {
-              Ok(p) => Some(p),
-              Err(_) => continue,
-            },
-          }
-        } else {
-          None
-        };
-
-        let _ = stream.set_nodelay(true);
-        let ctx = Arc::new(ConnCtx::new(Arc::clone(&router), addr).with_upgrades(upgrades.registry()));
-        let io = Http1Io::new(
-          hyper_util::rt::TokioIo::new(Leased::new(stream, permit)),
-          Arc::clone(&ctx.activity),
-        );
-        let stopping = Arc::clone(&stopping);
-        join_set.spawn(async move {
-          #[cfg(feature = "signals")]
-          signal_tx::emit_connection_opened(&addr.to_string(), false, None).await;
-
-          let mut http = http1::Builder::new();
-          http.keep_alive(keep_alive);
-          http.pipeline_flush(true);
-          let conn = http
-            .serve_connection(io, tcp_service(Arc::clone(&ctx)))
-            .with_upgrades();
-          let driven = ConnDriver::new(
-            conn,
-            http1::UpgradeableConnection::graceful_shutdown,
-            stopping,
-            ctx,
-            header_read_timeout,
-          );
-          match driven.await {
-            Some(Err(err)) if err.is_incomplete_message() => {
-              tracing::debug!("client disconnected mid-message: {err}");
-            }
-            Some(Err(err)) => tracing::error!("Error serving connection: {err}"),
-            Some(Ok(())) => {}
-            None => tracing::debug!("closed {addr} at the header deadline"),
-          }
-
-          #[cfg(feature = "signals")]
-          signal_tx::emit_connection_closed(&addr.to_string(), false, None).await;
-        });
-        while join_set.try_join_next().is_some() {}
-      }
-      () = cancel.cancelled() => {
-        tracing::info!("Shutdown signal received, draining connections...");
-        break;
-      }
+impl ServerBuilder<Unset> {
+  /// One single-threaded runtime per core, each with its own `SO_REUSEPORT` socket for every
+  /// listener; a connection stays on the core that starts serving it.
+  pub fn thread_per_core<B: Runtime>(self, backend: B) -> ServerBuilder<ThreadPerCore<B>> {
+    ServerBuilder {
+      mode: ThreadPerCore::new(backend),
+      common: self.common,
     }
   }
 
-  stopping.trigger();
-  upgrades.trigger();
-  let drain = tokio::time::timeout(drain_timeout, async {
-    while join_set.join_next().await.is_some() {}
-    upgrades.join().await;
-  });
+  /// One work-stealing runtime whose threads share every listener; it runs on its own threads
+  /// unless [`ServerBuilder::on_current_runtime`] picks the caller's.
+  pub fn multi_threaded<B: WorkStealing>(self, backend: B) -> ServerBuilder<MultiThreaded<B>> {
+    ServerBuilder {
+      mode: MultiThreaded::new(backend),
+      common: self.common,
+    }
+  }
+}
 
-  if drain.await.is_err() {
-    tracing::warn!(
-      "Drain timeout ({:?}) exceeded, aborting {} remaining connections",
-      drain_timeout,
-      join_set.len()
-    );
-    upgrades.abort();
-    join_set.shutdown().await;
-    upgrades.join().await;
+impl<M> ServerBuilder<M> {
+  /// Connection limits, timeouts and protocol settings for every listener. Limits such as
+  /// `max_connections` hold per listener and, thread-per-core, per worker.
+  pub fn config(mut self, config: ServerConfig) -> Self {
+    self.common.config = config;
+    self
   }
 
-  tracing::info!("Server shut down gracefully");
-  #[cfg(feature = "signals")]
-  signal_tx::emit_server_stopped(&addr_str, "tcp", false).await;
-  Ok(())
+  /// Writes a qlog file per HTTP/3 connection into an existing directory.
+  #[cfg(feature = "http3-qlog")]
+  pub fn h3_qlog_dir(mut self, directory: impl Into<PathBuf>) -> Self {
+    self.common.qlog_dir = Some(directory.into());
+    self
+  }
 }
+
+impl<M: Mode> ServerBuilder<M> {
+  /// Adds a listener that speaks `protocol` on `address`. Every listener shares the router and
+  /// the shutdown.
+  pub fn listen<P: Listen<M>>(mut self, protocol: P, address: impl IntoAddress) -> Self {
+    let entry = (
+      listen::sealed::IntoSpec::into_spec(protocol),
+      address.into_address(),
+    );
+    mode::Sealed::listeners(&mut self.mode).push(entry);
+    self
+  }
+}
+
+/// Validates the configuration, sets up the router, and binds every listener for `workers`,
+/// an HTTP/3 or QUIC listener for `quic_drivers`.
+fn prepare<B: Runtime, M: ServeMode>(
+  common: Common,
+  listeners: Vec<(Spec<B>, listen::Address)>,
+  workers: usize,
+  quic_drivers: usize,
+  backlog: i32,
+  router: Router<M>,
+) -> Result<Prepared<B, M>, ServerError> {
+  common.config.validate()?;
+  #[cfg(feature = "tako-tracing")]
+  tako_rs_core::tracing::init_tracing();
+  #[cfg(feature = "plugins")]
+  router.setup_plugins_once()?;
+  let (bound, addrs) = bind::bind(
+    listeners,
+    workers,
+    quic_drivers,
+    backlog,
+    &common.config,
+    #[cfg(feature = "http3-qlog")]
+    common.qlog_dir.as_deref(),
+  )?;
+  let ctx = Context {
+    router: Arc::new(router),
+    config: Arc::new(common.config),
+    upgrades: UpgradeRegistry::default(),
+    alt_svc: alt_svc(&bound),
+  };
+  Ok(Prepared { ctx, bound, addrs })
+}
+
+/// The `Alt-Svc` value that points clients at the first HTTP/3 listener, if there is one.
+fn alt_svc<B: Runtime>(bound: &[Bound<B>]) -> Option<http::HeaderValue> {
+  #[cfg(feature = "http3")]
+  for listener in bound {
+    if let (bind::Serve::H3(_), Some(bind::Socket::Udp(socket))) =
+      (&listener.serve, listener.sockets.first())
+    {
+      let port = socket.local_addr().ok()?.port();
+      return http::HeaderValue::try_from(format!("h3=\":{port}\"; ma=86400")).ok();
+    }
+  }
+  let _ = bound;
+  None
+}
+
+/// A server ready to start: its shared context, bound listeners, and their addresses.
+struct Prepared<B: Runtime, M: tako_rs_core::router::Mode> {
+  ctx: Context<M>,
+  bound: Vec<Bound<B>>,
+  addrs: Vec<std::net::SocketAddr>,
+}
+
+/// Blocks until Ctrl+C, SIGTERM or the server's end, then drains it and returns its result.
+fn serve_until_signal(handle: ServerHandle) -> Result<(), ServerError> {
+  let signalled = tokio::runtime::Builder::new_current_thread()
+    .enable_all()
+    .build()
+    .map_err(ServerError::from)
+    .and_then(|runtime| {
+      runtime.block_on(async {
+        tokio::select! {
+          () = handle.join() => Ok(()),
+          signal = tako_rs_core::server_support::shutdown_signal() => signal.map_err(ServerError::from),
+        }
+      })
+    });
+  handle.trigger();
+  let result = handle.wait();
+  signalled.and(result)
+}
+
+/// Default listen backlog for every TCP listener.
+const BACKLOG: i32 = 1024;

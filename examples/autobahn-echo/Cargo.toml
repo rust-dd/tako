@@ -1,16 +1,8 @@
 [package]
 name = "autobahn-echo"
 version = "0.0.0"
-publish = false
 edition = "2024"
+publish = false
 
 [dependencies]
-tako-rs = { workspace = true }
-tokio = { workspace = true }
-
-
-[workspace]
-
-[workspace.dependencies]
-tako-rs = { path = "../../tako-rs", features = ["ws"] }
-tokio = { version = "1", features = ["full"] }
+tako-rs = { workspace = true, features = ["ws"] }

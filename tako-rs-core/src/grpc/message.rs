@@ -11,7 +11,10 @@ use super::status::build_grpc_error_response;
 use crate::body::TakoBody;
 use crate::extractors::Entries;
 use crate::extractors::FromRequest;
+use crate::extractors::Ready;
 use crate::extractors::body::BodyLimit;
+use crate::extractors::body::Intake;
+use crate::extractors::body::Terms;
 use crate::responder::Responder;
 use crate::types::Request;
 use crate::types::Response;
@@ -28,6 +31,7 @@ where
 {
   type Error = GrpcError;
   const ENTRIES: Entries = Entries::BODY_LIMIT;
+  const READY: Ready = Ready::IfBuffered;
 
   fn from_request(
     req: &'a mut Request,
@@ -41,8 +45,9 @@ where
         .get::<BodyLimit>()
         .copied()
         .unwrap_or_default();
+      let intake = Intake::new(Terms::of(req.extensions()));
       let body = std::mem::take(req.body_mut());
-      let mut messages = FrameDecoder::<T>::with_limit(body, limit.0);
+      let mut messages = FrameDecoder::<T>::with_limit(body, limit.0).watched(intake);
       let message = messages.next().await.ok_or(GrpcError::InvalidFrame)??;
       match messages.next().await {
         None => Ok(GrpcRequest { message }),

@@ -29,9 +29,16 @@ use http::request::Parts;
 /// Whether `Content-Type` is `application/json` or an `application/*+json` type.
 #[doc(hidden)]
 pub fn is_json_content_type(headers: &http::HeaderMap) -> bool {
-  headers
-    .get(http::header::CONTENT_TYPE)
-    .and_then(|v| v.to_str().ok())
+  let Some(value) = headers.get(http::header::CONTENT_TYPE) else {
+    return false;
+  };
+  // The common exact value skips the MIME parse, which allocates a lowercased copy.
+  if value.as_bytes().eq_ignore_ascii_case(b"application/json") {
+    return true;
+  }
+  value
+    .to_str()
+    .ok()
     .and_then(|ct| ct.parse::<mime_guess::Mime>().ok())
     .is_some_and(|mime| {
       mime.type_() == "application"
@@ -44,6 +51,27 @@ pub mod json;
 pub mod params;
 pub mod range;
 pub mod typed_params;
+
+/// When an extractor's future completes on its first poll. A handler whose extractors all do
+/// for the request at hand extracts at once and keeps no request in its future.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Ready {
+  /// It may wait, so the handler awaits it.
+  Never,
+  Always,
+  /// Once the whole request body has arrived, as for a body extractor.
+  IfBuffered,
+}
+
+impl Ready {
+  pub(crate) const fn now(self, buffered: bool) -> bool {
+    match self {
+      Self::Never => false,
+      Self::Always => true,
+      Self::IfBuffered => buffered,
+    }
+  }
+}
 
 /// Request extensions the router provides; a route without middleware attaches only those
 /// its handler's extractors list in `ENTRIES`, the full pipeline all of them.
@@ -60,7 +88,7 @@ impl Entries {
   pub const PARAMS: Self = Self(1 << 2);
   /// The router or route state that `State<T>` reads.
   pub const STATE: Self = Self(1 << 3);
-  /// The body limit that body extractors enforce.
+  /// The limit, budget and pace that body extractors enforce.
   pub const BODY_LIMIT: Self = Self(1 << 4);
   /// The route's SIMD JSON mode.
   pub const SIMD_JSON: Self = Self(1 << 5);
@@ -116,6 +144,10 @@ pub trait FromRequest<'a>: Sized {
   /// an entry left out is missing on routes without middleware.
   const ENTRIES: Entries = Entries::ALL;
 
+  /// When the future of `from_request` completes on its first poll; an extractor that claims it
+  /// and then waits answers 500.
+  const READY: Ready = Ready::Never;
+
   fn from_request(
     req: &'a mut crate::types::Request,
   ) -> impl core::future::Future<Output = core::result::Result<Self, Self::Error>> + Send + 'a;
@@ -152,6 +184,10 @@ pub trait FromRequestParts<'a>: Sized {
   /// Entries this extractor reads; the default, [`Entries::ALL`], is always correct, while
   /// an entry left out is missing on routes without middleware.
   const ENTRIES: Entries = Entries::ALL;
+
+  /// When the future of `from_request_parts` completes on its first poll, as for
+  /// [`FromRequest::READY`].
+  const READY: Ready = Ready::Never;
 
   fn from_request_parts(
     parts: &'a mut Parts,
@@ -192,6 +228,7 @@ where
 {
   type Error = E;
   const ENTRIES: Entries = <T as FromRequestParts<'static>>::ENTRIES;
+  const READY: Ready = <T as FromRequestParts<'static>>::READY;
 
   fn from_request(
     req: &'a mut crate::types::Request,

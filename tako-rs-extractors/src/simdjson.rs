@@ -47,6 +47,7 @@ use serde::de::DeserializeOwned;
 use tako_rs_core::body::TakoBody;
 use tako_rs_core::extractors::Entries;
 use tako_rs_core::extractors::FromRequest;
+use tako_rs_core::extractors::Ready;
 use tako_rs_core::extractors::body::collect_body;
 use tako_rs_core::extractors::is_json_content_type;
 use tako_rs_core::responder::Responder;
@@ -97,7 +98,7 @@ impl Responder for SimdJsonError {
       )
         .into_response(),
       SimdJsonError::BodyReadError(err) => {
-        (err.status(), format!("Failed to read request body: {err}")).into_response()
+        err.respond(format!("Failed to read request body: {err}"))
       }
       SimdJsonError::DeserializationError(err) => (
         StatusCode::BAD_REQUEST,
@@ -115,6 +116,7 @@ where
 {
   type Error = SimdJsonError;
   const ENTRIES: Entries = Entries::BODY_LIMIT;
+  const READY: Ready = Ready::IfBuffered;
 
   fn from_request(
     req: &'a mut Request,
@@ -199,6 +201,7 @@ where
 {
   type Error = SimdJsonError;
   const ENTRIES: Entries = Entries::BODY_LIMIT;
+  const READY: Ready = Ready::IfBuffered;
 
   fn from_request(
     req: &'a mut Request,

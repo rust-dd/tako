@@ -11,23 +11,28 @@ use bytes::Buf;
 use bytes::BytesMut;
 use futures_util::Sink;
 use futures_util::Stream;
-use hyper::rt::Read;
-use hyper::rt::ReadBuf;
-use hyper::rt::Write;
-use hyper::upgrade::Upgraded;
+use tokio::io::AsyncRead;
+use tokio::io::AsyncWrite;
+use tokio::io::ReadBuf;
 
 use super::CloseCode;
 use super::CloseFrame;
 use super::Error;
 use super::Message;
+use super::ProtocolError;
 use super::protocol::Protocol;
 use super::protocol::State;
 use super::receiver::Limits;
 use super::receiver::MAX_READ_AHEAD;
 use super::runtime::Owner;
-use super::runtime::Shared;
-use super::runtime::lock;
 use super::wake::Fanout;
+use crate::extractors::body::BodyReadError;
+use crate::extractors::body::Intake;
+use crate::extractors::body::Terms;
+use crate::router::Locality;
+use crate::router::Shared;
+use crate::server_support::buffers;
+use crate::upgrade::Upgraded;
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Config {
@@ -51,8 +56,8 @@ impl Default for Config {
   fn default() -> Self {
     Self {
       limits: Limits {
-        max_frame_size: 16 << 20,
-        max_message_size: 64 << 20,
+        max_frame_size: 1 << 20,
+        max_message_size: 1 << 20,
       },
       read_buffer_size: 4 * 1024,
       write_buffer_size: 64 * 1024,
@@ -60,12 +65,18 @@ impl Default for Config {
   }
 }
 
+/// Memory a message in progress takes before it counts toward the budget.
+const FREE: usize = buffers::BUFFER;
+
 pub(crate) struct Core {
   io: Option<Upgraded>,
   read_buf: BytesMut,
   write_buf: BytesMut,
   protocol: Protocol,
   config: Config,
+  terms: Terms,
+  /// Set while a message past [`FREE`] waits for its peer.
+  intake: Option<Intake>,
   read_done: bool,
   // Sticky, so a handler that only sends learns of a dead peer on its next send.
   write_failed: Option<io::ErrorKind>,
@@ -85,6 +96,8 @@ impl Core {
       write_buf: BytesMut::new(),
       protocol: Protocol::new(config.limits),
       config,
+      terms: Terms::default(),
+      intake: None,
       read_done: false,
       write_failed: None,
       read_wake: Fanout::new(),
@@ -96,6 +109,12 @@ impl Core {
     }
   }
 
+  /// Puts messages in progress under the budget and pace of the upgrade request.
+  pub(crate) fn under(mut self, terms: Terms) -> Self {
+    self.terms = terms;
+    self
+  }
+
   pub(crate) fn close_if_open(&mut self, code: CloseCode) {
     self.protocol.close_if_open(code);
   }
@@ -103,6 +122,7 @@ impl Core {
   pub(crate) fn terminate(&mut self) {
     self.finished = true;
     self.read_done = true;
+    self.intake = None;
     self.io = None;
     self.read_buf = BytesMut::new();
     self.write_buf = BytesMut::new();
@@ -121,6 +141,9 @@ impl Core {
     loop {
       match self.protocol.decode(&mut self.read_buf) {
         Ok(Some(message)) => {
+          if matches!(message, Message::Text(_) | Message::Binary(_)) {
+            self.intake = None;
+          }
           // Queued now, a pong keeps its place before later replies; a full buffer coalesces it.
           if message.is_ping()
             && (self.write_buf.is_empty() || self.write_buf.len() < self.config.write_buffer_size)
@@ -142,19 +165,54 @@ impl Core {
       if let Poll::Ready(Err(error)) = self.poll_write_out(cx) {
         return self.end(Some(Err(error)));
       }
-      match ready!(self.poll_read_more(cx)) {
+      let Poll::Ready(read) = self.poll_read_more(cx) else {
+        return self.wait(cx);
+      };
+      match read {
         Ok(0) => {
           let reset = self.protocol.eof().err();
           return self.end(reset.map(|error| Err(Error::Protocol(error))));
         }
-        Ok(_) => {}
+        Ok(read) => {
+          if let Some(intake) = &mut self.intake {
+            intake.receive(read);
+          }
+        }
         Err(error) => return self.end(Some(Err(Error::Io(error)))),
       }
     }
   }
 
+  /// Waits for the peer, unless the message in progress takes too much memory or time.
+  fn wait(&mut self, cx: &mut Context<'_>) -> Poll<Option<Result<Message, Error>>> {
+    let unread = match self.read_buf.len() {
+      0 => 0,
+      _ => self.read_buf.capacity(),
+    };
+    let held = self.protocol.held() + unread;
+    if held <= FREE {
+      self.intake = None;
+      return Poll::Pending;
+    }
+    let intake = (self.intake).get_or_insert_with(|| Intake::new(self.terms.clone()));
+    let mut proxy = Context::from_waker(self.read_wake.register(cx));
+    let error = match intake.wait(&mut proxy, held) {
+      Ok(()) => return Poll::Pending,
+      Err(BodyReadError::TooSlow) => ProtocolError::TooSlow,
+      Err(BodyReadError::TooLarge) => ProtocolError::MessageTooLarge {
+        size: held,
+        max: self.config.limits.max_message_size,
+      },
+      Err(_) => ProtocolError::Overloaded,
+    };
+    self.protocol.fail(error);
+    self.end(Some(Err(Error::Protocol(error))))
+  }
+
   fn end(&mut self, last: Option<Result<Message, Error>>) -> Poll<Option<Result<Message, Error>>> {
     self.read_done = true;
+    self.intake = None;
+    buffers::give_back(&mut self.read_buf);
     Poll::Ready(last)
   }
 
@@ -171,16 +229,28 @@ impl Core {
     if self.read_buf.is_empty() && self.read_buf.capacity() > MAX_READ_AHEAD {
       self.read_buf = BytesMut::new();
     }
+    if self.read_buf.capacity() == 0 {
+      self.read_buf = buffers::take();
+    }
     self.read_buf.reserve(want);
     let mut proxy = Context::from_waker(self.read_wake.register(cx));
-    let filled = {
+    let polled = {
       // Offering only `want` bytes bounds the work of transports that zero-fill the slice.
       let spare = self.read_buf.spare_capacity_mut();
       let len = spare.len().min(want);
       let mut buf = ReadBuf::uninit(&mut spare[..len]);
-      ready!(Pin::new(io).poll_read(&mut proxy, buf.unfilled()))?;
-      buf.filled().len()
+      Pin::new(io)
+        .poll_read(&mut proxy, &mut buf)
+        .map_ok(|()| buf.filled().len())
     };
+    let Poll::Ready(filled) = polled else {
+      // A socket waiting for its peer holds no read buffer; the next read takes one again.
+      if self.read_buf.is_empty() {
+        buffers::give_back(&mut self.read_buf);
+      }
+      return Poll::Pending;
+    };
+    let filled = filled?;
     // SAFETY: the transport initialized `filled` bytes of the spare capacity.
     unsafe { self.read_buf.set_len(self.read_buf.len() + filled) };
     Poll::Ready(Ok(filled))
@@ -256,26 +326,27 @@ impl Core {
 
 /// An upgraded WebSocket connection. `send` queues frames; they go out together once the
 /// handler waits, when `recv` runs out of input, past `write_buffer_size`, or on `flush`.
-pub struct WebSocket {
-  shared: Shared<Core>,
+/// A [`Local`](crate::router::Local) socket is `!Send` and stays on its worker.
+pub struct WebSocket<L: Locality = Shared> {
+  shared: L::Cell<Core>,
 }
 
-impl WebSocket {
-  pub(crate) fn new(shared: Shared<Core>) -> Self {
-    lock(&shared).handles += 1;
+impl<L: Locality> WebSocket<L> {
+  pub(crate) fn new(shared: L::Cell<Core>) -> Self {
+    L::lock(&shared).handles += 1;
     Self { shared }
   }
 
   /// The next message; `None` once the connection is closed. Cancel-safe.
   pub async fn recv(&mut self) -> Option<Result<Message, Error>> {
-    poll_fn(|cx| lock(&self.shared).poll_recv(cx)).await
+    poll_fn(|cx| L::lock(&self.shared).poll_recv(cx)).await
   }
 
   /// Queues a message. Called from a task other than the handler's, it writes at once.
   pub async fn send(&mut self, message: Message) -> Result<(), Error> {
     let mut message = Some(message);
     let write_through = poll_fn(|cx| {
-      let mut core = lock(&self.shared);
+      let mut core = L::lock(&self.shared);
       ready!(core.poll_ready_send(cx))?;
       core.start_send(message.take().expect("send is polled until ready"))?;
       Poll::Ready(Ok::<_, Error>(!core.owner.is_current()))
@@ -290,26 +361,26 @@ impl WebSocket {
 
   /// Writes every queued frame now.
   pub async fn flush(&mut self) -> Result<(), Error> {
-    poll_fn(|cx| lock(&self.shared).poll_write_out(cx)).await
+    poll_fn(|cx| L::lock(&self.shared).poll_write_out(cx)).await
   }
 
   /// Sends a close frame now, or flushes the reply if the peer already closed.
   /// Repeated calls only flush; the peer's reply still arrives through `recv`.
   pub async fn close(&mut self, frame: Option<CloseFrame>) -> Result<(), Error> {
-    lock(&self.shared).start_send(Message::Close(frame))?;
+    L::lock(&self.shared).start_send(Message::Close(frame))?;
     self.flush().await
   }
 }
 
-impl fmt::Debug for WebSocket {
+impl<L: Locality> fmt::Debug for WebSocket<L> {
   fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
     f.debug_struct("WebSocket").finish_non_exhaustive()
   }
 }
 
-impl Drop for WebSocket {
+impl<L: Locality> Drop for WebSocket<L> {
   fn drop(&mut self) {
-    let mut core = lock(&self.shared);
+    let mut core = L::lock(&self.shared);
     core.handles -= 1;
     if core.handles == 0
       && let Some(driver) = core.driver.take()
@@ -319,31 +390,31 @@ impl Drop for WebSocket {
   }
 }
 
-impl Stream for WebSocket {
+impl<L: Locality> Stream for WebSocket<L> {
   type Item = Result<Message, Error>;
 
   fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
-    lock(&self.shared).poll_recv(cx)
+    L::lock(&self.shared).poll_recv(cx)
   }
 }
 
-impl Sink<Message> for WebSocket {
+impl<L: Locality> Sink<Message> for WebSocket<L> {
   type Error = Error;
 
   fn poll_ready(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Result<(), Error>> {
-    lock(&self.shared).poll_ready_send(cx)
+    L::lock(&self.shared).poll_ready_send(cx)
   }
 
   fn start_send(self: Pin<&mut Self>, message: Message) -> Result<(), Error> {
-    lock(&self.shared).start_send(message)
+    L::lock(&self.shared).start_send(message)
   }
 
   fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Result<(), Error>> {
-    lock(&self.shared).poll_write_out(cx)
+    L::lock(&self.shared).poll_write_out(cx)
   }
 
   fn poll_close(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Result<(), Error>> {
-    let mut core = lock(&self.shared);
+    let mut core = L::lock(&self.shared);
     core.close_if_open(CloseCode::NORMAL);
     core.poll_write_out(cx)
   }

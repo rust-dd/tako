@@ -8,14 +8,18 @@ use std::time::Duration;
 use anyhow::Result;
 use http::StatusCode;
 use http::header;
-use http_body_util::BodyExt;
 use sha2::Digest;
 use sha2::Sha256;
 use tako_rs_core::body::TakoBody;
+use tako_rs_core::extractors::body::collect_up_to;
 use tako_rs_core::middleware::IntoMiddleware;
+use tako_rs_core::middleware::Middleware;
 use tako_rs_core::middleware::Next;
+use tako_rs_core::middleware::Step;
+use tako_rs_core::middleware::Storable;
 use tako_rs_core::plugins::TakoPlugin;
 use tako_rs_core::responder::Responder;
+use tako_rs_core::router::Mode;
 use tako_rs_core::router::Router;
 use tako_rs_core::types::Request;
 use tako_rs_core::types::Response;
@@ -62,12 +66,34 @@ impl IdempotencyPlugin {
   }
 }
 
-impl TakoPlugin for IdempotencyPlugin {
+/// An [`IdempotencyPlugin`] ready to answer requests.
+pub struct IdempotencyLayer {
+  cfg: Arc<Config>,
+  store: Arc<dyn IdempotencyStore>,
+  identity_source: IdentitySource,
+  janitor_started: Arc<AtomicBool>,
+}
+
+impl IdempotencyPlugin {
+  fn prepare(self) -> IdempotencyLayer {
+    IdempotencyLayer {
+      cfg: Arc::new(self.cfg),
+      store: self.store,
+      identity_source: self.identity_source,
+      janitor_started: self.janitor_started,
+    }
+  }
+}
+
+impl<M: Mode> TakoPlugin<M> for IdempotencyPlugin
+where
+  IdempotencyLayer: Storable<M>,
+{
   fn name(&self) -> &'static str {
     "IdempotencyPlugin"
   }
-  fn setup(&self, router: &Router) -> Result<()> {
-    router.middleware(self.clone().into_middleware());
+  fn setup(&self, router: &Router<M>) -> Result<()> {
+    router.wrap(self.clone().prepare());
     Ok(())
   }
 }
@@ -80,34 +106,43 @@ impl IntoMiddleware for IdempotencyPlugin {
   + Send
   + Sync
   + 'static {
-    let cfg = Arc::new(self.cfg);
-    let store = self.store;
-    let identity_source = self.identity_source;
-    let janitor_started = self.janitor_started;
-    move |request, next| {
-      let cfg = cfg.clone();
-      let store = store.clone();
-      let identity_source = identity_source.clone();
-      let janitor_started = janitor_started.clone();
-      Box::pin(async move {
-        if !janitor_started.swap(true, Ordering::Relaxed) {
-          runtime::sweep(
-            &store,
-            Duration::from_secs(cfg.ttl_secs.clamp(5, 3600)),
-            |store| Box::pin(async move { store.sweep().await }),
-          );
-        }
-        handle(request, next, &cfg, store, &identity_source)
-          .await
-          .unwrap_or_else(runtime::unavailable)
-      })
+    self.prepare().into_middleware()
+  }
+}
+
+impl<M: Mode> Storable<M> for IdempotencyPlugin
+where
+  IdempotencyLayer: Storable<M>,
+{
+  fn into_step(self) -> Step<M> {
+    self.prepare().into_step()
+  }
+}
+
+impl<M: Mode> Middleware<M> for IdempotencyLayer {
+  fn call(&self, request: Request, next: Next<M>) -> impl Future<Output = Response> + 'static {
+    let cfg = self.cfg.clone();
+    let store = self.store.clone();
+    let identity_source = self.identity_source.clone();
+    let janitor_started = self.janitor_started.clone();
+    async move {
+      if !janitor_started.swap(true, Ordering::Relaxed) {
+        runtime::sweep(
+          &store,
+          Duration::from_secs(cfg.ttl_secs.clamp(5, 3600)),
+          |store| Box::pin(async move { store.sweep().await }),
+        );
+      }
+      handle(request, next, &cfg, store, &identity_source)
+        .await
+        .unwrap_or_else(runtime::unavailable)
     }
   }
 }
 
-async fn handle(
-  request: Request,
-  next: Next,
+async fn handle<M: Mode>(
+  mut request: Request,
+  next: Next<M>,
   cfg: &Config,
   store: Arc<dyn IdempotencyStore>,
   identity_source: &IdentitySource,
@@ -126,21 +161,11 @@ async fn handle(
   let Some(cache_key) = identity_source.cache_key(&request, cfg.scope, &key) else {
     return Ok(StatusCode::UNAUTHORIZED.into_response());
   };
-  let (parts, body) = request.into_parts();
-  let body = match http_body_util::Limited::new(body, cfg.max_request_body_bytes)
-    .collect()
-    .await
-  {
-    Ok(body) => body.to_bytes(),
-    Err(error) => {
-      let status = if error.is::<http_body_util::LengthLimitError>() {
-        StatusCode::PAYLOAD_TOO_LARGE
-      } else {
-        StatusCode::BAD_REQUEST
-      };
-      return Ok(status.into_response());
-    }
+  let body = match collect_up_to(&mut request, Some(cfg.max_request_body_bytes)).await {
+    Ok(body) => body,
+    Err(error) => return Ok(error.into_response()),
   };
+  let (parts, _) = request.into_parts();
   let payload_sig = if cfg.verify_payload {
     let mut hash = Sha256::new();
     let target = parts

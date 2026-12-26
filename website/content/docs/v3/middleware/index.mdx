@@ -1,0 +1,281 @@
+---
+title: Middleware
+description: How Tako's middleware works — closures, the Middleware and Hook traits, ordering, and the catalog of bundled middleware.
+category: middleware
+since: 2.0.0
+status: stable
+---
+
+# Middleware
+
+Middleware in Tako wraps a handler with cross-cutting logic — auth, logging,
+rate limiting, compression — without changing the handler itself. Write it as
+a closure, as a named type that implements the `Middleware` trait, or as a
+`Hook`, which works on the request before the handler and the response after
+it, and attach it to a single route or to the whole router.
+
+## The model
+
+A middleware receives the `Request` and `Next`, the rest of the chain. Call
+`next.run(req).await` to continue, or return a response early to short-circuit
+(the way every auth middleware returns `401` without ever invoking the
+handler).
+
+The quickest form is a closure, registered with `middleware`:
+
+```rust
+use tako::responder::Responder;
+use tako::router::Router;
+
+let router = Router::new();
+router.middleware(|req, next| async move {
+  if req.headers().contains_key("authorization") {
+    next.run(req).await
+  } else {
+    "Unauthorized".into_response()
+  }
+});
+```
+
+The closure must be `Clone + Send + Sync + 'static`, and its future may return
+anything that implements `Responder`.
+
+## Registering the chain
+
+The bundled middleware types are configurations. Build one, then register it
+with `wrap`: globally with `Router::wrap` (runs for every request), or per-route
+with `Route::wrap` on the `Arc<Route>` that `route(...)` and
+`route_with_tsr(...)` return. Closures go through `Router::middleware` and
+`Route::middleware` the same way.
+
+```rust
+use tako::Method;
+use tako::middleware::basic_auth::BasicAuth;
+use tako::middleware::bearer_auth::BearerAuth;
+use tako::middleware::request_id::RequestId;
+use tako::responder::Responder;
+use tako::router::Router;
+use tako::server::Http;
+use tako::types::Request;
+use tako::{Backend, Server, ServerError};
+
+async fn admin_only(_: Request) -> impl Responder { "secret" }
+async fn webhook(_: Request) -> impl Responder { "ack" }
+
+fn main() -> Result<(), ServerError> {
+  let mut router = Router::new();
+  router.wrap(RequestId::new()); // global: every request gets X-Request-ID
+
+  router
+    .route(Method::GET, "/admin", admin_only)
+    .wrap(BasicAuth::single("admin", "pw").realm("Admin"));
+
+  router
+    .route(Method::POST, "/webhook", webhook)
+    .wrap(BearerAuth::static_token("hunter2"));
+
+  Server::builder()
+    .thread_per_core(Backend::Tokio)
+    .listen(Http, "127.0.0.1:8080")
+    .serve(router)
+}
+```
+
+## Named middleware
+
+A named middleware implements `Middleware<M>`, once for every
+[router mode](/docs/v3/local-router):
+
+```rust
+pub trait Middleware<M: Mode = Shared>: Send + Sync + 'static {
+  fn call(&self, req: Request, next: Next<M>) -> impl Future<Output = Response> + 'static;
+}
+```
+
+The returned future must not borrow `self`: clone what it needs first. On the
+shared `Router` the future must also be `Send`; on a
+[local router](/docs/v3/local-router) it need not be.
+
+```rust
+use std::future::Future;
+use tako::middleware::{Middleware, Next};
+use tako::router::{Mode, Router};
+use tako::types::{Request, Response};
+
+struct Tag(&'static str);
+
+impl<M: Mode> Middleware<M> for Tag {
+  fn call(&self, req: Request, next: Next<M>) -> impl Future<Output = Response> + 'static {
+    let tag = self.0;
+    async move {
+      let mut response = next.run(req).await;
+      response.headers_mut().insert("x-tag", tag.parse().unwrap());
+      response
+    }
+  }
+}
+
+let router = Router::new();
+router.wrap(Tag("v1"));
+```
+
+`wrap` takes any `Storable<M>`: a `Middleware<M>`, or a configuration that
+builds one. `Csrf`, `JwtAuth`, `SessionMiddleware` and `IdempotencyPlugin` are
+such configurations; `wrap` prepares them once into `CsrfLayer`, `JwtLayer`,
+`SessionLayer` and `IdempotencyLayer`, which hold what each request needs.
+Every other bundled middleware implements `Middleware<M>` directly.
+
+### `IntoMiddleware`
+
+The 2.x registration still compiles. Every shared-router `Middleware`, and
+each of those four configurations, implements `IntoMiddleware`, so
+`router.middleware(x.into_middleware())` registers it as a closure:
+
+```rust
+use tako::middleware::IntoMiddleware;
+use tako::middleware::request_id::RequestId;
+use tako::router::Router;
+
+let router = Router::new();
+router.middleware(RequestId::new().into_middleware());
+```
+
+`IntoMiddleware` yields a closure over the shared `Next`, so it works on the
+shared `Router` only. Prefer `wrap`, which works on both modes and registers
+the middleware without the extra closure.
+
+## Hooks
+
+A middleware owns the request and the rest of the chain, so the router boxes
+its future on every request. Middleware that only looks at the request on the
+way in and finishes the response on the way out (compression, response
+headers, timing) can be a `Hook<M>` instead:
+
+```rust
+pub trait Hook<M: Mode = Shared>: Send + Sync + 'static {
+  type Carry: Send + 'static;
+  const ENTRIES: Entries = Entries::ALL;
+
+  fn before(&self, req: &mut Request) -> Result<Self::Carry, Response>;
+  fn after(&self, carry: Self::Carry, response: Response) -> After<M>;
+}
+```
+
+- `before` sees the request, and may change it, before the rest of the chain.
+  It returns the `Carry` that `after` gets, or `Err(response)` to answer the
+  request itself: the rest of the chain and this hook's `after` do not run,
+  while the hooks and middleware outside it still see that response.
+- `after` returns `After::Ready(response)`, or `After::later(future)` when it
+  still has work to do, such as compressing the body. Only that future is
+  boxed.
+- `ENTRIES` lists the request entries ([`Entries`](/docs/v3/extractors#writing-an-extractor))
+  `before` reads beyond the request itself. A route whose middleware are all
+  hooks listing `Entries::NONE` attaches only the entries its handler's
+  extractors list, as a route without middleware does. The default,
+  `Entries::ALL`, is always correct.
+
+Register a hook with `Router::hook` or `Route::hook`. Hooks run in
+registration order together with closures and `Middleware` types.
+
+```rust
+use tako::middleware::{After, Hook};
+use tako::router::{Mode, Router};
+use tako::types::{Request, Response};
+
+struct Tag(&'static str);
+
+impl<M: Mode> Hook<M> for Tag {
+  type Carry = bool;
+
+  fn before(&self, req: &mut Request) -> Result<bool, Response> {
+    Ok(req.headers().contains_key("x-debug"))
+  }
+
+  fn after(&self, debug: bool, mut response: Response) -> After<M> {
+    if debug {
+      response.headers_mut().insert("x-tag", self.0.parse().unwrap());
+    }
+    After::Ready(response)
+  }
+}
+
+let router = Router::new();
+router.hook(Tag("v1"));
+```
+
+The router runs hooks inside its own future and keeps a carry of up to two
+words inline, so a hook costs no allocation per request. A larger carry is
+boxed, and a hook that directly follows another hook boxes the rest of the
+chain once. The compression plugin registers a hook.
+
+## Ordering
+
+Middleware wraps from the outside in: a middleware or hook registered earlier
+sits *outside* one registered later, so it sees the request first and the
+response last. Global (router-level) middleware wraps route-level middleware.
+Put request-shaping and observability concerns (request ID, body limit, security
+headers) on the outside, and authorization closer to the handler.
+
+<Callout type="info">
+  Some entries in the catalog are **plugins**, not raw middleware. Plugins
+  (CORS, compression, rate limiter, idempotency, metrics) implement
+  `TakoPlugin` and are registered with `Router::plugin` / `Route::plugin`.
+  See [Plugins](/docs/v3/plugins) for the distinction.
+</Callout>
+
+## State and stores
+
+Stateful middleware — sessions, rate limiting, idempotency, JWKS rotation,
+CSRF — keep their persistence behind the `tako_rs_plugins::stores` traits. The
+in-process default is backed by `scc::HashMap`; companion crates can implement
+the same traits to swap in Redis or Postgres without touching handler code.
+
+## Catalog
+
+All of the following ship in `tako-rs-plugins` and are re-exported under
+`tako::middleware::*` (and `tako::plugins::*` for the plugin-style entries).
+
+### Authentication — [details](/docs/v3/middleware/auth)
+
+| Middleware | Type | Description |
+|---|---|---|
+| JWT Auth | `jwt_auth::JwtAuth<V>` | Verify JWT tokens; pluggable `JwtVerifier`, JWKS rotation, revocation |
+| Basic Auth | `basic_auth::BasicAuth` | RFC 7617 HTTP Basic, constant-time credential compare |
+| Bearer Auth | `bearer_auth::BearerAuth` | RFC 6750 static/dynamic bearer-token validation |
+| API Key Auth | `api_key_auth::ApiKeyAuth` | Header- or query-based API keys |
+
+### Security — [details](/docs/v3/middleware/security)
+
+| Middleware | Type | Description |
+|---|---|---|
+| CSRF | `csrf::Csrf` | Double-submit cookie, optional session binding |
+| Sessions | `session::SessionMiddleware` | Cookie sessions over an in-memory store |
+| Security Headers | `security_headers::SecurityHeaders` | HSTS, X-Frame-Options, CSP, COOP/COEP/CORP, Permissions-Policy |
+| Body Limit | `body_limit::BodyLimit` | Reject oversized request bodies |
+
+### Traffic — [details](/docs/v3/middleware/traffic)
+
+| Middleware | Type | Description |
+|---|---|---|
+| Rate Limiter | `plugins::rate_limiter::RateLimiterBuilder` | Token-bucket or GCRA, composite keys, `RateLimit-*` headers |
+| CORS | `plugins::cors::CorsBuilder` | Cross-Origin Resource Sharing with preflight handling |
+| Compression | `plugins::compression::CompressionBuilder` | gzip / brotli / deflate / zstd, negotiated via `Accept-Encoding` |
+| Idempotency | `plugins::idempotency::IdempotencyBuilder` | `Idempotency-Key` de-duplication of unsafe methods |
+| Alt-Svc | `alt_svc::AltSvc` | Advertise an HTTP/3 endpoint on HTTP/1 and HTTP/2 responses |
+
+### Metrics & observability — [details](/docs/v3/middleware/metrics)
+
+| Middleware | Type | Description |
+|---|---|---|
+| Metrics | `plugins::metrics::{PrometheusMetricsConfig, OtelMetricsConfig}` | Export request metrics to Prometheus or OpenTelemetry |
+| Request ID | `request_id::RequestId` | Generate / propagate `X-Request-ID` |
+| Upload Progress | `upload_progress::UploadProgress` | Track upload bytes via callback or extension |
+
+### Also bundled
+
+Beyond the grouped catalog, `tako-rs-plugins` ships several more middleware:
+`access_log::AccessLog`, `traceparent::Traceparent`, `etag::ETag`,
+`timeout::Timeout`, `tenant::TenantMiddleware`, `circuit_breaker::CircuitBreaker`,
+`problem_json::ProblemJson`, `healthcheck::Healthcheck`, plus the feature-gated
+`ip_filter::IpFilter` (`ip-filter`), `hmac_signature::HmacSignature`
+(`hmac-signature`), and `json_schema::JsonSchema` (`json-schema`).

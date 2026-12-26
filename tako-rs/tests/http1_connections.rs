@@ -5,7 +5,9 @@ use std::future::Future;
 use std::net::SocketAddr;
 use std::time::Duration;
 
+use tako::Backend;
 use tako::Bytes;
+use tako::Server;
 use tako::ServerConfig;
 use tako::body::TakoBody;
 use tako::extractors::FromRequest;
@@ -17,6 +19,7 @@ use tako::extractors::path::Path;
 use tako::extractors::query::Query;
 use tako::extractors::state::State;
 use tako::router::Router;
+use tako::server::Http1;
 use tako::types::Request;
 use tokio::io::AsyncReadExt;
 use tokio::io::AsyncWriteExt;
@@ -97,55 +100,45 @@ fn router() -> Router {
   router
 }
 
-/// Runs `test` against the multi-threaded server and, on Unix with the
-/// `per-thread` feature, against a per-thread worker.
+/// Runs `test` against the multi-threaded server and, on Unix, against a thread-per-core worker.
 async fn on_each_server<F, Fut>(test: F)
 where
   F: Fn(SocketAddr) -> Fut,
   Fut: Future<Output = ()>,
 {
-  let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-  let address = listener.local_addr().unwrap();
-  let handle = tako::Server::builder()
-    .config(ServerConfig {
-      header_read_timeout: Some(HEADER_DEADLINE),
-      ..ServerConfig::default()
-    })
-    .build()
-    .spawn_http(listener, router());
-  test(address).await;
+  let handle = Server::builder()
+    .multi_threaded(Backend::Tokio)
+    .on_current_runtime()
+    .config(config())
+    .listen(Http1, "127.0.0.1:0")
+    .start(router())
+    .unwrap();
+  test(handle.local_addr().unwrap()).await;
   handle.shutdown(Duration::from_secs(1)).await;
 
-  #[cfg(all(unix, feature = "per-thread"))]
+  #[cfg(unix)]
   {
-    let address = std::net::TcpListener::bind("127.0.0.1:0")
-      .unwrap()
-      .local_addr()
+    let handle = Server::builder()
+      .thread_per_core(Backend::Tokio)
+      .workers(1)
+      .pin_to_core(false)
+      .config(config())
+      .listen(Http1, "127.0.0.1:0")
+      .start(router())
       .unwrap();
-    let (threads, shutdown) = tako::spawn_per_thread(
-      &address.to_string(),
-      router(),
-      tako::PerThreadConfig {
-        workers: 1,
-        pin_to_core: false,
-        header_read_timeout: Some(HEADER_DEADLINE),
-        ..tako::PerThreadConfig::default()
-      },
-    )
-    .unwrap();
-    tokio::time::timeout(Duration::from_secs(2), shutdown.wait_for_bind_outcome(1))
+    test(handle.local_addr().unwrap()).await;
+    handle.trigger();
+    tokio::task::spawn_blocking(move || handle.wait())
       .await
       .unwrap()
       .unwrap();
-    test(address).await;
-    shutdown.trigger();
-    tokio::task::spawn_blocking(move || {
-      for thread in threads {
-        thread.join().unwrap();
-      }
-    })
-    .await
-    .unwrap();
+  }
+}
+
+fn config() -> ServerConfig {
+  ServerConfig {
+    header_read_timeout: Some(HEADER_DEADLINE),
+    ..ServerConfig::default()
   }
 }
 

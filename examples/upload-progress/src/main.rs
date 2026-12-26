@@ -1,15 +1,18 @@
 use anyhow::Result;
+use tako::Backend;
 use tako::Method;
+use tako::Server;
 use tako::middleware::IntoMiddleware;
 use tako::middleware::upload_progress::ProgressTracker;
 use tako::middleware::upload_progress::UploadProgress;
 use tako::responder::Responder;
 use tako::router::Router;
+use tako::server::Http1;
 use tako::types::Request;
 
 async fn upload_handler(req: Request) -> impl Responder {
   // Access the progress tracker from request extensions
-  let info = req
+  req
     .extensions()
     .get::<ProgressTracker>()
     .map(|tracker| {
@@ -18,13 +21,10 @@ async fn upload_handler(req: Request) -> impl Responder {
       let pct = tracker.percent().unwrap_or(0);
       format!("Upload complete: {bytes} bytes received (total: {total:?}, {pct}%)")
     })
-    .unwrap_or_else(|| "No progress tracker found".to_string());
-
-  info
+    .unwrap_or_else(|| "No progress tracker found".to_string())
 }
 
-#[tokio::main]
-async fn main() -> Result<()> {
+fn main() -> Result<()> {
   tracing_subscriber::fmt::init();
 
   let progress = UploadProgress::new()
@@ -51,16 +51,13 @@ async fn main() -> Result<()> {
     .route(Method::POST, "/upload", upload_handler)
     .middleware(mw);
 
-  let listener = tokio::net::TcpListener::bind("127.0.0.1:8080").await?;
   println!("Upload progress server on http://127.0.0.1:8080");
   println!("Test with: curl -X POST -d @somefile http://127.0.0.1:8080/upload");
 
-  tako::Server::builder()
-    .build()
-    .spawn_http(listener, router)
-    .result()
-    .await
-    .expect("HTTP server failed");
+  Server::builder()
+    .thread_per_core(Backend::Tokio)
+    .listen(Http1, "127.0.0.1:8080")
+    .serve(router)?;
 
   Ok(())
 }

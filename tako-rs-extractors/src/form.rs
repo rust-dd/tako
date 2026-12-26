@@ -22,6 +22,7 @@ use http::StatusCode;
 use serde::de::DeserializeOwned;
 use tako_rs_core::extractors::Entries;
 use tako_rs_core::extractors::FromRequest;
+use tako_rs_core::extractors::Ready;
 use tako_rs_core::extractors::body::collect_body;
 use tako_rs_core::responder::Responder;
 use tako_rs_core::types::Request;
@@ -100,9 +101,7 @@ impl Responder for FormError {
         "Invalid content type; expected application/x-www-form-urlencoded",
       )
         .into_response(),
-      FormError::BodyReadError(err) => {
-        (err.status(), format!("Failed to read request body: {err}")).into_response()
-      }
+      FormError::BodyReadError(err) => err.respond(format!("Failed to read request body: {err}")),
       FormError::InvalidUtf8 => (
         StatusCode::BAD_REQUEST,
         "Request body contains invalid UTF-8",
@@ -123,6 +122,7 @@ where
 {
   type Error = FormError;
   const ENTRIES: Entries = Entries::BODY_LIMIT;
+  const READY: Ready = Ready::IfBuffered;
 
   fn from_request(
     req: &'a mut Request,

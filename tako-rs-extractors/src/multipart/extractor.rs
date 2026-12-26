@@ -1,3 +1,7 @@
+use std::future::Future;
+use std::sync::Arc;
+use std::time::Duration;
+
 use http::header::CONTENT_TYPE;
 use http_body_util::BodyExt;
 use multer::Multipart;
@@ -5,10 +9,13 @@ use serde::de::DeserializeOwned;
 use serde_json::Map;
 use serde_json::Value;
 use tako_rs_core::extractors::FromRequest;
+use tako_rs_core::extractors::Ready;
 use tako_rs_core::extractors::body::BodyLimit;
 use tako_rs_core::types::Request;
 
 use super::cleanup::PendingUploads;
+use super::counted::Counted;
+use super::counted::Kept;
 use super::runtime::timeout;
 use crate::multipart::FromMultipartField;
 use crate::multipart::MultipartConfig;
@@ -55,6 +62,7 @@ impl<'a> TakoMultipart<'a> {
 
 impl<'a> FromRequest<'a> for TakoMultipart<'a> {
   type Error = MultipartError;
+  const READY: Ready = Ready::Always;
 
   fn from_request(
     req: &'a mut Request,
@@ -133,32 +141,15 @@ where
         );
       }
       let constraints = cfg.to_constraints();
-      let mut multipart =
-        Multipart::with_constraints(req.body_mut().into_data_stream(), boundary, constraints);
+      let kept = Arc::<Kept>::default();
+      let body = Counted::new(req, Arc::clone(&kept));
+      let mut multipart = Multipart::with_constraints(body, boundary, constraints);
       let mut map = Map::<String, Value>::new();
       let mut uploads = PendingUploads::default();
       let mut count: usize = 0;
 
-      let field_timeout = cfg.field_chunk_timeout;
-      loop {
-        let next_field_fut = multipart.next_field();
-        let field = match field_timeout {
-          Some(d) => match timeout(d, next_field_fut).await {
-            Ok(Ok(field)) => field,
-            Ok(Err(e)) => return Err(TypedMultipartError::from_field(e)),
-            Err(()) => {
-              return Err(TypedMultipartError::FieldError(
-                "multipart slow-read timeout".to_string(),
-              ));
-            }
-          },
-          None => next_field_fut
-            .await
-            .map_err(TypedMultipartError::from_field)?,
-        };
-        let Some(field) = field else {
-          break;
-        };
+      let limit = cfg.field_chunk_timeout;
+      while let Some(field) = within(limit, multipart.next_field()).await? {
         count += 1;
         if let Some(max) = cfg.max_parts
           && count > max
@@ -178,41 +169,18 @@ where
           .to_owned();
 
         if field.file_name().is_some() {
-          let mut file_value = match field_timeout {
-            Some(d) => match timeout(d, F::from_field_with(field, &cfg)).await {
-              Ok(Ok(v)) => v,
-              Ok(Err(e)) => return Err(TypedMultipartError::from_field(e)),
-              Err(()) => {
-                return Err(TypedMultipartError::FieldError(
-                  "multipart slow-read timeout".to_string(),
-                ));
-              }
-            },
-            None => F::from_field_with(field, &cfg)
-              .await
-              .map_err(TypedMultipartError::from_field)?,
-          };
+          kept.begin(F::memory_limit(&cfg));
+          let mut file_value = within(limit, F::from_field_with(field, &cfg)).await?;
+          kept.end();
 
           let json_value = serde_json::to_value(&file_value)
             .map_err(|e| TypedMultipartError::DeserializationError(e.to_string()))?;
           uploads.insert(file_value.take_cleanup());
           map.insert(field_name, json_value);
         } else {
-          let field_bytes = match field_timeout {
-            Some(d) => match timeout(d, field.bytes()).await {
-              Ok(Ok(b)) => b,
-              Ok(Err(e)) => return Err(TypedMultipartError::from_field(e)),
-              Err(()) => {
-                return Err(TypedMultipartError::FieldError(
-                  "multipart slow-read timeout".to_string(),
-                ));
-              }
-            },
-            None => field
-              .bytes()
-              .await
-              .map_err(TypedMultipartError::from_field)?,
-          };
+          kept.begin(u64::MAX);
+          let field_bytes = within(limit, field.bytes()).await?;
+          kept.end();
 
           let text = String::from_utf8(field_bytes.to_vec())
             .map_err(|_| TypedMultipartError::InvalidUtf8)?;
@@ -231,6 +199,20 @@ where
       })
     }
   }
+}
+
+/// Reads one field, or the next field's head, within the configured time.
+async fn within<T, E: Into<anyhow::Error>>(
+  limit: Option<Duration>,
+  read: impl Future<Output = Result<T, E>>,
+) -> Result<T, TypedMultipartError> {
+  let read = match limit {
+    Some(limit) => timeout(limit, read)
+      .await
+      .map_err(|()| TypedMultipartError::FieldError("multipart slow-read timeout".to_string()))?,
+    None => read.await,
+  };
+  read.map_err(TypedMultipartError::from_field)
 }
 
 #[cfg(test)]

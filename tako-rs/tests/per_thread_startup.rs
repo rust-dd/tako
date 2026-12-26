@@ -1,15 +1,17 @@
-#![cfg(all(feature = "per-thread", feature = "plugins", not(feature = "compio")))]
+#![cfg(all(feature = "plugins", not(feature = "compio")))]
 
 use std::sync::Arc;
 use std::sync::Condvar;
 use std::sync::Mutex;
 use std::time::Duration;
 
-use tako::PerThreadConfig;
-use tako::PerThreadErrorKind;
+use tako::Backend;
+use tako::Server;
+use tako::ServerError;
+use tako::ServerHandle;
 use tako::plugins::TakoPlugin;
 use tako::router::Router;
-use tako::spawn_per_thread_supervised;
+use tako::server::Http1;
 
 // Cleanup stays gated; the timeout only bounds hangs and allows for slow panic diagnostics.
 const FAILURE_TIMEOUT: Duration = Duration::from_secs(5);
@@ -57,53 +59,48 @@ impl TakoPlugin for FailingPlugin {
   }
 }
 
-async fn assert_failure_precedes_cleanup(panic: bool, kind: PerThreadErrorKind) {
+/// Starts a server whose plugin fails or panics while a blocking task holds cleanup open.
+async fn start_with_failing_plugin(
+  panic: bool,
+) -> Result<Result<ServerHandle, ServerError>, tokio::task::JoinError> {
   let cleanup = BlockingCleanup::default();
   let mut router = Router::new();
   router.plugin(FailingPlugin {
     cleanup: cleanup.clone(),
     panic,
   });
-  let server = spawn_per_thread_supervised(
-    "127.0.0.1:0",
-    router,
-    PerThreadConfig {
-      workers: 1,
-      ..PerThreadConfig::default()
-    },
-  )
-  .unwrap();
-  let shutdown = server.shutdown_handle();
-  let (ready, result, stopped) = tokio::join!(
-    tokio::time::timeout(FAILURE_TIMEOUT, server.wait_ready()),
-    tokio::time::timeout(FAILURE_TIMEOUT, server.result()),
-    tokio::time::timeout(FAILURE_TIMEOUT, shutdown.notified()),
-  );
+  let start = move || {
+    Server::builder()
+      .thread_per_core(Backend::Tokio)
+      .workers(1)
+      .listen(Http1, "127.0.0.1:0")
+      .start(router)
+  };
+  let started = tokio::time::timeout(FAILURE_TIMEOUT, tokio::task::spawn_blocking(start)).await;
   cleanup.release();
-  let joined = server.join();
-
-  assert!(
-    ready
-      .expect("readiness waited for runtime cleanup")
-      .is_err()
-  );
-  assert_eq!(
-    result
-      .expect("failure waited for runtime cleanup")
-      .unwrap_err()
-      .kind(),
-    kind
-  );
-  stopped.expect("peer cancellation waited for runtime cleanup");
-  assert_eq!(joined.unwrap_err().kind(), kind);
+  started.expect("startup failure waited for runtime cleanup")
 }
 
 #[tokio::test]
 async fn startup_error_is_reported_before_runtime_waits_for_blocking_tasks() {
-  assert_failure_precedes_cleanup(false, PerThreadErrorKind::Startup).await;
+  let error = start_with_failing_plugin(false)
+    .await
+    .expect("plugin error must not panic")
+    .expect_err("start succeeded despite the plugin failing");
+  assert!(
+    error.to_string().contains("plugin startup failed"),
+    "{error}"
+  );
 }
 
+// Plugin setup runs on the thread that calls `start`, so its panic unwinds from there.
 #[tokio::test]
 async fn startup_panic_is_reported_before_runtime_waits_for_blocking_tasks() {
-  assert_failure_precedes_cleanup(true, PerThreadErrorKind::Panic).await;
+  let error = start_with_failing_plugin(true)
+    .await
+    .expect_err("plugin panic did not reach the caller of start");
+  let payload = error.into_panic();
+  let message = payload.downcast_ref::<String>().map(String::as_str);
+  let message = message.or_else(|| payload.downcast_ref::<&str>().copied());
+  assert_eq!(message, Some("plugin startup panic"));
 }

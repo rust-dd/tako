@@ -3,7 +3,9 @@
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
+use super::Mode;
 use super::Router;
+use crate::middleware::Step;
 
 impl Router {
   /// Registers every route declared with `#[tako::route]`, `#[tako::get]` and the like, in
@@ -50,7 +52,9 @@ impl Router {
     }
     self
   }
+}
 
+impl<M: Mode> Router<M> {
   /// Registers the routes that `build` adds under `prefix`; nested scopes join their prefixes.
   ///
   /// # Examples
@@ -70,7 +74,7 @@ impl Router {
   /// ```
   pub fn scope<F>(&mut self, prefix: &str, build: F) -> &mut Self
   where
-    F: FnOnce(&mut Router),
+    F: FnOnce(&mut Router<M>),
   {
     let saved = self.pending_prefix.take();
     let new_prefix = match &saved {
@@ -111,7 +115,7 @@ impl Router {
   /// let mut root = Router::new();
   /// root.nest("/api/v1", api); // /users → /api/v1/users
   /// ```
-  pub fn nest(&mut self, prefix: &str, child: Router) -> &mut Self {
+  pub fn nest(&mut self, prefix: &str, child: Router<M>) -> &mut Self {
     let child = Arc::new(child);
 
     for (method, weak_vec) in child.routes.iter() {
@@ -135,29 +139,14 @@ impl Router {
         if configured.scoped_timeout.is_none() && child.timeout.is_some() {
           configured.scoped_timeout = Some(child.clone());
         }
-        configured.body_limit = configured.body_limit.or(child.body_limit);
+        configured.buffering = configured.buffering.within(&child.buffering);
 
-        let scope = child.clone();
-        let middleware = Arc::new(move |req, next: crate::middleware::Next| {
-          let scope = scope.clone();
-          Box::pin(async move {
-            scope
-              .run_with_global_middlewares_for_endpoint(
-                req,
-                crate::handler::BoxHandler::new::<_, (crate::types::Request,)>(move |req| {
-                  let next = next.clone();
-                  async move { next.run(req).await }
-                }),
-              )
-              .await
-          })
-            as std::pin::Pin<Box<dyn std::future::Future<Output = crate::types::Response> + Send>>
-        });
         let existing = new_route.middlewares.load_full();
-        let mut merged = Vec::<crate::types::BoxMiddleware>::with_capacity(existing.len() + 1);
-        merged.push(middleware);
+        let mut merged = Vec::with_capacity(existing.len() + 1);
+        merged.push(Step::middleware(M::nest(child.clone())));
         merged.extend(existing.iter().cloned());
         new_route.middlewares.store(Arc::new(merged));
+        new_route.middleware_version.bump();
         new_route.has_middleware.store(true, Ordering::Release);
 
         if let Err(err) = self
@@ -209,7 +198,7 @@ impl Router {
   /// main_router.route(Method::GET, "/", web_handler);
   /// main_router.merge(api_router);
   /// ```
-  pub fn merge(&mut self, other: Router) {
+  pub fn merge(&mut self, other: Router<M>) {
     self.nest("", other);
   }
 }

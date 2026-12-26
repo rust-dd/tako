@@ -6,8 +6,12 @@ use std::time::Duration;
 use tako_rs_core::body::TakoBody;
 use tako_rs_core::router::Router;
 use tako_rs_core::types::Request;
-use tako_rs_server::CompioServer;
+use tako_rs_server::Backend;
+use tako_rs_server::Compio;
+use tako_rs_server::Server;
+use tako_rs_server::ServerBuilder;
 use tako_rs_server::ServerConfig;
+use tako_rs_server::ThreadPerCore;
 use tokio::io::AsyncRead;
 use tokio::io::AsyncReadExt;
 use tokio::io::AsyncWrite;
@@ -20,7 +24,7 @@ fn router(release: CancellationToken) -> Router {
   router.get("/upgrade", move |mut req: Request| {
     let release = release.clone();
     async move {
-      let upgraded = hyper::upgrade::on(&mut req);
+      let upgraded = tako_rs_core::upgrade::on(&mut req).unwrap();
       compio::runtime::spawn(async move {
         let io = upgraded.await.unwrap();
         release.cancelled().await;
@@ -97,24 +101,25 @@ where
   result.unwrap().unwrap();
 }
 
-fn config() -> ServerConfig {
-  ServerConfig {
-    max_connections: Some(1),
-    ..ServerConfig::default()
-  }
+fn one_connection() -> ServerBuilder<ThreadPerCore<Compio>> {
+  Server::builder()
+    .thread_per_core(Backend::Compio)
+    .workers(1)
+    .config(ServerConfig {
+      max_connections: Some(1),
+      ..ServerConfig::default()
+    })
 }
 
 #[test]
 fn upgraded_http_connection_holds_its_slot_until_io_is_dropped() {
   compio::runtime::Runtime::new().unwrap().block_on(async {
     let release = CancellationToken::new();
-    let listener = compio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
-    let server = CompioServer::builder()
-      .config(config())
-      .build()
-      .try_spawn_http(listener, router(release.clone()))
+    let server = one_connection()
+      .listen(tako_rs_server::Http1, "127.0.0.1:0")
+      .start(router(release.clone()))
       .unwrap();
+    let address = server.local_addr().unwrap();
     check_client(
       move || async move { tokio::net::TcpStream::connect(address).await.unwrap() },
       release,
@@ -124,7 +129,7 @@ fn upgraded_http_connection_holds_its_slot_until_io_is_dropped() {
   });
 }
 
-#[cfg(feature = "compio-tls")]
+#[cfg(feature = "tls")]
 #[test]
 fn upgraded_tls_connection_holds_its_slot_until_io_is_dropped() {
   use std::sync::Arc;
@@ -135,17 +140,17 @@ fn upgraded_tls_connection_holds_its_slot_until_io_is_dropped() {
     let certificate = identity.cert.der().clone();
     let key = rustls::pki_types::PrivatePkcs8KeyDer::from(identity.signing_key.serialize_der());
     let release = CancellationToken::new();
-    let listener = compio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
-    let server = CompioServer::builder()
-      .config(config())
-      .tls(tako_rs_server::TlsCert::der(
-        vec![certificate.clone()],
-        key.into(),
-      ))
-      .build()
-      .try_spawn_tls(listener, router(release.clone()))
+    let server = one_connection()
+      .listen(
+        tako_rs_server::Tls(tako_rs_server::TlsCert::der(
+          vec![certificate.clone()],
+          key.into(),
+        )),
+        "127.0.0.1:0",
+      )
+      .start(router(release.clone()))
       .unwrap();
+    let address = server.local_addr().unwrap();
     let mut roots = rustls::RootCertStore::empty();
     roots.add(certificate).unwrap();
     let tls = rustls::ClientConfig::builder_with_provider(

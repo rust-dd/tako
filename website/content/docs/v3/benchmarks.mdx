@@ -1,0 +1,232 @@
+---
+title: Benchmarks
+description: Hello-world throughput of tako's two worker models against Axum, Actix Web, and ntex under three loads, measured on tako 2.4.
+category: reference
+since: 2.0.0
+status: stable
+crate: tako-rs
+---
+
+# Benchmarks
+
+Hello-world throughput is not the whole story, but it shows whether the request
+hot path leaves performance on the table. This page compares tako's two worker
+models with Axum, Actix Web, and ntex under three loads in the same Linux
+container.
+
+<img
+  src="/benchmarks/hello-world-light.svg"
+  alt="Hello-world requests per second under loopback, server-bound, and pipelined load for Tako per-thread with and without core pinning, Actix Web, ntex, Tako, Tako with jemalloc, and Axum"
+  width={980}
+  height={358}
+  className="dark:hidden"
+/>
+<img
+  src="/benchmarks/hello-world-dark.svg"
+  alt="Hello-world requests per second under loopback, server-bound, and pipelined load for Tako per-thread with and without core pinning, Actix Web, ntex, Tako, Tako with jemalloc, and Axum"
+  width={980}
+  height={358}
+  className="hidden dark:block"
+/>
+
+<Callout type="info">
+Measured on 2026-10-01 with tako-rs 2.4.0 in a Railway container: a 24 vCPU
+quota on an AMD EPYC 9655P host, Linux 6.18, Rust 1.98.1, and `wrk` 4.1.0.
+These are 2.x numbers. Tako 3.0 serves HTTP on its own protocol engines and has
+not been measured on this setup yet. The rows use 3.0 names: **thread-per-core**
+was the 2.x `per-thread` feature and is `thread_per_core(Backend::Tokio)` in 3.0;
+**multi-threaded** was the default 2.x `Server` and is
+`multi_threaded(Backend::Tokio)`. The charts keep the 2.x labels.
+</Callout>
+
+## Three loads
+
+- **Loopback.** 12 server workers and 12 `wrk` threads share the CPU quota, and
+  each connection sends one request at a time. Kernel time for the loopback TCP
+  traffic takes about 5 µs of the roughly 6 µs of server CPU per request, so the
+  thread-per-core servers land close together.
+- **Server-bound.** 4 server workers face 16 `wrk` threads. The server runs out
+  of CPU first, so its cost per request decides the result.
+- **Pipelined.** `wrk` writes 16 requests at a time on each connection, as in
+  the TechEmpower plaintext test. Each syscall serves up to 16 requests, so the
+  framework's own work dominates.
+
+## Results
+
+Requests per second are the median of five 15-second runs. CPU per request is
+the server's user plus system time divided by the requests it served. Spread is
+half the range of the five runs, relative to the median. No run recorded a
+socket error or a non-2xx response.
+
+Against tako-rs 2.3.0 in the same run, each with its default settings, the
+multi-threaded server served 20% more requests at 1,000 connections, 21% more
+server-bound, and 53% more pipelined; the thread-per-core server served 9% more
+server-bound and 30% more pipelined.
+
+### Loopback, 100 connections
+
+| Framework | Requests/sec | p50 | p99 | CPU per request | Spread |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| **Tako thread-per-core** | 1,791,799 | 0.04 ms | 0.80 ms | 6.09 µs | ±1.7% |
+| Actix Web | 1,730,462 | 0.04 ms | 2.78 ms | 6.42 µs | ±3.2% |
+| **Tako thread-per-core, pinned** | 1,729,861 | 0.04 ms | 2.15 ms | 6.13 µs | ±8.0% |
+| ntex | 1,668,935 | 0.05 ms | 1.08 ms | 6.97 µs | ±4.8% |
+| **Tako multi-threaded + jemalloc** | 567,643 | 0.14 ms | 0.94 ms | 9.23 µs | ±8.3% |
+| **Tako multi-threaded** | 553,666 | 0.15 ms | 0.90 ms | 9.08 µs | ±11.7% |
+| Axum | 528,781 | 0.16 ms | 1.03 ms | 11.28 µs | ±6.4% |
+
+### Loopback, 1,000 connections
+
+| Framework | Requests/sec | p50 | p99 | CPU per request | Spread |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| **Tako thread-per-core** | 1,842,063 | 0.26 ms | 1.24 ms | 5.93 µs | ±4.6% |
+| Actix Web | 1,786,640 | 0.43 ms | 3.02 ms | 6.32 µs | ±2.7% |
+| **Tako thread-per-core, pinned** | 1,780,810 | 0.27 ms | 3.38 ms | 6.06 µs | ±4.9% |
+| ntex | 1,740,750 | 0.52 ms | 1.96 ms | 6.67 µs | ±2.6% |
+| **Tako multi-threaded** | 1,401,625 | 0.61 ms | 1.96 ms | 7.58 µs | ±4.6% |
+| **Tako multi-threaded + jemalloc** | 1,386,954 | 0.62 ms | 2.16 ms | 7.79 µs | ±3.7% |
+| Axum | 1,132,259 | 0.76 ms | 2.57 ms | 10.10 µs | ±6.1% |
+
+### Server-bound, 256 connections
+
+| Framework | Requests/sec | p50 | p99 | CPU per request | Spread |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| **Tako thread-per-core** | 612,091 | 0.40 ms | 1.47 ms | 6.42 µs | ±1.1% |
+| **Tako thread-per-core, pinned** | 611,956 | 0.40 ms | 1.53 ms | 6.44 µs | ±1.9% |
+| Actix Web | 570,865 | 0.42 ms | 1.66 ms | 6.84 µs | ±1.9% |
+| ntex | 543,076 | 0.45 ms | 1.53 ms | 7.20 µs | ±2.9% |
+| **Tako multi-threaded** | 483,526 | 0.50 ms | 1.40 ms | 7.90 µs | ±2.8% |
+| **Tako multi-threaded + jemalloc** | 469,807 | 0.52 ms | 2.21 ms | 8.13 µs | ±3.6% |
+| Axum | 389,844 | 0.64 ms | 1.50 ms | 9.95 µs | ±1.8% |
+
+### Pipelined, 256 connections
+
+| Framework | Requests/sec | CPU per request | Spread |
+| --- | ---: | ---: | ---: |
+| **Tako thread-per-core, pinned** | 15,716,822 | 0.75 µs | ±5.9% |
+| **Tako thread-per-core** | 15,033,668 | 0.77 µs | ±3.8% |
+| Actix Web | 12,806,477 | 0.90 µs | ±3.4% |
+| **Tako multi-threaded** | 11,512,467 | 0.91 µs | ±8.5% |
+| **Tako multi-threaded + jemalloc** | 10,853,271 | 0.97 µs | ±8.0% |
+| ntex | 8,749,294 | 1.31 µs | ±3.9% |
+
+With 16 requests per write, `wrk` records one latency per batch, so this table
+leaves latency out. Axum is left out too: `axum::serve` leaves `TCP_NODELAY`
+off, so pipelined responses wait on delayed ACKs, and it served 88,398 requests
+per second. Turning nodelay on through axum's `ListenerExt::tap_io` avoids that.
+
+## Two worker models
+
+The multi-threaded server, `multi_threaded(Backend::Tokio)` in 3.0, runs on
+Tokio's work-stealing runtime, the same model as Axum. In this run it served
+about 24% more requests than Axum at 1,000 connections and when the server is
+the bottleneck, because it spent less CPU on each request: 7.6 µs against
+10.1 µs at 1,000 connections. At 100 connections the two landed within 5% of
+each other.
+
+Since 2.4 a hello-world request does not allocate, so jemalloc no longer pulls
+ahead: **Tako multi-threaded + jemalloc** lands between 3% above and 6% below
+**Tako multi-threaded**. It can still pay off for handlers that allocate; see
+[Deployment](/docs/v3/deployment#multi-threaded).
+
+The thread-per-core server, `thread_per_core(Backend::Tokio)` in 3.0, runs one
+current-thread Tokio runtime per worker, each with its own `SO_REUSEPORT`
+listener. Tokio workers hand a new connection to the least busy worker when
+their own is ahead (`balance_connections`), and the connection then stays on
+that worker, so requests never cross threads. Actix Web and ntex use the same
+shape. In this run it served about 3% more requests than Actix Web on
+loopback, 7% more when the server is the bottleneck, and 17% more pipelined.
+
+The **Tako thread-per-core, pinned** rows turn on `pin_to_core`, which pins
+each worker to a CPU core and is off by default. Pinning gained about 5%
+pipelined, made no difference server-bound, and cost about 3% on loopback with
+a longer latency tail, because pinned workers compete with the co-located `wrk`
+threads for their cores. Every process pins from core 0, so turn it on only
+when the server has the machine to itself.
+
+In 3.0, thread-per-core workers serve every listener on both runtimes except
+vsock. The kernel balances connections across `SO_REUSEPORT` listeners only on
+Linux, so measure thread-per-core throughput there. See
+[Thread-per-core](/docs/v3/deployment#thread-per-core) for the settings.
+
+`thread_per_core(Backend::Compio)` is not in the tables: the container blocks
+io_uring, so its runtime cannot start there.
+
+## Methodology
+
+- **Servers.** Each framework serves `GET /` → `Hello, World!` from a minimal
+  release binary (`lto = "fat"`, `codegen-units = 1`) with its default
+  settings; every response is the same 130 bytes. Versions: tako-rs 2.4.0,
+  axum 0.8.9, actix-web 4.15.0, ntex 3.12.3, tokio 1.53.1.
+- **Load.** `wrk` runs in the same container and connects over loopback. The
+  loopback and pipelined loads split the 24 vCPU quota into 12 server workers
+  and 12 `wrk` threads; the server-bound load gives the server 4 workers and
+  `wrk` 16 threads. For the pipelined load, a Lua script makes `wrk` write 16
+  requests at a time:
+
+  ```lua
+  init = function(args)
+    local batch = {}
+    for i = 1, 16 do batch[i] = wrk.format(nil, "/") end
+    req = table.concat(batch)
+  end
+  request = function() return req end
+  ```
+
+- **Runs.** Each measurement is a 3-second warm-up followed by a 15-second
+  `wrk --latency` run. Five rounds rotate the server order, and the tables
+  report medians.
+- **CPU.** The server's user and system time come from `/proc/<pid>/stat`,
+  read before and after each run.
+- **jemalloc.** The `jemalloc` feature only re-exports the allocator; the
+  benchmark binary installs it:
+
+  ```rust
+  #[global_allocator]
+  static GLOBAL: tako::Jemalloc = tako::Jemalloc;
+  ```
+
+## Caveats
+
+<Callout type="warn">
+These are **baselines, not universal claims**. The container shares its host
+with other tenants, the load generator shares the CPU quota with the server,
+and loopback removes the real network. A hello-world route isolates the request
+hot path; application logic, TLS, and payload size change the picture.
+Reproduce on your own hardware before drawing conclusions.
+</Callout>
+
+## Reproducing locally
+
+[`examples/bench-pt`](https://github.com/rust-dd/tako/tree/v3/examples/bench-pt)
+serves the hello-world route on either worker model. It is a member of the
+examples workspace and takes the mode, the address, and the worker count:
+
+```bash
+# thread-per-core on Tokio, 4 workers
+cargo run --release --manifest-path examples/Cargo.toml -p bench-pt -- pt-tokio 127.0.0.1:8080 4
+# multi-threaded Tokio
+cargo run --release --manifest-path examples/Cargo.toml -p bench-pt -- multi 127.0.0.1:8080
+# thread-per-core on Compio, 4 workers
+cargo run --release --manifest-path examples/Cargo.toml -p bench-pt -- pt-compio 127.0.0.1:8080 4
+# in another terminal:
+wrk -t4 -c100 -d15s --latency http://127.0.0.1:8080/
+```
+
+Save the Lua script above as `pipeline.lua` to repeat the pipelined load:
+
+```bash
+wrk -t4 -c256 -d15s -s pipeline.lua http://127.0.0.1:8080/
+```
+
+`Dockerfile.bench` at the repository root builds `bench-pt` and runs `wrk`
+against it inside one Linux container. Its arguments are the mode, the worker
+count, and a comma-separated list of connection counts:
+
+```bash
+docker build -f Dockerfile.bench -t tako-bench .
+docker run --rm tako-bench pt-tokio 4 100,1000
+```
+
+`bench-pt` counts requests for its load-distribution report, so expect it to
+land somewhat below the numbers above.

@@ -6,6 +6,9 @@ use http_body_util::BodyExt;
 use tako_rs_core::body::TakoBody;
 use tako_rs_core::router::Router;
 
+#[path = "support/server.rs"]
+mod server;
+
 fn router() -> Router {
   let mut router = Router::new();
   router.get("/", || async {
@@ -26,6 +29,7 @@ async fn client(address: SocketAddr) {
       .send_request(
         http::Request::builder()
           .uri("/")
+          .header("host", "localhost")
           .body(TakoBody::empty())
           .unwrap(),
       )
@@ -41,39 +45,14 @@ async fn client(address: SocketAddr) {
   connection.await.unwrap().unwrap();
 }
 
-#[cfg(not(feature = "compio"))]
 #[tokio::test]
 async fn http1_keeps_sse_connections_reusable() {
-  let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-  let address = listener.local_addr().unwrap();
-  let server = tako_rs_server::Server::builder()
-    .build()
-    .spawn_http(listener, router());
-  tokio::time::timeout(Duration::from_secs(5), client(address))
+  let server = server::builder()
+    .listen(tako_rs_server::Http1, "127.0.0.1:0")
+    .start(router())
+    .unwrap();
+  tokio::time::timeout(Duration::from_secs(5), client(server.local_addr().unwrap()))
     .await
     .unwrap();
   server.shutdown(Duration::from_secs(1)).await;
-}
-
-#[cfg(feature = "compio")]
-#[test]
-fn http1_keeps_sse_connections_reusable() {
-  compio::runtime::Runtime::new().unwrap().block_on(async {
-    let listener = compio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
-    let server = tako_rs_server::CompioServer::builder()
-      .build()
-      .spawn_http(listener, router());
-    let (done, finished) = tokio::sync::oneshot::channel();
-    let thread = std::thread::spawn(move || {
-      tokio::runtime::Runtime::new()
-        .unwrap()
-        .block_on(client(address));
-      let _ = done.send(());
-    });
-    let result = compio::time::timeout(Duration::from_secs(5), finished).await;
-    server.shutdown(Duration::from_secs(1)).await;
-    thread.join().unwrap();
-    result.unwrap().unwrap();
-  });
 }

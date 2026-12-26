@@ -14,28 +14,34 @@ pub enum ContentTypePolicy {
 }
 
 impl ContentTypePolicy {
-  pub(crate) fn matches(&self, ct: &str) -> bool {
-    let ct = ct.split(';').next().unwrap_or(ct).trim();
+  /// `mime` is the content type without its parameters.
+  pub(crate) fn matches(&self, mime: &str) -> bool {
     match self {
       Self::Default => {
-        ct.starts_with("text/")
-          || ct.contains("json")
-          || ct.contains("javascript")
-          || ct.contains("xml")
+        mime.starts_with("text/")
+          || holds(mime, b"json")
+          || holds(mime, b"javascript")
+          || holds(mime, b"xml")
       }
-      Self::Exact(list) => list.iter().any(|m| m.eq_ignore_ascii_case(ct)),
+      Self::Exact(list) => list.iter().any(|m| m.eq_ignore_ascii_case(mime)),
       Self::Prefix(list) => {
-        let lc = ct.to_ascii_lowercase();
+        let lc = mime.to_ascii_lowercase();
         list.iter().any(|m| lc.starts_with(&m.to_ascii_lowercase()))
       }
-      Self::Custom(f) => f(ct),
+      Self::Custom(f) => f(mime),
     }
   }
 }
 
+/// `str::contains` for a short needle in a short type, without building a substring searcher.
+fn holds(mime: &str, needle: &[u8]) -> bool {
+  mime.as_bytes().ends_with(needle) || mime.as_bytes().windows(needle.len()).any(|w| w == needle)
+}
+
 #[derive(Clone)]
 pub struct Config {
-  /// Order is ignored: negotiation prefers Brotli, Gzip, DEFLATE, then Zstandard.
+  /// Order is ignored: on equal q-values negotiation prefers gzip, then Brotli, DEFLATE and
+  /// Zstandard.
   pub enabled: Vec<Encoding>,
   /// Bytes; smaller bodies are sent uncompressed.
   pub min_size: usize,

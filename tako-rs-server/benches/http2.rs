@@ -1,6 +1,5 @@
 //! Loopback HTTP/2 throughput with separate client and server runtimes.
 
-#[cfg(not(feature = "compio"))]
 mod tokio_benchmark {
 
   use std::net::SocketAddr;
@@ -15,10 +14,10 @@ mod tokio_benchmark {
   use hyper_util::rt::TokioIo;
   use tako_rs_core::body::TakoBody;
   use tako_rs_core::router::Router;
+  use tako_rs_server::Backend;
+  use tako_rs_server::H2c;
   use tako_rs_server::Server;
-  use tokio::net::TcpListener;
   use tokio::net::TcpStream;
-  use tokio::sync::oneshot;
 
   fn setting(name: &str, default: usize) -> usize {
     std::env::var(name).map_or(default, |value| value.parse().expect("positive integer"))
@@ -31,26 +30,15 @@ mod tokio_benchmark {
     let rounds = setting("ROUNDS", 5);
     let workers = setting("WORKERS", 4);
     assert!(connections > 0 && streams > 0 && requests >= streams && rounds > 0 && workers > 0);
-    let (address_tx, address_rx) = std::sync::mpsc::channel();
-    let (stop_tx, stop_rx) = oneshot::channel();
-    let server_thread = std::thread::spawn(move || {
-      tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(workers)
-        .enable_all()
-        .build()
-        .unwrap()
-        .block_on(async move {
-          let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-          let address = listener.local_addr().unwrap();
-          let mut router = Router::new();
-          router.get("/baseline", || async { "ok" });
-          let server = Server::builder().build().spawn_h2c(listener, router);
-          address_tx.send(address).unwrap();
-          stop_rx.await.unwrap();
-          server.shutdown(Duration::from_secs(5)).await;
-        });
-    });
-    let address = address_rx.recv().unwrap();
+    let mut router = Router::new();
+    router.get("/baseline", || async { "ok" });
+    let server = Server::builder()
+      .multi_threaded(Backend::Tokio)
+      .worker_threads(workers)
+      .listen(H2c, "127.0.0.1:0")
+      .start(router)
+      .unwrap();
+    let address = server.local_addr().unwrap();
     tokio::runtime::Builder::new_multi_thread()
       .worker_threads(workers)
       .enable_all()
@@ -82,9 +70,8 @@ mod tokio_benchmark {
         for driver in drivers {
           driver.await.unwrap().unwrap();
         }
+        server.shutdown(Duration::from_secs(5)).await;
       });
-    stop_tx.send(()).unwrap();
-    server_thread.join().unwrap();
   }
 
   async fn connect(
@@ -138,8 +125,5 @@ mod tokio_benchmark {
 }
 
 fn main() {
-  #[cfg(not(feature = "compio"))]
   tokio_benchmark::benchmark();
-  #[cfg(feature = "compio")]
-  eprintln!("The HTTP/2 benchmark uses Tokio; run without the compio feature.");
 }

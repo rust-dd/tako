@@ -1,6 +1,6 @@
 //! Streaming / SSE example using compio runtime.
 //!
-//! Run with: cargo run --example streams-compio --features compio
+//! Run with: cargo run --manifest-path examples/Cargo.toml -p streams-compio
 
 use std::convert::Infallible;
 
@@ -11,10 +11,13 @@ use futures_util::stream;
 use http::StatusCode;
 use http::header;
 use http_body::Frame;
+use tako::Backend;
 use tako::Method;
+use tako::Server;
 use tako::body::TakoBody;
 use tako::responder::Responder;
 use tako::router::Router;
+use tako::server::Http1;
 use tako::sse::Sse;
 use tako::types::Request;
 
@@ -36,7 +39,7 @@ async fn numbers(_: Request) -> impl Responder {
 async fn json_ticks(_: Request) -> impl Responder {
   let s = stream::iter(0u64..20).map(|i| {
     if i % 5 == 4 {
-      Err::<Frame<Bytes>, _>(std::io::Error::new(std::io::ErrorKind::Other, "boom"))
+      Err::<Frame<Bytes>, _>(std::io::Error::other("boom"))
     } else {
       let payload = format!("{{\"tick\":{}}}", i);
       Ok(Frame::data(Bytes::from(payload)))
@@ -63,10 +66,7 @@ async fn ticker(_: Request) -> impl Responder {
   Sse::new(s)
 }
 
-#[compio::main]
-async fn main() -> Result<()> {
-  let listener = compio::net::TcpListener::bind("127.0.0.1:8080").await?;
-
+fn main() -> Result<()> {
   let mut router = Router::new();
   router.route(Method::GET, "/", numbers);
   router.route(Method::GET, "/json", json_ticks);
@@ -77,11 +77,9 @@ async fn main() -> Result<()> {
   println!("  - http://127.0.0.1:8080/json    (json ticks)");
   println!("  - http://127.0.0.1:8080/events  (SSE ticker)");
 
-  tako::CompioServer::builder()
-    .build()
-    .spawn_http(listener, router)
-    .result()
-    .await
-    .expect("HTTP server failed");
+  Server::builder()
+    .thread_per_core(Backend::Compio)
+    .listen(Http1, "127.0.0.1:8080")
+    .serve(router)?;
   Ok(())
 }

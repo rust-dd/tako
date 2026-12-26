@@ -1,14 +1,11 @@
 [package]
-name = "openapi-example"
+name = "openapi"
 version = "0.1.0"
 edition = "2024"
 
 [dependencies]
-http = "1"
-tako-rs = { path = "../../tako-rs", features = ["vespera"] }
-tokio = { version = "1", features = ["full"] }
-anyhow = "1"
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
-
-[workspace]
+anyhow = { workspace = true }
+http = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tako-rs = { workspace = true, features = ["vespera"] }

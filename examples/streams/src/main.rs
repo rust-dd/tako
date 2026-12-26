@@ -7,13 +7,15 @@ use futures_util::stream;
 use http::StatusCode;
 use http::header;
 use http_body::Frame;
+use tako::Backend;
 use tako::Method;
+use tako::Server;
 use tako::body::TakoBody;
 use tako::responder::Responder;
 use tako::router::Router;
+use tako::server::Http1;
 use tako::sse::Sse;
 use tako::types::Request;
-use tokio::net::TcpListener;
 
 async fn numbers(_: Request) -> impl Responder {
   let s = stream::iter(0u8..=9)
@@ -21,7 +23,7 @@ async fn numbers(_: Request) -> impl Responder {
       tokio::time::sleep(std::time::Duration::from_secs(1)).await;
       Bytes::from(format!("{}\n", n))
     })
-    .map(|b| Ok::<_, Infallible>(b));
+    .map(Ok::<_, Infallible>);
 
   http::Response::builder()
     .status(StatusCode::OK)
@@ -37,10 +39,7 @@ async fn json_ticks(_: Request) -> impl Responder {
   let s = stream::unfold(0u64, |i| async move {
     tokio::time::sleep(std::time::Duration::from_millis(500)).await;
     if i % 5 == 4 {
-      Some((
-        Err::<Frame<Bytes>, _>(std::io::Error::new(std::io::ErrorKind::Other, "boom")),
-        i + 1,
-      ))
+      Some((Err::<Frame<Bytes>, _>(std::io::Error::other("boom")), i + 1))
     } else {
       let payload = format!("{{\"tick\":{}}}", i);
       Some((Ok(Frame::data(Bytes::from(payload))), i + 1))
@@ -67,20 +66,15 @@ async fn ticker(_: Request) -> impl Responder {
   Sse::new(s)
 }
 
-#[tokio::main]
-async fn main() -> Result<()> {
-  let listener = TcpListener::bind("127.0.0.1:8080").await?;
-
+fn main() -> Result<()> {
   let mut router = Router::new();
   router.route(Method::GET, "/", numbers);
   router.route(Method::GET, "/json", json_ticks);
   router.route(Method::GET, "/events", ticker);
 
-  tako::Server::builder()
-    .build()
-    .spawn_http(listener, router)
-    .result()
-    .await
-    .expect("HTTP server failed");
+  Server::builder()
+    .thread_per_core(Backend::Tokio)
+    .listen(Http1, "127.0.0.1:8080")
+    .serve(router)?;
   Ok(())
 }

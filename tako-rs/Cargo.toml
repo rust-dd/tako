@@ -24,14 +24,12 @@ tako-rs-extractors = { workspace = true }
 tako-rs-macros = { workspace = true }
 tako-rs-plugins = { workspace = true }
 tako-rs-server = { workspace = true }
-tako-rs-server-pt = { workspace = true, optional = true }
-tako-rs-streams = { workspace = true }
 tikv-jemallocator = { workspace = true, optional = true }
 
 [features]
 default = []
 ws = ["tako-rs-core/ws"]
-sse = ["tako-rs-streams/sse"]
+sse = ["tako-rs-core/sse"]
 proxy-protocol = ["tako-rs-server/proxy-protocol"]
 udp = ["tako-rs-server/udp"]
 queue-cron = ["tako-rs-core/queue-cron"]
@@ -39,27 +37,21 @@ socket-activation = ["tako-rs-server/socket-activation"]
 vsock = ["tako-rs-server/vsock"]
 
 # Plugin / middleware ecosystem
-plugins = ["tako-rs-core/plugins", "tako-rs-plugins/plugins", "tako-rs-server/plugins", "tako-rs-server-pt?/plugins"]
-signals = ["tako-rs-core/signals", "tako-rs-server/signals", "tako-rs-plugins/signals", "tako-rs-server-pt?/signals"]
+plugins = ["tako-rs-core/plugins", "tako-rs-plugins/plugins", "tako-rs-server/plugins"]
+signals = ["tako-rs-core/signals", "tako-rs-server/signals", "tako-rs-plugins/signals"]
 
 # Server transports
-tls = ["tako-rs-server/tls", "tako-rs-core/tls", "tako-rs-server-pt?/tls"]
-http2 = ["tako-rs-server/http2", "tako-rs-core/http2", "tako-rs-server-pt?/http2"]
-http3 = ["tako-rs-server/http3", "tako-rs-streams/http3", "tako-rs-core/http3"]
+tls = ["tako-rs-server/tls", "tako-rs-core/tls"]
+http2 = ["tako-rs-server/http2", "tako-rs-core/http2"]
+http3 = ["tako-rs-server/http3", "tako-rs-core/http3"]
 http3-qlog = ["http3", "tako-rs-server/http3-qlog"]
-webtransport = ["http3", "tako-rs-server/webtransport", "tako-rs-streams/webtransport", "tako-rs-core/webtransport"]
+webtransport = ["http3", "tako-rs-server/webtransport", "tako-rs-core/webtransport"]
 
 # Compio runtime
-compio = ["tako-rs-core/compio", "tako-rs-extractors/compio", "tako-rs-server/compio", "tako-rs-streams/compio", "tako-rs-plugins/compio", "tako-rs-server-pt?/compio"]
-# compio-tls implies `compio`: tako-rs-server's `compio-tls` already
-# pulls in `tako-rs-server/compio`, which turns off the tokio-based `Server` /
-# `ServerBuilder` re-exports. If we didn't also flip `tako-rs/compio`, the
-# `#[cfg(not(feature = "compio"))]` gates in `src/lib.rs` would still try to
-# re-export items that are no longer present.
-compio-tls = ["compio", "tako-rs-server/compio-tls", "tako-rs-core/compio-tls"]
+compio = ["tako-rs-core/compio", "tako-rs-extractors/compio", "tako-rs-server/compio", "tako-rs-plugins/compio"]
 
 # Body/streaming features
-file-stream = ["tako-rs-streams/file-stream", "tako-rs-core/file-stream"]
+file-stream = ["tako-rs-core/file-stream"]
 
 # Extractors
 multipart = ["tako-rs-extractors/multipart", "tako-rs-core/multipart"]
@@ -89,15 +81,11 @@ vespera = ["tako-rs-core/vespera"]
 tako-tracing = ["tako-rs-core/tako-tracing", "tako-rs-server/tako-tracing"]
 zstd = ["tako-rs-plugins/zstd", "tako-rs-core/zstd", "plugins"]
 jemalloc = ["dep:tikv-jemallocator"]
+# Thread-per-core servers run `Router::local()`, whose futures need not be `Send`; nightly only.
+local-router = ["tako-rs-core/local-router", "tako-rs-plugins/local-router", "tako-rs-server/local-router"]
 ip-filter = ["tako-rs-plugins/ip-filter"]
 hmac-signature = ["tako-rs-plugins/hmac-signature"]
 json-schema = ["tako-rs-plugins/json-schema"]
-
-# Thread-per-core runtime: existing Send+Sync Router on N×current_thread workers + SO_REUSEPORT.
-per-thread = ["dep:tako-rs-server-pt"]
-
-# Select the same runtime for workers, middleware, signals, and queues.
-per-thread-compio = ["per-thread", "compio", "tako-rs-server-pt/compio"]
 
 [dev-dependencies]
 anyhow = { workspace = true }

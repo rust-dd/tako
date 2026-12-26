@@ -1,11 +1,14 @@
 //! WebSocket echo and counter on the compio runtime.
 //!
-//! Run with: cargo run --manifest-path examples/websocket-compio/Cargo.toml
+//! Run with: cargo run --manifest-path examples/Cargo.toml -p websocket-compio
 
 use std::time::Duration;
 
+use tako::Backend;
 use tako::Method;
+use tako::Server;
 use tako::responder::Responder;
+use tako::server::Http1;
 use tako::types::Request;
 use tako::ws::Message;
 use tako::ws::WebSocketUpgrade;
@@ -36,19 +39,19 @@ pub async fn ws_echo(req: Request) -> impl Responder {
 pub async fn ws_count(req: Request) -> impl Responder {
   WebSocketUpgrade::new(req, |mut ws| async move {
     for count in 0u64.. {
-      if ws.send(Message::text(format!("count: {count}"))).await.is_err() {
+      if ws
+        .send(Message::text(format!("count: {count}")))
+        .await
+        .is_err()
+      {
         break;
       }
-      compio::time::sleep(Duration::from_secs(1)).await;
+      tako::time::sleep(Duration::from_secs(1)).await;
     }
   })
 }
 
-#[compio::main]
-async fn main() {
-  let listener = compio::net::TcpListener::bind("127.0.0.1:8080")
-    .await
-    .unwrap();
+fn main() {
   let mut router = tako::router::Router::new();
 
   router.route(Method::GET, "/ws/echo", ws_echo);
@@ -57,10 +60,9 @@ async fn main() {
   println!("WebSocket server running at:");
   println!("  - ws://127.0.0.1:8080/ws/echo");
   println!("  - ws://127.0.0.1:8080/ws/count");
-  tako::CompioServer::builder()
-    .build()
-    .spawn_http(listener, router)
-    .result()
-    .await
+  Server::builder()
+    .thread_per_core(Backend::Compio)
+    .listen(Http1, "127.0.0.1:8080")
+    .serve(router)
     .expect("HTTP server failed");
 }

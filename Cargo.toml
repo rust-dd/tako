@@ -5,49 +5,11 @@ members = [
   "tako-rs-extractors",
   "tako-rs-macros",
   "tako-rs-plugins",
+  "tako-rs-proto",
   "tako-rs-server",
-  "tako-rs-server-pt",
-  "tako-rs-streams",
 ]
 exclude = [
-  "examples/auth",
-  "examples/autobahn-echo",
-  "examples/autobahn-echo-compio",
-  "examples/extractors-multi",
-  "examples/file-stream",
-  "examples/graphql",
-  "examples/graphql-generic-ws",
-  "examples/grpc-unary",
-  "examples/health",
-  "examples/hello-world",
-  "examples/hello-world-compio",
-  "examples/hello-world-http3",
-  "examples/http3-sse",
-  "examples/job-queue",
-  "examples/json-header-map",
-  "examples/metrics-opentelemetry",
-  "examples/multipart",
-  "examples/openapi",
-  "examples/openapi-utoipa",
-  "examples/proxy-protocol",
-  "examples/signals-advanced",
-  "examples/signals-basic",
-  "examples/signals-complex",
-  "examples/signals-route",
-  "examples/signals-rpc",
-  "examples/stream-compression",
-  "examples/streams",
-  "examples/streams-compio",
-  "examples/tcp-echo",
-  "examples/tls-compio",
-  "examples/udp-echo",
-  "examples/unix-socket",
-  "examples/upload-progress",
-  "examples/websocket",
-  "examples/websocket-compio",
-  "examples/websocket-tls",
-  "examples/webtransport",
-  "examples/with-state",
+  "examples",
   "fuzz",
 ]
 resolver = "2"
@@ -81,11 +43,10 @@ criterion = { version = "0.8.2", features = ["html_reports"] }
 croner = { version = "5.1.0", default-features = false, features = ["std", "jiff"] }
 cyper-core = "0.9.0"
 envy = "0.4"
-flate2 = "1.1.2"
+flate2 = { version = "1.1.2", default-features = false, features = ["zlib-rs"] }
 futures-util = "0.3.31"
 garde = { version = "0.23.0", features = ["derive"] }
 h3 = "0.0.8"
-h3-datagram = "0.0.2"
 h3-quinn = "0.0.10"
 headers = "0.4.1"
 hkdf = "0.13.0"
@@ -93,6 +54,7 @@ hmac = "0.13.0"
 http = "1.3.1"
 http-body = "1.0.1"
 http-body-util = "0.1.3"
+httparse = "1.10.1"
 httpdate = "1.0.3"
 hyper = "1.6.0"
 hyper-util = { version = "0.1.14", features = ["tokio"] }
@@ -117,9 +79,8 @@ prometheus = "0.14.0"
 prost = "0.14.1"
 prost-types = "0.14.1"
 quinn = { version = "0.11.12", default-features = false, features = ["bloom", "runtime-tokio", "rustls-aws-lc-rs"] }
-# Enforce patched transitive versions for downstream HTTP/3 users too.
-quinn-proto = { version = "0.11.19", default-features = false }
-quinn-udp = { version = "0.5.16", default-features = false }
+quinn-proto = { version = "0.11.19", default-features = false, features = ["bloom", "rustls-aws-lc-rs"] }
+quinn-udp = { version = "0.5.16", default-features = false, features = ["tracing"] }
 quote = { version = "1" }
 rcgen = { version = "0.14.10", default-features = false, features = ["aws_lc_rs"] }
 rustls = "0.23.45"
@@ -145,9 +106,8 @@ tako-rs-core = { path = "tako-rs-core", version = "2.8.1" }
 tako-rs-extractors = { path = "tako-rs-extractors", version = "2.8.1" }
 tako-rs-macros = { path = "tako-rs-macros", version = "2.8.1" }
 tako-rs-plugins = { path = "tako-rs-plugins", version = "2.8.1" }
+tako-rs-proto = { path = "tako-rs-proto", version = "2.8.1" }
 tako-rs-server = { path = "tako-rs-server", version = "2.8.1" }
-tako-rs-server-pt = { path = "tako-rs-server-pt", version = "2.8.1" }
-tako-rs-streams = { path = "tako-rs-streams", version = "2.8.1" }
 thread_local = "1.1.10"
 tikv-jemallocator = "0.7.0"
 tokio = { version = "1.53.3", features = ["fs", "io-util", "macros", "net", "rt", "rt-multi-thread", "signal", "sync", "time"] }

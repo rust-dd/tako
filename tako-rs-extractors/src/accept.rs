@@ -19,6 +19,7 @@
 use http::request::Parts;
 use tako_rs_core::extractors::Entries;
 use tako_rs_core::extractors::FromRequestParts;
+use tako_rs_core::extractors::Ready;
 
 /// The parsed `Accept` header, best quality first; extraction never fails.
 #[derive(Debug, Clone)]
@@ -188,6 +189,7 @@ fn parse_accept<'a>(headers: impl IntoIterator<Item = &'a str>) -> Vec<MediaType
 impl<'a> FromRequestParts<'a> for Accept {
   type Error = std::convert::Infallible;
   const ENTRIES: Entries = Entries::NONE;
+  const READY: Ready = Ready::Always;
 
   fn from_request_parts(
     parts: &'a mut Parts,

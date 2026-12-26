@@ -1,41 +1,102 @@
 //! Shared lifecycle primitives for the server crates.
 
-mod conn;
-mod driver;
+pub(crate) mod buffers;
+mod date;
+mod graceful;
+pub mod guard;
+mod h1;
+#[cfg(feature = "http2")]
+mod h2;
 mod headers;
 mod http;
-mod http1_io;
 mod lease;
+mod request;
 mod shutdown;
-mod timer;
 mod upgrades;
+mod wire;
 
 use std::sync::Arc;
 
-pub use conn::ConnActivity;
-pub use conn::ConnCtx;
-pub use conn::tcp_service;
-pub use driver::ConnDriver;
-pub use driver::Graceful;
+pub use date::http_date;
+#[cfg(feature = "http2")]
+use futures_util::future::Either;
+pub use graceful::Graceful;
+pub use h1::H1Options;
+#[cfg(feature = "http2")]
+pub use h2::H2Options;
 pub use headers::sanitize_response;
+pub use http::Answer;
 pub use http::dispatch_with_info;
-pub use http::http_service;
-pub use http::http_service_with_upgrades;
-pub use http1_io::Http1Io;
+pub use http::respond;
 pub use lease::Leased;
+pub use request::build as build_request;
+pub use request::trailers as request_trailers;
 pub use shutdown::ShutdownSignal;
-pub use timer::ConnectionTimer;
 pub use upgrades::UpgradeRegistry;
 #[cfg(feature = "ws")]
 pub(crate) use upgrades::UpgradeSession;
 pub use upgrades::UpgradeSupervisor;
 
+pub use crate::recycle::recycle_headers;
+use crate::router::Mode;
 use crate::router::Router;
+
+/// What a connection speaks, with its settings.
+#[derive(Clone)]
+pub enum Http {
+  Http1(H1Options),
+  #[cfg(feature = "http2")]
+  Http2(H2Options),
+}
+
+/// Serves one connection until it closes, upgrades, or `stopping` drains it; `start` answers each
+/// request. Timers run on the calling thread's runtime, Tokio or compio.
+///
+/// ```no_run
+/// # use std::sync::Arc;
+/// # use tako_rs_core::conn_info::ConnInfo;
+/// # use tako_rs_core::router::Router;
+/// # use tako_rs_core::server_support::{Http, H1Options, ShutdownSignal};
+/// # use tako_rs_core::server_support::{connection_router, respond, serve_connection};
+/// # async fn run(io: tokio::net::TcpStream, router: Arc<Router>, info: ConnInfo) -> std::io::Result<()> {
+/// let router = connection_router(&router);
+/// let start = move |req| respond(&router, req, &info);
+/// let stopping = Arc::new(ShutdownSignal::default());
+/// serve_connection(io, Http::Http1(H1Options::default()), stopping, start).await
+/// # }
+/// ```
+///
+/// # Errors
+///
+/// The socket's I/O error, if reading or writing failed.
+pub fn serve_connection<S, M, F>(
+  io: S,
+  http: Http,
+  stopping: Arc<ShutdownSignal>,
+  start: M,
+) -> impl std::future::Future<Output = std::io::Result<()>>
+where
+  S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
+  M: FnMut(crate::types::Request) -> F + Unpin,
+  F: std::future::Future<Output = crate::types::Response>,
+{
+  #[cfg(feature = "http2")]
+  match http {
+    Http::Http1(options) => Either::Left(h1::serve(io, options, stopping, start)),
+    // Boxed, or every HTTP/1.1 connection's task would be the size of HTTP/2's state.
+    Http::Http2(options) => Either::Right(Box::pin(h2::serve(io, options, stopping, start))),
+  }
+  #[cfg(not(feature = "http2"))]
+  {
+    let Http::Http1(options) = http;
+    h1::serve(io, options, stopping, start)
+  }
+}
 
 /// Gives one connection its own handle to the router, so per-request clones bump this count
 /// instead of the router's, whose cache line every worker thread would contend on.
 #[must_use]
-pub fn connection_router(router: &Arc<Router>) -> Arc<Arc<Router>> {
+pub fn connection_router<M: Mode>(router: &Arc<Router<M>>) -> Arc<Arc<Router<M>>> {
   Arc::new(Arc::clone(router))
 }
 

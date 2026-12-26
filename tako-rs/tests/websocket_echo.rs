@@ -3,13 +3,14 @@
 use std::net::SocketAddr;
 use std::time::Duration;
 
+use tako::Backend;
 use tako::Server;
 use tako::router::Router;
+use tako::server::Http1;
 use tako::types::Request;
 use tako::ws::WebSocketUpgrade;
 use tokio::io::AsyncReadExt;
 use tokio::io::AsyncWriteExt;
-use tokio::net::TcpListener;
 use tokio::net::TcpStream;
 use tokio::time::timeout;
 
@@ -101,37 +102,30 @@ async fn exercise(address: SocketAddr) {
 
 #[tokio::test]
 async fn echoes_on_the_multi_thread_server() {
-  let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-  let address = listener.local_addr().unwrap();
-  let handle = Server::builder().build().spawn_http(listener, router());
-  exercise(address).await;
+  let handle = Server::builder()
+    .multi_threaded(Backend::Tokio)
+    .on_current_runtime()
+    .listen(Http1, "127.0.0.1:0")
+    .start(router())
+    .unwrap();
+  exercise(handle.local_addr().unwrap()).await;
   handle.shutdown(Duration::from_secs(1)).await;
 }
 
-#[cfg(all(unix, feature = "per-thread"))]
+#[cfg(unix)]
 #[tokio::test]
 async fn echoes_on_the_per_thread_server() {
-  let address = std::net::TcpListener::bind("127.0.0.1:0")
-    .unwrap()
-    .local_addr()
+  let handle = Server::builder()
+    .thread_per_core(Backend::Tokio)
+    .workers(2)
+    .pin_to_core(false)
+    .listen(Http1, "127.0.0.1:0")
+    .start(router())
     .unwrap();
-  let (threads, shutdown) = tako::spawn_per_thread(
-    &address.to_string(),
-    router(),
-    tako::PerThreadConfig {
-      workers: 2,
-      pin_to_core: false,
-      ..tako::PerThreadConfig::default()
-    },
-  )
-  .unwrap();
-  timeout(Duration::from_secs(2), shutdown.wait_for_bind_outcome(2))
+  exercise(handle.local_addr().unwrap()).await;
+  handle.trigger();
+  tokio::task::spawn_blocking(move || handle.wait())
     .await
     .unwrap()
-    .unwrap();
-  exercise(address).await;
-  shutdown.trigger();
-  tokio::task::spawn_blocking(move || threads.into_iter().for_each(|t| t.join().unwrap()))
-    .await
     .unwrap();
 }

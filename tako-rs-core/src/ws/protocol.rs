@@ -54,6 +54,10 @@ impl Protocol {
     self.receiver.wanted(buf)
   }
 
+  pub(crate) fn held(&self) -> usize {
+    self.receiver.held()
+  }
+
   /// Next message for the user; queues the automatic Pong and Close replies.
   pub(crate) fn decode(&mut self, buf: &mut BytesMut) -> Result<Option<Message>, ProtocolError> {
     if matches!(self.state, State::CloseReceived | State::Closed) {
@@ -124,6 +128,7 @@ impl Protocol {
 
   /// Queues Close with the error's code and stops the connection.
   pub(crate) fn fail(&mut self, error: ProtocolError) {
+    self.receiver.clear();
     if self.state == State::Open {
       self.pending_close = Some(encoded_close(error.close_code()));
     }

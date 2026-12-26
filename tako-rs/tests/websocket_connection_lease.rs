@@ -3,15 +3,16 @@
 use std::net::SocketAddr;
 use std::time::Duration;
 
+use tako::Backend;
 use tako::Server;
 use tako::ServerConfig;
 use tako::router::Router;
+use tako::server::Http1;
 use tako::types::Request;
 use tako::ws::Message;
 use tako::ws::WebSocketUpgrade;
 use tokio::io::AsyncReadExt;
 use tokio::io::AsyncWriteExt;
-use tokio::net::TcpListener;
 use tokio::net::TcpStream;
 use tokio::time::timeout;
 
@@ -96,82 +97,69 @@ async fn assert_websocket_holds_the_only_slot(address: SocketAddr) {
 
 #[tokio::test]
 async fn websockets_count_against_max_connections() {
-  let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-  let address = listener.local_addr().unwrap();
   let handle = Server::builder()
+    .multi_threaded(Backend::Tokio)
+    .on_current_runtime()
     .config(ServerConfig {
       max_connections: Some(1),
       ..ServerConfig::default()
     })
-    .build()
-    .spawn_http(listener, router());
-  assert_websocket_holds_the_only_slot(address).await;
+    .listen(Http1, "127.0.0.1:0")
+    .start(router())
+    .unwrap();
+  assert_websocket_holds_the_only_slot(handle.local_addr().unwrap()).await;
   handle.shutdown(Duration::from_secs(1)).await;
 }
 
-#[cfg(all(unix, feature = "per-thread"))]
+#[cfg(unix)]
 mod per_thread {
   use std::collections::HashMap;
-  use std::net::SocketAddr;
-  use std::time::Duration;
 
-  use tako::PerThreadConfig;
-  use tako::spawn_per_thread;
-  use tokio::time::timeout;
+  use tako::Backend;
+  use tako::Server;
+  use tako::ServerConfig;
+  use tako::ServerHandle;
+  use tako::server::Http1;
 
   use super::assert_websocket_holds_the_only_slot;
   use super::open_websocket;
   use super::router;
 
-  fn free_address() -> SocketAddr {
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    listener.local_addr().unwrap()
+  fn start(workers: usize, max_connections: Option<usize>) -> ServerHandle {
+    Server::builder()
+      .thread_per_core(Backend::Tokio)
+      .workers(workers)
+      .pin_to_core(false)
+      .config(ServerConfig {
+        max_connections,
+        ..ServerConfig::default()
+      })
+      .listen(Http1, "127.0.0.1:0")
+      .start(router())
+      .unwrap()
+  }
+
+  async fn stop(handle: ServerHandle) {
+    handle.trigger();
+    tokio::task::spawn_blocking(move || handle.wait())
+      .await
+      .unwrap()
+      .unwrap();
   }
 
   #[tokio::test]
   async fn websockets_count_against_max_connections() {
-    let address = free_address();
-    let (threads, shutdown) = spawn_per_thread(
-      &address.to_string(),
-      router(),
-      PerThreadConfig {
-        workers: 1,
-        pin_to_core: false,
-        max_connections: Some(1),
-        ..PerThreadConfig::default()
-      },
-    )
-    .unwrap();
-    timeout(Duration::from_secs(2), shutdown.wait_for_bind_outcome(1))
-      .await
-      .unwrap()
-      .unwrap();
+    let handle = start(1, Some(1));
 
-    assert_websocket_holds_the_only_slot(address).await;
+    assert_websocket_holds_the_only_slot(handle.local_addr().unwrap()).await;
 
-    shutdown.trigger();
-    tokio::task::spawn_blocking(move || threads.into_iter().for_each(|t| t.join().unwrap()))
-      .await
-      .unwrap();
+    stop(handle).await;
   }
 
   #[tokio::test]
   async fn websockets_are_spread_evenly_across_workers() {
-    let address = free_address();
-    let (threads, shutdown) = spawn_per_thread(
-      &address.to_string(),
-      router(),
-      PerThreadConfig {
-        workers: 4,
-        pin_to_core: false,
-        ..PerThreadConfig::default()
-      },
-    )
-    .unwrap();
-    timeout(Duration::from_secs(2), shutdown.wait_for_bind_outcome(4))
-      .await
-      .unwrap()
-      .unwrap();
+    let handle = start(4, None);
+    let address = handle.local_addr().unwrap();
 
     let mut open = Vec::new();
     let mut per_worker = HashMap::<String, usize>::new();
@@ -187,9 +175,6 @@ mod per_thread {
     );
 
     drop(open);
-    shutdown.trigger();
-    tokio::task::spawn_blocking(move || threads.into_iter().for_each(|t| t.join().unwrap()))
-      .await
-      .unwrap();
+    stop(handle).await;
   }
 }

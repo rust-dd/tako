@@ -24,7 +24,6 @@
 use std::net::IpAddr as StdIpAddr;
 use std::net::SocketAddr;
 use std::str::FromStr;
-use std::sync::Arc;
 
 use http::StatusCode;
 use http::request::Parts;
@@ -33,6 +32,7 @@ use tako_rs_core::conn_info::PeerAddr;
 use tako_rs_core::extractors::Entries;
 use tako_rs_core::extractors::FromRequest;
 use tako_rs_core::extractors::FromRequestParts;
+use tako_rs_core::extractors::Ready;
 use tako_rs_core::responder::Responder;
 use tako_rs_core::types::Request;
 
@@ -150,10 +150,7 @@ impl IpAddr {
   ) -> Result<Self, IpAddrError> {
     let peer = peer_ip_from_extensions(extensions);
 
-    let inherited = extensions
-      .get::<Arc<tako_rs_core::router_state::RouterState>>()
-      .and_then(|state| state.get::<IpAddrConfig>())
-      .or_else(tako_rs_core::state::get_state::<IpAddrConfig>);
+    let inherited = tako_rs_core::state::lookup::<IpAddrConfig>(extensions);
     let cfg = extensions.get::<IpAddrConfig>().or(inherited.as_deref());
     let trust_headers = match (peer.as_ref(), cfg.as_ref()) {
       (Some(p), Some(cfg)) => cfg.is_trusted(p),
@@ -264,6 +261,7 @@ impl From<IpAddr> for StdIpAddr {
 impl<'a> FromRequest<'a> for IpAddr {
   type Error = IpAddrError;
   const ENTRIES: Entries = Entries::CONN.union(Entries::STATE);
+  const READY: Ready = Ready::Always;
 
   fn from_request(
     req: &'a mut Request,
@@ -275,6 +273,7 @@ impl<'a> FromRequest<'a> for IpAddr {
 impl<'a> FromRequestParts<'a> for IpAddr {
   type Error = IpAddrError;
   const ENTRIES: Entries = Entries::CONN.union(Entries::STATE);
+  const READY: Ready = Ready::Always;
 
   fn from_request_parts(
     parts: &'a mut Parts,

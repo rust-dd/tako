@@ -1,10 +1,12 @@
-#![cfg(all(feature = "per-thread", feature = "ws"))]
+#![cfg(feature = "ws")]
 
 use std::time::Duration;
 
-use tako::PerThreadConfig;
+use tako::Backend;
+use tako::Server;
+use tako::ServerConfig;
 use tako::router::Router;
-use tako::spawn_per_thread;
+use tako::server::Http1;
 use tako::types::Request;
 use tako::ws::WebSocketUpgrade;
 use tokio::io::AsyncReadExt;
@@ -18,20 +20,21 @@ async fn worker_shutdown_sends_websocket_going_away_before_closing() {
       while let Some(Ok(_)) = websocket.recv().await {}
     })
   });
-  let reservation = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-  let address = reservation.local_addr().unwrap();
-  drop(reservation);
-  let (workers, shutdown) = spawn_per_thread(
-    &address.to_string(),
-    router,
-    PerThreadConfig {
-      workers: 1,
+  #[cfg(not(feature = "compio"))]
+  let backend = Backend::Tokio;
+  #[cfg(feature = "compio")]
+  let backend = Backend::Compio;
+  let handle = Server::builder()
+    .thread_per_core(backend)
+    .workers(1)
+    .config(ServerConfig {
       drain_timeout: Duration::from_millis(100),
-      ..PerThreadConfig::default()
-    },
-  )
-  .unwrap();
-  shutdown.wait_for_bind_outcome(1).await.unwrap();
+      ..ServerConfig::default()
+    })
+    .listen(Http1, "127.0.0.1:0")
+    .start(router)
+    .unwrap();
+  let address = handle.local_addr().unwrap();
 
   let mut client = tokio::net::TcpStream::connect(address).await.unwrap();
   client.write_all(b"GET /ws HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n").await.unwrap();
@@ -41,12 +44,10 @@ async fn worker_shutdown_sends_websocket_going_away_before_closing() {
   }
   assert!(head.starts_with(b"HTTP/1.1 101"));
 
-  shutdown.trigger();
+  handle.trigger();
   let mut frames = Vec::new();
   let closed = tokio::time::timeout(Duration::from_secs(2), client.read_to_end(&mut frames)).await;
-  for worker in workers {
-    worker.join().unwrap();
-  }
+  handle.wait().unwrap();
   closed.unwrap().unwrap();
   assert_eq!(frames, [0x88, 2, 0x03, 0xE9]);
 }

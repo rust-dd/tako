@@ -167,45 +167,35 @@ async fn upload_progress_percent_via_tracker() {
 }
 
 #[cfg(not(feature = "compio"))]
+fn start(
+  protocol: impl tako::server::Listen<tako::server::CurrentRuntime<tako::server::Tokio>>,
+) -> tako::ServerHandle {
+  tako::Server::builder()
+    .multi_threaded(tako::Backend::Tokio)
+    .on_current_runtime()
+    .listen(protocol, "127.0.0.1:0")
+    .start(tako::router::Router::new())
+    .unwrap()
+}
+
+#[cfg(not(feature = "compio"))]
 #[tokio::test]
 async fn tcp_server_multiple_connections() {
-  use tako::server_tcp::serve_tcp_with_shutdown;
   use tokio::io::AsyncReadExt;
   use tokio::io::AsyncWriteExt;
 
-  let (tx, rx) = tokio::sync::oneshot::channel::<()>();
-
-  let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-  let port = listener.local_addr().unwrap().port();
-  drop(listener);
-
-  let addr = format!("127.0.0.1:{port}");
-  let addr_clone = addr.clone();
-
-  let server = tokio::spawn(async move {
-    serve_tcp_with_shutdown(
-      &addr_clone,
-      |mut stream, _addr| {
-        Box::pin(async move {
-          let mut buf = vec![0u8; 1024];
-          let n = stream.read(&mut buf).await?;
-          stream.write_all(&buf[..n]).await?;
-          Ok(())
-        })
-      },
-      async {
-        rx.await.ok();
-      },
-    )
-    .await
-    .unwrap();
-  });
-
-  tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+  let server = start(tako::server::Tcp(
+    |mut stream: tokio::net::TcpStream, _addr: std::net::SocketAddr| async move {
+      let mut buf = vec![0u8; 1024];
+      let n = stream.read(&mut buf).await?;
+      stream.write_all(&buf[..n]).await?;
+      Ok::<_, std::io::Error>(())
+    },
+  ));
+  let addr = server.local_addr().unwrap();
 
   let mut handles = Vec::new();
   for i in 0..5u8 {
-    let addr = addr.clone();
     handles.push(tokio::spawn(async move {
       let mut client = tokio::net::TcpStream::connect(&addr).await.unwrap();
       let msg = format!("msg-{i}");
@@ -221,44 +211,24 @@ async fn tcp_server_multiple_connections() {
     h.await.unwrap();
   }
 
-  tx.send(()).unwrap();
-  server.await.unwrap();
+  server.trigger();
+  server.result().await.unwrap();
 }
 
 #[cfg(not(feature = "compio"))]
 #[cfg(feature = "udp")]
 #[tokio::test]
 async fn udp_multiple_datagrams() {
-  use tako::server_udp::serve_udp_with_shutdown;
+  use std::net::SocketAddr;
 
-  let (tx, rx) = tokio::sync::oneshot::channel::<()>();
-
-  let sock = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
-  let port = sock.local_addr().unwrap().port();
-  drop(sock);
-
-  let addr = format!("127.0.0.1:{port}");
-  let addr_clone = addr.clone();
-
-  let server = tokio::spawn(async move {
-    serve_udp_with_shutdown(
-      &addr_clone,
-      |data, peer, socket| {
-        Box::pin(async move {
-          let mut response = b"echo:".to_vec();
-          response.extend_from_slice(&data);
-          let _ = socket.send_to(&response, peer).await;
-        })
-      },
-      async {
-        rx.await.ok();
-      },
-    )
-    .await
-    .unwrap();
-  });
-
-  tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+  let server = start(tako::server::Udp(
+    |data: Vec<u8>, peer: SocketAddr, socket: Arc<tokio::net::UdpSocket>| async move {
+      let mut response = b"echo:".to_vec();
+      response.extend_from_slice(&data);
+      let _ = socket.send_to(&response, peer).await;
+    },
+  ));
+  let addr = server.local_addr().unwrap();
 
   let client = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
 
@@ -272,6 +242,6 @@ async fn udp_multiple_datagrams() {
     assert_eq!(&buf[..n], expected.as_bytes());
   }
 
-  tx.send(()).unwrap();
-  server.await.unwrap();
+  server.trigger();
+  server.result().await.unwrap();
 }

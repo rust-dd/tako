@@ -1,0 +1,89 @@
+---
+title: Introduction
+description: A multi-transport Rust framework for HTTP, WebSocket, SSE, gRPC, HTTP/3, and raw sockets behind one routing, middleware, and observability model.
+category: concept
+status: stable
+since: 2.0.0
+---
+
+# Introduction
+
+**Tako** (*"octopus"* in Japanese) is a pragmatic, ergonomic, and extensible
+Rust framework for services that go beyond plain HTTP. One application
+surface covers HTTP/1.1, HTTP/2, HTTP/3, WebSocket, SSE, gRPC, TCP, UDP,
+Unix sockets, and WebTransport — with a shared routing, middleware, and
+observability model, running on **Tokio** or **Compio**.
+
+These pages document Tako 3.0, which is still in development on the `v3`
+branch. Coming from 2.x? Start with the
+[3.0 migration guide](/docs/v3/reference/migration-3-0).
+
+This site is the long-form companion to the in-source rustdoc. The
+rustdoc is the reference; this site is the *guide*. When the two disagree,
+the rustdoc wins for a single API; the site wins for the intent and the
+recommended pattern.
+
+## What's in here
+
+The framework is built around seven workspace crates; applications reach them
+through the `tako-rs` umbrella under the `tako::*` path:
+
+```
+tako-rs              umbrella re-export (tako::*)
+tako-rs-core         routing, handlers, middleware, body/request types,
+                     state, signals, queue, WebSocket, SSE, file streaming,
+                     static files, HTTP/1.1 and HTTP/2 connection drivers,
+                     GraphQL / gRPC / OpenAPI helpers
+tako-rs-extractors   concrete request extractors (cookies, form, query,
+                     path, JWT, multipart, simd-json, …)
+tako-rs-server       the Server builder: thread-per-core or multi-threaded
+                     workers on Tokio or Compio, and the HTTP/1.1, h2c, TLS,
+                     HTTP/3, WebTransport, PROXY, raw TCP/UDP/QUIC/Unix
+                     listeners
+tako-rs-proto        HTTP/1.1, HTTP/2 and PROXY protocol engines, no I/O
+tako-rs-plugins      bundled middleware (auth, CSRF, sessions, …) and plugins
+                     (CORS, compression, rate limiting, idempotency, metrics)
+tako-rs-macros       the #[tako::route] / #[tako::get] attribute family
+```
+
+## Where to start
+
+- **New here?** [Quickstart](/docs/v3/getting-started/quickstart) — install,
+  write a handler, and serve it, end-to-end.
+- **Starting a server?** [Server](/docs/v3/server) — the one builder for every
+  worker model, runtime, and listener.
+- **Need a specific transport?** Start at the
+  [Transports overview](/docs/v3/transports) and pick the page for the
+  protocol you need.
+- **Wiring request handling?** [Routing](/docs/v3/routing),
+  [Extractors](/docs/v3/extractors), and [Middleware](/docs/v3/middleware) walk
+  the request lifecycle.
+
+## Navigation
+
+The left sidebar is grouped into:
+
+1. **Start here** — getting-started + concepts (architecture, the routing
+   model, runtimes, feature flags). Read this once before diving into the
+   catalog.
+2. **Transports** — the server builder, then one page per protocol: HTTP,
+   HTTP/3, WebSocket, WebTransport, SSE, gRPC, raw sockets, PROXY protocol.
+3. **Request handling** — routing, local routers, state, the extractor
+   catalog, the middleware catalog, and bundled plugins.
+4. **Primitives** — streams, queue, signals, observability.
+5. **Guides** — long-form tutorials, deployment, and the benchmark page.
+6. **Reference** — the 3.0 migration guide, the cargo feature graph, and the
+   API reference.
+
+## Who this is for
+
+- **Service teams** building APIs that need more than plain REST —
+  WebSockets, SSE, gRPC, raw TCP/UDP, or QUIC in the same binary.
+- **Platform teams** that want one Rust framework story across protocols,
+  runtimes (Tokio + Compio), and deployment shapes.
+- **Operators** who want first-class signals, queues, and graceful
+  shutdown without composing them from scratch.
+
+If you are building a plain JSON-over-HTTP service and never need the
+realtime / multi-transport surface, you can use Tako as a straight HTTP
+framework and ignore the rest.

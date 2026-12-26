@@ -4,9 +4,7 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
-anyhow = "1.0.98"
-tako-rs = { path = "../../tako-rs", features = ["file-stream"] }
-tokio = { version = "1.45.1", features = ["full"] }
-tokio-util = "0.7.15"
-
-[workspace]
+anyhow = { workspace = true }
+tako-rs = { workspace = true, features = ["file-stream"] }
+tokio = { workspace = true }
+tokio-util = { workspace = true }

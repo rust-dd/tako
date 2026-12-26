@@ -5,8 +5,12 @@ use std::sync::Arc;
 use http::StatusCode;
 use http::header::AUTHORIZATION;
 use tako_rs_core::middleware::IntoMiddleware;
+use tako_rs_core::middleware::Middleware;
 use tako_rs_core::middleware::Next;
+use tako_rs_core::middleware::Step;
+use tako_rs_core::middleware::Storable;
 use tako_rs_core::responder::Responder;
+use tako_rs_core::router::Mode;
 use tako_rs_core::types::Request;
 use tako_rs_core::types::Response;
 
@@ -69,6 +73,30 @@ impl<V: JwtVerifier> JwtAuth<V> {
   }
 }
 
+/// A [`JwtAuth`] whose verifier already carries its constraints.
+pub struct JwtLayer<V: JwtVerifier> {
+  verifier: V,
+  provider: Option<Arc<dyn crate::stores::JwksProvider>>,
+  constraints: Arc<VerifyConstraints>,
+  revocation: Option<RevocationCheck<V::Claims>>,
+  introspect: Option<IntrospectionFn>,
+}
+
+impl<V: JwtVerifier> JwtAuth<V> {
+  fn prepare(self) -> JwtLayer<V> {
+    JwtLayer {
+      verifier: self.constraints.as_ref().map_or_else(
+        || self.verifier.clone(),
+        |constraints| self.verifier.with_constraints(constraints),
+      ),
+      provider: self.provider,
+      constraints: Arc::new(self.constraints.unwrap_or_default()),
+      revocation: self.revocation,
+      introspect: self.introspect,
+    }
+  }
+}
+
 impl<V: JwtVerifier> IntoMiddleware for JwtAuth<V> {
   fn into_middleware(
     self,
@@ -77,68 +105,71 @@ impl<V: JwtVerifier> IntoMiddleware for JwtAuth<V> {
   + Send
   + Sync
   + 'static {
-    let verifier = self.constraints.as_ref().map_or_else(
-      || self.verifier.clone(),
-      |constraints| self.verifier.with_constraints(constraints),
-    );
-    let provider = self.provider;
-    let constraints = Arc::new(self.constraints.unwrap_or_default());
-    let revocation = self.revocation;
-    let introspect = self.introspect;
+    self.prepare().into_middleware()
+  }
+}
 
-    move |mut req: Request, next: Next| {
-      let verifier = verifier.clone();
-      let provider = provider.clone();
-      let constraints = constraints.clone();
-      let revocation = revocation.clone();
-      let introspect = introspect.clone();
+impl<V: JwtVerifier, M: Mode> Storable<M> for JwtAuth<V>
+where
+  JwtLayer<V>: Storable<M>,
+{
+  fn into_step(self) -> Step<M> {
+    self.prepare().into_step()
+  }
+}
 
-      Box::pin(async move {
-        let token = match req
-          .headers()
-          .get(AUTHORIZATION)
-          .and_then(|v| v.to_str().ok())
-          .and_then(|s| s.split_once(' '))
-          .filter(|(scheme, _)| scheme.eq_ignore_ascii_case("Bearer"))
-          .map(|(_, rest)| rest.trim())
-        {
-          Some(t) => t.to_string(),
-          None => {
-            return (
-              StatusCode::UNAUTHORIZED,
-              "Missing or invalid Authorization header",
-            )
-              .into_response();
-          }
-        };
-
-        let claims = match super::rotation::verify(&verifier, &token, provider.as_deref()).await {
-          Ok(Some(claims)) => claims,
-          Ok(None) => return unauthorized(),
-          Err(error) => return crate::stores::runtime::unavailable(error),
-        };
-
-        if let Err(e) = verifier.validate_constraints(&claims, &constraints) {
-          tracing::debug!(error = %e, "JWT constraints rejected");
-          return unauthorized();
+impl<V: JwtVerifier, M: Mode> Middleware<M> for JwtLayer<V> {
+  fn call(&self, mut req: Request, next: Next<M>) -> impl Future<Output = Response> + 'static {
+    let verifier = self.verifier.clone();
+    let provider = self.provider.clone();
+    let constraints = self.constraints.clone();
+    let revocation = self.revocation.clone();
+    let introspect = self.introspect.clone();
+    async move {
+      let token = match req
+        .headers()
+        .get(AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.split_once(' '))
+        .filter(|(scheme, _)| scheme.eq_ignore_ascii_case("Bearer"))
+        .map(|(_, rest)| rest.trim())
+      {
+        Some(t) => t.to_string(),
+        None => {
+          return (
+            StatusCode::UNAUTHORIZED,
+            "Missing or invalid Authorization header",
+          )
+            .into_response();
         }
+      };
 
-        if let Some((list, extractor)) = revocation.as_ref()
-          && let Some(jti) = extractor(&claims)
-          && list.is_revoked(&jti)
-        {
-          return (StatusCode::UNAUTHORIZED, "token revoked").into_response();
-        }
+      let claims = match super::rotation::verify(&verifier, &token, provider.as_deref()).await {
+        Ok(Some(claims)) => claims,
+        Ok(None) => return unauthorized(),
+        Err(error) => return crate::stores::runtime::unavailable(error),
+      };
 
-        if let Some(introspect) = introspect.as_ref()
-          && !introspect(&token).await
-        {
-          return (StatusCode::UNAUTHORIZED, "token introspection failed").into_response();
-        }
+      if let Err(e) = verifier.validate_constraints(&claims, &constraints) {
+        tracing::debug!(error = %e, "JWT constraints rejected");
+        return unauthorized();
+      }
 
-        req.extensions_mut().insert(claims);
-        next.run(req).await.into_response()
-      })
+      if let Some((list, extractor)) = revocation.as_ref()
+        && let Some(jti) = extractor(&claims)
+        && list.is_revoked(&jti)
+      {
+        return (StatusCode::UNAUTHORIZED, "token revoked").into_response();
+      }
+
+      if let Some(introspect) = introspect.as_ref()
+        && !introspect(&token).await
+      {
+        return (StatusCode::UNAUTHORIZED, "token introspection failed").into_response();
+      }
+
+      req.extensions_mut().insert(claims);
+      next.run(req).await.into_response()
     }
   }
 }

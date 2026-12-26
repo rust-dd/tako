@@ -9,6 +9,7 @@ use http::request::Parts;
 use crate::extractors::Entries;
 use crate::extractors::FromRequest;
 use crate::extractors::FromRequestParts;
+use crate::extractors::Ready;
 use crate::extractors::params::PathParams;
 use crate::responder::Responder;
 use crate::types::Request;
@@ -69,6 +70,7 @@ where
 {
   type Error = TypedParamsError;
   const ENTRIES: Entries = Entries::PARAMS;
+  const READY: Ready = Ready::Always;
 
   fn from_request_parts(
     parts: &'a mut Parts,
@@ -87,6 +89,7 @@ where
 {
   type Error = TypedParamsError;
   const ENTRIES: Entries = Entries::PARAMS;
+  const READY: Ready = Ready::Always;
 
   fn from_request(
     req: &'a mut Request,

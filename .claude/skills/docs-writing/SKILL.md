@@ -6,14 +6,23 @@ description: Conventions for writing and maintaining tako documentation pages un
 # Docs writing — tako
 
 The docs site lives under `website/` (Fumadocs + Next.js + MDX, Bun,
-deployed to `tako.rust-dd.com`). Content is `website/content/docs/`.
+deployed to `tako.rust-dd.com`). Content is versioned:
+`website/content/docs/v2/` holds the 2.8.x docs and
+`website/content/docs/v3/` the unreleased 3.0 docs. Each version folder is
+a fumadocs root folder (`"root": true` in its `meta.json`), which gives the
+sidebar its version switcher. `website/lib/versions.ts` lists the versions
+and names the stable one, which unversioned `/docs/*` URLs redirect to.
+Write new pages in `v3/`; touch `v2/` only for 2.x fixes. In the paths
+below, `<v>` is the version folder.
+
 Sections with a single page live as a flat
-`website/content/docs/<section>.mdx`; sections with multiple pages live as
-`website/content/docs/<section>/<name>.mdx` plus a `meta.json` sidebar
-manifest. Folder-form sections today: `getting-started/`, `concepts/`,
-`transports/`, `extractors/`, `middleware/`, `tutorials/`, `reference/`.
-All of them carry an `index.mdx` overview **except `reference/`**, whose
-`meta.json` lists only `migration-2-1, migration, features, api`.
+`website/content/docs/<v>/<section>.mdx`; sections with multiple pages live
+as `website/content/docs/<v>/<section>/<name>.mdx` plus a `meta.json`
+sidebar manifest. Folder-form sections today: `getting-started/`,
+`concepts/`, `transports/`, `extractors/`, `middleware/`, `tutorials/`,
+`reference/`. All of them carry an `index.mdx` overview **except
+`reference/`**: in v3 its `meta.json` lists `migration-3-0, features, api`,
+while the 2.x migration guides stay in v2.
 
 This SKILL is the **per-page authoring contract**. The audit script
 (`website/scripts/docs-audit.ts`) and the linter
@@ -41,18 +50,18 @@ request-handling guide     →  flat <name>.mdx                    →  §3.7 Gu
 normative reference        →  reference/<name>.mdx               →  §3.8 Reference
 ```
 
-Crate ownership (drives the `crate:` key and "which page" calls):
+Crate ownership in 3.0 (drives the `crate:` key and "which page" calls;
+2.x also had `tako-rs-streams` and `tako-rs-server-pt`):
 
 | Crate                | Owns                                                        |
 |----------------------|------------------------------------------------------------|
 | `tako-rs`            | umbrella re-export (`tako::*`)                              |
-| `tako-rs-core`       | routing, handlers, middleware traits, body/request/response, state, signals, queue, GraphQL/gRPC/OpenAPI helpers |
+| `tako-rs-core`       | routing and router modes, handlers, middleware traits, body/request/response, state, signals, queue, `tako::time`, WebSocket, SSE, file streaming, static files, GraphQL/gRPC/OpenAPI helpers |
 | `tako-rs-extractors` | concrete request extractors                                |
-| `tako-rs-server`     | HTTP/1.1, HTTP/2, HTTP/3, WebTransport, TLS, raw TCP/UDP/Unix, PROXY, compio variants |
-| `tako-rs-streams`    | WebSocket, SSE, file streaming, static files, raw QUIC     |
+| `tako-rs-server`     | the server builder and every listener: HTTP/1.1, HTTP/2, HTTP/3, WebTransport, TLS, raw TCP/UDP/QUIC/Unix, PROXY, on Tokio and Compio |
+| `tako-rs-proto`      | runtime-independent protocol engines, no I/O (internal)    |
 | `tako-rs-plugins`    | bundled middleware + plugins                               |
 | `tako-rs-macros`     | `#[tako::route]` / `#[tako::get]` family                   |
-| `tako-rs-server-pt`  | thread-per-core entry point                                |
 
 If a new type does not fit an existing section, **stop and ask** — adding
 a new top-level section is a sidebar decision, not a per-page one.
@@ -116,7 +125,7 @@ status: stable
 ## Configuration            ## TLS / certificates (if relevant)
 ## Constraints              <Callout type="warn"> for tokio-only / feature gates </Callout>
 
-See also: /docs/concepts/runtimes, /docs/transports (catalog).
+See also: /docs/v3/concepts/runtimes, /docs/v3/server, /docs/v3/transports (catalog).
 ```
 
 Use a `<Tabs items={['Tokio','Compio']}>` split only when the transport
@@ -128,12 +137,13 @@ Group page (body / request-meta / auth / cookies). One `##` section per
 extractor: the real type name, what it pulls from the request, a handler
 snippet, and the feature gate. Put a `<Callout type="warn">` on any
 security-sensitive extractor (e.g. unverified JWT claims). Cross-link the
-matching middleware (`/docs/middleware/auth`).
+matching middleware (`/docs/v3/middleware/auth`).
 
 ### 3.3 Middleware — base: `middleware/auth.mdx`
 
 Group page (auth / security / traffic / metrics). Lead with the
-middleware model (`.into_middleware()` vs `router.plugin(...)`), then one
+middleware model (in 3.0 `router.wrap(..)` for a `Middleware<M>`, in 2.x
+`.into_middleware()`, vs `router.plugin(...)`), then one
 `##` per middleware: constructor, what it does, ordering notes. Verify the
 real type names against `tako-rs-plugins` — they differ from the README's
 friendly names (`Csrf` not `CsrfMiddleware`, `CookieSigned` not
@@ -171,7 +181,10 @@ every flag in the README "Feature Flags" table.
 
 ## 4. meta.json sidebar wiring
 
-- **Top-level** `content/docs/meta.json` orders the whole sidebar and uses
+- **Root** `content/docs/meta.json` lists the version folders. Each
+  version's `content/docs/<v>/meta.json` carries `"root": true`, a
+  `title` and a `description` for the switcher.
+- **Version-level** `content/docs/<v>/meta.json` orders that version's sidebar and uses
   `"---Section title---"` string entries as group separators (e.g.
   `"---Transports---"`). Folder names (`transports`, `concepts`, …) and
   flat slugs (`routing`, `state`, …) are listed in display order.
@@ -192,12 +205,16 @@ Registered globally in `website/mdx-components.tsx` — no import in MDX.
   constraints.
 - **`RustExample`** — `<RustExample path="examples/auth/src/main.rs" />`
   inlines a real workspace file verbatim. The path is relative to the
-  **repo root** (`/Users/danixx/Desktop/tako`), not `website/`. The file
-  must exist or the audit fails.
+  **repo root** (`/Users/danixx/Desktop/tako`), not `website/`. A version
+  with `snapshot: true` in `lib/versions.ts` (v2) reads the same path under
+  `website/snapshots/<slug>/` instead, since the workspace examples follow
+  the newest API. The file must exist or the audit fails.
 
-Internal links are **site paths**, never `.md`: top-level `foo.mdx` →
-`/docs/foo`; `transports/http.mdx` → `/docs/transports/http`; folder index
-`transports/index.mdx` → `/docs/transports`.
+Internal links are **site paths** with the version, never `.md`:
+`v3/foo.mdx` → `/docs/v3/foo`; `v3/transports/http.mdx` →
+`/docs/v3/transports/http`; folder index `v3/transports/index.mdx` →
+`/docs/v3/transports`. Link within the page's own version; an
+unversioned `/docs/foo` link fails the audit.
 
 ## 6. Examples must be real
 
@@ -205,7 +222,7 @@ Accuracy is the whole job. Read the crate source before writing — do not
 invent signatures or type names. Prefer `<RustExample>` pointing at a real
 file in `examples/` over a hand-written snippet. Keep tokio-only vs compio
 support correct (the README transport matrix is the reference: HTTP/2 +
-TLS, h2c, HTTP/3, WebTransport, raw TCP/UDP, Unix sockets, and PROXY protocol on both runtimes; only the raw QUIC helper `RawQuicSession` is tokio-only). When a
+TLS, h2c, HTTP/3, WebTransport, raw TCP/UDP/QUIC, Unix sockets, and PROXY protocol on both runtimes). When a
 type's friendly name in the README differs from its exported name, document
 the exported name and mention the catalog name once.
 
@@ -232,7 +249,7 @@ bun run build        # next build — MDX + zod schema, the source of truth
 
 ### New-page checklist
 
-1. Write `content/docs/<…>.mdx` with full frontmatter (§2) and an `# H1`
+1. Write `content/docs/<v>/<…>.mdx` with full frontmatter (§2) and an `# H1`
    matching `title`.
 2. Add its slug to the relevant `meta.json` `pages` array (§4).
 3. Ground every example in real source; use `<RustExample>` for runnable

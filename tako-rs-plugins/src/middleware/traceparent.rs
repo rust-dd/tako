@@ -6,12 +6,12 @@
 //! ```
 
 use std::future::Future;
-use std::pin::Pin;
 
 use http::HeaderName;
 use http::HeaderValue;
-use tako_rs_core::middleware::IntoMiddleware;
+use tako_rs_core::middleware::Middleware;
 use tako_rs_core::middleware::Next;
+use tako_rs_core::router::Mode;
 use tako_rs_core::types::Request;
 use tako_rs_core::types::Response;
 
@@ -109,59 +109,50 @@ fn parse_traceparent(value: &str) -> Option<(String, String, u8)> {
   ))
 }
 
-impl IntoMiddleware for Traceparent {
-  fn into_middleware(
-    self,
-  ) -> impl Fn(Request, Next) -> Pin<Box<dyn Future<Output = Response> + Send + 'static>>
-  + Clone
-  + Send
-  + Sync
-  + 'static {
+impl<M: Mode> Middleware<M> for Traceparent {
+  fn call(&self, mut req: Request, next: Next<M>) -> impl Future<Output = Response> + 'static {
     let emit_tracestate = self.emit_tracestate;
+    async move {
+      let inbound = req
+        .headers()
+        .get(TRACEPARENT)
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_string);
+      let inbound_state = req
+        .headers()
+        .get(TRACESTATE)
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_string);
 
-    move |mut req: Request, next: Next| {
-      Box::pin(async move {
-        let inbound = req
-          .headers()
-          .get(TRACEPARENT)
-          .and_then(|v| v.to_str().ok())
-          .map(str::to_string);
-        let inbound_state = req
-          .headers()
-          .get(TRACESTATE)
-          .and_then(|v| v.to_str().ok())
-          .map(str::to_string);
+      let parsed = inbound.as_ref().and_then(|h| parse_traceparent(h));
+      let (trace_id, parent_id, flags) = match parsed {
+        Some((tid, pid, fl)) => (tid, Some(pid), fl),
+        None => (rand_hex(16), None, 0u8),
+      };
+      let span_id = rand_hex(8);
 
-        let parsed = inbound.as_ref().and_then(|h| parse_traceparent(h));
-        let (trace_id, parent_id, flags) = match parsed {
-          Some((tid, pid, fl)) => (tid, Some(pid), fl),
-          None => (rand_hex(16), None, 0u8),
-        };
-        let span_id = rand_hex(8);
+      let ctx = TraceContext {
+        trace_id,
+        span_id,
+        parent_id,
+        flags,
+        tracestate: inbound_state.clone(),
+      };
+      let header_value = ctx.to_header();
+      req.extensions_mut().insert(ctx);
 
-        let ctx = TraceContext {
-          trace_id,
-          span_id,
-          parent_id,
-          flags,
-          tracestate: inbound_state.clone(),
-        };
-        let header_value = ctx.to_header();
-        req.extensions_mut().insert(ctx);
+      let mut resp = next.run(req).await;
+      if let Ok(v) = HeaderValue::from_str(&header_value) {
+        resp.headers_mut().insert(TRACEPARENT, v);
+      }
+      if emit_tracestate
+        && let Some(state) = inbound_state
+        && let Ok(v) = HeaderValue::from_str(&state)
+      {
+        resp.headers_mut().insert(TRACESTATE, v);
+      }
 
-        let mut resp = next.run(req).await;
-        if let Ok(v) = HeaderValue::from_str(&header_value) {
-          resp.headers_mut().insert(TRACEPARENT, v);
-        }
-        if emit_tracestate
-          && let Some(state) = inbound_state
-          && let Ok(v) = HeaderValue::from_str(&state)
-        {
-          resp.headers_mut().insert(TRACESTATE, v);
-        }
-
-        resp
-      })
+      resp
     }
   }
 }

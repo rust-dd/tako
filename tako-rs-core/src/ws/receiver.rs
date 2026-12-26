@@ -81,6 +81,20 @@ impl Receiver {
     }
   }
 
+  /// Drops the message in progress, for a connection that reads nothing more.
+  pub(crate) fn clear(&mut self) {
+    self.header = None;
+    self.partial = None;
+  }
+
+  /// Memory the fragments of the message in progress take.
+  pub(crate) fn held(&self) -> usize {
+    self
+      .partial
+      .as_ref()
+      .map_or(0, |partial| partial.data.capacity())
+  }
+
   /// Payload bytes the frame in progress still needs; 0 when no header is pending.
   pub(crate) fn wanted(&self, buf: &BytesMut) -> usize {
     self
@@ -125,18 +139,19 @@ impl Receiver {
       OpCode::Text | OpCode::Binary => {
         let mut partial = Partial {
           text: header.opcode == OpCode::Text,
-          data: BytesMut::with_capacity(payload.len()),
+          data: BytesMut::new(),
           utf8: Utf8Validator::default(),
         };
-        partial.push(&payload)?;
+        partial.push(&payload, self.limits.max_message_size)?;
         self.partial = Some(partial);
         Ok(None)
       }
       OpCode::Continuation => {
+        let max = self.limits.max_message_size;
         let Some(partial) = self.partial.as_mut() else {
           return Err(ProtocolError::UnexpectedContinuation);
         };
-        partial.push(&payload)?;
+        partial.push(&payload, max)?;
         if !header.fin {
           return Ok(None);
         }
@@ -152,22 +167,30 @@ impl Receiver {
 }
 
 impl Partial {
-  fn push(&mut self, payload: &[u8]) -> Result<(), ProtocolError> {
+  fn push(&mut self, payload: &[u8], max: usize) -> Result<(), ProtocolError> {
     if self.text {
       self.utf8.feed(payload)?;
+    }
+    let needed = self.data.len() + payload.len();
+    if needed > self.data.capacity() {
+      let cap = (self.data.capacity() * 2).min(max).max(needed);
+      let mut grown = BytesMut::with_capacity(cap);
+      grown.extend_from_slice(&self.data);
+      self.data = grown;
     }
     self.data.extend_from_slice(payload);
     Ok(())
   }
 
   fn finish(self) -> Result<Message, ProtocolError> {
+    let data = self.data.freeze();
     if !self.text {
-      return Ok(Message::Binary(self.data.freeze()));
+      return Ok(Message::Binary(data));
     }
     self.utf8.finish()?;
     // SAFETY: every fragment went through the validator and `finish` saw no cut character.
     Ok(Message::Text(unsafe {
-      Utf8Bytes::from_bytes_unchecked(self.data.freeze())
+      Utf8Bytes::from_bytes_unchecked(data)
     }))
   }
 }

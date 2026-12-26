@@ -3,15 +3,10 @@ name = "websocket-compio"
 version = "0.1.0"
 edition = "2024"
 
+[[bin]]
+name = "websocket-compio"
+path = "src/main.rs"
+
 [dependencies]
-compio = { workspace = true }
-tako-rs = { workspace = true }
+tako-rs = { workspace = true, features = ["compio", "ws"] }
 tracing = { workspace = true }
-
-
-[workspace]
-
-[workspace.dependencies]
-compio = { version = "0.19.2", features = ["macros", "time"] }
-tako-rs = { path = "../../tako-rs", features = ["compio", "ws"] }
-tracing = "0.1.41"

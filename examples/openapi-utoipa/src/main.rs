@@ -3,12 +3,14 @@
 //! This example demonstrates how to use utoipa's derive macros to generate
 //! OpenAPI documentation with Tako's route-level metadata support.
 //!
-//! Run with: cargo run --example openapi-utoipa --features utoipa
+//! Run with: cargo run --manifest-path examples/Cargo.toml -p openapi-utoipa
 
 use anyhow::Result;
 use serde::Deserialize;
 use serde::Serialize;
+use tako::Backend;
 use tako::Method;
+use tako::Server;
 use tako::body::TakoBody;
 use tako::extractors::json::Json;
 use tako::extractors::params::Params;
@@ -20,9 +22,9 @@ use tako::openapi::utoipa::OpenApiJson;
 use tako::openapi::utoipa::ToSchema;
 use tako::responder::Responder;
 use tako::router::Router;
+use tako::server::Http1;
 use tako::types::Request;
 use tako::types::Response;
-use tokio::net::TcpListener;
 
 /// User model for the API.
 #[derive(Debug, Serialize, Deserialize, ToSchema)]
@@ -247,10 +249,7 @@ async fn health() -> impl Responder {
 )]
 struct ApiDoc;
 
-#[tokio::main]
-async fn main() -> Result<()> {
-  let listener = TcpListener::bind("127.0.0.1:8080").await?;
-
+fn main() -> Result<()> {
   let mut router = Router::new();
 
   // Each handler is routed under the method and path of its `#[utoipa::path]`.
@@ -284,12 +283,10 @@ async fn main() -> Result<()> {
   println!("Swagger UI:   http://127.0.0.1:8080/docs");
   println!("Scalar UI:    http://127.0.0.1:8080/scalar");
 
-  tako::Server::builder()
-    .build()
-    .spawn_http(listener, router)
-    .result()
-    .await
-    .expect("HTTP server failed");
+  Server::builder()
+    .thread_per_core(Backend::Tokio)
+    .listen(Http1, "127.0.0.1:8080")
+    .serve(router)?;
 
   Ok(())
 }

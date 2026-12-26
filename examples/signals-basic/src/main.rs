@@ -1,12 +1,14 @@
 use anyhow::Result;
+use tako::Backend;
 use tako::Method;
+use tako::Server;
 use tako::responder::Responder;
 use tako::router::Router;
+use tako::server::Http1;
 use tako::signals::Signal;
 use tako::signals::app_signals;
 use tako::signals::ids;
 use tako::types::Request;
-use tokio::net::TcpListener;
 
 async fn hello(_: Request) -> impl Responder {
   "Hello from signals example".into_response()
@@ -41,17 +43,15 @@ async fn main() -> Result<()> {
   // Initialize signal listeners before starting the server
   init_signals();
 
-  let listener = TcpListener::bind("127.0.0.1:8080").await?;
-
   let mut router = Router::new();
   router.route(Method::GET, "/", hello);
 
-  tako::Server::builder()
-    .build()
-    .spawn_http(listener, router)
-    .result()
-    .await
-    .expect("HTTP server failed");
+  Server::builder()
+    .multi_threaded(Backend::Tokio)
+    .on_current_runtime()
+    .listen(Http1, "127.0.0.1:8080")
+    .serve(router)
+    .await?;
 
   Ok(())
 }

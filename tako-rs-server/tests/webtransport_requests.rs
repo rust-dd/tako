@@ -6,14 +6,14 @@ use std::time::Duration;
 
 use rustls::pki_types::CertificateDer;
 use tako_rs_core::router::Router;
-#[cfg(feature = "compio")]
-use tako_rs_server::CompioServer as RuntimeServer;
-#[cfg(not(feature = "compio"))]
-use tako_rs_server::Server as RuntimeServer;
+use tako_rs_server::H3;
 use tako_rs_server::ServerConfig;
 use tako_rs_server::TlsCert;
 use tako_rs_server::webtransport::WebTransport;
 use tokio_util::sync::CancellationToken;
+
+#[path = "support/server.rs"]
+mod server;
 
 #[test]
 fn server_shutdown_cancels_session_http_requests() {
@@ -27,12 +27,7 @@ fn peer_close_cancels_session_http_requests() {
 
 fn run(peer_close: bool) {
   let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
-  #[cfg(not(feature = "compio"))]
   tokio::runtime::Runtime::new()
-    .unwrap()
-    .block_on(exercise(peer_close));
-  #[cfg(feature = "compio")]
-  compio::runtime::Runtime::new()
     .unwrap()
     .block_on(exercise(peer_close));
 }
@@ -64,15 +59,17 @@ async fn exercise(peer_close: bool) {
       "done"
     }
   });
-  let server = RuntimeServer::builder()
-    .tls(TlsCert::der(vec![certificate.clone()], key.into()))
+  let server = server::builder()
     .config(ServerConfig {
       drain_timeout: Duration::from_millis(300),
       h3_goaway_grace: Duration::from_millis(30),
       ..ServerConfig::default()
     })
-    .build()
-    .try_spawn_h3("127.0.0.1:0", router)
+    .listen(
+      H3(TlsCert::der(vec![certificate.clone()], key.into())),
+      "127.0.0.1:0",
+    )
+    .start(router)
     .unwrap();
   let address = server.local_addr().unwrap();
   let close_client = CancellationToken::new();
@@ -90,12 +87,14 @@ async fn exercise(peer_close: bool) {
     let _ = done.send(());
   });
   timeout(started.notified(), "pending HTTP request never started").await;
+  // The route also holds a copy of the handler, and so of the marker, per worker thread.
+  let serving = Arc::strong_count(&marker);
   if peer_close {
     close_client.cancel();
     timeout(
       async {
-        while Arc::strong_count(&marker) != 2 {
-          sleep(Duration::from_millis(5)).await;
+        while Arc::strong_count(&marker) != serving - 1 {
+          tokio::time::sleep(Duration::from_millis(5)).await;
         }
       },
       "pending HTTP request survived peer close",
@@ -155,20 +154,8 @@ async fn send_request(
   endpoint.wait_idle().await;
 }
 
-async fn sleep(duration: Duration) {
-  #[cfg(not(feature = "compio"))]
-  tokio::time::sleep(duration).await;
-  #[cfg(feature = "compio")]
-  compio::time::sleep(duration).await;
-}
-
 async fn timeout(future: impl std::future::Future<Output = ()>, message: &str) {
-  #[cfg(not(feature = "compio"))]
   tokio::time::timeout(Duration::from_secs(2), future)
-    .await
-    .expect(message);
-  #[cfg(feature = "compio")]
-  compio::time::timeout(Duration::from_secs(2), future)
     .await
     .expect(message);
 }

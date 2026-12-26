@@ -5,7 +5,7 @@
 //!
 //! ```rust
 //! use tako::middleware::upload_progress::UploadProgress;
-//! use tako::middleware::IntoMiddleware;
+//! use tako::router::Router;
 //!
 //! // With callback
 //! let progress = UploadProgress::new()
@@ -16,7 +16,8 @@
 //!             state.total_bytes.unwrap_or(0),
 //!         );
 //!     });
-//! let mw = progress.into_middleware();
+//! let router = Router::new();
+//! router.wrap(progress);
 //! ```
 
 use std::future::Future;
@@ -33,8 +34,9 @@ use http_body::Frame;
 use http_body::SizeHint;
 use pin_project_lite::pin_project;
 use tako_rs_core::body::TakoBody;
-use tako_rs_core::middleware::IntoMiddleware;
+use tako_rs_core::middleware::Middleware;
 use tako_rs_core::middleware::Next;
+use tako_rs_core::router::Mode;
 use tako_rs_core::types::BoxError;
 use tako_rs_core::types::Request;
 use tako_rs_core::types::Response;
@@ -91,7 +93,6 @@ impl ProgressTracker {
 ///
 /// ```rust
 /// use tako::middleware::upload_progress::UploadProgress;
-/// use tako::middleware::IntoMiddleware;
 ///
 /// // Simple progress tracking (access via ProgressTracker in extensions)
 /// let progress = UploadProgress::new();
@@ -210,49 +211,38 @@ where
   }
 }
 
-impl IntoMiddleware for UploadProgress {
-  fn into_middleware(
-    self,
-  ) -> impl Fn(Request, Next) -> Pin<Box<dyn Future<Output = Response> + Send + 'static>>
-  + Clone
-  + Send
-  + Sync
-  + 'static {
-    let callback = self.callback;
+impl<M: Mode> Middleware<M> for UploadProgress {
+  fn call(&self, mut req: Request, next: Next<M>) -> impl Future<Output = Response> + 'static {
+    let callback = self.callback.clone();
     let min_interval = self.min_notify_interval;
+    async move {
+      let total_bytes = req
+        .headers()
+        .get(http::header::CONTENT_LENGTH)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.parse::<u64>().ok());
 
-    move |mut req: Request, next: Next| {
-      let callback = callback.clone();
+      let bytes_read = Arc::new(AtomicU64::new(0));
 
-      Box::pin(async move {
-        let total_bytes = req
-          .headers()
-          .get(http::header::CONTENT_LENGTH)
-          .and_then(|v| v.to_str().ok())
-          .and_then(|s| s.parse::<u64>().ok());
+      let tracker = ProgressTracker {
+        bytes_read: Arc::clone(&bytes_read),
+        total_bytes,
+      };
+      req.extensions_mut().insert(tracker);
 
-        let bytes_read = Arc::new(AtomicU64::new(0));
+      let (parts, body) = req.into_parts();
+      let progress_body = ProgressBody {
+        inner: body,
+        bytes_read,
+        total_bytes,
+        last_notified_at: 0,
+        min_interval,
+        callback,
+        final_notified: false,
+      };
+      let req = http::Request::from_parts(parts, TakoBody::new(progress_body));
 
-        let tracker = ProgressTracker {
-          bytes_read: Arc::clone(&bytes_read),
-          total_bytes,
-        };
-        req.extensions_mut().insert(tracker);
-
-        let (parts, body) = req.into_parts();
-        let progress_body = ProgressBody {
-          inner: body,
-          bytes_read,
-          total_bytes,
-          last_notified_at: 0,
-          min_interval,
-          callback,
-          final_notified: false,
-        };
-        let req = http::Request::from_parts(parts, TakoBody::new(progress_body));
-
-        next.run(req).await
-      })
+      next.run(req).await
     }
   }
 }

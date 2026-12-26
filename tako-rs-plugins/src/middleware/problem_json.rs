@@ -2,11 +2,11 @@
 //! [`use_problem_json`](tako_rs_core::router::Router::use_problem_json) covers only its own.
 
 use std::future::Future;
-use std::pin::Pin;
 
-use tako_rs_core::middleware::IntoMiddleware;
+use tako_rs_core::middleware::Middleware;
 use tako_rs_core::middleware::Next;
 use tako_rs_core::problem::default_problem_responder;
+use tako_rs_core::router::Mode;
 use tako_rs_core::types::Request;
 use tako_rs_core::types::Response;
 
@@ -41,28 +41,19 @@ impl ProblemJson {
   }
 }
 
-impl IntoMiddleware for ProblemJson {
-  fn into_middleware(
-    self,
-  ) -> impl Fn(Request, Next) -> Pin<Box<dyn Future<Output = Response> + Send + 'static>>
-  + Clone
-  + Send
-  + Sync
-  + 'static {
+impl<M: Mode> Middleware<M> for ProblemJson {
+  fn call(&self, req: Request, next: Next<M>) -> impl Future<Output = Response> + 'static {
     let client = self.client_errors;
     let server = self.server_errors;
-
-    move |req: Request, next: Next| {
-      Box::pin(async move {
-        let resp = next.run(req).await;
-        let status = resp.status();
-        let should_convert =
-          (client && status.is_client_error()) || (server && status.is_server_error());
-        if !should_convert {
-          return resp;
-        }
-        default_problem_responder(resp)
-      })
+    async move {
+      let resp = next.run(req).await;
+      let status = resp.status();
+      let should_convert =
+        (client && status.is_client_error()) || (server && status.is_server_error());
+      if !should_convert {
+        return resp;
+      }
+      default_problem_responder(resp)
     }
   }
 }

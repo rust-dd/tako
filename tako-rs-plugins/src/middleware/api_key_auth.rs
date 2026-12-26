@@ -5,11 +5,12 @@
 //!
 //! ```rust,ignore
 //! use tako::middleware::api_key_auth::{ApiKeyAuth, ApiKeyLocation};
-//! use tako::middleware::IntoMiddleware;
+//! use tako::router::Router;
 //!
 //! // Single API key from header
 //! let auth = ApiKeyAuth::new("secret-api-key");
-//! let middleware = auth.into_middleware();
+//! let router = Router::new();
+//! router.wrap(auth);
 //!
 //! // Multiple valid keys
 //! let multi_auth = ApiKeyAuth::from_keys(["key1", "key2", "admin-key"]);
@@ -30,7 +31,6 @@
 
 use std::borrow::Cow;
 use std::future::Future;
-use std::pin::Pin;
 use std::sync::Arc;
 
 use http::HeaderValue;
@@ -39,9 +39,10 @@ use http::header;
 use subtle::Choice;
 use subtle::ConstantTimeEq;
 use tako_rs_core::body::TakoBody;
-use tako_rs_core::middleware::IntoMiddleware;
+use tako_rs_core::middleware::Middleware;
 use tako_rs_core::middleware::Next;
 use tako_rs_core::responder::Responder;
+use tako_rs_core::router::Mode;
 use tako_rs_core::types::Request;
 use tako_rs_core::types::Response;
 
@@ -93,7 +94,7 @@ pub type ApiKeyVerifyFn = Arc<dyn Fn(&str) -> bool + Send + Sync + 'static>;
 /// });
 /// ```
 pub struct ApiKeyAuth {
-  keys: Option<Vec<Vec<u8>>>,
+  keys: Option<Arc<Vec<Vec<u8>>>>,
   verify: Option<ApiKeyVerifyFn>,
   location: ApiKeyLocation,
 }
@@ -102,7 +103,7 @@ impl ApiKeyAuth {
   pub fn new(key: impl Into<String>) -> Self {
     let key: String = key.into();
     Self {
-      keys: Some(vec![key.into_bytes()]),
+      keys: Some(Arc::new(vec![key.into_bytes()])),
       verify: None,
       location: ApiKeyLocation::default(),
     }
@@ -114,12 +115,12 @@ impl ApiKeyAuth {
     I::Item: Into<String>,
   {
     Self {
-      keys: Some(
+      keys: Some(Arc::new(
         keys
           .into_iter()
           .map(|k| Into::<String>::into(k).into_bytes())
           .collect(),
-      ),
+      )),
       verify: None,
       location: ApiKeyLocation::default(),
     }
@@ -143,12 +144,12 @@ impl ApiKeyAuth {
     F: Fn(&str) -> bool + Send + Sync + 'static,
   {
     Self {
-      keys: Some(
+      keys: Some(Arc::new(
         keys
           .into_iter()
           .map(|k| Into::<String>::into(k).into_bytes())
           .collect(),
-      ),
+      )),
       verify: Some(Arc::new(f)),
       location: ApiKeyLocation::default(),
     }
@@ -196,54 +197,40 @@ fn extract_api_key<'a>(req: &'a Request, location: &ApiKeyLocation) -> Option<Co
   }
 }
 
-impl IntoMiddleware for ApiKeyAuth {
-  fn into_middleware(
-    self,
-  ) -> impl Fn(Request, Next) -> Pin<Box<dyn Future<Output = Response> + Send + 'static>>
-  + Clone
-  + Send
-  + Sync
-  + 'static {
-    let keys = self.keys.map(Arc::new);
-    let verify = self.verify;
-    let location = self.location;
+impl<M: Mode> Middleware<M> for ApiKeyAuth {
+  fn call(&self, req: Request, next: Next<M>) -> impl Future<Output = Response> + 'static {
+    let keys = self.keys.clone();
+    let verify = self.verify.clone();
+    let location = self.location.clone();
     let api_key_authenticate = HeaderValue::from_static("ApiKey");
-
-    move |req: Request, next: Next| {
-      let keys = keys.clone();
-      let verify = verify.clone();
-      let location = location.clone();
-      let api_key_authenticate = api_key_authenticate.clone();
-
-      Box::pin(async move {
-        let Some(api_key) = extract_api_key(&req, &location) else {
-          return http::Response::builder()
-            .status(StatusCode::UNAUTHORIZED)
-            .header(header::WWW_AUTHENTICATE, api_key_authenticate.clone())
-            .body(TakoBody::from("API key is missing"))
-            .unwrap()
-            .into_response();
-        };
-
-        if let Some(set) = &keys
-          && constant_time_contains(api_key.as_bytes(), set)
-        {
-          return next.run(req).await.into_response();
-        }
-
-        if let Some(v) = verify.as_ref()
-          && v(api_key.as_ref())
-        {
-          return next.run(req).await.into_response();
-        }
-
-        http::Response::builder()
+    async move {
+      let Some(api_key) = extract_api_key(&req, &location) else {
+        return http::Response::builder()
           .status(StatusCode::UNAUTHORIZED)
-          .header(header::WWW_AUTHENTICATE, api_key_authenticate)
-          .body(TakoBody::from("Invalid API key"))
+          .header(header::WWW_AUTHENTICATE, api_key_authenticate.clone())
+          .body(TakoBody::from("API key is missing"))
           .unwrap()
-          .into_response()
-      })
+          .into_response();
+      };
+
+      if let Some(set) = &keys
+        && constant_time_contains(api_key.as_bytes(), set)
+      {
+        return next.run(req).await.into_response();
+      }
+
+      if let Some(v) = verify.as_ref()
+        && v(api_key.as_ref())
+      {
+        return next.run(req).await.into_response();
+      }
+
+      http::Response::builder()
+        .status(StatusCode::UNAUTHORIZED)
+        .header(header::WWW_AUTHENTICATE, api_key_authenticate)
+        .body(TakoBody::from("Invalid API key"))
+        .unwrap()
+        .into_response()
     }
   }
 }

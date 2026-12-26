@@ -53,6 +53,22 @@ jobs:
       # after statements, ignored unit patterns, map_unwrap_or).
       - run: scripts/check-workspace.sh clippy "${{ matrix.label }}"
 
+  local-router:
+    name: clippy (nightly / local-router)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      # Pinned: the feature rides on unstable return type notation, so a moving nightly would break the job by itself.
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: nightly-2026-11-11
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: clippy-nightly-local-router
+      - run: cargo clippy --workspace --features "tako-rs/local-router,ws,sse,tls,http2,plugins,grpc,multipart,signals" --no-deps --tests --examples -- -D warnings
+      - run: cargo clippy -p tako-rs --features "compio,local-router,tls,http2,ws,sse,plugins" --no-deps --tests -- -D warnings
+
   test:
     name: test (${{ matrix.os }} / ${{ matrix.toolchain }} / ${{ matrix.label }})
     runs-on: ${{ matrix.os }}
@@ -80,7 +96,7 @@ jobs:
           - os: ubuntu-latest
             toolchain: "1.95"
             label: msrv-rich
-            features: --features "ws,sse,proxy-protocol,udp,per-thread,tls,http2,plugins,signals,multipart,simd,protobuf,jwt-simple,typed-header,zero-copy-extractors,file-stream"
+            features: --features "ws,sse,proxy-protocol,udp,tls,http2,plugins,signals,multipart,simd,protobuf,jwt-simple,typed-header,zero-copy-extractors,file-stream"
     env:
       # Tests don't need to break on every clippy nit; only enforce build-warnings
       # in build/clippy/doc jobs.
@@ -144,7 +160,7 @@ jobs:
       - name: Standalone crate doctests
         run: |
           set -euo pipefail
-          for crate in tako-rs-core tako-rs-extractors tako-rs-plugins tako-rs-server tako-rs-server-pt tako-rs-streams; do
+          for crate in tako-rs-core tako-rs-extractors tako-rs-plugins tako-rs-proto tako-rs-server; do
             cargo test -p "$crate" --all-features --doc
           done
 
@@ -179,24 +195,20 @@ jobs:
     runs-on: ubuntu-latest
     env:
       RUSTFLAGS: ""
-      # Reuse dependencies across the standalone example workspaces.
-      CARGO_TARGET_DIR: ${{ github.workspace }}/target
+      # bench-ntex has its own lockfile but shares the examples target.
+      CARGO_TARGET_DIR: ${{ github.workspace }}/examples/target
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
           key: examples
-      - name: Build every example
-        run: |
-          set -euo pipefail
-          # `examples/*` are excluded from the workspace, so iterate manifest by
-          # manifest. Failures in any single example fail the job.
-          for manifest in examples/*/Cargo.toml; do
-            echo "::group::Building ${manifest}"
-            cargo build --release --manifest-path "${manifest}"
-            echo "::endgroup::"
-          done
+          workspaces: examples
+      - name: Build the examples workspace
+        working-directory: examples
+        run: cargo build --workspace
+      - name: Build bench-ntex
+        run: cargo build --manifest-path examples/bench-ntex/Cargo.toml
 
   bench-build:
     name: bench compile check
@@ -234,6 +246,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: autobahn-${{ matrix.example }}
+          workspaces: examples
       - name: Run Autobahn fuzzingclient
         run: ci/autobahn/run.sh ${{ matrix.example }}
       - uses: actions/upload-artifact@v7
@@ -365,7 +378,7 @@ jobs:
       - name: collect coverage
         run: |
           cargo llvm-cov --workspace \
-            --features "ws,sse,proxy-protocol,udp,per-thread,tls,http2,plugins,signals,multipart,simd,protobuf,jwt-simple,typed-header" \
+            --features "ws,sse,proxy-protocol,udp,tls,http2,plugins,signals,multipart,simd,protobuf,jwt-simple,typed-header" \
             --lcov --output-path lcov.info
       - uses: codecov/codecov-action@v7
         with:

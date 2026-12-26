@@ -12,6 +12,7 @@ use http::request::Parts;
 
 use crate::extractors::FromRequest;
 use crate::extractors::FromRequestParts;
+use crate::extractors::Ready;
 use crate::types::Request;
 
 /// The client's `grpc-timeout` as an instant; extract it as `Option<GrpcDeadline>` and pass it
@@ -70,6 +71,7 @@ fn deadline_from(headers: &HeaderMap, extensions: &Extensions) -> Option<GrpcDea
 
 impl<'a> FromRequestParts<'a> for Option<GrpcDeadline> {
   type Error = Infallible;
+  const READY: Ready = Ready::Always;
 
   fn from_request_parts(
     parts: &'a mut Parts,
@@ -84,6 +86,7 @@ impl<'a> FromRequestParts<'a> for Option<GrpcDeadline> {
 
 impl<'a> FromRequest<'a> for Option<GrpcDeadline> {
   type Error = Infallible;
+  const READY: Ready = Ready::Always;
 
   fn from_request(
     req: &'a mut Request,
@@ -92,19 +95,11 @@ impl<'a> FromRequest<'a> for Option<GrpcDeadline> {
   }
 }
 
-#[cfg(not(feature = "compio"))]
-type Sleep = Pin<Box<tokio::time::Sleep>>;
-
-/// Compio timers are `!Send` but bodies must be `Send`; the connection task that polls the
-/// body never leaves its runtime thread.
-#[cfg(feature = "compio")]
-type Sleep = send_wrapper::SendWrapper<Pin<Box<dyn Future<Output = ()>>>>;
-
 /// Runtime timer for a [`GrpcDeadline`], armed on first poll so it registers
 /// with the runtime that drives the response.
 pub(crate) struct DeadlineTimer {
   deadline: Instant,
-  sleep: Option<Sleep>,
+  sleep: Option<crate::rt::Sleep>,
 }
 
 impl DeadlineTimer {
@@ -117,16 +112,10 @@ impl DeadlineTimer {
 
   pub(crate) fn poll_elapsed(&mut self, cx: &mut Context<'_>) -> Poll<()> {
     let deadline = self.deadline;
-    #[cfg(not(feature = "compio"))]
     let sleep = self
       .sleep
-      .get_or_insert_with(|| Box::pin(tokio::time::sleep_until(deadline.into())));
-    #[cfg(feature = "compio")]
-    let sleep = self.sleep.get_or_insert_with(|| {
-      let sleep: Pin<Box<dyn Future<Output = ()>>> = Box::pin(compio::time::sleep_until(deadline));
-      send_wrapper::SendWrapper::new(sleep)
-    });
-    sleep.as_mut().poll(cx)
+      .get_or_insert_with(|| crate::rt::sleep_until(deadline));
+    Pin::new(sleep).poll(cx)
   }
 }
 
