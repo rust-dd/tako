@@ -23,7 +23,24 @@ pub struct Decoder {
   /// The values of table entries, whose blocks only hold such values: a small entry would
   /// otherwise keep a whole read buffer or another request's strings alive.
   table_arena: BytesMut,
+  /// Boxed so that a connection still fits the allocator's 2 KiB size class.
+  last_path: Option<Box<LastPath>>,
 }
+
+/// The `:path` last sent outside the table: clients such as nghttp2, Chrome and tonic never
+/// index one, though many repeat it.
+#[derive(Debug, Default)]
+struct LastPath {
+  /// All bytes of the field.
+  coded: Vec<u8>,
+  /// Parsed when it comes a second time, with memory of its own.
+  entry: Option<Entry>,
+}
+
+/// How a literal `:path` starts that is not to be indexed (static name index 4).
+const PATH: u8 = 0x04;
+/// A longer path is parsed each time.
+const LONGEST_PATH: usize = 128;
 
 /// String bytes one arena allocation holds.
 const ARENA_BLOCK: usize = 1024;
@@ -42,6 +59,7 @@ impl Decoder {
       max_list_size,
       arena: BytesMut::new(),
       table_arena: BytesMut::new(),
+      last_path: None,
     }
   }
 
@@ -86,13 +104,35 @@ impl Decoder {
         add(self.entry(integer(block, &mut pos, 7)?)?, false);
         continue;
       }
+      let start = pos;
+      let last = self.last_path.as_deref();
+      let last = last.filter(|last| byte == PATH && block[pos..].starts_with(&last.coded));
+      let repeated = last.is_some();
+      if let Some(LastPath {
+        coded,
+        entry: Some(entry),
+      }) = last
+      {
+        pos += coded.len();
+        add(entry, false);
+        continue;
+      }
       let indexed = byte & 0x40 != 0;
       let name = self.name(block, &mut pos, if indexed { 6 } else { 4 })?;
-      let value = self.value(block, &mut pos, indexed)?;
+      let mut value = self.value(block, &mut pos, indexed)?;
+      if repeated {
+        value = Bytes::copy_from_slice(&value);
+      }
       let entry = Entry::new(name, value);
       add(&entry, byte & 0xf0 == 0x10);
       if indexed {
         self.table.insert(entry);
+      } else if repeated {
+        if let Some(last) = &mut self.last_path {
+          last.entry = Some(entry);
+        }
+      } else if byte == PATH {
+        self.remember_path(&block[start..pos]);
       }
     }
     Ok(list_size <= limit)
@@ -105,6 +145,17 @@ impl Decoder {
       _ => self.table.get(index - 62),
     };
     entry.ok_or(DecodeError::InvalidIndex)
+  }
+
+  fn remember_path(&mut self, coded: &[u8]) {
+    if coded.len() > LONGEST_PATH {
+      self.last_path = None;
+      return;
+    }
+    let last = self.last_path.get_or_insert_default();
+    last.entry = None;
+    last.coded.clear();
+    last.coded.extend_from_slice(coded);
   }
 
   fn name(&mut self, block: &[u8], pos: &mut usize, prefix: u8) -> Result<Name, DecodeError> {
