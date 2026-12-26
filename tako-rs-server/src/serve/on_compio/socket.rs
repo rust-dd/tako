@@ -18,6 +18,8 @@ use tokio::io::ReadBuf;
 
 /// The kernel owns the buffer of a read in flight, so a waiting connection keeps this much.
 const READ: usize = 8 << 10;
+/// The most one read takes after one that filled its buffer.
+const LARGEST_READ: usize = 64 << 10;
 /// Bytes copied ahead of the socket, 64 KiB of a body and its head. The rest stays with the HTTP
 /// driver, whose limits are what stops a client that does not read.
 const WRITE: usize = 72 << 10;
@@ -41,6 +43,7 @@ impl<S: Splittable> Socket<S> {
         reading: None,
         buf: Vec::new(),
         taken: 0,
+        filled: false,
       },
       writer: Writer {
         half: Some(write),
@@ -57,6 +60,8 @@ struct Reader<R> {
   reading: Option<Operation<R, usize>>,
   buf: Vec<u8>,
   taken: usize,
+  /// The last read filled its buffer, so more is probably there.
+  filled: bool,
 }
 
 impl<R: AsyncRead + 'static> Reader<R> {
@@ -65,8 +70,16 @@ impl<R: AsyncRead + 'static> Reader<R> {
       if let Some(mut half) = self.half.take() {
         let mut buf = std::mem::take(&mut self.buf);
         self.taken = 0;
-        buf.clear();
-        buf.reserve_exact(READ);
+        let size = if self.filled {
+          out.remaining().clamp(READ, LARGEST_READ)
+        } else {
+          READ
+        };
+        if buf.capacity() == size {
+          buf.clear();
+        } else {
+          buf = Vec::with_capacity(size);
+        }
         self.reading = Some(Box::pin(async move {
           let BufResult(read, buf) = half.read(buf).await;
           (half, read, buf)
@@ -76,6 +89,7 @@ impl<R: AsyncRead + 'static> Reader<R> {
         let (half, read, buf) = ready!(reading.as_mut().poll(cx));
         self.reading = None;
         self.half = Some(half);
+        self.filled = buf.len() == buf.capacity();
         self.buf = buf;
         read?;
       }

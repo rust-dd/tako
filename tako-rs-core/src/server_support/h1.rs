@@ -39,12 +39,14 @@ use crate::types::Response;
 use crate::upgrade::Upgraded;
 
 mod half_close;
+mod input;
 mod output;
 mod request;
 mod response;
 mod upload;
 
 use half_close::HalfClose;
+use input::Input;
 use output::Output;
 use upload::Failure;
 use upload::Upload;
@@ -119,13 +121,6 @@ struct Exchange {
   phase: Phase,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Input {
-  Wanted,
-  Paused,
-  Closed,
-}
-
 struct Driver<S, M, F> {
   io: Option<S>,
   read: BytesMut,
@@ -179,12 +174,6 @@ where
     this.closing = true;
     if let Some(exchange) = &mut this.exchange {
       exchange.meta.keep_alive = false;
-    }
-  }
-
-  fn want_input(&mut self, wanted: bool) {
-    if self.input != Input::Closed {
-      self.input = if wanted { Input::Wanted } else { Input::Paused };
     }
   }
 
@@ -297,6 +286,7 @@ where
       decoder,
       sender,
       queued: 0,
+      piece: 0,
     };
     body
   }
@@ -473,15 +463,6 @@ where
     true
   }
 
-  /// Whether to read on while a request is in flight, which is how a client that left is
-  /// noticed; pipelined requests are kept within one buffer.
-  fn watches_client(&self) -> bool {
-    self.input == Input::Paused
-      && self.upload.is_done()
-      && self.read.len() <= buffers::BUFFER / 2
-      && (self.exchange.as_ref()).is_some_and(|exchange| !exchange.upgrading)
-  }
-
   /// Gives the connection, with whatever the client sent past its head, to the upgrade.
   fn hand_over(&mut self) {
     let Some(exchange) = self.exchange.take() else {
@@ -492,14 +473,6 @@ where
       let rest = Bytes::copy_from_slice(&self.read);
       buffers::give_back(&mut self.read);
       let _ = sender.send(Upgraded::new(io, rest));
-    }
-  }
-
-  /// Gives back the buffers a waiting connection does not need: each one once it is empty.
-  fn release_buffers(&mut self) {
-    self.output.release();
-    if self.read.is_empty() {
-      buffers::give_back(&mut self.read);
     }
   }
 
@@ -552,22 +525,11 @@ where
         }
         return this.linger.poll(io, cx);
       }
-      if watching || this.input == Input::Wanted {
-        let head = this.exchange.is_none().then_some(this.limits.max_head_len);
-        buffers::make_room(&mut this.read, head);
-        if let Poll::Ready(result) = tokio_util::io::poll_read_buf(Pin::new(io), cx, &mut this.read)
-        {
-          match result {
-            Ok(0) => this.input = Input::Closed,
-            Ok(_) => {}
-            // A TLS client that closed without a `close_notify`.
-            Err(error) if watching && error.kind() == io::ErrorKind::UnexpectedEof => {
-              this.input = Input::Closed;
-            }
-            Err(error) => return Poll::Ready(Err(error)),
-          }
-          progress = true;
-        }
+      if (watching || this.input == Input::Wanted)
+        && let Poll::Ready(result) = this.poll_fill(cx, watching)
+      {
+        result?;
+        progress = true;
       }
       if !progress {
         if this.input == Input::Closed && this.half_close.expired(cx) {

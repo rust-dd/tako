@@ -163,6 +163,10 @@ A value it cannot read fails the start of the server. Code comes before the
 variable: `MemoryPool::process().resize(bytes)` changes the size at run time, and
 `router.memory_budget(..)` gives a router another budget altogether.
 
+The budget counts the bytes received. The buffers behind an HTTP/1.1 body usually
+take up to 20% more, and about twice as much for a chunked body cut to waste
+them.
+
 Each process has a budget of its own. When several share one machine or
 container, set the variable so that their budgets fit together.
 
