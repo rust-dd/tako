@@ -44,6 +44,7 @@ mod registration;
 mod request_signals;
 mod state;
 mod timeout;
+mod unmatched;
 
 pub(crate) use buffering::Buffering;
 pub(crate) use chain::Chain;

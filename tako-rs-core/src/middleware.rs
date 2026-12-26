@@ -292,8 +292,7 @@ impl<M: Mode> Next<M> {
       match hook.before(&mut req) {
         Ok(carry) => entered.push(carry),
         Err(response) => {
-          let future = HandlerFuture::sendable(std::future::ready(response));
-          let run = Run::new(entered, Started::Handler { future });
+          let run = Run::new(entered, Started::ready(response));
           return Started::Hooked { run };
         }
       }

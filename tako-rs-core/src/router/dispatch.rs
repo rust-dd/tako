@@ -1,5 +1,4 @@
-//! Request dispatch: route matching, the middleware/timeout pipeline, and the
-//! TSR / 405 / 404 cold paths.
+//! Request dispatch: route matching and the middleware/timeout pipeline.
 
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -7,7 +6,6 @@ use std::sync::atomic::Ordering;
 use http::Method;
 use http::StatusCode;
 use http_body::Body;
-use smallvec::SmallVec;
 
 use super::Chain;
 use super::Dispatch;
@@ -20,6 +18,7 @@ use super::fast_path::set_params;
 use crate::body::TakoBody;
 use crate::handler::BoxHandler;
 use crate::middleware::Next;
+use crate::middleware::Started;
 use crate::route::Route;
 use crate::types::Request;
 use crate::types::Response;
@@ -32,27 +31,28 @@ pub(crate) fn empty_status_response(status: StatusCode) -> Response {
 }
 
 impl<M: Mode> Router<M> {
-  /// Runs `endpoint` behind the global middleware, so it also covers redirects, 405s and 404s.
-  pub(crate) async fn run_with_global_middlewares_for_endpoint(
+  /// Starts `endpoint` behind the global middleware.
+  pub(crate) fn start_behind_middleware(
     &self,
     req: Request,
     endpoint: BoxHandler<M>,
-  ) -> Response {
+  ) -> Started<M> {
     if self.has_global_middleware.load(Ordering::Acquire) {
-      Next {
+      let next = Next {
         chain: self.global_chain(),
         index: 0,
         endpoint: Some(endpoint),
-      }
-      .run(req)
-      .await
+      };
+      next.start(req)
     } else {
-      endpoint.call(req).await
+      Started::Handler {
+        future: endpoint.call(req),
+      }
     }
   }
 
   /// This thread's copy of the global middleware, ending in the fallback.
-  fn global_chain(&self) -> Arc<Chain<M>> {
+  pub(super) fn global_chain(&self) -> Arc<Chain<M>> {
     self.per_thread.chain(self.middleware_version.get(), || {
       Chain::new(self.middlewares.load().to_vec(), self.fallback.clone())
     })
@@ -149,7 +149,7 @@ impl<M: Mode> Router<M> {
       if let Some(signals) = &signals {
         signals.started().await;
       }
-      let response = self.dispatch_endpoint(req, route, is_head).await;
+      let response = self.start_endpoint(req, route, is_head).await;
       let response = self.finish_response(response, is_head, request_parts.as_ref());
       #[cfg(feature = "signals")]
       if let Some(signals) = signals {
@@ -165,131 +165,25 @@ impl<M: Mode> Router<M> {
     }
   }
 
-  async fn dispatch_endpoint(
-    &self,
-    req: Request,
-    route: Option<&Route<M>>,
-    is_head: bool,
-  ) -> Response {
-    if let Some(route) = route {
-      // Failures still pass through error formatting and completion signals.
-      #[cfg(feature = "plugins")]
-      let setup_error = route.setup_plugins_once().err();
-      #[cfg(not(feature = "plugins"))]
-      let setup_error = None::<String>;
-      if let Some(res) = Self::enforce_protocol_guard(route, &req)
-        .or_else(|| setup_error.map(|_| empty_status_response(StatusCode::INTERNAL_SERVER_ERROR)))
-      {
-        res
-      } else {
-        // Skip the chain when no middleware is registered.
-        if self.runs_middleware(route) {
-          let next = Next {
-            chain: self.route_chain(route),
-            index: 0,
-            endpoint: None,
-          };
-          next.run(req).await
-        } else {
-          route.handler.call(req).await
-        }
-      }
+  fn start_endpoint(&self, req: Request, route: Option<&Route<M>>, is_head: bool) -> Started<M> {
+    let Some(route) = route else {
+      return self.start_unmatched(req, is_head);
+    };
+    // Failures still pass through error formatting and completion signals.
+    #[cfg(feature = "plugins")]
+    if route.setup_plugins_once().is_err() {
+      return Started::ready(empty_status_response(StatusCode::INTERNAL_SERVER_ERROR));
+    }
+    if (route.protocol_guard()).is_some_and(|guard| guard != req.version()) {
+      return Started::ready(empty_status_response(
+        StatusCode::HTTP_VERSION_NOT_SUPPORTED,
+      ));
+    }
+    if self.runs_middleware(route) {
+      Self::start_chain(self.route_chain(route), req)
     } else {
-      // Cold path: no direct match — try TSR redirect / 405 / fallback.
-      // String allocation is acceptable here.
-      let tsr_path = {
-        let p = req.uri().path();
-        if p.ends_with('/') {
-          p.trim_end_matches('/').to_string()
-        } else {
-          format!("{p}/")
-        }
-      };
-
-      let tsr_match = self
-        .inner
-        .get(req.method())
-        .and_then(|router| router.at(&tsr_path).ok())
-        .or_else(|| {
-          if is_head {
-            self
-              .inner
-              .get(&Method::GET)
-              .and_then(|router| router.at(&tsr_path).ok())
-          } else {
-            None
-          }
-        });
-      if let Some(matched) = tsr_match
-        && matched.value.tsr
-      {
-        let location = match req.uri().query() {
-          Some(query) => format!("{tsr_path}?{query}"),
-          None => tsr_path,
-        };
-        let handler = move |_req: Request| {
-          let location = location.clone();
-          async move {
-            match http::HeaderValue::from_str(&location) {
-              Ok(loc) => {
-                let mut resp = empty_status_response(StatusCode::TEMPORARY_REDIRECT);
-                resp.headers_mut().insert(http::header::LOCATION, loc);
-                resp
-              }
-              Err(_) => empty_status_response(StatusCode::BAD_REQUEST),
-            }
-          }
-        };
-
-        self
-          .run_with_global_middlewares_for_endpoint(
-            req,
-            BoxHandler::from_send::<_, (Request,)>(handler),
-          )
-          .await
-      } else {
-        // RFC 9110: a path routed only for other methods gets 405 with `Allow`, not 404.
-        let allowed = self.collect_allowed_methods(req.uri().path());
-        if !allowed.is_empty() {
-          let allow_value = join_methods(&allowed);
-          let handler = move |_req: Request| {
-            let allow_value = allow_value.clone();
-            async move {
-              // Method tokens are always valid header bytes; this only avoids a panic path.
-              let mut resp = empty_status_response(StatusCode::METHOD_NOT_ALLOWED);
-              if let Ok(v) = http::HeaderValue::from_str(&allow_value) {
-                resp.headers_mut().insert(http::header::ALLOW, v);
-              }
-              resp
-            }
-          };
-          self
-            .run_with_global_middlewares_for_endpoint(
-              req,
-              BoxHandler::from_send::<_, (Request,)>(handler),
-            )
-            .await
-        } else if let Some(handler) = &self.fallback {
-          if self.has_global_middleware.load(Ordering::Acquire) {
-            let next = Next {
-              chain: self.global_chain(),
-              index: 0,
-              endpoint: None,
-            };
-            next.run(req).await
-          } else {
-            handler.call(req).await
-          }
-        } else {
-          let handler = |_req: Request| async { empty_status_response(StatusCode::NOT_FOUND) };
-
-          self
-            .run_with_global_middlewares_for_endpoint(
-              req,
-              BoxHandler::from_send::<_, (Request,)>(handler),
-            )
-            .await
-        }
+      Started::Handler {
+        future: route.handler.call(req),
       }
     }
   }
@@ -341,41 +235,4 @@ impl<M: Mode> Router<M> {
     }
     response
   }
-
-  /// Methods with a route for `path`, plus HEAD wherever GET is routed.
-  fn collect_allowed_methods(&self, path: &str) -> SmallVec<[Method; 4]> {
-    let mut allowed = SmallVec::<[Method; 4]>::new();
-    for (method, m) in self.inner.iter() {
-      if m.at(path).is_ok() {
-        allowed.push(method);
-      }
-    }
-    if allowed.contains(&Method::GET) && !allowed.contains(&Method::HEAD) {
-      allowed.push(Method::HEAD);
-    }
-    allowed
-  }
-
-  /// Answers 505 when the request's HTTP version differs from the route's guard.
-  fn enforce_protocol_guard(route: &Route<M>, req: &Request) -> Option<Response> {
-    if let Some(guard) = route.protocol_guard()
-      && guard != req.version()
-    {
-      return Some(empty_status_response(
-        StatusCode::HTTP_VERSION_NOT_SUPPORTED,
-      ));
-    }
-    None
-  }
-}
-
-fn join_methods(methods: &[Method]) -> String {
-  let mut out = String::with_capacity(methods.len() * 8);
-  for (i, m) in methods.iter().enumerate() {
-    if i > 0 {
-      out.push_str(", ");
-    }
-    out.push_str(m.as_str());
-  }
-  out
 }

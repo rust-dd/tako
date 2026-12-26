@@ -39,6 +39,12 @@ impl<M: Mode> Future for Started<M> {
 }
 
 impl<M: Mode> Started<M> {
+  pub(crate) fn ready(response: Response) -> Self {
+    Self::Handler {
+      future: HandlerFuture::sendable(std::future::ready(response)),
+    }
+  }
+
   /// What a request that ran out of time leaves behind.
   pub(crate) fn never() -> Self {
     Self::Handler {

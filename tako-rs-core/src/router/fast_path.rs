@@ -32,7 +32,8 @@ use crate::types::Request;
 pub(crate) enum Dispatch<M: Mode = super::Shared> {
   /// The matched route's handler is running; the future yields its response.
   Handler(HandlerFuture<M::Kind>),
-  /// The matched route's middleware is running, ahead of its handler.
+  /// The matched route's middleware is running, ahead of its handler, or the router answered a
+  /// request without a route itself.
   Chain(Started<M>),
   /// The matched route is running, and its response goes through a [`Guarded`](super::Guarded).
   Guarded(Started<M>, Guard<M>),
@@ -68,7 +69,8 @@ impl<M: Mode> Router<M> {
       .get(&parts.method)
       .and_then(|routes| routes.at(parts.uri.path()).ok())
     else {
-      return Dispatch::Full(with_info(Request::from_parts(parts, body), info));
+      let req = Request::from_parts(parts, body);
+      return (self.begin_unmatched(&req)).unwrap_or_else(|| Dispatch::Full(with_info(req, info)));
     };
     let route: &Route<M> = matched.value;
     match self.lane(route) {
@@ -191,7 +193,7 @@ impl<M: Mode> Router<M> {
   }
 
   #[inline(never)]
-  fn start_chain(chain: Arc<Chain<M>>, req: Request) -> Started<M> {
+  pub(super) fn start_chain(chain: Arc<Chain<M>>, req: Request) -> Started<M> {
     let next = Next {
       chain,
       index: 0,
