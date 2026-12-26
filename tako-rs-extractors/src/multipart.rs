@@ -24,6 +24,7 @@
 //! ```
 
 mod cleanup;
+mod counted;
 mod error;
 mod extractor;
 mod field;

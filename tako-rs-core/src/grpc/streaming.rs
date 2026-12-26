@@ -25,6 +25,8 @@ use super::timeout::GrpcDeadline;
 use crate::body::TakoBody;
 use crate::extractors::FromRequest;
 use crate::extractors::Ready;
+use crate::extractors::body::Intake;
+use crate::extractors::body::Terms;
 use crate::responder::Responder;
 use crate::types::Request;
 use crate::types::Response;
@@ -176,8 +178,13 @@ where
   fn from_request(
     req: &'a mut Request,
   ) -> impl core::future::Future<Output = core::result::Result<Self, Self::Error>> + Send + 'a {
-    let stream = is_grpc_content_type(req).then(|| GrpcClientStream {
-      stream: Box::pin(FrameDecoder::<T>::new(std::mem::take(req.body_mut()))),
+    let stream = is_grpc_content_type(req).then(|| {
+      // A client may pause between messages for as long as it likes.
+      let intake = Intake::new(Terms::of(req.extensions()).unpaced());
+      let body = std::mem::take(req.body_mut());
+      GrpcClientStream {
+        stream: Box::pin(FrameDecoder::<T>::new(body).watched(intake)),
+      }
     });
     futures_util::future::ready(stream.ok_or(GrpcError::InvalidContentType))
   }

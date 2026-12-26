@@ -11,8 +11,10 @@ use http_body_util::BodyExt;
 use jsonschema::Validator;
 use serde_json::Value;
 use tako_rs_core::body::TakoBody;
+use tako_rs_core::extractors::body::collect_up_to;
 use tako_rs_core::middleware::Middleware;
 use tako_rs_core::middleware::Next;
+use tako_rs_core::responder::Responder;
 use tako_rs_core::router::Mode;
 use tako_rs_core::types::Request;
 use tako_rs_core::types::Response;
@@ -89,7 +91,7 @@ fn problem(status: StatusCode, errors: &[String]) -> Response {
 }
 
 impl<M: Mode> Middleware<M> for JsonSchema {
-  fn call(&self, req: Request, next: Next<M>) -> impl Future<Output = Response> + 'static {
+  fn call(&self, mut req: Request, next: Next<M>) -> impl Future<Output = Response> + 'static {
     let validator = self.validator.clone();
     let target = self.target;
     let max_bytes = self.max_bytes;
@@ -99,16 +101,9 @@ impl<M: Mode> Middleware<M> for JsonSchema {
           if !is_json(req.headers().get(CONTENT_TYPE)) {
             return next.run(req).await;
           }
-          let (parts, body) = req.into_parts();
-          let limited = http_body_util::Limited::new(body, max_bytes);
-          let collected = match limited.collect().await {
-            Ok(c) => c.to_bytes(),
-            Err(_) => {
-              return http::Response::builder()
-                .status(StatusCode::PAYLOAD_TOO_LARGE)
-                .body(TakoBody::empty())
-                .expect("valid 413");
-            }
+          let collected = match collect_up_to(&mut req, Some(max_bytes)).await {
+            Ok(body) => body,
+            Err(error) => return error.into_response(),
           };
           match serde_json::from_slice::<Value>(&collected) {
             Ok(value) => {
@@ -119,8 +114,8 @@ impl<M: Mode> Middleware<M> for JsonSchema {
               if !errors.is_empty() {
                 return problem(StatusCode::BAD_REQUEST, &errors);
               }
-              let new_req = http::Request::from_parts(parts, TakoBody::from(collected));
-              next.run(new_req).await
+              *req.body_mut() = TakoBody::from(collected);
+              next.run(req).await
             }
             Err(e) => problem(StatusCode::BAD_REQUEST, &[e.to_string()]),
           }

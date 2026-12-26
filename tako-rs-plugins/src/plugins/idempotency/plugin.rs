@@ -8,10 +8,10 @@ use std::time::Duration;
 use anyhow::Result;
 use http::StatusCode;
 use http::header;
-use http_body_util::BodyExt;
 use sha2::Digest;
 use sha2::Sha256;
 use tako_rs_core::body::TakoBody;
+use tako_rs_core::extractors::body::collect_up_to;
 use tako_rs_core::middleware::IntoMiddleware;
 use tako_rs_core::middleware::Middleware;
 use tako_rs_core::middleware::Next;
@@ -141,7 +141,7 @@ impl<M: Mode> Middleware<M> for IdempotencyLayer {
 }
 
 async fn handle<M: Mode>(
-  request: Request,
+  mut request: Request,
   next: Next<M>,
   cfg: &Config,
   store: Arc<dyn IdempotencyStore>,
@@ -161,21 +161,11 @@ async fn handle<M: Mode>(
   let Some(cache_key) = identity_source.cache_key(&request, cfg.scope, &key) else {
     return Ok(StatusCode::UNAUTHORIZED.into_response());
   };
-  let (parts, body) = request.into_parts();
-  let body = match http_body_util::Limited::new(body, cfg.max_request_body_bytes)
-    .collect()
-    .await
-  {
-    Ok(body) => body.to_bytes(),
-    Err(error) => {
-      let status = if error.is::<http_body_util::LengthLimitError>() {
-        StatusCode::PAYLOAD_TOO_LARGE
-      } else {
-        StatusCode::BAD_REQUEST
-      };
-      return Ok(status.into_response());
-    }
+  let body = match collect_up_to(&mut request, Some(cfg.max_request_body_bytes)).await {
+    Ok(body) => body,
+    Err(error) => return Ok(error.into_response()),
   };
+  let (parts, _) = request.into_parts();
   let payload_sig = if cfg.verify_payload {
     let mut hash = Sha256::new();
     let target = parts

@@ -193,12 +193,13 @@ impl<M: Mode> Router<M> {
       set_state(extensions, state);
       count += 1;
     }
-    if needs.contains(Entries::BODY_LIMIT)
-      && let Some(limit) = route.body_limit.or(self.body_limit)
-    {
-      *extensions.get_or_insert(limit) = limit;
-      set = set.union(Entries::BODY_LIMIT);
-      count += 1;
+    if needs.contains(Entries::BODY_LIMIT) {
+      if let Some(limit) = route.buffering.limit.or(self.buffering.limit) {
+        *extensions.get_or_insert(limit) = limit;
+        set = set.union(Entries::BODY_LIMIT);
+        count += 1;
+      }
+      count += (self.buffering).attach(Some(&route.buffering), extensions);
     }
     if needs.contains(Entries::SIMD_JSON)
       && let Some(mode) = route.get_simd_json_mode()
@@ -246,13 +247,15 @@ impl<M: Mode> Router<M> {
     }
   }
 
-  /// Sets the state and body-limit entries for `route`, or for an unmatched request;
+  /// Sets the state and body entries for `route`, or for an unmatched request;
   /// a recycled map never carries router state, since recycling drops it.
   pub(super) fn set_route_entries(&self, extensions: &mut Extensions, route: Option<&Route<M>>) {
     if let Some(state) = self.state_for(route) {
       set_state(extensions, state);
     }
-    match route.and_then(|route| route.body_limit).or(self.body_limit) {
+    let scoped = route.map(|route| &route.buffering);
+    self.buffering.attach(scoped, extensions);
+    match (scoped.and_then(|scoped| scoped.limit)).or(self.buffering.limit) {
       Some(limit) => *extensions.get_or_insert(limit) = limit,
       None if crate::recycle::router_entries_pooled() => {
         extensions.remove::<BodyLimit>();
