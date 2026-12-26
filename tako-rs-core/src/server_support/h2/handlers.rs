@@ -3,55 +3,19 @@
 
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::Arc;
-use std::sync::Mutex;
-use std::sync::PoisonError;
-use std::sync::atomic::AtomicBool;
-use std::sync::atomic::Ordering;
 use std::task::Context;
 use std::task::Poll;
-use std::task::Wake;
-use std::task::Waker;
 
-use futures_util::task::AtomicWaker;
 use tako_rs_proto::h2::conn::StreamMap;
 
+use super::wakes::Key;
+use super::wakes::KeyWake;
+use super::wakes::Wakes;
 use crate::server_support::guard;
 use crate::server_support::guard::internal_error;
 use crate::types::Response;
 
 const HANDLER: &str = "HTTP/2 request handler";
-
-/// What wakers on any thread tell the connection.
-#[derive(Default)]
-struct Shared {
-  woken: Mutex<Vec<u32>>,
-  task: AtomicWaker,
-}
-
-struct SlotWaker {
-  index: u32,
-  queued: AtomicBool,
-  shared: Arc<Shared>,
-}
-
-impl Wake for SlotWaker {
-  fn wake(self: Arc<Self>) {
-    self.wake_by_ref();
-  }
-
-  fn wake_by_ref(self: &Arc<Self>) {
-    if !self.queued.swap(true, Ordering::AcqRel) {
-      let mut woken = self
-        .shared
-        .woken
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
-      woken.push(self.index);
-    }
-    self.shared.task.wake();
-  }
-}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum State {
@@ -63,35 +27,23 @@ enum State {
 
 struct Slot<F> {
   future: Pin<Box<Option<F>>>,
-  wake: Arc<SlotWaker>,
-  waker: Waker,
+  wake: KeyWake,
   stream_id: u32,
   state: State,
 }
 
 impl<F: Future<Output = Response>> Slot<F> {
-  fn new(index: u32, shared: &Arc<Shared>) -> Self {
-    let wake = Arc::new(SlotWaker {
-      index,
-      queued: AtomicBool::new(false),
-      shared: Arc::clone(shared),
-    });
+  fn new(index: u32, wakes: &Wakes) -> Self {
     Self {
       future: Box::pin(None),
-      waker: Waker::from(Arc::clone(&wake)),
-      wake,
+      wake: wakes.waker(Key::Handler(index)),
       stream_id: 0,
       state: State::Idle,
     }
   }
 
   fn poll(&mut self) -> Poll<Response> {
-    // A waker that found the flag set did not queue the slot; the swap reads its write, so this
-    // poll sees what that waker saw.
-    if self.wake.queued.load(Ordering::Relaxed) {
-      self.wake.queued.swap(false, Ordering::AcqRel);
-    }
-    let mut cx = Context::from_waker(&self.waker);
+    let mut cx = Context::from_waker(self.wake.arm());
     match self.future.as_mut().as_pin_mut() {
       Some(future) => future.poll(&mut cx),
       None => Poll::Pending,
@@ -110,7 +62,6 @@ pub(super) struct Handlers<F> {
   next: usize,
   /// Idle slots kept for later streams: as many as the peer may have open at once.
   spare: usize,
-  shared: Arc<Shared>,
 }
 
 impl<F: Future<Output = Response>> Handlers<F> {
@@ -123,7 +74,6 @@ impl<F: Future<Output = Response>> Handlers<F> {
       due: Vec::new(),
       next: 0,
       spare,
-      shared: Arc::default(),
     }
   }
 
@@ -146,11 +96,12 @@ impl<F: Future<Output = Response>> Handlers<F> {
   /// a handler that panics answers 500. `None` while the handler is fresh or waits.
   pub(super) fn start(
     &mut self,
+    wakes: &Wakes,
     stream_id: u32,
     make: impl FnOnce() -> F,
     poll: bool,
   ) -> Option<Response> {
-    let (index, slot) = self.acquire();
+    let (index, slot) = self.acquire(wakes);
     slot.stream_id = stream_id;
     let outcome = guard::catch(HANDLER, || {
       slot.future.set(Some(make()));
@@ -176,25 +127,14 @@ impl<F: Future<Output = Response>> Handlers<F> {
     }
   }
 
-  /// Registers the connection's waker and queues the slots woken since the last call; `true`
-  /// when any were. With no handler waiting, only stale wakers of idle slots can have fired.
-  pub(super) fn take_woken(&mut self, cx: &Context<'_>) -> bool {
-    if self.busy.is_empty() {
-      return false;
-    }
-    self.shared.task.register(cx.waker());
-    let mut woken = self
-      .shared
-      .woken
-      .lock()
-      .unwrap_or_else(PoisonError::into_inner);
-    let any = !woken.is_empty();
-    if self.due.is_empty() {
-      std::mem::swap(&mut *woken, &mut self.due);
-    } else {
-      self.due.append(&mut woken);
-    }
-    any
+  /// Queues a slot whose waker fired; [`next_done`](Self::next_done) skips an idle one.
+  pub(super) fn woken(&mut self, index: u32) {
+    self.due.push(index);
+  }
+
+  /// Whether a handler waits to be polled.
+  pub(super) fn has_due(&self) -> bool {
+    !self.due.is_empty()
   }
 
   /// Polls the next due handler that finishes, with its stream.
@@ -234,7 +174,7 @@ impl<F: Future<Output = Response>> Handlers<F> {
   }
 
   /// An idle slot, else a new one, which allocates its box and waker once.
-  fn acquire(&mut self) -> (u32, &mut Slot<F>) {
+  fn acquire(&mut self, wakes: &Wakes) -> (u32, &mut Slot<F>) {
     let index = self
       .idle
       .pop()
@@ -243,8 +183,7 @@ impl<F: Future<Output = Response>> Handlers<F> {
         self.slots.push(None);
         (self.slots.len() - 1) as u32
       });
-    let shared = &self.shared;
-    let slot = self.slots[index as usize].get_or_insert_with(|| Slot::new(index, shared));
+    let slot = self.slots[index as usize].get_or_insert_with(|| Slot::new(index, wakes));
     (index, slot)
   }
 

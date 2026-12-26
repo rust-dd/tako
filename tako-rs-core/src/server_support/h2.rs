@@ -26,7 +26,6 @@ use tokio::io::AsyncWrite;
 
 use super::Graceful;
 use super::ShutdownSignal;
-use super::guard;
 use super::request;
 use super::wire::Idle;
 use super::wire::Linger;
@@ -34,19 +33,25 @@ use super::wire::POLL_BUDGET;
 use super::wire::PollDate;
 use super::wire::Tick;
 use super::wire::WRITE_HIGH_WATER;
-use crate::body::BodySender;
 use crate::body::InMemory;
 use crate::body::TakoBody;
 use crate::types::Request;
 use crate::types::Response;
 
+mod bodies;
 mod budget;
 mod handlers;
 mod socket;
+mod uploads;
+mod wakes;
 
+use bodies::Bodies;
 use budget::Budget;
 use handlers::Handlers;
 use socket::Socket;
+use uploads::Uploads;
+use wakes::Key;
+use wakes::Wakes;
 
 /// HTTP/2 limits of [`super::serve_connection`].
 #[derive(Debug, Clone, Copy)]
@@ -95,7 +100,6 @@ where
 /// Streams by ID, as `StreamMap` keys them.
 type StreamSet = HashSet<u32, BuildHasherDefault<IdHasher>>;
 
-const BODY: &str = "HTTP/2 response body";
 /// Read buffer bytes reserved when less than 4 KiB are free; a new connection reserves them with
 /// its first read.
 const INPUT: usize = 16 << 10;
@@ -135,13 +139,14 @@ struct Driver<S, M, F> {
   engine: Connection,
   start: M,
   events: Vec<Event>,
+  wakes: Wakes,
   handlers: Handlers<F>,
-  uploads: StreamMap<BodySender>,
+  uploads: Uploads,
   /// Streams whose head the batch holds and whose body has not shown up in it yet.
   open: StreamSet,
   /// Bodies that came whole in the batch, by stream.
   whole: StreamMap<Bytes>,
-  bodies: Vec<(u32, TakoBody)>,
+  bodies: Bodies,
   read_closed: bool,
   closing: bool,
   /// The engine failed on a protocol error.
@@ -167,11 +172,12 @@ where
       engine: Connection::new(options.engine),
       start,
       events: Vec::new(),
+      wakes: Wakes::default(),
       handlers: Handlers::new(options.engine.max_concurrent_streams as usize),
-      uploads: StreamMap::default(),
+      uploads: Uploads::default(),
       open: StreamSet::default(),
       whole: StreamMap::default(),
-      bodies: Vec::new(),
+      bodies: Bodies::default(),
       read_closed: false,
       closing: false,
       failed: false,
@@ -262,7 +268,7 @@ where
           stream_id,
           data,
           end_stream,
-        } => match self.uploads.get(&stream_id) {
+        } => match self.uploads.get(stream_id) {
           Some(sender) => {
             sender.send(data);
             if end_stream {
@@ -272,17 +278,17 @@ where
           None => self.engine.release(stream_id, data.len()),
         },
         Event::Trailers { stream_id, fields } => {
-          if let Some(sender) = self.uploads.get(&stream_id) {
+          if let Some(sender) = self.uploads.get(stream_id) {
             sender.finish(Some(request::trailers(fields)));
           }
         }
         Event::Reset { stream_id, .. } => {
           self.handlers.cancel(stream_id);
           // The connection window still holds what the body got; nothing reports it after this.
-          if let Some(sender) = self.uploads.remove(&stream_id) {
+          if let Some(sender) = self.uploads.remove(stream_id) {
             self.engine.release(stream_id, sender.take_outstanding());
           }
-          self.bodies.retain(|(id, _)| *id != stream_id);
+          self.bodies.cancel(stream_id);
         }
         Event::GoAway { .. } => {}
       }
@@ -322,7 +328,7 @@ where
       }
       None => {
         let (sender, body) = TakoBody::channel();
-        self.uploads.insert(stream_id, sender);
+        self.uploads.insert(&self.wakes, stream_id, sender);
         body
       }
     };
@@ -330,42 +336,43 @@ where
     let req = request::build(&mut head, body, http::Version::HTTP_2);
     self.engine.recycle_fields(head.fields);
     let Some(req) = req else {
-      self.uploads.remove(&stream_id);
+      self.uploads.remove(stream_id);
       self.engine.reset(stream_id, Reason::PROTOCOL_ERROR);
       return;
     };
     let start = &mut self.start;
-    if let Some(response) = self.handlers.start(stream_id, || start(req), complete) {
+    if let Some(response) = self
+      .handlers
+      .start(&self.wakes, stream_id, || start(req), complete)
+    {
       self.respond(stream_id, response);
     }
   }
 
   /// Answers the due handlers that finish: woken ones, and those of the batch whose bodies were
-  /// still on the way; `true` when any did.
-  fn respond_done(&mut self) -> bool {
-    let mut any = false;
+  /// still on the way.
+  fn respond_done(&mut self) {
     while let Some((stream_id, response)) = self.handlers.next_done() {
-      any = true;
       self.respond(stream_id, response);
     }
-    any
   }
 
-  /// Returns consumed request bytes to flow control. A body nobody holds any more, neither
-  /// the handler nor a response streaming from it, stops the rest of the upload.
-  fn release_uploads(&mut self, cx: &Context<'_>) {
-    let engine = &mut self.engine;
-    self.uploads.retain(|&id, sender| {
-      let consumed = sender.take_consumed(cx.waker());
-      if consumed > 0 {
-        engine.release(id, consumed);
+  /// Hands every key woken since the last call to what it stands for.
+  fn take_woken(&mut self) {
+    let keys = self.wakes.take();
+    for &key in &keys {
+      match key {
+        Key::Handler(slot) => self.handlers.woken(slot),
+        Key::Body(slot) => self.bodies.woken(slot),
+        Key::Upload(stream_id) => self.uploads.woken(stream_id, &mut self.engine),
       }
-      if sender.is_abandoned() {
-        engine.stop_receiving(id);
-        return false;
-      }
-      true
-    });
+    }
+    self.wakes.recycle(keys);
+  }
+
+  /// Whether anything holds a waker of this connection.
+  fn is_waiting(&self) -> bool {
+    !self.handlers.is_empty() || !self.bodies.is_empty() || !self.uploads.is_empty()
   }
 
   fn respond(&mut self, id: u32, response: Response) {
@@ -406,53 +413,8 @@ where
           send_trailers(&mut self.engine, id, trailers);
         }
       }
-      Err(body) => self.bodies.push((id, body)),
+      Err(body) => self.bodies.push(&self.wakes, id, body),
     }
-  }
-
-  /// Polls response bodies whose streams have room, as far as each one is ready.
-  fn poll_bodies(&mut self, cx: &mut Context<'_>) -> bool {
-    let mut progress = false;
-    let engine = &mut self.engine;
-    let stream_buffer = self.stream_buffer;
-    self.bodies.retain_mut(|(id, body)| {
-      loop {
-        match engine.queued(*id) {
-          None => return false,
-          Some(queued) if queued >= stream_buffer => return true,
-          Some(_) => {}
-        }
-        match guard::catch(BODY, || Pin::new(&mut *body).poll_frame(cx)) {
-          Ok(Poll::Ready(Some(Ok(frame)))) => {
-            progress = true;
-            match frame.into_data() {
-              Ok(data) => {
-                let end_stream = body.is_end_stream();
-                if engine.send_data(*id, data, end_stream).is_err() || end_stream {
-                  return false;
-                }
-              }
-              Err(frame) => {
-                if let Ok(trailers) = frame.into_trailers() {
-                  send_trailers(engine, *id, trailers);
-                }
-                return false;
-              }
-            }
-          }
-          Ok(Poll::Ready(Some(Err(_)))) | Err(guard::Panicked) => {
-            engine.reset(*id, Reason::INTERNAL_ERROR);
-            return false;
-          }
-          Ok(Poll::Ready(None)) => {
-            let _ = engine.send_data(*id, Bytes::new(), true);
-            return false;
-          }
-          Ok(Poll::Pending) => return true,
-        }
-      }
-    });
-    progress
   }
 
   /// Drops all a finished connection holds but its socket, which may linger for a while.
@@ -460,10 +422,10 @@ where
     self.engine.shed();
     self.events = Vec::new();
     self.handlers.clear();
-    self.uploads = StreamMap::default();
+    self.uploads.clear();
     self.open = StreamSet::default();
     self.whole = StreamMap::default();
-    self.bodies = Vec::new();
+    self.bodies = Bodies::default();
   }
 
   fn finished(&self) -> bool {
@@ -483,28 +445,38 @@ where
   fn poll_connection(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
     self.date.reset();
     self.poll_timers(cx);
+    if self.is_waiting() {
+      self.wakes.begin(cx);
+    }
     for _ in 0..POLL_BUDGET {
-      let mut progress = false;
-      if !self.read_closed
-        && !self.closing
-        && self.engine.backlog() < WRITE_HIGH_WATER
+      let mut again = false;
+      let reading = !self.read_closed && !self.closing;
+      let full = reading && self.engine.backlog() >= WRITE_HIGH_WATER;
+      if reading
+        && !full
         && let Poll::Ready(result) = self.poll_read(cx)
       {
         result?;
-        progress = true;
+        again = true;
       }
       if !self.closing && self.engine.process(&mut self.events).is_err() {
         self.closing = true;
         self.failed = true;
       }
       self.dispatch();
-      self.release_uploads(cx);
-      // A handler that woke itself while polled runs again in this poll's next turn.
-      progress |= self.handlers.take_woken(cx);
-      progress |= self.respond_done();
-      progress |= self.poll_bodies(cx);
+      if self.is_waiting() {
+        self.wakes.begin(cx);
+      }
+      if self.wakes.is_polling() {
+        self.take_woken();
+        self.respond_done();
+        self.bodies.poll(&mut self.engine, self.stream_buffer);
+        // What handlers and bodies just read opens the client's window in the same write.
+        self.take_woken();
+        again |= self.handlers.has_due() || self.bodies.has_due();
+      }
       if let Poll::Ready(result) = self.socket.poll_write(self.engine.output(), cx) {
-        progress |= result?;
+        result?;
       }
       if self.finished() {
         self.shed();
@@ -514,7 +486,9 @@ where
         }
         return linger.poll(&mut self.socket.io, cx);
       }
-      if !progress {
+      // The read this turn left out was never registered with the socket.
+      again |= full && self.engine.backlog() < WRITE_HIGH_WATER;
+      if !again && self.wakes.rest() {
         self.release_input();
         return Poll::Pending;
       }
@@ -557,6 +531,7 @@ where
       *this.engine.output() = socket::take_output();
     }
     let poll = this.poll_connection(cx);
+    this.wakes.leave(cx);
     if this.engine.backlog() == 0 {
       socket::give_back_output(std::mem::take(this.engine.output()));
     }
