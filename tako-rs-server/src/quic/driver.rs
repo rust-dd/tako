@@ -61,8 +61,9 @@ pub(super) struct Driver<A: App, S, St, L: Locality> {
   listener: Arc<ConnectionConfig>,
   settings: Settings,
   app: A,
-  /// By `ConnectionHandle`, which quinn-proto allocates densely.
-  conns: Vec<Option<Slot<A::Conn>>>,
+  /// By `ConnectionHandle`, which quinn-proto allocates densely. Boxed, as a slot takes several
+  /// KiB: growing would copy them all, and an ended connection would keep its part.
+  conns: Vec<Option<Box<Slot<A::Conn>>>>,
   live: usize,
   dirty: Vec<usize>,
   timers: BTreeSet<(Instant, usize)>,
@@ -181,7 +182,7 @@ impl<A: App, S: Socket, St: Future<Output = ()>, L: Locality> Driver<A, S, St, L
     );
     match event {
       Some(DatagramEvent::ConnectionEvent(handle, event)) => {
-        if let Some(slot) = self.conns.get_mut(handle.0).and_then(Option::as_mut) {
+        if let Some(slot) = self.conns.get_mut(handle.0).and_then(Option::as_deref_mut) {
           slot.conn.quic().handle_event(event);
           mark(&mut self.dirty, handle.0, slot);
         }
@@ -249,7 +250,7 @@ impl<A: App, S: Socket, St: Future<Output = ()>, L: Locality> Driver<A, S, St, L
           drained: false,
         };
         mark(&mut self.dirty, handle.0, &mut slot);
-        self.conns[handle.0] = Some(slot);
+        self.conns[handle.0] = Some(Box::new(slot));
         self.live += 1;
       }
       Err(error) => {
@@ -275,7 +276,7 @@ impl<A: App, S: Socket, St: Future<Output = ()>, L: Locality> Driver<A, S, St, L
         tasks,
         ..
       } = self;
-      if let Some(slot) = conns.get_mut(key).and_then(Option::as_mut) {
+      if let Some(slot) = conns.get_mut(key).and_then(Option::as_deref_mut) {
         let mut io = Io {
           key,
           now,
@@ -303,7 +304,7 @@ impl<A: App, S: Socket, St: Future<Output = ()>, L: Locality> Driver<A, S, St, L
       ..
     } = self;
     for (key, id) in woken.drain(..) {
-      if let Some(slot) = conns.get_mut(key).and_then(Option::as_mut) {
+      if let Some(slot) = conns.get_mut(key).and_then(Option::as_deref_mut) {
         let mut io = Io {
           key,
           now,
@@ -324,7 +325,7 @@ impl<A: App, S: Socket, St: Future<Output = ()>, L: Locality> Driver<A, S, St, L
       && at <= now
     {
       self.timers.pop_first();
-      if let Some(slot) = self.conns.get_mut(key).and_then(Option::as_mut) {
+      if let Some(slot) = self.conns.get_mut(key).and_then(Option::as_deref_mut) {
         slot.timer = None;
         slot.conn.quic().handle_timeout(now);
         mark(&mut self.dirty, key, slot);
@@ -336,7 +337,7 @@ impl<A: App, S: Socket, St: Future<Output = ()>, L: Locality> Driver<A, S, St, L
   /// theirs.
   fn next_timer(&mut self) -> Option<(Instant, usize)> {
     while let Some(&(at, key)) = self.timers.first() {
-      let slot = self.conns.get_mut(key).and_then(Option::as_mut);
+      let slot = self.conns.get_mut(key).and_then(Option::as_deref_mut);
       let due = slot.and_then(|slot| {
         slot.timer = deadline(&mut slot.conn);
         slot.timer
@@ -371,7 +372,7 @@ impl<A: App, S: Socket, St: Future<Output = ()>, L: Locality> Driver<A, S, St, L
       ..
     } = self;
     for (index, &key) in batch.iter().enumerate() {
-      let Some(slot) = conns.get_mut(key).and_then(Option::as_mut) else {
+      let Some(slot) = conns.get_mut(key).and_then(Option::as_deref_mut) else {
         continue;
       };
       if udp.is_held() {
