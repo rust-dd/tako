@@ -200,13 +200,14 @@ where
   /// Answers every request the buffer holds as far as it can without I/O.
   fn advance(&mut self, cx: &mut Context<'_>) -> bool {
     let mut progress = false;
+    let mut fields = h1::FieldList::new();
     for _ in 0..PIPELINE_BATCH {
       if self.exchange.is_none() {
         if self.closing || self.output.backlog() >= PIPELINE_BUFFER {
           self.want_input(false);
           return progress;
         }
-        match h1::RequestHead::parse(&mut self.read, &self.limits) {
+        match h1::RequestHead::parse(&mut self.read, &self.limits, &mut fields) {
           Ok(Some(ref head)) => self.begin(head),
           // The buffer stops growing at the limit, so a head that filled it cannot end within it.
           Ok(None) if self.read.len() >= self.limits.max_head_len => {
@@ -235,7 +236,7 @@ where
     progress
   }
 
-  fn begin(&mut self, head: &h1::RequestHead) {
+  fn begin(&mut self, head: &h1::RequestHead<'_>) {
     if let Some(idle) = &mut self.idle {
       idle.touch();
     }

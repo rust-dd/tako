@@ -1,6 +1,7 @@
 use super::Error;
 use super::Framing;
 use super::Version;
+use crate::names;
 
 /// What the fields say about framing and the connection, read one field at a time.
 #[derive(Default)]
@@ -30,10 +31,9 @@ pub(super) struct Semantics {
 
 impl Reading {
   /// Takes one field as scanned, so its value has no whitespace around it.
-  pub(super) fn read(&mut self, name: &[u8], value: &[u8], version: Version) -> Result<(), Error> {
-    // The length picks the one name a field can be, so most fields cost one comparison.
-    match name.len() {
-      14 if name.eq_ignore_ascii_case(b"content-length") => {
+  pub(super) fn read(&mut self, id: u8, value: &[u8], version: Version) -> Result<(), Error> {
+    match id {
+      names::CONTENT_LENGTH => {
         // Not a list rule: an empty value or element is invalid, not skipped.
         for part in value.split(|&byte| byte == b',').map(<[u8]>::trim_ascii) {
           let parsed = parse_length(part)?;
@@ -46,7 +46,7 @@ impl Reading {
           }
         }
       }
-      17 if name.eq_ignore_ascii_case(b"transfer-encoding") => {
+      names::TRANSFER_ENCODING => {
         if version == Version::Http10 || self.chunked {
           return Err(Error::Malformed);
         }
@@ -66,13 +66,13 @@ impl Reading {
           return Err(Error::Malformed);
         }
       }
-      4 if name.eq_ignore_ascii_case(b"host") => {
+      names::HOST => {
         self.hosts += 1;
         if !value.iter().all(|&byte| AUTHORITY[usize::from(byte)]) {
           return Err(Error::Malformed);
         }
       }
-      10 if name.eq_ignore_ascii_case(b"connection") => {
+      names::CONNECTION => {
         for option in tokens(value) {
           let options = &mut self.connection;
           options.close |= option.eq_ignore_ascii_case(b"close");
@@ -80,8 +80,8 @@ impl Reading {
           options.upgrade |= option.eq_ignore_ascii_case(b"upgrade");
         }
       }
-      7 if name.eq_ignore_ascii_case(b"upgrade") => self.upgrade_field = true,
-      6 if name.eq_ignore_ascii_case(b"expect") => {
+      names::UPGRADE => self.upgrade_field = true,
+      names::EXPECT => {
         self.expect_continue = value.eq_ignore_ascii_case(b"100-continue");
       }
       _ => {}

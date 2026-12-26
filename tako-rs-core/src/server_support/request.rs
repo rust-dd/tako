@@ -1,7 +1,6 @@
 use bytes::BufMut;
 use bytes::BytesMut;
 use http::HeaderMap;
-use http::HeaderName;
 use http::HeaderValue;
 use http::Method;
 use http::Uri;
@@ -12,7 +11,9 @@ use http::uri::PathAndQuery;
 use http::uri::Scheme;
 use tako_rs_proto::fields::Field;
 use tako_rs_proto::fields::RequestHead;
+use tako_rs_proto::names::Name;
 
+use super::names;
 use crate::body::TakoBody;
 use crate::types::Request;
 
@@ -47,7 +48,7 @@ fn headers(fields: impl ExactSizeIterator<Item = Field>) -> Option<HeaderMap> {
   map.reserve(fields.len());
   let mut cookie = None::<BytesMut>;
   for field in fields {
-    let name = HeaderName::from_bytes(&field.name).ok()?;
+    let name = names::header(Name::new(&field.name))?;
     if name == COOKIE {
       // RFC 9113, section 8.2.3: cookie crumbs are joined back into one field.
       let joined = cookie.get_or_insert_with(BytesMut::new);
