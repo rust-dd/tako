@@ -88,14 +88,7 @@ pub(crate) fn bind<B: Runtime>(
     )?;
     let sockets = match serve {
       #[cfg(feature = "http3")]
-      Serve::H3(_) | Serve::Quic(..) => {
-        let sockets = datagram_sockets(place, quic_drivers, config.h3_socket_buffer, false)?;
-        let seats = crate::quic::Seat::for_workers(sockets.len());
-        let seated = sockets.into_iter().zip(seats);
-        seated
-          .map(|(socket, seat)| Socket::Quic(socket, seat))
-          .collect()
-      }
+      Serve::H3(_) | Serve::Quic(..) => quic_sockets(place, quic_drivers, config.h3_socket_buffer)?,
       #[cfg(feature = "udp")]
       Serve::Udp(_) => datagram_sockets(place, workers, None, true)?
         .into_iter()
@@ -266,6 +259,23 @@ fn stream_sockets<B: Runtime>(
       vec![Socket::Vsock { cid, port }]
     }
   })
+}
+
+/// A socket for each QUIC driver, with the driver's place among them.
+#[cfg(feature = "http3")]
+fn quic_sockets(
+  place: Where,
+  drivers: usize,
+  buffer: Option<usize>,
+) -> Result<Vec<Socket>, ServerError> {
+  let sockets = datagram_sockets(place, drivers, buffer, false)?;
+  let seats = crate::quic::Seat::for_sockets(&sockets);
+  let seated = sockets.into_iter().zip(seats);
+  Ok(
+    seated
+      .map(|(socket, seat)| Socket::Quic(socket, seat))
+      .collect(),
+  )
 }
 
 /// `workers` sockets on one UDP address. A single socket, inherited or on Windows, goes to every

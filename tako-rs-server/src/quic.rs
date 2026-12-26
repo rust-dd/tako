@@ -9,6 +9,8 @@ mod qlog;
 mod raw;
 mod route;
 mod session;
+#[cfg(target_os = "linux")]
+mod steer;
 pub(crate) mod stream;
 mod udp;
 mod wake;

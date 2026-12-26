@@ -39,6 +39,9 @@ tokio-util = { workspace = true }
 tokio-vsock = { workspace = true, optional = true }
 tracing = { workspace = true }
 
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = { workspace = true, optional = true }
+
 [target.'cfg(unix)'.dependencies]
 rustix = { workspace = true, features = ["net"], optional = true }
 
@@ -52,7 +55,7 @@ tls = ["tako-rs/tls", "dep:tokio-rustls", "dep:rustls", "tako-rs-core/tls"]
 http2 = ["tako-rs/http2", "tako-rs-core/http2"]
 # http3 requires the same rustls assembly as `tls` (cert resolver, mTLS,
 # ReloadableResolver) so it pulls the `tls` feature in to share the helpers.
-http3 = ["tako-rs/http3", "tls", "dep:quinn-proto", "dep:quinn-udp", "dep:tako-rs-proto", "tako-rs-core/http3", "futures-util/io"]
+http3 = ["tako-rs/http3", "tls", "dep:libc", "dep:quinn-proto", "dep:quinn-udp", "dep:tako-rs-proto", "tako-rs-core/http3", "futures-util/io"]
 http3-qlog = ["tako-rs/http3-qlog", "http3", "quinn-proto/qlog"]
 # W3C WebTransport sessions on the HTTP/3 server, on either runtime.
 webtransport = ["tako-rs/webtransport", "http3"]

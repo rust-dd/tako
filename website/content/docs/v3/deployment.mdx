@@ -269,6 +269,28 @@ fn main() -> Result<(), ServerError> {
 }
 ```
 
+### HTTP/3 with several processes
+
+A QUIC client keeps its connection when its address changes, and the packets that
+follow must reach the process that has the connection. Within one process tako
+[sees to that](/docs/v3/transports/http3#clients-that-change-address); between
+processes and machines it cannot.
+
+- **Behind a load balancer** that picks a server by address, a client whose
+  address changes reaches another server, and its connection ends after the idle
+  timeout. Browsers then connect again. tako's connection IDs do not carry a
+  server number that a load balancer could read.
+- **On one port**, a new server can start beside the old one on Linux when both
+  have several workers, as they bind with `SO_REUSEPORT`. New connections go to
+  either server until the old one stops, and connections of the old one stay with
+  it while it drains.
+- **From the second such restart on**, about half of the old server's connections
+  are lost when the new one starts. The socket filter is what keeps them, and the
+  kernel has one for each port: a server that started beside another runs without
+  it. The same goes for a sandbox that forbids the filter. To restart often without
+  losing connections, let the old server finish first or give the new one another
+  address behind a load balancer.
+
 ## Router ownership
 
 The workers share one router through an `Arc`, and each worker keeps its own

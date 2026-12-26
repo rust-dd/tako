@@ -4,6 +4,7 @@
 
 use std::net::IpAddr;
 use std::net::SocketAddr;
+use std::net::UdpSocket;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -34,11 +35,18 @@ pub(crate) struct Seat {
 }
 
 impl Seat {
-  /// One seat per socket of a listener, in the order the sockets were bound.
-  pub(crate) fn for_workers(workers: usize) -> Vec<Self> {
+  /// A seat for the worker of each of a listener's sockets, given in the order they were bound.
+  pub(crate) fn for_sockets(sockets: &[UdpSocket]) -> Vec<Self> {
     // Shared, so a worker can answer for one that has stopped with a reset the client believes.
     let shared = EndpointConfig::default();
     let key = Key::random();
+    let workers = sockets.len();
+    #[cfg(target_os = "linux")]
+    if workers > 1
+      && let Err(error) = super::steer::attach(sockets, key.0)
+    {
+      tracing::debug!("QUIC clients that move cost their workers a hand-over: {error}");
+    }
     let readies = (0..workers)
       .map(|_| Arc::default())
       .collect::<Arc<[Arc<Ready>]>>();
@@ -47,11 +55,7 @@ impl Seat {
       .map(|(own, ready)| {
         let mut endpoint = shared.clone();
         let router = (workers > 1).then(|| {
-          let ids = Ids {
-            key,
-            own,
-            workers: readies.len(),
-          };
+          let ids = Ids { key, own, workers };
           endpoint.cid_generator(move || Box::new(ids));
           Router {
             key,

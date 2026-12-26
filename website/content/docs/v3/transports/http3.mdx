@@ -176,13 +176,17 @@ A QUIC connection survives a change of the client's address: a phone that moves
 from Wi-Fi to mobile data, or a NAT that gives an idle client a new port. The
 kernel may then hand the client's packets to the socket of another worker. tako
 writes the worker's number into the connection IDs it issues, so the worker that
-gets such a packet passes it on. Requests, uploads, WebTransport
-and raw QUIC sessions go on; the client only checks its new path, which takes a
+gets such a packet passes it on. On Linux a socket filter does so in the kernel,
+before the packet reaches the wrong worker. Requests, uploads, WebTransport and raw
+QUIC sessions go on; the client only checks its new path, which takes a
 round-trip.
 
 The number is encrypted with a key that the process draws at start, so the IDs
 look random and do not tell which worker a client is on. A packet with a made-up
 ID is dropped or answered as any other packet without a connection.
+
+This works inside one server process. With several, see
+[HTTP/3 with several processes](/docs/v3/deployment#http3-with-several-processes).
 
 ### Flow-control windows
 
