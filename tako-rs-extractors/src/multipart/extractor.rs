@@ -6,7 +6,6 @@ use http::header::CONTENT_TYPE;
 use http_body_util::BodyExt;
 use multer::Multipart;
 use serde::de::DeserializeOwned;
-use serde_json::Map;
 use serde_json::Value;
 use tako_rs_core::extractors::FromRequest;
 use tako_rs_core::extractors::Ready;
@@ -14,6 +13,8 @@ use tako_rs_core::extractors::body::BodyLimit;
 use tako_rs_core::types::Request;
 
 use super::cleanup::PendingUploads;
+use super::content::Content;
+use super::content::Object;
 use super::counted::Counted;
 use super::counted::Kept;
 use super::runtime::timeout;
@@ -144,7 +145,7 @@ where
       let kept = Arc::<Kept>::default();
       let body = Counted::new(req, Arc::clone(&kept));
       let mut multipart = Multipart::with_constraints(body, boundary, constraints);
-      let mut map = Map::<String, Value>::new();
+      let mut form = Object::default();
       let mut uploads = PendingUploads::default();
       let mut count: usize = 0;
 
@@ -173,24 +174,24 @@ where
           let mut file_value = within(limit, F::from_field_with(field, &cfg)).await?;
           kept.end();
 
-          let json_value = serde_json::to_value(&file_value)
+          let content = Content::of(&file_value)
             .map_err(|e| TypedMultipartError::DeserializationError(e.to_string()))?;
           uploads.insert(file_value.take_cleanup());
-          map.insert(field_name, json_value);
+          form.insert(field_name, content);
         } else {
           kept.begin(u64::MAX);
           let field_bytes = within(limit, field.bytes()).await?;
           kept.end();
 
-          let text = String::from_utf8(field_bytes.to_vec())
-            .map_err(|_| TypedMultipartError::InvalidUtf8)?;
+          let text =
+            String::from_utf8(field_bytes.into()).map_err(|_| TypedMultipartError::InvalidUtf8)?;
 
-          map.insert(field_name, Value::String(text));
+          form.insert(field_name, Content::Json(Value::String(text)));
         }
       }
 
       let data = uploads
-        .deserialize::<T>(Value::Object(map))
+        .deserialize::<T>(Content::from(form))
         .map_err(|e| TypedMultipartError::DeserializationError(e.to_string()))?;
 
       Ok(Self {
