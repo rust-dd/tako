@@ -104,7 +104,8 @@ impl TakoBody {
   }
 
   /// The bytes of a buffered body, which is left empty.
-  pub(crate) fn take_buffered(&mut self) -> Option<Bytes> {
+  #[doc(hidden)]
+  pub fn take_buffered(&mut self) -> Option<Bytes> {
     if !self.is_buffered() {
       return None;
     }

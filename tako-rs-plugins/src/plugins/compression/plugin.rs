@@ -99,24 +99,31 @@ impl<M: Mode> Hook<M> for CompressionLayer {
       compress_stream(&mut resp, &self.cfg, chosen, authenticated);
       return After::Ready(resp);
     }
-    match buffered_encoding(&mut resp, &self.cfg, chosen, authenticated) {
-      Some(enc) => {
-        let cfg = Arc::clone(self.per_thread.get_or(|| Arc::new(self.cfg.clone())));
-        After::later(compress_buffered(resp, enc, cfg))
+    let Some((enc, len)) = buffered_encoding(&mut resp, &self.cfg, chosen, authenticated) else {
+      return After::Ready(resp);
+    };
+    if len < self.cfg.blocking_threshold as u64 {
+      match std::mem::take(resp.body_mut()).into_owned() {
+        Ok(data) => return After::Ready(compress_in_memory(resp, data, enc, &self.cfg)),
+        Err(mut body) => match body.take_buffered() {
+          Some(data) => return After::Ready(compress_in_memory(resp, data, enc, &self.cfg)),
+          None => *resp.body_mut() = body,
+        },
       }
-      None => After::Ready(resp),
     }
+    let cfg = Arc::clone(self.per_thread.get_or(|| Arc::new(self.cfg.clone())));
+    After::later(compress_buffered(resp, enc, cfg))
   }
 }
 
-/// The encoding to compress a buffered `resp` with, after marking an eligible one as varying
-/// by `Accept-Encoding`.
+/// The encoding to compress a buffered `resp` with and the length of its body, after marking an
+/// eligible one as varying by `Accept-Encoding`.
 fn buffered_encoding(
   resp: &mut Response,
   cfg: &Config,
   chosen: Option<Encoding>,
   authenticated: bool,
-) -> Option<Encoding> {
+) -> Option<(Encoding, u64)> {
   let verdict = fields::response(resp, cfg, authenticated).filter(|v| !v.event_stream)?;
   // Open-ended bodies must keep yielding frames without waiting for stream completion.
   let len = resp.body().size_hint().exact()?;
@@ -124,7 +131,19 @@ fn buffered_encoding(
   if !verdict.varies {
     vary_by_accept_encoding(resp);
   }
-  chosen.filter(|_| len >= cfg.min_size as u64)
+  let enc = chosen.filter(|_| len >= cfg.min_size as u64)?;
+  Some((enc, len))
+}
+
+fn compress_in_memory<B>(mut resp: Response, data: B, enc: Encoding, cfg: &Config) -> Response
+where
+  B: AsRef<[u8]> + Into<TakoBody>,
+{
+  match compress_buffer(data.as_ref(), enc, cfg) {
+    Some(compressed) => encoded(&mut resp, TakoBody::from(compressed), enc),
+    None => unencoded(&mut resp, data.into(), enc),
+  }
+  resp
 }
 
 async fn compress_buffered(mut resp: Response, enc: Encoding, cfg: Arc<Config>) -> Response {
@@ -158,26 +177,40 @@ async fn compress_buffered(mut resp: Response, enc: Encoding, cfg: Arc<Config>) 
   } else {
     compress_buffer(&body_bytes, enc, &cfg)
   };
-  if let Some(buf) = compressed {
-    *resp.body_mut() = super::frames::buffered(Bytes::from(buf), trailers);
-    resp
-      .headers_mut()
-      .insert(CONTENT_ENCODING, HeaderValue::from_static(enc.as_str()));
-    resp.headers_mut().remove(CONTENT_LENGTH);
-    resp.headers_mut().remove(ACCEPT_RANGES);
-  } else {
-    tracing::warn!(
-      encoding = enc.as_str(),
-      "compression failed; serving identity"
-    );
-    *resp.body_mut() = super::frames::buffered(body_bytes, trailers);
-    resp.headers_mut().remove(CONTENT_ENCODING);
+  match compressed {
+    Some(buf) => encoded(
+      &mut resp,
+      super::frames::buffered(Bytes::from(buf), trailers),
+      enc,
+    ),
+    None => unencoded(
+      &mut resp,
+      super::frames::buffered(body_bytes, trailers),
+      enc,
+    ),
   }
-
   resp
 }
 
-fn compress_buffer(body: &Bytes, encoding: Encoding, cfg: &Config) -> Option<Vec<u8>> {
+fn encoded(resp: &mut Response, body: TakoBody, enc: Encoding) {
+  *resp.body_mut() = body;
+  let headers = resp.headers_mut();
+  headers.insert(CONTENT_ENCODING, HeaderValue::from_static(enc.as_str()));
+  headers.remove(CONTENT_LENGTH);
+  headers.remove(ACCEPT_RANGES);
+}
+
+/// Gives the response back the `body` it had, as compressing that failed.
+fn unencoded(resp: &mut Response, body: TakoBody, enc: Encoding) {
+  tracing::warn!(
+    encoding = enc.as_str(),
+    "compression failed; serving identity"
+  );
+  *resp.body_mut() = body;
+  resp.headers_mut().remove(CONTENT_ENCODING);
+}
+
+fn compress_buffer(body: &[u8], encoding: Encoding, cfg: &Config) -> Option<Vec<u8>> {
   match encoding {
     Encoding::Gzip => compress_gzip(body, cfg.gzip_level).ok(),
     Encoding::Brotli => compress_brotli(body, cfg.brotli_level).ok(),
@@ -219,12 +252,7 @@ fn compress_stream(
       #[cfg(feature = "zstd")]
       Encoding::Zstd => stream_zstd(body, cfg.zstd_level),
     };
-    *resp.body_mut() = new_body;
-    resp
-      .headers_mut()
-      .insert(CONTENT_ENCODING, HeaderValue::from_static(enc.as_str()));
-    resp.headers_mut().remove(CONTENT_LENGTH);
-    resp.headers_mut().remove(ACCEPT_RANGES);
+    encoded(resp, new_body, enc);
   }
 }
 
