@@ -162,6 +162,7 @@ fn stream_sockets<B: Runtime>(
   workers: usize,
   backlog: i32,
 ) -> Result<Vec<Socket>, ServerError> {
+  #[cfg_attr(not(unix), allow(unused_variables))]
   let tcp_only = match serve {
     Serve::Tcp(_) => Some("raw TCP handlers"),
     #[cfg(feature = "proxy-protocol")]

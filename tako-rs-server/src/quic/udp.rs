@@ -81,13 +81,14 @@ impl Socket for TokioSocket {
 }
 
 #[cfg(feature = "compio")]
-pub(crate) struct CompioSocket(compio::runtime::fd::PollFd<std::net::UdpSocket>);
+pub(crate) struct CompioSocket(compio::runtime::fd::PollFd<socket2::Socket>);
 
 #[cfg(feature = "compio")]
 impl CompioSocket {
   pub(crate) fn new(socket: std::net::UdpSocket) -> io::Result<Self> {
     socket.set_nonblocking(true)?;
-    compio::runtime::fd::PollFd::new(socket).map(Self)
+    // On Windows, compio polls this type and not the one of std.
+    compio::runtime::fd::PollFd::new(socket2::Socket::from(socket)).map(Self)
   }
 }
 
@@ -118,7 +119,8 @@ impl Socket for CompioSocket {
   }
 
   fn local_addr(&self) -> io::Result<SocketAddr> {
-    self.0.local_addr()
+    let addr = self.0.local_addr()?.as_socket();
+    addr.ok_or_else(|| io::ErrorKind::Unsupported.into())
   }
 }
 
