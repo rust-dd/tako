@@ -344,6 +344,9 @@ fn main() -> Result<(), ServerError> {
 | `h3_max_concurrent_bidi_streams` | 100 | Concurrent client bidirectional QUIC streams |
 | `h3_max_concurrent_uni_streams` | 8 | Concurrent client unidirectional QUIC streams |
 | `h3_max_idle_timeout` | 30 s | QUIC idle timeout |
+| `h3_send_window` | 4 MiB | Bytes one QUIC connection sends before the client acknowledges them |
+| `h3_receive_window` | 8 MiB | Bytes one QUIC connection receives before they are read |
+| `h3_stream_receive_window` | 1 MiB | The part of `h3_receive_window` one stream may use. See [Flow-control windows](/docs/v3/transports/http3#flow-control-windows) |
 | `h3_congestion` | `H3Congestion::Cubic` | QUIC congestion controller: `Cubic`, `NewReno` or `Bbr` |
 | `h3_enable_datagrams` | `false` | QUIC datagrams on HTTP/3; always on with `webtransport` and on raw `Quic` listeners |
 | `h3_use_retry` | `false` | Sends a QUIC Retry to every new client address, against spoofed-source amplification |

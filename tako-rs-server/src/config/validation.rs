@@ -70,6 +70,19 @@ impl ServerConfig {
       ));
     }
 
+    for (field, window) in [
+      ("h3_send_window", self.h3_send_window),
+      ("h3_receive_window", self.h3_receive_window),
+      ("h3_stream_receive_window", self.h3_stream_receive_window),
+    ] {
+      if window == 0 || window as u64 > (1 << 62) - 1 {
+        return Err(ServerConfigError::new(
+          field,
+          "must be between 1 and 2^62 - 1, the largest QUIC integer",
+        ));
+      }
+    }
+
     if let Some(timeout) = self.h3_max_idle_timeout
       && timeout.as_millis() > (1_u128 << 62) - 1
     {
