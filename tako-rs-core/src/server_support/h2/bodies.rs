@@ -110,8 +110,9 @@ impl Bodies {
     self.idle.push(index);
   }
 
-  /// Takes one frame from each due body in turn, up to `TURN_FRAMES`.
-  pub(super) fn poll(&mut self, engine: &mut Connection, stream_buffer: usize) {
+  /// Takes one frame from each due body in turn, up to `TURN_FRAMES` or until `backlog` bytes wait
+  /// for the socket.
+  pub(super) fn poll(&mut self, engine: &mut Connection, stream_buffer: usize, backlog: usize) {
     if self.credited != engine.credited() {
       self.credited = engine.credited();
       for index in self.blocked.drain(..) {
@@ -120,6 +121,9 @@ impl Bodies {
       }
     }
     for _ in 0..TURN_FRAMES {
+      if engine.backlog() >= backlog {
+        return;
+      }
       let Some(index) = self.due.pop_front() else {
         return;
       };

@@ -29,6 +29,8 @@ use super::date::http_date_bytes;
 /// Bytes waiting for the socket before a connection stops reading.
 #[cfg(feature = "http2")]
 pub(crate) const WRITE_HIGH_WATER: usize = 1 << 20;
+/// Response bytes waiting for the socket before a body is polled again.
+pub(crate) const RESPONSE_BUFFER: usize = 256 << 10;
 /// Loop turns per poll before yielding, so one busy connection cannot starve its worker.
 pub(crate) const POLL_BUDGET: usize = 32;
 pub(crate) const MAX_IOV: usize = 64;

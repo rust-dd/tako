@@ -58,31 +58,29 @@ impl<S: AsyncWrite + Unpin> Socket<S> {
     !self.unflushed
   }
 
-  /// Writes as much of `output` as the socket takes; `Ok(true)` when some bytes went out.
-  pub(super) fn poll_write(
-    &mut self,
-    output: &mut Output,
-    cx: &mut Context<'_>,
-  ) -> Poll<io::Result<bool>> {
-    let mut wrote = false;
+  /// Writes and flushes what the socket takes now and waits for it to take the rest; `true` when
+  /// some of `output` went out.
+  pub(super) fn write(&mut self, output: &mut Output, cx: &mut Context<'_>) -> io::Result<bool> {
+    let before = output.len();
+    if let Poll::Ready(result) = self.poll_flush(output, cx) {
+      result?;
+    }
+    Ok(output.len() < before)
+  }
+
+  fn poll_flush(&mut self, output: &mut Output, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
     while !output.is_empty() {
       // One buffer goes out with send(2): on Linux, writev(2) also passes through the VFS.
-      let result = if let Some(bytes) = output.single() {
-        Pin::new(&mut self.io).poll_write(cx, bytes)
+      let written = if let Some(bytes) = output.single() {
+        ready!(Pin::new(&mut self.io).poll_write(cx, bytes))?
       } else {
         let mut slices = [IoSlice::new(&[]); MAX_IOV];
         let count = output.slices(&mut slices);
-        Pin::new(&mut self.io).poll_write_vectored(cx, &slices[..count])
-      };
-      let written = match result {
-        Poll::Ready(result) => result?,
-        Poll::Pending if wrote => return Poll::Ready(Ok(true)),
-        Poll::Pending => return Poll::Pending,
+        ready!(Pin::new(&mut self.io).poll_write_vectored(cx, &slices[..count]))?
       };
       if written == 0 {
         return Poll::Ready(Err(io::ErrorKind::WriteZero.into()));
       }
-      wrote = true;
       self.unflushed = true;
       output.advance(written);
     }
@@ -90,6 +88,6 @@ impl<S: AsyncWrite + Unpin> Socket<S> {
       ready!(Pin::new(&mut self.io).poll_flush(cx))?;
       self.unflushed = false;
     }
-    Poll::Ready(Ok(wrote))
+    Poll::Ready(Ok(()))
   }
 }

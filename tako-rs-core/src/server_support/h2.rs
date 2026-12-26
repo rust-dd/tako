@@ -64,8 +64,8 @@ pub struct H2Options {
   /// A connection without a stream for 1 to 1.5 times this long gets a GOAWAY and closes;
   /// that includes one that never sends its preface.
   pub idle_timeout: Option<Duration>,
-  /// Response bytes held for flow control, process-wide, past which a connection holding some whose
-  /// peer opened no window in the last second gets `REFUSED_STREAM` for new streams.
+  /// Response bytes waiting for a window or for a socket, process-wide, past which a connection
+  /// whose peer let none of its own out for a second gets `REFUSED_STREAM` for new streams.
   pub max_stalled_bytes: Option<usize>,
 }
 
@@ -448,6 +448,7 @@ where
     if self.is_waiting() {
       self.wakes.begin(cx);
     }
+    let buffer = self.budget.response_buffer();
     for _ in 0..POLL_BUDGET {
       let mut again = false;
       let reading = !self.read_closed && !self.closing;
@@ -470,13 +471,15 @@ where
       if self.wakes.is_polling() {
         self.take_woken();
         self.respond_done();
-        self.bodies.poll(&mut self.engine, self.stream_buffer);
+        self
+          .bodies
+          .poll(&mut self.engine, self.stream_buffer, buffer);
         // What handlers and bodies just read opens the client's window in the same write.
         self.take_woken();
-        again |= self.handlers.has_due() || self.bodies.has_due();
+        again |= self.handlers.has_due();
       }
-      if let Poll::Ready(result) = self.socket.poll_write(self.engine.output(), cx) {
-        result?;
+      if self.socket.write(self.engine.output(), cx)? {
+        self.budget.wrote();
       }
       if self.finished() {
         self.shed();
@@ -486,8 +489,9 @@ where
         }
         return linger.poll(&mut self.socket.io, cx);
       }
-      // The read this turn left out was never registered with the socket.
-      again |= full && self.engine.backlog() < WRITE_HIGH_WATER;
+      // Nothing else brings back bodies or reads that waited for the socket.
+      let backlog = self.engine.backlog();
+      again |= self.bodies.has_due() && backlog < buffer || full && backlog < WRITE_HIGH_WATER;
       if !again && self.wakes.rest() {
         self.release_input();
         return Poll::Pending;
@@ -535,7 +539,7 @@ where
     if this.engine.backlog() == 0 {
       socket::give_back_output(std::mem::take(this.engine.output()));
     }
-    this.budget.charge(this.engine.held());
+    this.budget.charge(&this.engine);
     poll
   }
 }

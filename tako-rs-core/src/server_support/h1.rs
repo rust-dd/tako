@@ -32,6 +32,7 @@ use super::wire::Idle;
 use super::wire::Linger;
 use super::wire::POLL_BUDGET;
 use super::wire::PollDate;
+use super::wire::RESPONSE_BUFFER;
 use crate::body::TakoBody;
 use crate::types::Request;
 use crate::types::Response;
@@ -46,8 +47,6 @@ use output::Output;
 use upload::Failure;
 use upload::Upload;
 
-/// Response bytes waiting for the socket before a body is polled again.
-const RESPONSE_BUFFER: usize = 256 << 10;
 /// Response bytes waiting for the socket before another pipelined request is read; the
 /// socket's own buffer keeps a reading client busy, so this only bounds one that stopped.
 const PIPELINE_BUFFER: usize = 4 << 10;
