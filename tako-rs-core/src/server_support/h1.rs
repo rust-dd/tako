@@ -38,11 +38,13 @@ use crate::types::Request;
 use crate::types::Response;
 use crate::upgrade::Upgraded;
 
+mod half_close;
 mod output;
 mod request;
 mod response;
 mod upload;
 
+use half_close::HalfClose;
 use output::Output;
 use upload::Failure;
 use upload::Upload;
@@ -67,6 +69,9 @@ pub struct H1Options {
   /// A connection without a request in flight closes after 1 to 1.5 times this long; that
   /// includes one still sending its request head.
   pub idle_timeout: Option<Duration>,
+  /// How long a request goes on without a response byte once its client closed its side;
+  /// `None` for as long as it takes.
+  pub half_close_timeout: Option<Duration>,
   /// Where upgraded connections register for graceful shutdown.
   pub upgrades: Option<UpgradeRegistry>,
 }
@@ -77,6 +82,7 @@ impl Default for H1Options {
       limits: Limits::default(),
       keep_alive: true,
       idle_timeout: None,
+      half_close_timeout: Some(Duration::from_secs(30)),
       upgrades: None,
     }
   }
@@ -135,6 +141,7 @@ struct Driver<S, M, F> {
   input: Input,
   /// No request is started after the one in flight.
   closing: bool,
+  half_close: HalfClose,
   linger: Linger,
   date: PollDate,
   idle: Option<Idle>,
@@ -160,6 +167,7 @@ where
       upload: Upload::Done,
       input: Input::Wanted,
       closing: false,
+      half_close: HalfClose::new(options.half_close_timeout),
       linger: Linger::default(),
       date: PollDate::default(),
       idle: options.idle_timeout.map(Idle::new),
@@ -207,6 +215,7 @@ where
           }
           Ok(None) => {
             self.want_input(true);
+            self.closing = self.input == Input::Closed;
             return progress;
           }
           Err(error) => {
@@ -306,6 +315,8 @@ where
       if failure == Failure::Malformed {
         self.linger.cap();
       }
+      self.abort();
+    } else if fed.needs_input && self.input == Input::Closed {
       self.abort();
     }
     fed.progress
@@ -461,11 +472,13 @@ where
     true
   }
 
-  fn read_eof(&mut self) {
-    self.input = Input::Closed;
-    if !self.upload.is_done() {
-      self.abort();
-    }
+  /// Whether to read on while a request is in flight, which is how a client that left is
+  /// noticed; pipelined requests are kept within one buffer.
+  fn watches_client(&self) -> bool {
+    self.input == Input::Paused
+      && self.upload.is_done()
+      && self.read.len() <= buffers::BUFFER / 2
+      && (self.exchange.as_ref()).is_some_and(|exchange| !exchange.upgrading)
   }
 
   /// Gives the connection, with whatever the client sent past its head, to the upgrade.
@@ -514,20 +527,21 @@ where
       let Some(io) = this.io.as_mut() else {
         return Poll::Ready(Ok(()));
       };
-      if let Poll::Ready(result) = this.output.poll_write(io, cx) {
-        progress |= result?;
+      if let Poll::Ready(result) = this.output.poll_write(io, cx)
+        && result?
+      {
+        this.half_close.restart();
+        progress = true;
       }
       if this.output.is_idle() && this.upgrade_ready() {
         this.hand_over();
         return Poll::Ready(Ok(()));
       }
+      let watching = !progress && this.watches_client();
       let Some(io) = this.io.as_mut() else {
         return Poll::Ready(Ok(()));
       };
-      if this.output.is_idle()
-        && this.exchange.is_none()
-        && (this.closing || this.input == Input::Closed)
-      {
+      if this.output.is_idle() && this.exchange.is_none() && this.closing {
         // Nothing read from here on is parsed, and a rejected head left the buffer at its largest.
         buffers::give_back(&mut this.read);
         this.output.release();
@@ -537,19 +551,27 @@ where
         }
         return this.linger.poll(io, cx);
       }
-      if this.input == Input::Wanted {
+      if watching || this.input == Input::Wanted {
         let head = this.exchange.is_none().then_some(this.limits.max_head_len);
         buffers::make_room(&mut this.read, head);
-      }
-      if this.input == Input::Wanted
-        && let Poll::Ready(result) = tokio_util::io::poll_read_buf(Pin::new(io), cx, &mut this.read)
-      {
-        if result? == 0 {
-          this.read_eof();
+        if let Poll::Ready(result) = tokio_util::io::poll_read_buf(Pin::new(io), cx, &mut this.read)
+        {
+          match result {
+            Ok(0) => this.input = Input::Closed,
+            Ok(_) => {}
+            // A TLS client that closed without a `close_notify`.
+            Err(error) if watching && error.kind() == io::ErrorKind::UnexpectedEof => {
+              this.input = Input::Closed;
+            }
+            Err(error) => return Poll::Ready(Err(error)),
+          }
+          progress = true;
         }
-        progress = true;
       }
       if !progress {
+        if this.input == Input::Closed && this.half_close.expired(cx) {
+          return Poll::Ready(Err(io::ErrorKind::TimedOut.into()));
+        }
         this.release_buffers();
         return Poll::Pending;
       }

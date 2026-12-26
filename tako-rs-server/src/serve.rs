@@ -252,6 +252,7 @@ impl Settings {
       h1: H1Options {
         keep_alive: config.keep_alive,
         idle_timeout,
+        half_close_timeout: config.half_close_timeout,
         upgrades: Some(upgrades.worker_handle()),
         ..H1Options::default()
       },

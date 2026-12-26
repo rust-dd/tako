@@ -106,11 +106,32 @@ A response body that panics is treated as one that fails. HTTP/1.1 closes the
 connection, so the client sees the body cut short, and HTTP/2 resets the stream
 with `INTERNAL_ERROR`. [HTTP/3](/docs/v3/transports/http3) does the same.
 
+## Clients that leave
+
+A handler or a streamed response whose client is gone is dropped, at the await
+point it waits on, so work that has to finish belongs in a spawned task. On
+HTTP/1.1 how soon depends on what the client sent:
+
+- A reset ends the connection, and drops the handler, at once.
+- End of file means the client either closed the connection or only its sending
+  side, and is waiting for the answer; the two look the same. The request goes on
+  for `half_close_timeout`, 30 s by default, and is dropped when no response byte
+  went out in that time. Every write starts the time again, so a half-closed
+  client still gets a long download and the responses to everything it
+  pipelined.
+
+This covers a response that rarely writes, such as an event stream without
+[keep-alive](/docs/v3/transports/sse#keep-alive). A handler that leaves more than
+256 KiB of its request body unread notices only once it reads on, because the
+connection stops reading as well. On HTTP/2 end of file drops the open requests
+at once.
+
 ## Limits and shutdown
 
 `.config(ServerConfig { .. })` sets the limits every listener shares: the idle
-deadline (`header_read_timeout`), keep-alive, the HTTP/2 caps, `max_connections`,
-the TLS handshake deadline, and the drain timeout. `start` returns a
+deadline (`header_read_timeout`), the time a request outlives a client that
+closed its side (`half_close_timeout`), keep-alive, the HTTP/2 caps,
+`max_connections`, the TLS handshake deadline, and the drain timeout. `start` returns a
 `ServerHandle` for shutting down from code:
 
 ```rust

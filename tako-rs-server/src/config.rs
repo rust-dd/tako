@@ -25,6 +25,9 @@ pub struct ServerConfig {
   /// Idle deadline of HTTP/1.1 and HTTP/2 connections with no request in flight, partial heads
   /// included: they close after 1 to 1.5 times this (30 s; `None` or zero disables it).
   pub header_read_timeout: Option<Duration>,
+  /// How long an HTTP/1.1 request goes on without a response byte once its client closed its
+  /// side, 30 s by default; `None` waits forever, zero drops the request at once.
+  pub half_close_timeout: Option<Duration>,
   /// HTTP/1 keep-alive (default `true`).
   pub keep_alive: bool,
 
@@ -83,6 +86,7 @@ impl Default for ServerConfig {
     Self {
       drain_timeout: Duration::from_secs(30),
       header_read_timeout: Some(Duration::from_secs(30)),
+      half_close_timeout: Some(Duration::from_secs(30)),
       keep_alive: true,
       h2_max_concurrent_streams: 100,
       h2_max_header_list_size: 16 * 1024,

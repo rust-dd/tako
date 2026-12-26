@@ -38,6 +38,7 @@ guides first, up to [2.6](/docs/v2/reference/migration-2-6), then the
 | HTTP/1.1 handler panic | connection closed without a response | `500` |
 | `h2_max_pending_accept_reset_streams` | `ServerConfig` field | removed |
 | `header_read_timeout` | HTTP/1 header deadline | idle deadline for HTTP/1.1 and HTTP/2 |
+| HTTP/1.1 client that closes its side before the response | request dropped at once | answered for up to `half_close_timeout`, 30 s |
 | PROXY v2 CRC32C mismatch | logged; `crc32c_verified` is `Some(false)` | header rejected; `crc32c_verified` is a `bool` |
 | PROXY v2 TLV past the end of the header | skipped | header rejected |
 | Thread-per-core on Compio | HTTP/1.1 | every listener kind but vsock |
@@ -382,6 +383,9 @@ Unfinished bodies now share a [memory budget](/docs/v3/deployment#memory-budget)
   set it to `None`, for clients that hold idle HTTP/2 connections open.
 - A zero `header_read_timeout` or `h2_keep_alive_interval` turns that timer off,
   like `None`.
+- `half_close_timeout` is new: how long an HTTP/1.1 request goes on without a
+  response byte once its client closed its side. 2.8 dropped such a request at
+  once, which a zero timeout still does; `None` waits forever.
 - `h2_keep_alive_interval` works on both runtimes: a PING goes out each
   interval, and a PING still unanswered at the next one closes the connection.
 
@@ -422,6 +426,13 @@ or the handler sends `Connection: close`, or `ServerConfig::keep_alive` is
 Graceful shutdown finishes the request in flight, then closes the connection.
 When a streamed response body fails, the connection closes and the client sees
 the body cut short.
+
+As in 2.8, a request whose client is gone is dropped with its handler, even when
+a streamed response has nothing to write. A reset does so at once. End of file
+does so after `ServerConfig::half_close_timeout` without a response byte, since a
+client that closed only its sending side still reads: 2.8 dropped its request,
+and 3.0 answers it. See
+[Clients that leave](/docs/v3/transports/http#clients-that-leave).
 
 A handler that panics answers `500`, where 2.8 closed the connection without a
 response. Its request body is then treated as one the handler dropped unread,
