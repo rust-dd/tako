@@ -12,12 +12,8 @@ use bytes::Bytes;
 use super::DeadJob;
 use super::backend::JobId;
 
-/// `delay` from now, or decades if the clock cannot tell.
 pub(crate) fn after(delay: Duration) -> Instant {
-  let now = Instant::now();
-  now
-    .checked_add(delay)
-    .unwrap_or(now + Duration::from_secs(30 * 365 * 86_400))
+  crate::rt::later(Instant::now(), delay)
 }
 
 pub(crate) struct PendingJob {

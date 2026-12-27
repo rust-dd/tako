@@ -7,6 +7,7 @@ use std::time::Instant;
 use async_trait::async_trait;
 use scc::HashMap as SccHashMap;
 use subtle::ConstantTimeEq;
+use tako_rs_core::rt::later;
 
 use crate::stores::CsrfTokenStore;
 use crate::stores::StoreResult;
@@ -39,7 +40,7 @@ impl CsrfTokenStore for MemoryCsrfTokenStore {
         session_id.to_owned(),
         Record {
           token: token.clone(),
-          expires: Instant::now() + ttl,
+          expires: later(Instant::now(), ttl),
           used: AtomicBool::new(false),
         },
       )
