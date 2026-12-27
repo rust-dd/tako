@@ -10,6 +10,7 @@ use super::Next;
 use crate::extractors::Entries;
 use crate::router::Mode;
 use crate::router::Shared;
+use crate::server_support::guard;
 use crate::types::Request;
 use crate::types::Response;
 
@@ -60,6 +61,28 @@ pub trait Hook<M: Mode = Shared>: Send + Sync + 'static {
 
   /// Finishes the response the rest of the chain gave.
   fn after(&self, carry: Self::Carry, response: Response) -> After<M>;
+
+  /// Runs instead of `after` when the rest of the chain gives no response: the request was
+  /// dropped, as when its client leaves, or, if [`std::thread::panicking`], its handler panicked.
+  fn abandoned(&self, carry: Self::Carry) {
+    drop(carry);
+  }
+}
+
+/// Calls [`Hook::abandoned`] if it is dropped with the carry.
+struct Unanswered<'a, M: Mode, H: Hook<M>>(&'a H, Option<H::Carry>);
+
+impl<M: Mode, H: Hook<M>> Drop for Unanswered<'_, M, H> {
+  fn drop(&mut self) {
+    if let Some(carry) = self.1.take() {
+      abandon(self.0, carry);
+    }
+  }
+}
+
+fn abandon<M: Mode, H: Hook<M>>(hook: &H, carry: H::Carry) {
+  // A second panic while the first one unwinds would end the process.
+  let _ = guard::catch("a middleware", || hook.abandoned(carry));
 }
 
 /// `hook` as the closure its [`IntoMiddleware`](super::IntoMiddleware) impl returns.
@@ -75,12 +98,16 @@ pub fn from_hook<H: Hook>(
   move |mut req, next| -> Pin<Box<dyn Future<Output = Response> + Send>> {
     let hook = Arc::clone(&hook);
     Box::pin(async move {
-      let carry = match hook.before(&mut req) {
-        Ok(carry) => carry,
+      let mut waiting = match hook.before(&mut req) {
+        Ok(carry) => Unanswered(&*hook, Some(carry)),
         Err(response) => return response,
       };
       let response = next.run(req).await;
-      match hook.after(carry, response) {
+      let after = match waiting.1.take() {
+        Some(carry) => hook.after(carry, response),
+        None => After::Ready(response),
+      };
+      match after {
         After::Ready(response) => response,
         After::Pending(future) => future.await,
       }
@@ -115,7 +142,7 @@ pub(crate) trait ErasedHook<M: Mode>: Send + Sync {
   ///
   /// `carry` must come from this hook's `before` and not have been used since.
   unsafe fn after(&self, carry: Carry, response: Response) -> After<M>;
-  /// Drops a carry whose `after` will not run.
+  /// Gives a carry whose `after` will not run to [`Hook::abandoned`].
   ///
   /// # Safety
   ///
@@ -140,10 +167,8 @@ impl<M: Mode, H: Hook<M>> ErasedHook<M> for H {
   }
 
   unsafe fn discard(&self, carry: Carry) {
-    if std::mem::needs_drop::<H::Carry>() || !fits::<H::Carry>() {
-      // SAFETY: as for `after`.
-      drop(unsafe { unpack::<H::Carry>(carry) });
-    }
+    // SAFETY: as for `after`.
+    abandon(self, unsafe { unpack::<H::Carry>(carry) });
   }
 }
 

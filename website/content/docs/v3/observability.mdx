@@ -56,7 +56,10 @@ fn main() -> anyhow::Result<()> {
 The pieces:
 
 - **Logs** — `AccessLog` middleware emits one structured line per
-  request. The default sink is `tracing::info!`; supply a custom sink
+  request, once its response body has ended. The line has the size of the body,
+  whether it was sent to its end, the time until the answer was ready
+  (`duration_us`) and the time until the end of the body (`total_us`). A request
+  that was dropped without an answer has a line without a status. The default sink is `tracing::info!`; supply a custom sink
   via `.sink(|record| { ... })` for JSON / OTLP / file rotation. The record
   borrows from the request, so copy what has to outlive the call.
 - **Metrics** — `PrometheusMetricsConfig::install(&mut router)` (feature

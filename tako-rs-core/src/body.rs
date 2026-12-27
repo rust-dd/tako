@@ -48,11 +48,14 @@ use crate::types::BoxError;
 
 mod channel;
 mod shared;
+mod watched;
 
 pub use channel::BodyAborted;
 pub use channel::BodySender;
 #[doc(hidden)]
 pub use shared::SharedBuf;
+pub use watched::BodyEnd;
+pub use watched::BodyOutcome;
 
 /// `Full`, `Empty`, connection-fed request bodies and data followed by trailers are stored
 /// unboxed; any other body is boxed.
@@ -66,6 +69,7 @@ enum BodyInner {
   Channel(channel::Receiver),
   File(FileByteStream),
   Boxed(BoxBody),
+  Watched(Box<watched::Watched>),
 }
 
 /// Request and response body; buffered, empty and incoming bodies are not boxed.
@@ -205,11 +209,70 @@ impl TakoBody {
     Self(BodyInner::File(chunks))
   }
 
-  pub(crate) fn as_file(&mut self) -> Option<&mut FileByteStream> {
-    match &mut self.0 {
-      BodyInner::File(chunks) => Some(chunks),
+  /// The bytes left of a file that a connection can send itself.
+  pub(crate) fn unsent_file(&self) -> Option<u64> {
+    match &self.0 {
+      BodyInner::File(chunks) => chunks.sendable(),
+      BodyInner::Watched(watched) => watched.body.unsent_file(),
       _ => None,
     }
+  }
+
+  /// Has `send` take up to `max` bytes of a file: it gets the file, where that stands and how
+  /// much to send. `None` when they have to be read.
+  pub(crate) fn poll_send_file(
+    &mut self,
+    max: usize,
+    send: impl FnOnce(&std::fs::File, u64, usize) -> Poll<Option<usize>>,
+  ) -> Poll<Option<usize>> {
+    match &mut self.0 {
+      BodyInner::File(chunks) => chunks.poll_send(max, send),
+      BodyInner::Watched(watched) => watched.poll_send_file(max, send),
+      _ => Poll::Ready(None),
+    }
+  }
+
+  /// The data size of a body already in memory, without its trailers; `None` for a stream.
+  pub fn buffered_len(&self) -> Option<u64> {
+    match &self.0 {
+      BodyInner::Full(_) | BodyInner::Owned(_) | BodyInner::Empty(_) => self.size_hint().exact(),
+      BodyInner::Trailed(data, _) => Some(data.as_ref().map_or(0, |data| data.len() as u64)),
+      _ => None,
+    }
+  }
+
+  /// Calls `report` once when this body ends: when a connection took the last of it, when it
+  /// failed, or when it is dropped before. A body in memory reports at once.
+  ///
+  /// The last bytes may still be on their way to the client. A middleware sees the body as it is
+  /// at its place in the chain, so one outside compression counts the compressed bytes.
+  ///
+  /// # Examples
+  ///
+  /// ```rust
+  /// use tako::body::{BodyOutcome, TakoBody};
+  ///
+  /// let stream = futures_util::stream::iter([Ok::<_, std::io::Error>("a line\n".into())]);
+  /// let body = TakoBody::from_stream(stream).on_end(|end| {
+  ///     if end.outcome != BodyOutcome::Complete {
+  ///         println!("cut after {} bytes", end.bytes);
+  ///     }
+  /// });
+  /// # drop(body);
+  /// ```
+  #[must_use]
+  pub fn on_end(self, report: impl FnOnce(BodyEnd) + Send + 'static) -> Self {
+    let empty = || self.is_end_stream().then_some(0);
+    if let Some(bytes) = self.buffered_len().or_else(empty) {
+      report(BodyEnd {
+        bytes,
+        outcome: BodyOutcome::Complete,
+      });
+      return self;
+    }
+    Self(BodyInner::Watched(Box::new(watched::Watched::new(
+      self, report,
+    ))))
   }
 
   /// Creates a body from a stream of HTTP frames.
@@ -318,6 +381,7 @@ impl Body for TakoBody {
         .poll_next(cx)
         .map(|chunk| chunk.map(|chunk| chunk.map(Frame::data).map_err(Into::into))),
       BodyInner::Boxed(body) => Pin::new(body).poll_frame(cx),
+      BodyInner::Watched(watched) => watched.poll_frame(cx),
     }
   }
 
@@ -335,6 +399,7 @@ impl Body for TakoBody {
       // Known for a file, but middleware takes a known length as leave to collect the body.
       BodyInner::Channel(_) | BodyInner::File(_) => SizeHint::new(),
       BodyInner::Boxed(body) => body.size_hint(),
+      BodyInner::Watched(watched) => watched.body.size_hint(),
     }
   }
 
@@ -348,6 +413,7 @@ impl Body for TakoBody {
       BodyInner::Channel(body) => body.is_end_stream(),
       BodyInner::File(_) => false,
       BodyInner::Boxed(body) => body.is_end_stream(),
+      BodyInner::Watched(watched) => watched.body.is_end_stream(),
     }
   }
 }

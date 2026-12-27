@@ -25,11 +25,11 @@ const PIECE: usize = 1 << 20;
 const SMALLEST: u64 = 64 << 10;
 
 /// Whether all that `encoder` still owes is a file the connection can send itself.
-pub(super) fn is_sendable(body: &mut TakoBody, encoder: BodyEncoder) -> bool {
+pub(super) fn is_sendable(body: &TakoBody, encoder: BodyEncoder) -> bool {
   let BodyEncoder::Length(length) = encoder else {
     return false;
   };
-  length >= SMALLEST && (body.as_file()).is_some_and(|file| file.sendable() == Some(length))
+  length >= SMALLEST && body.unsent_file() == Some(length)
 }
 
 impl<S, M, F> Driver<S, M, F>
@@ -51,9 +51,7 @@ where
     if !self.output.is_idle() {
       return false;
     }
-    let sent = body.as_file().map_or(Poll::Ready(None), |file| {
-      file.poll_send(PIECE, |file, start, len| send(io, cx, file, start, len))
-    });
+    let sent = body.poll_send_file(PIECE, |file, start, len| send(io, cx, file, start, len));
     match (sent, encoder) {
       (Poll::Pending, _) => return false,
       (Poll::Ready(Some(sent)), BodyEncoder::Length(left)) => {

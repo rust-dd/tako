@@ -6,8 +6,10 @@ use anyhow::Result;
 use http::Method;
 use http::StatusCode;
 use parking_lot::Mutex;
+use tako_rs_core::body::BodyOutcome;
 use tako_rs_core::plugins::TakoPlugin;
 use tako_rs_core::router::Completed;
+use tako_rs_core::router::EndedStream;
 use tako_rs_core::router::Mode;
 use tako_rs_core::router::Router;
 use tako_rs_core::signals::Registration;
@@ -23,6 +25,9 @@ pub trait MetricsBackend: Send + Sync + 'static {
 
   /// Called once per request that started, however it ended.
   fn on_request_completed(&self, request: &Completed<'_>);
+
+  /// Called when a response body that was a stream has ended; [`Completed::body`] was `None`.
+  fn on_stream_ended(&self, _stream: &EndedStream<'_>) {}
 
   fn on_connection_opened(&self, signal: &Signal);
 
@@ -102,6 +107,10 @@ impl<B: MetricsBackend> Observer<B> {
   fn completed(&self, request: &Completed<'_>) {
     self.backend.on_request_completed(request);
   }
+
+  fn stream_ended(&self, stream: &EndedStream<'_>) {
+    self.backend.on_stream_ended(stream);
+  }
 }
 
 impl<B: MetricsBackend, M: Mode> TakoPlugin<M> for MetricsPlugin<B> {
@@ -114,9 +123,10 @@ impl<B: MetricsBackend, M: Mode> TakoPlugin<M> for MetricsPlugin<B> {
       backend: self.backend.clone(),
       _connections: self.connections(),
     });
-    let starts = Arc::clone(&observer);
+    let (starts, streams) = (Arc::clone(&observer), Arc::clone(&observer));
     router.observe_start(move |method, route| starts.started(method, route));
     router.observe(move |request| observer.completed(request));
+    router.observe_streams(move |stream| streams.stream_ended(stream));
     Ok(())
   }
 }
@@ -146,9 +156,9 @@ pub(super) fn status_label(status: Option<StatusCode>) -> String {
 
 /// The method, or `_OTHER` for one that is neither standard nor a route's: clients can make up
 /// as many as they like.
-pub(super) fn method_label<'a>(request: &Completed<'a>) -> &'a str {
+pub(super) fn method_label<'a>(method: &'a Method, route: Option<&str>) -> &'a str {
   let standard = matches!(
-    *request.method,
+    *method,
     Method::GET
       | Method::HEAD
       | Method::POST
@@ -159,9 +169,17 @@ pub(super) fn method_label<'a>(request: &Completed<'a>) -> &'a str {
       | Method::TRACE
       | Method::PATCH
   );
-  if standard || request.route.is_some() {
-    request.method.as_str()
+  if standard || route.is_some() {
+    method.as_str()
   } else {
     "_OTHER"
+  }
+}
+
+pub(super) fn outcome_label(outcome: BodyOutcome) -> &'static str {
+  match outcome {
+    BodyOutcome::Complete => "complete",
+    BodyOutcome::Failed => "failed",
+    BodyOutcome::Dropped => "dropped",
   }
 }

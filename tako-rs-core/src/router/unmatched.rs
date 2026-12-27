@@ -50,9 +50,9 @@ impl<M: Mode> Router<M> {
     }
     let observed = (self.observers.any()).then(|| self.start_observed(req.method(), None));
     let miss = self.miss(req.method(), req.uri());
-    let response = self.maybe_apply_error_handler(miss.response());
+    let mut response = self.maybe_apply_error_handler(miss.response());
     if let Some(observed) = observed {
-      observed.answered(response.status());
+      observed.answered(&mut response);
     }
     Some(Dispatch::Chain(Started::ready(response)))
   }

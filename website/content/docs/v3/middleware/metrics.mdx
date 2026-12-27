@@ -27,6 +27,9 @@ connections with Tako's signals.
 | `tako_route_requests_total` | counter | the same, without requests no route matched |
 | `tako_http_request_duration_seconds` | histogram | `method`, `route`, `status` |
 | `tako_http_requests_in_progress` | gauge | none |
+| `tako_http_response_body_bytes_total` | counter | `method`, `route`, `status` |
+| `tako_http_response_streams_in_progress` | gauge | none |
+| `tako_http_response_stream_duration_seconds` | histogram | `method`, `route`, `outcome` |
 | `tako_connections_opened_total` | counter | `transport` |
 | `tako_connections_closed_total` | counter | `transport` |
 
@@ -36,6 +39,13 @@ its timeout answer, 504 by default, and one whose handler panicked has the 500
 that the server sends. A request that was dropped before its answer was ready, for
 example because the client reset the connection, has the status `aborted`. The
 request that scrapes the metrics is itself in progress.
+
+A response body that is a stream, such as a file or Server-Sent Events, goes on
+after its request has counted. It is in progress until it ends, and then adds its
+bytes and the time since its request arrived. Its `outcome` is `complete`, `failed`
+when the stream returned an error or panicked, or `dropped` when the client left
+before the end. Bytes are those of the body the router gives to the server, so
+after compression, and without the framing of HTTP.
 
 Requests are labelled with method, route template and status. A request no route
 matched has the route `unmatched`, and its method is `_OTHER` unless it is a

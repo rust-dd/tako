@@ -59,6 +59,7 @@ guides first, up to [2.6](/docs/v2/reference/migration-2-6), then the
 | CORS headers on responses other than preflights | methods, headers and max age included | only the origin and credentials |
 | `RequestIdValue`'s field | `String` | `Arc<str>` |
 | `AccessLog::sink` | `Fn(AccessRecord)` with owned strings | `Fn(&AccessRecord<'_>)` with borrowed fields |
+| `AccessLog`'s line | written when the answer is ready; none for a request without an answer | written when the response body has ended; one for every request |
 | `TraceContext`'s ids and `to_header()` | `String` | `TraceId`, `SpanId` and `HeaderValue` |
 | `method` label of a request without a route | whatever the client sent | `_OTHER` unless it is a standard method |
 | `MetricsBackend` | `on_request_completed` and `on_route_request_completed` take a `Signal` | one `on_request_completed`, which takes a `Completed` |
@@ -300,14 +301,19 @@ Middleware that only works on the request before the handler and on the
 response after it can move to `Hook`. See
 [Hooks](/docs/v3/middleware#hooks).
 
-Four things changed with them:
+Five things changed with them:
 
 - `RequestIdValue` holds an `Arc<str>` instead of a `String`. Code that needs a
   `String` calls `id.0.to_string()`.
 - An `AccessLog` sink takes `&AccessRecord<'_>`, whose text fields are `&str`.
   `version` is an `http::Version` and `peer` a `&PeerAddr`, which now
   implements `Display`. A sink that hands records to another thread copies what
-  it needs. The lines of the default sink are the same.
+  it needs.
+- `AccessLog` writes its line when the response body has ended, so the line of a
+  long stream comes late. The record has the new fields `bytes`, `total_us` and
+  `body`, and the default sink writes them too. `status` is an `Option<u16>`: a
+  request that was dropped without an answer has `None`, and one whose handler
+  panicked has `Some(500)`. Neither had a line in 2.8.
 - `TraceContext` holds a `TraceId` and `SpanId`s, which display as lowercase hex
   and give their bytes as field `0`, and `tracestate` as a `HeaderValue`.
   `to_header()` returns the `HeaderValue` to forward. `Display` on the ids gives
@@ -741,9 +747,11 @@ in 2.8 now count:
 
 Error rates and latencies on dashboards can therefore rise without a change in
 traffic. `tako_http_requests_in_progress` is new, and the OpenTelemetry backend
-now has `tako_http_request_duration_seconds` too.
+now has `tako_http_request_duration_seconds` too. So are the bytes of response
+bodies and the metrics of [streamed responses](/docs/v3/middleware/metrics#metrics-export).
 
-A custom `MetricsBackend` changes: one `on_request_completed` replaces the two
+A custom `MetricsBackend` can also implement `on_stream_ended`. Its requests change:
+one `on_request_completed` replaces the two
 request methods and takes a `Completed` instead of a `Signal`.
 
 ```rust
