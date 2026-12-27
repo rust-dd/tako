@@ -5,7 +5,9 @@ use http::HeaderMap;
 use tako_rs_core::responder::Responder;
 use tako_rs_core::types::Response;
 
-use crate::cookie_signed::KeyRing;
+use super::KeyRing;
+use super::key::read_with;
+use super::sign;
 
 /// A cookie jar that signs on write and verifies on read. Return it, or use
 /// [`Self::with_response`], to send its changes as `Set-Cookie` headers.
@@ -72,47 +74,30 @@ impl CookieSigned {
 
   /// [`Self::get`] plus the id of the key that verified it, `default` without a ring.
   pub fn get_with_kid(&self, name: &str) -> Option<(Cookie<'static>, String)> {
-    if let Some(c) = self.jar.signed(&self.key).get(name) {
-      let kid = self
-        .ring
-        .as_ref()
-        .map_or_else(|| "default".to_string(), |r| r.active_kid.clone());
-      return Some((c, kid));
-    }
-    if let Some(ring) = self.ring.as_ref() {
-      for (kid, key) in &ring.previous {
-        if let Some(c) = self.jar.signed(key).get(name) {
-          return Some((c, kid.clone()));
-        }
-      }
-    }
-    None
+    self
+      .verified(name)
+      .map(|(cookie, kid)| (cookie, kid.to_owned()))
   }
 
-  pub fn add(&mut self, cookie: Cookie<'static>) {
-    self.jar.signed_mut(&self.key).add(cookie);
+  fn verified(&self, name: &str) -> Option<(Cookie<'static>, &str)> {
+    let ring = self.ring.as_ref();
+    read_with(&self.key, ring, &self.jar, name, |key, signed| {
+      sign::verify(key, signed).map(str::to_owned)
+    })
+  }
+
+  pub fn add(&mut self, mut cookie: Cookie<'static>) {
+    cookie.set_value(sign::sign(&self.key, cookie.value()));
+    self.jar.add(cookie);
   }
 
   pub fn remove(&mut self, name: &str) {
-    self
-      .jar
-      .signed_mut(&self.key)
-      .remove(Cookie::from(name.to_owned()));
+    self.jar.remove(Cookie::from(name.to_owned()));
   }
 
   /// Verifies `name` with the active key, then with each previous key of the ring.
   pub fn get(&self, name: &str) -> Option<Cookie<'static>> {
-    if let Some(c) = self.jar.signed(&self.key).get(name) {
-      return Some(c);
-    }
-    if let Some(ring) = self.ring.as_ref() {
-      for (_kid, key) in &ring.previous {
-        if let Some(c) = self.jar.signed(key).get(name) {
-          return Some(c);
-        }
-      }
-    }
-    None
+    self.verified(name).map(|(cookie, _)| cookie)
   }
 
   /// The underlying jar, which holds the signed values.
