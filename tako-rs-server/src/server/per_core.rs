@@ -152,14 +152,14 @@ impl<B: Runtime> ServerBuilder<ThreadPerCore<B>> {
         ctx,
         bound,
         addrs,
-        hooks,
+        notices,
       },
     ) = self.into_parts(router)?;
     if !mode.balances() {
       super::socket::warn_reuseport_platform_once();
     }
     let mut workers = split(bound, mode.workers, |bound| mode.balancers(bound));
-    let supervisor = Supervisor::new(mode.workers, hooks);
+    let supervisor = Supervisor::new(mode.workers, notices);
     let config = Arc::clone(&ctx.config);
     let mut threads = Vec::with_capacity(mode.workers);
     for (id, listeners) in workers.drain(..).enumerate() {

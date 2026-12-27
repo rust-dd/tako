@@ -9,6 +9,7 @@ use std::time::Duration;
 
 use tokio_util::sync::CancellationToken;
 
+use super::drain::DrainSignal;
 use super::error::WorkerError;
 use super::error::WorkerErrorKind;
 use crate::ServerConfig;
@@ -95,11 +96,18 @@ pub(crate) struct Supervisor {
   done: CancellationToken,
   state: Mutex<State>,
   ended: std::sync::Condvar,
-  hooks: Mutex<Vec<ShutdownHook>>,
+  hooks: Mutex<Vec<Box<dyn FnOnce() + Send>>>,
+  drains: Vec<DrainSignal>,
 }
 
-/// What [`ServerBuilder::on_shutdown`](super::ServerBuilder::on_shutdown) was given.
-pub(super) type ShutdownHook = Box<dyn FnOnce() + Send>;
+/// Whom to tell about a shutdown.
+#[derive(Default)]
+pub(crate) struct Notices {
+  /// Run before the server stops accepting.
+  pub(super) hooks: Vec<Box<dyn FnOnce() + Send>>,
+  /// Begin when it does.
+  pub(super) drains: Vec<DrainSignal>,
+}
 
 struct State {
   workers: Vec<WorkerState>,
@@ -108,7 +116,7 @@ struct State {
 }
 
 impl Supervisor {
-  pub(crate) fn new(workers: usize, hooks: Vec<ShutdownHook>) -> Arc<Self> {
+  pub(crate) fn new(workers: usize, notices: Notices) -> Arc<Self> {
     Arc::new(Self {
       stop: CancellationToken::new(),
       abort: CancellationToken::new(),
@@ -119,7 +127,8 @@ impl Supervisor {
         result: None,
       }),
       ended: std::sync::Condvar::new(),
-      hooks: Mutex::new(hooks),
+      hooks: Mutex::new(notices.hooks),
+      drains: notices.drains,
     })
   }
 
@@ -141,6 +150,7 @@ impl Supervisor {
   pub(crate) fn stop_all(&self) {
     self.announce();
     self.stop.cancel();
+    self.drains.iter().for_each(DrainSignal::begin);
   }
 
   /// Runs the shutdown hooks, unless they ran already.

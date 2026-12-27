@@ -110,7 +110,7 @@ impl ServerBuilder<MultiThreaded<Tokio>> {
       ctx,
       bound,
       addrs,
-      hooks,
+      notices,
     } = super::prepare(
       common,
       listeners,
@@ -124,7 +124,7 @@ impl ServerBuilder<MultiThreaded<Tokio>> {
       runtime.worker_threads(threads);
     }
     let runtime = runtime.enable_all().thread_name("tako-worker").build()?;
-    let supervisor = Supervisor::new(1, hooks);
+    let supervisor = Supervisor::new(1, notices);
     let config = Arc::clone(&ctx.config);
     let reporter = Arc::clone(&supervisor);
     let thread = std::thread::Builder::new()
@@ -169,9 +169,9 @@ impl ServerBuilder<CurrentRuntime<Tokio>> {
       ctx,
       bound,
       addrs,
-      hooks,
+      notices,
     } = super::prepare(common, listeners, 1, threads, mode.inner.backlog, router)?;
-    let supervisor = Supervisor::new(1, hooks);
+    let supervisor = Supervisor::new(1, notices);
     let config = Arc::clone(&ctx.config);
     tracing::info!("tako listening on {addrs:?} on the current runtime");
     let reporter = Arc::clone(&supervisor);

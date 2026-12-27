@@ -143,6 +143,9 @@ readiness check first and go on for a while:
 
 After SIGTERM, `/ready` answers `503` while every other request is served as
 before. Once `shutdown_delay` is over, the server stops accepting and drains.
+Event streams without an end should
+[stop at that moment](/docs/v3/transports/sse#ending-at-shutdown), or they hold the
+drain until its timeout.
 
 - Make `shutdown_delay` longer than the load balancer takes to notice: its check
   interval times the failures it needs. In Kubernetes, a few seconds are enough.

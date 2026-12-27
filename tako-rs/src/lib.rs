@@ -94,6 +94,7 @@ pub mod server {
   pub use tako_rs_server::CurrentRuntime;
   #[cfg(feature = "http3")]
   pub use tako_rs_server::DatagramError;
+  pub use tako_rs_server::DrainSignal;
   #[cfg(feature = "http2")]
   pub use tako_rs_server::H2c;
   #[cfg(feature = "http3")]
