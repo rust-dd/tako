@@ -6,6 +6,7 @@ use std::sync::atomic::AtomicBool;
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
+use std::time::Instant;
 
 use parking_lot::Mutex;
 use parking_lot::RwLock;
@@ -22,6 +23,7 @@ use super::RetryPolicy;
 use super::capacity::Budget;
 use super::lifecycle::Lifecycle;
 use super::lifecycle::QueueOwner;
+use super::observe::Observers;
 use super::pending::PendingQueue;
 use super::remote::Remote;
 use super::retention::Retention;
@@ -52,6 +54,7 @@ pub(crate) struct QueueInner {
   pub(crate) shutdown: AtomicBool,
   pub(crate) inflight: AtomicU64,
   pub(crate) lifecycle: Lifecycle,
+  pub(crate) observers: Observers,
 }
 
 /// Background job queue; clones share it, and jobs run only after [`start`](Queue::start).
@@ -61,7 +64,7 @@ pub(crate) struct QueueInner {
 #[derive(Clone)]
 pub struct Queue {
   pub(crate) inner: Arc<QueueInner>,
-  pub(crate) _owner: Arc<QueueOwner>,
+  pub(crate) owner: Arc<QueueOwner>,
 }
 
 impl Queue {
@@ -157,6 +160,14 @@ impl Queue {
   /// Jobs waiting to run, delayed ones included.
   pub fn pending_count(&self) -> usize {
     self.inner.pending.lock().len()
+  }
+
+  /// How long the job that is next in line could have run already; `None` if none can.
+  ///
+  /// Jobs without a delay have a time only from the first [`observe`](Self::observe) on.
+  pub fn lag(&self) -> Option<Duration> {
+    let since = self.inner.pending.lock().ready_since()?;
+    Instant::now().checked_duration_since(since)
   }
 
   /// Ready, delayed, running and retrying jobs that still hold admission capacity.

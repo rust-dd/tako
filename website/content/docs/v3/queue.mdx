@@ -53,8 +53,8 @@ long from the push on, whatever becomes of the job.
 
 Operational helpers for jobs in memory:
 
-- `queue.pending_count()`, `queue.inflight_count()` — gauge-style
-  metrics for dashboards.
+- `queue.pending_count()`, `queue.inflight_count()`, `queue.lag()` — the state of
+  the queue; [Metrics](#metrics) exports them.
 - `queue.dead_letters()` — read the dead-letter queue. Jobs that
   exhaust their retry budget land here for manual inspection.
 - `queue.spawn()` — start workers and retain a `QueueHandle` for shutdown and completion.
@@ -97,8 +97,9 @@ worker runtime produces `QueueRunError::Aborted`.
 
 Dropping the last `QueueHandle` cancels its workers even if other queue clones
 remain. With `start()`, dropping the last queue clone also stops the workers.
-A registered handler that captures a queue clone retains that ownership; use an
-explicit handle or call `shutdown()` to break that cycle. A live explicit handle
+A registered handler that captures a queue clone retains that ownership. To push
+from a handler to its own queue, capture `queue.downgrade()` instead, whose
+`upgrade()` returns the queue while it exists. A live explicit handle
 keeps workers running when application queue clones are dropped.
 
 `queue.shutdown(timeout)` remains available and discards the result. It now waits
@@ -145,6 +146,39 @@ to job lifecycle events.
 See [`examples/job-queue`](https://github.com/rust-dd/tako/tree/v3/examples/job-queue)
 for a full end-to-end demo including retries, delayed jobs, and the
 dead-letter queue.
+
+## Metrics
+
+Give the queue a label and the registry or the meter of the
+[metrics plugin](/docs/v3/middleware/metrics#queues):
+
+```rust
+use tako::plugins::metrics::{PrometheusMetricsConfig, PrometheusQueueMetrics};
+
+let registry = PrometheusMetricsConfig::default().install(&mut router);
+PrometheusQueueMetrics::new(&registry).observe("emails", &queue);
+```
+
+`queue.observe(..)` calls a function of your own with every job that this process
+pushes or runs. It needs no signals:
+
+```rust
+use tako::queue::JobEvent;
+
+queue.observe(|job| match job.event {
+  JobEvent::Retried { elapsed } => println!("{} failed after {elapsed:?}", job.name),
+  JobEvent::DeadLetter { .. } => eprintln!("{} failed for good", job.name),
+  _ => {}
+});
+```
+
+Each push reports `Queued`, `Duplicate` or `Refused`. Each run reports `Started`,
+with the time that the job waited, and then one of `Completed`, `Retried`, `Lost`
+and `DeadLetter`. A job is `Lost` when its store hands it out again, because its
+lease ran out, shutdown cancelled it or its end could not be stored. A job that
+never ran can become a `DeadLetter` too, without an elapsed time. The function
+runs in the producer or the worker, so it must not block. If it panics, the panic
+is logged and the job goes on.
 
 ## Capacity and retention
 
@@ -262,6 +296,8 @@ A job on which more than five leases ran out becomes a dead letter.
 | `release` | Puts the job back untouched, when shutdown comes before its run. |
 | `dead_letter` | Sets the job aside with its last error. |
 | `ready` | Optional: resolves when there may be a job, so that idle workers need not poll. |
+
+`reserve` may also tell how long the job has waited, for the metrics.
 
 A `JobId` has 128 bits, enough for a number, a UUID or a Redis stream id. Times
 are durations from now, so the store measures them on its own clock. A payload
