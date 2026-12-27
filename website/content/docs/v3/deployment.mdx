@@ -132,11 +132,34 @@ server, so a supervisor such as systemd or Kubernetes can restart it.
 state: a server that `start` returned is ready. `ServerHandle::workers()`
 reports each worker as `Starting`, `Running`, `Stopped` or `Failed`.
 
+### Leaving a load balancer
+
+A load balancer keeps sending requests until it sees a health check fail, and
+Kubernetes sends SIGTERM while it is still taking the pod out of its services. A
+server that stops accepting at once refuses those requests. Let it fail its
+readiness check first and go on for a while:
+
+<RustExample path="examples/health/src/main.rs" />
+
+After SIGTERM, `/ready` answers `503` while every other request is served as
+before. Once `shutdown_delay` is over, the server stops accepting and drains.
+
+- Make `shutdown_delay` longer than the load balancer takes to notice: its check
+  interval times the failures it needs. In Kubernetes, a few seconds are enough.
+- Keep `shutdown_delay` and `drain_timeout` together below the pod's
+  `terminationGracePeriodSeconds`.
+- Point the liveness probe at `/live`, which checks nothing but the server. A
+  liveness probe that asks a database has every instance restarted when the
+  database is down. Readiness probes may ask it.
+- A worker failure and `trigger` run the hook too, but do not wait.
+- For gRPC, call [`HealthRegistry::shutdown`](/docs/v3/transports/grpc#health-checks)
+  in the hook.
+
 ## Containers and systemd
 
 - Run one server process per container and let the orchestrator restart it.
-  Kubernetes sends SIGTERM before killing a pod; keep `drain_timeout` below the
-  pod's `terminationGracePeriodSeconds`.
+  Kubernetes sends SIGTERM before killing a pod; see
+  [Leaving a load balancer](#leaving-a-load-balancer).
 - Set `.workers(n)` to the CPU limit when the runtime reports more CPUs than
   the container may use.
 - Under systemd, `Restart=on-failure` restarts a server whose worker failed, and

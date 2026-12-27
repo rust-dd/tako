@@ -326,6 +326,16 @@ the latest status without an unbounded backlog. Dropping the call releases its
 subscription, and the client's `grpc-timeout` ends a watch with `DeadlineExceeded`.
 List returns a snapshot of the registered services.
 
+An open watch would hold its connection until the server's `drain_timeout`. Call
+`shutdown` when the server begins to stop:
+
+```rust
+let server = Server::builder().on_shutdown(move || health.shutdown());
+```
+
+Every service then counts as `NotServing`, whatever `set_status` says, and each
+watch reports that and ends with `Unavailable`.
+
 ## Server reflection
 
 `ReflectionRegistry::register` serves bidirectional reflection on both

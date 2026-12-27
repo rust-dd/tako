@@ -31,7 +31,7 @@ fn main() -> anyhow::Result<()> {
 
   // Health endpoints at /live, /ready and /__drain.
   let healthcheck = Healthcheck::new();
-  let _drain = healthcheck.handle();
+  let readiness = healthcheck.handle();
 
   // Request IDs, one access-log line per request, W3C Trace Context.
   router.wrap(RequestId::new());
@@ -46,6 +46,7 @@ fn main() -> anyhow::Result<()> {
 
   Server::builder()
     .thread_per_core(Backend::Tokio)
+    .on_shutdown(move || readiness.drain())
     .listen(Http, "127.0.0.1:8080")
     .serve(router)?;
   Ok(())
@@ -74,13 +75,16 @@ The pieces:
   `/__drain` with configurable paths via
   `.live_path(..)`, `.ready_path(..)`, `.drain_path(..)`.
   `HealthcheckHandle::drain()` flips the gate so `/ready` starts
-  returning `503` — a SIGTERM handler can call it before draining
-  connections.
+  returning `503`; call it in the server's `on_shutdown`, as
+  [Leaving a load balancer](/docs/v3/deployment#leaving-a-load-balancer)
+  shows. Probes added with `.probe(..)` run side by side for each `/ready`
+  request, and one that takes longer than `.probe_timeout(..)`, 5 seconds
+  by default, counts as failed.
 
 See:
 
 - [`examples/health`](https://github.com/rust-dd/tako/tree/v3/examples/health)
-  for the readiness endpoint shape,
+  for readiness with a probe and a shutdown that a load balancer sees,
 - [`examples/metrics-opentelemetry`](https://github.com/rust-dd/tako/tree/v3/examples/metrics-opentelemetry)
   for OTLP export.
 

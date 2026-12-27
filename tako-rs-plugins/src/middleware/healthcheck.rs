@@ -6,6 +6,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
+use std::time::Duration;
 
 use http::HeaderValue;
 use http::Method;
@@ -57,6 +58,7 @@ pub struct Healthcheck {
   drain_token: Option<String>,
   retry_after_secs: u32,
   probes: Vec<Probe>,
+  probe_timeout: Duration,
   drained: Arc<AtomicBool>,
 }
 
@@ -76,6 +78,7 @@ impl Healthcheck {
       drain_token: None,
       retry_after_secs: 30,
       probes: Vec::new(),
+      probe_timeout: Duration::from_secs(5),
       drained: Arc::new(AtomicBool::new(false)),
     }
   }
@@ -108,13 +111,20 @@ impl Healthcheck {
     self
   }
 
-  /// Adds a readiness probe; called sequentially on every `/ready` hit.
+  /// Adds a readiness probe. Every `/ready` request runs all of them side by side.
   pub fn probe(mut self, p: Probe) -> Self {
     self.probes.push(p);
     self
   }
 
-  /// Flips the drain gate from outside the request pipeline, e.g. a `SIGTERM` handler.
+  /// How long a probe may take before it counts as failed, 5 s by default.
+  pub fn probe_timeout(mut self, timeout: Duration) -> Self {
+    self.probe_timeout = timeout;
+    self
+  }
+
+  /// Flips the drain gate from outside the request pipeline, such as in the server builder's
+  /// `on_shutdown`.
   pub fn handle(&self) -> HealthcheckHandle {
     HealthcheckHandle {
       drained: self.drained.clone(),
@@ -222,12 +232,15 @@ impl Healthcheck {
   }
 
   async fn probe_all(&self) -> Response {
-    let mut failures = Vec::new();
-    for probe in &self.probes {
-      if let Err(error) = (probe.check)().await {
-        failures.push(serde_json::json!({ "probe": probe.name, "error": error }));
-      }
-    }
+    let checks = self.probes.iter().map(async |probe| {
+      let checked = tako_rs_core::time::timeout(self.probe_timeout, (probe.check)()).await;
+      let error = checked
+        .unwrap_or_else(|_| Err("timed out".to_owned()))
+        .err()?;
+      Some(serde_json::json!({ "probe": probe.name, "error": error }))
+    });
+    let failures = futures_util::future::join_all(checks).await;
+    let failures = failures.into_iter().flatten().collect::<Vec<_>>();
     if failures.is_empty() {
       return ready();
     }

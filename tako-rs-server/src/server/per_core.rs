@@ -146,13 +146,21 @@ impl<B: Runtime> ServerBuilder<ThreadPerCore<B>> {
   }
 
   fn start_with<M: ServeMode>(self, router: Router<M>) -> Result<ServerHandle, ServerError> {
-    let (mode, super::Prepared { ctx, bound, addrs }) = self.into_parts(router)?;
+    let (
+      mode,
+      super::Prepared {
+        ctx,
+        bound,
+        addrs,
+        hooks,
+      },
+    ) = self.into_parts(router)?;
     if !mode.balances() {
       super::socket::warn_reuseport_platform_once();
     }
     let mut workers = split(bound, mode.workers, |bound| mode.balancers(bound));
-    let supervisor = Supervisor::new(mode.workers);
-    let drain = ctx.config.drain_timeout;
+    let supervisor = Supervisor::new(mode.workers, hooks);
+    let config = Arc::clone(&ctx.config);
     let mut threads = Vec::with_capacity(mode.workers);
     for (id, listeners) in workers.drain(..).enumerate() {
       let (ctx, worker_supervisor) = (ctx.clone(), Arc::clone(&supervisor));
@@ -167,7 +175,7 @@ impl<B: Runtime> ServerBuilder<ThreadPerCore<B>> {
     }
     let started = supervisor.wait_started();
     tracing::info!("tako listening on {addrs:?} with {} workers", mode.workers);
-    let handle = ServerHandle::new(supervisor, addrs, drain, threads);
+    let handle = ServerHandle::new(supervisor, addrs, &config, threads);
     started.map(|()| handle)
   }
 }

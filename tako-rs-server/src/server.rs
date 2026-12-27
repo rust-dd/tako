@@ -105,6 +105,7 @@ pub struct ServerBuilder<M> {
 #[derive(Default)]
 struct Common {
   config: ServerConfig,
+  shutdown_hooks: Vec<handle::ShutdownHook>,
   #[cfg(feature = "http3-qlog")]
   qlog_dir: Option<PathBuf>,
 }
@@ -153,6 +154,13 @@ impl<M> ServerBuilder<M> {
   /// `max_connections` hold per listener and, thread-per-core, per worker.
   pub fn config(mut self, config: ServerConfig) -> Self {
     self.common.config = config;
+    self
+  }
+
+  /// Runs `hook` once when shutdown begins, before the server stops accepting: after a signal,
+  /// [`ServerHandle::trigger`] or a worker failure. It must not block.
+  pub fn on_shutdown(mut self, hook: impl FnOnce() + Send + 'static) -> Self {
+    self.common.shutdown_hooks.push(Box::new(hook));
     self
   }
 
@@ -207,7 +215,13 @@ fn prepare<B: Runtime, M: ServeMode>(
     upgrades: UpgradeRegistry::default(),
     alt_svc: alt_svc(&bound),
   };
-  Ok(Prepared { ctx, bound, addrs })
+  tracing::debug!(config = ?ctx.config, "server configuration");
+  Ok(Prepared {
+    ctx,
+    bound,
+    addrs,
+    hooks: common.shutdown_hooks,
+  })
 }
 
 /// The `Alt-Svc` value that points clients at the first HTTP/3 listener, if there is one.
@@ -230,6 +244,7 @@ struct Prepared<B: Runtime, M: tako_rs_core::router::Mode> {
   ctx: Context<M>,
   bound: Vec<Bound<B>>,
   addrs: Vec<std::net::SocketAddr>,
+  hooks: Vec<handle::ShutdownHook>,
 }
 
 /// Blocks until Ctrl+C, SIGTERM or the server's end, then drains it and returns its result.

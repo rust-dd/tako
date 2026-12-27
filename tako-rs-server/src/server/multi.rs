@@ -106,7 +106,12 @@ impl ServerBuilder<MultiThreaded<Tokio>> {
     let threads = mode
       .worker_threads
       .unwrap_or_else(|| std::thread::available_parallelism().map_or(1, std::num::NonZero::get));
-    let super::Prepared { ctx, bound, addrs } = super::prepare(
+    let super::Prepared {
+      ctx,
+      bound,
+      addrs,
+      hooks,
+    } = super::prepare(
       common,
       listeners,
       1,
@@ -119,8 +124,8 @@ impl ServerBuilder<MultiThreaded<Tokio>> {
       runtime.worker_threads(threads);
     }
     let runtime = runtime.enable_all().thread_name("tako-worker").build()?;
-    let supervisor = Supervisor::new(1);
-    let drain = ctx.config.drain_timeout;
+    let supervisor = Supervisor::new(1, hooks);
+    let config = Arc::clone(&ctx.config);
     let reporter = Arc::clone(&supervisor);
     let thread = std::thread::Builder::new()
       .name("tako-server".to_owned())
@@ -133,7 +138,7 @@ impl ServerBuilder<MultiThreaded<Tokio>> {
       })?;
     let started = supervisor.wait_started();
     tracing::info!("tako listening on {addrs:?}, multi-threaded");
-    let handle = ServerHandle::new(supervisor, addrs, drain, vec![thread]);
+    let handle = ServerHandle::new(supervisor, addrs, &config, vec![thread]);
     started.map(|()| handle)
   }
 
@@ -160,10 +165,14 @@ impl ServerBuilder<CurrentRuntime<Tokio>> {
     let Self { mut mode, common } = self;
     let listeners = std::mem::take(&mut mode.inner.listeners);
     let threads = quic_drivers(runtime.metrics().num_workers());
-    let super::Prepared { ctx, bound, addrs } =
-      super::prepare(common, listeners, 1, threads, mode.inner.backlog, router)?;
-    let supervisor = Supervisor::new(1);
-    let drain = ctx.config.drain_timeout;
+    let super::Prepared {
+      ctx,
+      bound,
+      addrs,
+      hooks,
+    } = super::prepare(common, listeners, 1, threads, mode.inner.backlog, router)?;
+    let supervisor = Supervisor::new(1, hooks);
+    let config = Arc::clone(&ctx.config);
     tracing::info!("tako listening on {addrs:?} on the current runtime");
     let reporter = Arc::clone(&supervisor);
     runtime.spawn(async move {
@@ -174,7 +183,7 @@ impl ServerBuilder<CurrentRuntime<Tokio>> {
         .unwrap_or_else(|payload| Err(WorkerError::panic(0, payload.as_ref())));
       reporter.finished(0, outcome);
     });
-    Ok(ServerHandle::new(supervisor, addrs, drain, Vec::new()))
+    Ok(ServerHandle::new(supervisor, addrs, &config, Vec::new()))
   }
 
   /// [`Self::start`], then waits for Ctrl+C, SIGTERM or a failure, and drains.

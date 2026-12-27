@@ -224,6 +224,12 @@ development, not in services.
 | `start(router)` | `Result<ServerHandle, ServerError>` | Validates the configuration, sets up plugins, binds every socket, loads certificates, starts the workers, and returns once they all run |
 | `serve(router)` | `Result<(), ServerError>` | `start`, then blocks until Ctrl+C, SIGTERM or a worker failure, then drains |
 
+`.on_shutdown(hook)` on the builder runs a closure once when shutdown begins,
+whatever begins it: a signal, `trigger` or a worker failure. The server still
+accepts connections at that moment, so this is the place to
+[fail the health checks](/docs/v3/deployment#leaving-a-load-balancer). The closure
+must not block. Several hooks run in the order they were added.
+
 Binding happens inside `start`, so a port in use, a certificate that does not
 load, an invalid `ServerConfig` or a missing qlog directory is an error there,
 before any request is served. A server without any `listen` call is an error
@@ -233,12 +239,12 @@ too.
 
 | Method | Kind | Does |
 | --- | --- | --- |
-| `trigger()` | sync | Stops accepting and starts draining, without waiting |
+| `trigger()` | sync | Stops accepting and starts draining, without waiting for the drain or `shutdown_delay` |
 | `wait()` | blocking | Blocks until the server stopped; returns the first worker failure |
 | `join()` | async | Waits until every worker stopped, without starting a shutdown |
 | `result()` | async | Like `join`, and returns the first worker failure |
 | `shutdown(timeout)` | async | `trigger`, then waits at most `timeout` or `drain_timeout`, whichever is shorter, before dropping what still runs |
-| `shutdown_on_signal()` | async | Waits for Ctrl+C, SIGTERM or a worker failure, then drains; returns the first worker failure |
+| `shutdown_on_signal()` | async | Waits for Ctrl+C, SIGTERM or a worker failure, after a signal also for `shutdown_delay`, then drains; returns the first worker failure |
 | `local_addr()`, `local_addrs()` | sync | The bound TCP and UDP addresses, in `listen` order; Unix and vsock listeners have none |
 | `workers()` | sync | Each worker's `WorkerState`: `Starting`, `Running`, `Stopped` or `Failed` |
 | `drain_timeout()` | sync | `ServerConfig::drain_timeout` |
@@ -333,6 +339,7 @@ fn main() -> Result<(), ServerError> {
 | Field | Default | Meaning |
 | --- | --- | --- |
 | `drain_timeout` | 30 s | How long shutdown waits for open connections before dropping them |
+| `shutdown_delay` | 0 | How long `serve` and `shutdown_on_signal` still accept connections after Ctrl+C or SIGTERM. A second signal ends the wait. See [Leaving a load balancer](/docs/v3/deployment#leaving-a-load-balancer) |
 | `header_read_timeout` | 30 s | Idle deadline of HTTP/1.1 and HTTP/2 connections without a request in flight, partial request heads included; `None` or zero turns it off |
 | `half_close_timeout` | 30 s | How long an HTTP/1.1 request goes on without a response byte once its client closed its side; `None` waits forever, zero drops the request at once. See [Clients that leave](/docs/v3/transports/http#clients-that-leave) |
 | `keep_alive` | `true` | HTTP/1.1 keep-alive |
