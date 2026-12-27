@@ -129,12 +129,21 @@ fn take(extensions: &mut http::Extensions) -> Result<WebTransport, WebTransportR
 #[derive(Debug)]
 pub struct WebTransportRejection;
 
+impl WebTransportRejection {
+  const MESSAGE: &'static str = "expected a WebTransport session request";
+}
+
+impl std::fmt::Display for WebTransportRejection {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    f.write_str(Self::MESSAGE)
+  }
+}
+
+impl std::error::Error for WebTransportRejection {}
+
 impl Responder for WebTransportRejection {
   fn into_response(self) -> Response {
-    (
-      StatusCode::BAD_REQUEST,
-      "expected a WebTransport session request",
-    )
-      .into_response()
+    let response = (StatusCode::BAD_REQUEST, Self::MESSAGE).into_response();
+    tako_rs_core::responder::FrameworkGenerated::mark(response)
   }
 }

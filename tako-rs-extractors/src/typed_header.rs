@@ -29,20 +29,22 @@ pub enum TypedHeaderRejection {
   Invalid { name: &'static str, error: String },
 }
 
+impl std::fmt::Display for TypedHeaderRejection {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    match self {
+      Self::Missing(name) => write!(f, "missing required header: {name}"),
+      Self::Invalid { name, error } => write!(f, "invalid header `{name}`: {error}"),
+    }
+  }
+}
+
+impl std::error::Error for TypedHeaderRejection {}
+
 impl Responder for TypedHeaderRejection {
   fn into_response(self) -> tako_rs_core::types::Response {
-    tako_rs_core::responder::FrameworkGenerated::mark(match self {
-      TypedHeaderRejection::Missing(name) => (
-        StatusCode::BAD_REQUEST,
-        format!("missing required header: {name}"),
-      )
-        .into_response(),
-      TypedHeaderRejection::Invalid { name, error } => (
-        StatusCode::BAD_REQUEST,
-        format!("invalid header `{name}`: {error}"),
-      )
-        .into_response(),
-    })
+    tako_rs_core::responder::FrameworkGenerated::mark(
+      (StatusCode::BAD_REQUEST, self.to_string()).into_response(),
+    )
   }
 }
 

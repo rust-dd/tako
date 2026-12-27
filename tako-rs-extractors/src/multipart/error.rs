@@ -176,51 +176,51 @@ impl TypedMultipartError {
   }
 }
 
+impl std::fmt::Display for TypedMultipartError {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    match self {
+      Self::MissingContentType => f.write_str("Missing Content-Type header"),
+      Self::InvalidUtf8 => f.write_str("Content-Type header contains invalid UTF-8"),
+      Self::BoundaryParseError(error) => {
+        write!(f, "Not multipart/form-data or boundary missing: {error}")
+      }
+      Self::FieldError(error) => write!(f, "Field processing error: {error}"),
+      Self::FieldTooLarge(error) => f.write_str(error),
+      Self::BodyTooLarge => f.write_str("multipart body exceeds the configured limit"),
+      Self::Refused(error) => error.fmt(f),
+      Self::DeserializationError(error) => write!(f, "Deserialization error: {error}"),
+      Self::DisallowedContentType(content_type) => {
+        write!(f, "part content-type not allowed: {content_type}")
+      }
+      Self::TooManyParts => f.write_str("too many multipart parts in request"),
+    }
+  }
+}
+
+impl std::error::Error for TypedMultipartError {
+  fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+    match self {
+      Self::Refused(error) => Some(error),
+      _ => None,
+    }
+  }
+}
+
 impl Responder for TypedMultipartError {
   fn into_response(self) -> tako_rs_core::types::Response {
-    tako_rs_core::responder::FrameworkGenerated::mark(match self {
-      TypedMultipartError::MissingContentType => {
-        (StatusCode::BAD_REQUEST, "Missing Content-Type header").into_response()
+    let message = self.to_string();
+    let status = match self {
+      Self::Refused(error) => return error.into_response(),
+      Self::MissingContentType
+      | Self::InvalidUtf8
+      | Self::BoundaryParseError(_)
+      | Self::FieldError(_)
+      | Self::DeserializationError(_) => StatusCode::BAD_REQUEST,
+      Self::FieldTooLarge(_) | Self::BodyTooLarge | Self::TooManyParts => {
+        StatusCode::PAYLOAD_TOO_LARGE
       }
-      TypedMultipartError::InvalidUtf8 => (
-        StatusCode::BAD_REQUEST,
-        "Content-Type header contains invalid UTF-8",
-      )
-        .into_response(),
-      TypedMultipartError::BoundaryParseError(err) => (
-        StatusCode::BAD_REQUEST,
-        format!("Not multipart/form-data or boundary missing: {err}"),
-      )
-        .into_response(),
-      TypedMultipartError::FieldError(err) => (
-        StatusCode::BAD_REQUEST,
-        format!("Field processing error: {err}"),
-      )
-        .into_response(),
-      TypedMultipartError::FieldTooLarge(err) => {
-        (StatusCode::PAYLOAD_TOO_LARGE, err).into_response()
-      }
-      TypedMultipartError::BodyTooLarge => (
-        StatusCode::PAYLOAD_TOO_LARGE,
-        "multipart body exceeds the configured limit",
-      )
-        .into_response(),
-      TypedMultipartError::Refused(error) => error.into_response(),
-      TypedMultipartError::DeserializationError(err) => (
-        StatusCode::BAD_REQUEST,
-        format!("Deserialization error: {err}"),
-      )
-        .into_response(),
-      TypedMultipartError::DisallowedContentType(ct) => (
-        StatusCode::UNSUPPORTED_MEDIA_TYPE,
-        format!("part content-type not allowed: {ct}"),
-      )
-        .into_response(),
-      TypedMultipartError::TooManyParts => (
-        StatusCode::PAYLOAD_TOO_LARGE,
-        "too many multipart parts in request",
-      )
-        .into_response(),
-    })
+      Self::DisallowedContentType(_) => StatusCode::UNSUPPORTED_MEDIA_TYPE,
+    };
+    tako_rs_core::responder::FrameworkGenerated::mark((status, message).into_response())
   }
 }

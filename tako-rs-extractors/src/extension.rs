@@ -40,16 +40,19 @@ impl MissingExtension {
   }
 }
 
+impl std::fmt::Display for MissingExtension {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    write!(f, "missing extension: {}", self.short_name())
+  }
+}
+
+impl std::error::Error for MissingExtension {}
+
 impl Responder for MissingExtension {
   fn into_response(self) -> tako_rs_core::types::Response {
     // The full path would leak crate structure to clients.
-    let short = self.short_name();
     tako_rs_core::responder::FrameworkGenerated::mark(
-      (
-        StatusCode::INTERNAL_SERVER_ERROR,
-        format!("missing extension: {short}"),
-      )
-        .into_response(),
+      (StatusCode::INTERNAL_SERVER_ERROR, self.to_string()).into_response(),
     )
   }
 }

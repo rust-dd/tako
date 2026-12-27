@@ -57,33 +57,32 @@ pub enum BasicAuthError {
   InvalidCredentialsFormat,
 }
 
+impl BasicAuthError {
+  fn message(&self) -> &'static str {
+    match self {
+      Self::MissingAuthHeader => "Missing Authorization header",
+      Self::InvalidAuthHeader => "Invalid Authorization header",
+      Self::InvalidBasicFormat => "Authorization header is not Basic auth",
+      Self::InvalidBase64 => "Invalid Base64 encoding in Basic auth",
+      Self::InvalidUtf8 => "Invalid UTF-8 in Basic auth credentials",
+      Self::InvalidCredentialsFormat => "Invalid credentials format in Basic auth",
+    }
+  }
+}
+
+impl std::fmt::Display for BasicAuthError {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    f.write_str(self.message())
+  }
+}
+
+impl std::error::Error for BasicAuthError {}
+
 impl Responder for BasicAuthError {
   fn into_response(self) -> tako_rs_core::types::Response {
-    let (status, message) = match self {
-      BasicAuthError::MissingAuthHeader => {
-        (StatusCode::UNAUTHORIZED, "Missing Authorization header")
-      }
-      BasicAuthError::InvalidAuthHeader => {
-        (StatusCode::UNAUTHORIZED, "Invalid Authorization header")
-      }
-      BasicAuthError::InvalidBasicFormat => (
-        StatusCode::UNAUTHORIZED,
-        "Authorization header is not Basic auth",
-      ),
-      BasicAuthError::InvalidBase64 => (
-        StatusCode::UNAUTHORIZED,
-        "Invalid Base64 encoding in Basic auth",
-      ),
-      BasicAuthError::InvalidUtf8 => (
-        StatusCode::UNAUTHORIZED,
-        "Invalid UTF-8 in Basic auth credentials",
-      ),
-      BasicAuthError::InvalidCredentialsFormat => (
-        StatusCode::UNAUTHORIZED,
-        "Invalid credentials format in Basic auth",
-      ),
-    };
-    tako_rs_core::responder::FrameworkGenerated::mark((status, message).into_response())
+    tako_rs_core::responder::FrameworkGenerated::mark(
+      (StatusCode::UNAUTHORIZED, self.message()).into_response(),
+    )
   }
 }
 

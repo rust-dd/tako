@@ -85,14 +85,22 @@ pub struct Host(pub String);
 #[derive(Debug)]
 pub struct HostMissing;
 
+impl HostMissing {
+  const MESSAGE: &'static str = "request has no valid, unambiguous host";
+}
+
+impl std::fmt::Display for HostMissing {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    f.write_str(Self::MESSAGE)
+  }
+}
+
+impl std::error::Error for HostMissing {}
+
 impl Responder for HostMissing {
   fn into_response(self) -> tako_rs_core::types::Response {
     tako_rs_core::responder::FrameworkGenerated::mark(
-      (
-        StatusCode::BAD_REQUEST,
-        "request has no valid, unambiguous host",
-      )
-        .into_response(),
+      (StatusCode::BAD_REQUEST, Self::MESSAGE).into_response(),
     )
   }
 }

@@ -76,15 +76,27 @@ pub enum CookiePrivateError {
   MissingKey,
 }
 
+impl CookiePrivateError {
+  fn message(&self) -> &'static str {
+    match self {
+      Self::MissingKey => "Private cookie master key not found in request extensions",
+    }
+  }
+}
+
+impl std::fmt::Display for CookiePrivateError {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    f.write_str(self.message())
+  }
+}
+
+impl std::error::Error for CookiePrivateError {}
+
 impl Responder for CookiePrivateError {
   fn into_response(self) -> tako_rs_core::types::Response {
-    tako_rs_core::responder::FrameworkGenerated::mark(match self {
-      CookiePrivateError::MissingKey => (
-        StatusCode::INTERNAL_SERVER_ERROR,
-        "Private cookie master key not found in request extensions",
-      )
-        .into_response(),
-    })
+    tako_rs_core::responder::FrameworkGenerated::mark(
+      (StatusCode::INTERNAL_SERVER_ERROR, self.message()).into_response(),
+    )
   }
 }
 

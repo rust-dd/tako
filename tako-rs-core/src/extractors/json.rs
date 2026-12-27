@@ -113,7 +113,14 @@ impl std::fmt::Display for JsonError {
   }
 }
 
-impl std::error::Error for JsonError {}
+impl std::error::Error for JsonError {
+  fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+    match self {
+      Self::BodyReadError(error) => Some(error),
+      _ => None,
+    }
+  }
+}
 
 impl Responder for JsonError {
   fn into_response(self) -> crate::types::Response {

@@ -52,22 +52,33 @@ pub enum ProtobufError {
   ProtobufDecodeError(String),
 }
 
+impl std::fmt::Display for ProtobufError {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    match self {
+      Self::InvalidContentType => {
+        f.write_str("Invalid content type; expected application/x-protobuf or application/protobuf")
+      }
+      Self::BodyReadError(error) => write!(f, "Failed to read request body: {error}"),
+      Self::ProtobufDecodeError(error) => write!(f, "Failed to decode protobuf: {error}"),
+    }
+  }
+}
+
+impl std::error::Error for ProtobufError {
+  fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+    match self {
+      Self::BodyReadError(error) => Some(error),
+      _ => None,
+    }
+  }
+}
+
 impl Responder for ProtobufError {
   fn into_response(self) -> tako_rs_core::types::Response {
+    let message = self.to_string();
     tako_rs_core::responder::FrameworkGenerated::mark(match self {
-      ProtobufError::InvalidContentType => (
-        StatusCode::BAD_REQUEST,
-        "Invalid content type; expected application/x-protobuf or application/protobuf",
-      )
-        .into_response(),
-      ProtobufError::BodyReadError(err) => {
-        err.respond(format!("Failed to read request body: {err}"))
-      }
-      ProtobufError::ProtobufDecodeError(err) => (
-        StatusCode::BAD_REQUEST,
-        format!("Failed to decode protobuf: {err}"),
-      )
-        .into_response(),
+      Self::BodyReadError(error) => error.respond(message),
+      _ => (StatusCode::BAD_REQUEST, message).into_response(),
     })
   }
 }

@@ -90,22 +90,31 @@ pub enum SimdJsonError {
   DeserializationError(String),
 }
 
+impl std::fmt::Display for SimdJsonError {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    match self {
+      Self::InvalidContentType => f.write_str("Invalid content type; expected JSON"),
+      Self::BodyReadError(error) => write!(f, "Failed to read request body: {error}"),
+      Self::DeserializationError(error) => write!(f, "Failed to deserialize JSON: {error}"),
+    }
+  }
+}
+
+impl std::error::Error for SimdJsonError {
+  fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+    match self {
+      Self::BodyReadError(error) => Some(error),
+      _ => None,
+    }
+  }
+}
+
 impl Responder for SimdJsonError {
   fn into_response(self) -> Response {
+    let message = self.to_string();
     tako_rs_core::responder::FrameworkGenerated::mark(match self {
-      SimdJsonError::InvalidContentType => (
-        StatusCode::BAD_REQUEST,
-        "Invalid content type; expected JSON",
-      )
-        .into_response(),
-      SimdJsonError::BodyReadError(err) => {
-        err.respond(format!("Failed to read request body: {err}"))
-      }
-      SimdJsonError::DeserializationError(err) => (
-        StatusCode::BAD_REQUEST,
-        format!("Failed to deserialize JSON: {err}"),
-      )
-        .into_response(),
+      Self::BodyReadError(error) => error.respond(message),
+      _ => (StatusCode::BAD_REQUEST, message).into_response(),
     })
   }
 }

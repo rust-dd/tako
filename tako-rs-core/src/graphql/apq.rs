@@ -81,6 +81,18 @@ impl ApqError {
   }
 }
 
+impl std::fmt::Display for ApqError {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    f.write_str(match self {
+      Self::PersistedQueryNotFound => "persisted query not found",
+      Self::HashMismatch => "the persisted query hash does not match the query",
+      Self::UnsupportedVersion => "unsupported persisted query version",
+    })
+  }
+}
+
+impl std::error::Error for ApqError {}
+
 /// Lowercase hex SHA-256 of `query`.
 pub fn sha256_hash(query: &str) -> String {
   const DIGITS: &[u8; 16] = b"0123456789abcdef";

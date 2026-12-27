@@ -34,16 +34,21 @@ impl BorrowedHeader {
 }
 
 /// A required header is absent; responds 400.
+#[derive(Debug)]
 pub struct MissingHeader(pub &'static str);
+
+impl std::fmt::Display for MissingHeader {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    write!(f, "missing required header: {}", self.0)
+  }
+}
+
+impl std::error::Error for MissingHeader {}
 
 impl Responder for MissingHeader {
   fn into_response(self) -> tako_rs_core::types::Response {
     tako_rs_core::responder::FrameworkGenerated::mark(
-      (
-        StatusCode::BAD_REQUEST,
-        format!("missing required header: {}", self.0),
-      )
-        .into_response(),
+      (StatusCode::BAD_REQUEST, self.to_string()).into_response(),
     )
   }
 }
