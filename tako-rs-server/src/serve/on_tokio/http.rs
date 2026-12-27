@@ -160,10 +160,7 @@ impl<M: Mode> HttpServing<M> {
         };
         match header {
           Ok(Ok(header)) => {
-            let peer = Peer::Proxy {
-              header: Box::new(header),
-              proxy,
-            };
+            let peer = Peer::Proxy { header, proxy };
             let settings = &self.settings;
             serve_http(
               io,

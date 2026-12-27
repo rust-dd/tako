@@ -46,8 +46,11 @@ use std::io;
 use std::net::SocketAddr;
 use std::ops::ControlFlow;
 
-use tako_rs_core::conn_info::ConnInfo;
+use http::HeaderValue;
+use http::header::FORWARDED;
+use tako_rs_core::server_support::annotate;
 use tako_rs_proto::proxy::Parsed;
+pub use tako_rs_proto::proxy::ProxyFields;
 pub use tako_rs_proto::proxy::ProxyHeader;
 pub use tako_rs_proto::proxy::ProxyTlsInfo;
 pub use tako_rs_proto::proxy::ProxyTlv;
@@ -112,28 +115,40 @@ fn next(buf: &[u8]) -> io::Result<ControlFlow<ProxyHeader, usize>> {
   }
 }
 
-/// Replaces client-supplied `Forwarded` and `X-Forwarded-*` headers, which a client could spoof,
-/// with one `Forwarded` entry for the PROXY source, and makes that source the request's peer.
-pub(crate) fn apply_to_request<B>(req: &mut http::Request<B>, header: &ProxyHeader) {
-  let headers = req.headers_mut();
-  headers.remove(http::header::FORWARDED);
-  headers.remove("x-forwarded-for");
-  headers.remove("x-forwarded-host");
-  headers.remove("x-forwarded-proto");
-
-  if let Some(addr) = header.source {
-    if let Ok(value) = http::HeaderValue::from_str(&forwarded_for(addr)) {
-      headers.insert(http::header::FORWARDED, value);
-    }
-    req.extensions_mut().insert(addr);
-    req.extensions_mut().insert(ConnInfo::tcp(addr));
-  }
-  req.extensions_mut().insert(header.clone());
+/// What a PROXY header changes in each request of its connection.
+pub(crate) struct Forwarding {
+  header: ProxyHeader,
+  forwarded: Option<HeaderValue>,
 }
 
-fn forwarded_for(addr: SocketAddr) -> String {
-  match addr {
-    SocketAddr::V4(v4) => format!("for=\"{}:{}\"", v4.ip(), v4.port()),
-    SocketAddr::V6(v6) => format!("for=\"[{}]:{}\"", v6.ip(), v6.port()),
+impl Forwarding {
+  pub(crate) fn new(header: ProxyHeader) -> Self {
+    let forwarded = header.source.and_then(|source| {
+      let value = match source {
+        SocketAddr::V4(v4) => format!("for=\"{}:{}\"", v4.ip(), v4.port()),
+        SocketAddr::V6(v6) => format!("for=\"[{}]:{}\"", v6.ip(), v6.port()),
+      };
+      HeaderValue::try_from(value).ok()
+    });
+    Self { header, forwarded }
+  }
+
+  /// Replaces client-supplied `Forwarded` and `X-Forwarded-*` headers, which a client could
+  /// spoof, with one `Forwarded` entry for the PROXY source.
+  pub(crate) fn apply<B>(&self, req: &mut http::Request<B>) {
+    let headers = req.headers_mut();
+    let spoofed = headers
+      .keys()
+      .filter(|name| name.as_str().starts_with("x-forwarded-"))
+      .cloned()
+      .collect::<Vec<_>>();
+    for name in spoofed {
+      headers.remove(name);
+    }
+    match &self.forwarded {
+      Some(value) => headers.insert(FORWARDED, value.clone()),
+      None => headers.remove(FORWARDED),
+    };
+    annotate(req.extensions_mut(), self.header.clone());
   }
 }

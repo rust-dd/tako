@@ -43,6 +43,7 @@ pub(crate) use wire::Writer;
 
 #[cfg(target_os = "linux")]
 pub use crate::file_io::page_cache::send as send_cached;
+pub use crate::recycle::annotate;
 pub use crate::recycle::recycle_headers;
 use crate::router::Mode;
 use crate::router::Router;

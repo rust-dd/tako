@@ -1,6 +1,8 @@
 //! PROXY protocol address/header value types and TLV expansion.
 
 use std::net::SocketAddr;
+use std::ops::Deref;
+use std::sync::Arc;
 
 use super::Error;
 
@@ -19,7 +21,7 @@ pub enum ProxyTransport {
   Unknown,
 }
 
-/// Raw PROXY v2 TLV, kept for custom types; known ones also fill typed [`ProxyHeader`] fields.
+/// Raw PROXY v2 TLV, kept for custom types; known ones also fill typed [`ProxyFields`].
 #[derive(Debug, Clone)]
 pub struct ProxyTlv {
   /// `PP2_TYPE_*` identifier byte.
@@ -65,10 +67,29 @@ const PP2_SUBTYPE_SSL_KEY_ALG: u8 = 0x25;
 const PP2_TYPE_NETNS: u8 = 0x30;
 const PP2_TYPE_AWS_VPC_ENDPOINT_ID: u8 = 0xEA;
 
-/// Parsed PROXY protocol header: the real client (`source`), the address it connected to, and the
-/// v2 TLVs as typed fields where they map cleanly.
+/// Parsed PROXY protocol header, whose fields are those of [`ProxyFields`]. Every request of a
+/// connection carries a clone, which shares them.
 #[derive(Debug, Clone)]
-pub struct ProxyHeader {
+pub struct ProxyHeader(Arc<ProxyFields>);
+
+impl Deref for ProxyHeader {
+  type Target = ProxyFields;
+
+  fn deref(&self) -> &ProxyFields {
+    &self.0
+  }
+}
+
+impl From<ProxyFields> for ProxyHeader {
+  fn from(fields: ProxyFields) -> Self {
+    Self(Arc::new(fields))
+  }
+}
+
+/// The real client (`source`), the address it connected to, and the v2 TLVs as typed fields
+/// where they map cleanly.
+#[derive(Debug, Clone)]
+pub struct ProxyFields {
   /// Protocol version (v1 text or v2 binary).
   pub version: ProxyVersion,
   /// Transport protocol.
@@ -98,7 +119,7 @@ pub struct ProxyHeader {
   pub crc32c_verified: bool,
 }
 
-impl ProxyHeader {
+impl ProxyFields {
   pub(crate) fn empty(version: ProxyVersion, transport: ProxyTransport) -> Self {
     Self {
       version,
@@ -131,8 +152,8 @@ pub(super) fn next_tlv(buf: &[u8]) -> Result<(u8, &[u8], &[u8]), Error> {
   Ok((*kind, value, rest))
 }
 
-/// Walks a PROXY v2 TLV byte stream and applies each entry to a [`ProxyHeader`].
-pub(crate) fn apply_tlvs(header: &mut ProxyHeader, mut buf: &[u8]) -> Result<(), Error> {
+/// Walks a PROXY v2 TLV byte stream and applies each entry to `header`.
+pub(crate) fn apply_tlvs(header: &mut ProxyFields, mut buf: &[u8]) -> Result<(), Error> {
   while !buf.is_empty() {
     let (kind, value, rest) = next_tlv(buf)?;
     match kind {

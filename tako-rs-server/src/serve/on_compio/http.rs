@@ -154,10 +154,7 @@ impl<M: Mode> HttpServing<M> {
             }
           }
         };
-        let peer = Peer::Proxy {
-          header: Box::new(header),
-          proxy,
-        };
+        let peer = Peer::Proxy { header, proxy };
         let io = Leased::new(Socket::new(stream)?, lease);
         serve_http(
           io,

@@ -41,6 +41,8 @@ guides first, up to [2.6](/docs/v2/reference/migration-2-6), then the
 | HTTP/1.1 client that closes its side before the response | request dropped at once | answered for up to `half_close_timeout`, 30 s |
 | PROXY v2 CRC32C mismatch | logged; `crc32c_verified` is `Some(false)` | header rejected; `crc32c_verified` is a `bool` |
 | PROXY v2 TLV past the end of the header | skipped | header rejected |
+| `ProxyHeader` | a struct with public fields | derefs to `ProxyFields`; clones share it |
+| `X-Forwarded-*` headers behind the PROXY protocol | `-For`, `-Host` and `-Proto` removed | all removed |
 | Thread-per-core on Compio | HTTP/1.1 | every listener kind but vsock |
 | The `compio` feature | replaces the Tokio server | adds Compio; `Backend::Tokio` and `multi_threaded` stay |
 | Thread-per-core server | `tako-rs-server-pt`, `per-thread` feature | always built into `tako-rs-server` |
