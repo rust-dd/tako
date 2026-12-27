@@ -82,6 +82,18 @@ impl Receiver {
     }
   }
 
+  /// Drops the pongs in front of `buf`, for a handler that may never ask for them.
+  pub(crate) fn skip_pongs(&self, buf: &mut BytesMut) {
+    while self.header.is_none()
+      && let Ok(Some(header)) = parse_header(buf, self.limits.max_frame_size)
+      && header.opcode == OpCode::Pong
+      && let end = header.header_len + header.len as usize
+      && end <= buf.len()
+    {
+      buf.advance(end);
+    }
+  }
+
   /// Drops the message in progress, for a connection that reads nothing more.
   pub(crate) fn clear(&mut self) {
     self.header = None;

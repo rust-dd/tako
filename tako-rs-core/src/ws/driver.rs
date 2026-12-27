@@ -4,14 +4,18 @@ use std::future::Future;
 use std::pin::Pin;
 use std::task::Context;
 use std::task::Poll;
+use std::task::ready;
 use std::time::Duration;
 
 use super::CloseCode;
+use super::heartbeat::End;
+use super::heartbeat::Heartbeat;
 use super::runtime::Sleep;
 use super::runtime::sleep;
 use super::socket::Core;
 use crate::router::Locality;
 use crate::rt;
+use crate::server_support::Linger;
 use crate::server_support::Watch;
 use crate::server_support::guard;
 
@@ -30,19 +34,24 @@ pub(crate) struct Driver<L: Locality, F> {
   shared: L::Cell<Core>,
   handler: Option<Pin<Box<F>>>,
   lifetime: Option<Sleep>,
+  heartbeat: Option<Heartbeat>,
   shutdown: Option<Watch>,
   close_timer: Option<Sleep>,
+  linger: Option<Linger>,
   phase: Phase,
 }
 
 impl<L: Locality, F: Future<Output = ()>> Driver<L, F> {
   pub(crate) fn new(shared: L::Cell<Core>, handler: F, max_lifetime: Option<Duration>) -> Self {
+    let keep_alive = L::lock(&shared).keep_alive();
     Self {
       shared,
       handler: Some(Box::pin(handler)),
       lifetime: max_lifetime.map(sleep),
+      heartbeat: keep_alive.map(Heartbeat::new),
       shutdown: None,
       close_timer: None,
+      linger: None,
       phase: Phase::Running,
     }
   }
@@ -73,6 +82,17 @@ impl<L: Locality, F: Future<Output = ()>> Driver<L, F> {
         .shutdown
         .as_mut()
         .is_some_and(|shutdown| shutdown.triggered(cx))
+  }
+
+  fn peer_is_gone(&mut self, cx: &mut Context<'_>) -> bool {
+    let Some(heartbeat) = &mut self.heartbeat else {
+      return false;
+    };
+    let Poll::Ready(end) = heartbeat.poll::<L>(&self.shared, cx) else {
+      return false;
+    };
+    self.heartbeat = None;
+    end == End::Silent
   }
 
   fn poll_handler(&mut self, cx: &mut Context<'_>) -> Poll<()> {
@@ -120,13 +140,11 @@ impl<L: Locality, F: Future<Output = ()>> Driver<L, F> {
       return Poll::Ready(());
     }
     let mut core = L::lock(&self.shared);
-    let done = match core.poll_write_out(cx) {
-      Poll::Pending => return Poll::Pending,
-      Poll::Ready(Err(_)) => true,
-      Poll::Ready(Ok(())) => core.poll_shutdown(cx).is_ready(),
-    };
-    if !done {
-      return Poll::Pending;
+    if self.linger.is_none() && ready!(core.poll_write_out(cx)).is_ok() {
+      self.linger = Some(core.linger());
+    }
+    if let Some(linger) = &mut self.linger {
+      ready!(core.poll_finish(linger, cx));
     }
     drop(core);
     self.phase = Phase::Done;
@@ -140,7 +158,9 @@ impl<L: Locality, F: Future<Output = ()>> Future for Driver<L, F> {
   fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
     let this = &mut *self;
     loop {
-      if matches!(this.phase, Phase::Running | Phase::Detached) && this.lifetime_over(cx) {
+      if matches!(this.phase, Phase::Running | Phase::Detached)
+        && (this.lifetime_over(cx) || this.peer_is_gone(cx))
+      {
         this.close(CloseCode::GOING_AWAY);
       }
       let step = match this.phase {

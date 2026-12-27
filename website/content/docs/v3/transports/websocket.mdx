@@ -82,6 +82,12 @@ When the handler returns and no `WebSocket` handle is left, tako closes the
 connection with code 1000. A handler that panics closes it with 1011, and the
 panic is logged once at error level.
 
+After its own close frame, the server drops what the client still sends until the
+client closes, is quiet for a second, or 5 seconds are over. A connection that is
+closed with input unread is reset, and a reset can destroy the last messages on
+their way. After an error of the client, such as a message that is too large, the
+server drops at most 64 KiB more.
+
 ## Server shutdown
 
 WebSocket sessions participate in the listener's shutdown on both runtimes and
@@ -144,6 +150,7 @@ handler runs:
 | `.read_buffer_size(n)` | 4 KiB | Least room for one read, from 1 byte to 64 KiB; the buffer grows with incoming frame data. |
 | `.write_buffer_size(n)` | 64 KiB | Queued bytes past which `send()` writes at once. |
 | `.upgrade_timeout(d)` | none | Give up if the server never hands over the upgraded connection. |
+| `.keep_alive(d)` | none | Ping a client that was silent for `d`, and close with 1001 when it stays silent for another `d`. |
 | `.max_lifetime(d)` | none | Close with 1001 once the connection has been open this long. |
 
 The 1 MiB frame and message caps bound what one connection can make the server
@@ -173,13 +180,26 @@ async fn chat(req: Request) -> impl Responder {
     .max_message_size(8 << 20)
     .allowed_origins(["https://app.example.com"])
     .upgrade_timeout(Duration::from_secs(10))
+    .keep_alive(Duration::from_secs(30))
     .max_lifetime(Duration::from_secs(3600))
 }
 ```
 
-Pings are answered while the handler reads. To detect idle peers, send your own
-pings from the handler; `max_lifetime` caps the total lifetime and does not
-detect idle peers.
+Pings from the client are answered while the handler reads.
+
+### Clients that are gone
+
+A phone that loses its network closes nothing, and the server learns of it only
+when a write fails, which can take many minutes. `.keep_alive(period)` finds such
+clients, and its pings keep a quiet connection open in proxies that close idle ones
+(often after 60 seconds). Every byte from the client counts as a sign of life, and
+so does output that a full socket takes again, so a client that downloads a large
+message slowly stays connected. One that stops reading does not.
+
+It works for every handler: tako also looks for the answer when the handler only
+sends or is busy. When the client is gone, the handler is dropped, as with
+`max_lifetime`. Work that has to finish belongs in a task of its own. A handler that
+reads gets the pongs from `recv()` as `Message::Pong` and can ignore them.
 
 ## TLS listeners
 

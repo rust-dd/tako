@@ -39,6 +39,8 @@ pub use upgrades::UpgradeRegistry;
 pub(crate) use upgrades::UpgradeSession;
 pub use upgrades::UpgradeSupervisor;
 #[cfg(feature = "ws")]
+pub(crate) use wire::Linger;
+#[cfg(feature = "ws")]
 pub(crate) use wire::Writer;
 
 #[cfg(target_os = "linux")]
