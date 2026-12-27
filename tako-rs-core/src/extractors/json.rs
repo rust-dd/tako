@@ -216,20 +216,12 @@ where
     let mut buf = Vec::with_capacity(hint);
     match write::to_writer(&mut buf, &self.0) {
       Ok(()) => {
-        JSON_SIZE_HINT.set(next_size_hint(hint, buf.len()));
+        JSON_SIZE_HINT.set(next_size_hint(hint, buf.len() + write::escape::SLACK));
         let mut res = crate::responder::new_response(TakoBody::from(buf));
         res.headers_mut().insert(http::header::CONTENT_TYPE, JSON);
         res
       }
-      Err(err) => {
-        let mut res = Response::new(crate::body::TakoBody::from(err.to_string()));
-        *res.status_mut() = StatusCode::INTERNAL_SERVER_ERROR;
-        res.headers_mut().insert(
-          http::header::CONTENT_TYPE,
-          HeaderValue::from_static(mime::TEXT_PLAIN_UTF_8.as_ref()),
-        );
-        res
-      }
+      Err(err) => (StatusCode::INTERNAL_SERVER_ERROR, err.to_string()).into_response(),
     }
   }
 }

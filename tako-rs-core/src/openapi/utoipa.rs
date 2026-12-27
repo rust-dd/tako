@@ -2,7 +2,6 @@
 //! [`OpenApiJson`].
 
 use http::Method;
-use http::StatusCode;
 pub use tako_rs_macros::utoipa_routes as routes;
 pub use utoipa::Modify;
 pub use utoipa::OpenApi;
@@ -11,7 +10,7 @@ pub use utoipa::ToSchema;
 pub use utoipa::openapi;
 use utoipa::openapi::path::HttpMethod;
 
-use crate::body::TakoBody;
+use crate::extractors::json::Json;
 use crate::handler::Handler;
 use crate::responder::Responder;
 use crate::router::Router;
@@ -78,17 +77,7 @@ pub struct OpenApiJson(pub openapi::OpenApi);
 
 impl Responder for OpenApiJson {
   fn into_response(self) -> Response {
-    match serde_json::to_vec(&self.0) {
-      Ok(buf) => {
-        let mut res = Response::new(TakoBody::from(buf));
-        res.headers_mut().insert(
-          http::header::CONTENT_TYPE,
-          http::HeaderValue::from_static("application/json"),
-        );
-        res
-      }
-      Err(err) => (StatusCode::INTERNAL_SERVER_ERROR, err.to_string()).into_response(),
-    }
+    Json(self.0).into_response()
   }
 }
 
@@ -101,14 +90,10 @@ impl Responder for OpenApiYaml {
   fn into_response(self) -> Response {
     match self.0.to_yaml() {
       Ok(yaml) => {
-        let mut res = Response::new(TakoBody::from(yaml));
-        res.headers_mut().insert(
-          http::header::CONTENT_TYPE,
-          http::HeaderValue::from_static("application/x-yaml"),
-        );
-        res
+        let content_type = http::HeaderValue::from_static("application/x-yaml");
+        ([(http::header::CONTENT_TYPE, content_type)], yaml).into_response()
       }
-      Err(err) => (StatusCode::INTERNAL_SERVER_ERROR, err.to_string()).into_response(),
+      Err(err) => (http::StatusCode::INTERNAL_SERVER_ERROR, err.to_string()).into_response(),
     }
   }
 }

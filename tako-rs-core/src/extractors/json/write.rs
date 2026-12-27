@@ -10,6 +10,7 @@ use serde_json::ser::CompactFormatter;
 use serde_json::ser::Formatter;
 
 mod compound;
+pub(super) mod escape;
 mod key;
 mod text;
 
@@ -19,12 +20,9 @@ use text::contents;
 use text::string;
 use text::unsigned;
 
-/// `serde_json`'s struct names for `RawValue` and an arbitrary-precision `Number`, whose one field
-/// is their JSON text.
-const RAW_TOKENS: [&str; 2] = [
-  "$serde_json::private::RawValue",
-  "$serde_json::private::Number",
-];
+/// How the names of the structs begin that `serde_json` and `sonic-rs` pass JSON text in, as their
+/// one field.
+const RAW: [&str; 2] = ["$serde_json::private::", "$sonic_rs::"];
 
 pub(crate) fn to_writer<T: ?Sized + Serialize>(out: &mut Vec<u8>, value: &T) -> Result<(), Error> {
   value.serialize(Writer(out))
@@ -258,7 +256,7 @@ impl<'a> ser::Serializer for Writer<'a> {
 
   #[inline]
   fn serialize_struct(self, name: &'static str, _len: usize) -> Result<Compound<'a>, Error> {
-    if RAW_TOKENS.contains(&name) {
+    if RAW.iter().any(|raw| name.starts_with(raw)) {
       return Ok(Compound::open(self.0, Shape::Raw));
     }
     Ok(Compound::open(self.0, Shape::Object))
