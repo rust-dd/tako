@@ -56,8 +56,8 @@ async fn options_in_router_state_apply() {
 }
 
 #[tokio::test]
-async fn process_global_options_apply() {
+async fn process_global_options_do_not_apply() {
   get_or_init_state(|| limited(10));
   let mut req = upload();
-  assert!(GraphQLRequest::from_request(&mut req).await.is_err());
+  assert!(GraphQLRequest::from_request(&mut req).await.is_ok());
 }

@@ -1,5 +1,5 @@
-//! Process-global state with one slot per type; prefer
-//! [`Router::with_state`](crate::router::Router::with_state) for router-scoped values.
+//! Process-global state with one slot per type, for code that runs outside a request. Handlers
+//! read their router's state, from [`Router::with_state`](crate::router::Router::with_state).
 //!
 //! # Examples
 //!
@@ -44,8 +44,6 @@ static GLOBAL_STATE: LazyLock<SccHashMap<TypeId, StateSlot>> = LazyLock::new(Scc
 
 thread_local! {
   static INITIALIZING: RefCell<Vec<TypeId>> = const { RefCell::new(Vec::new()) };
-  /// This thread's handles to the global values it read; a set slot never changes.
-  static SEEN: RefCell<Vec<(TypeId, Erased)>> = const { RefCell::new(Vec::new()) };
 }
 
 /// A stored `T` behind a count of the thread that looked it up, so cloning and dropping it on a
@@ -116,33 +114,20 @@ impl<T: PartialEq> PartialEq for StateRef<T> {
   }
 }
 
-/// The `T` a request reads: its router's, else the process-global one, each counted per thread.
+/// The `T` a request reads from its router's state, counted per thread.
 pub fn lookup<T: Send + Sync + 'static>(extensions: &http::Extensions) -> Option<StateRef<T>> {
-  extensions
-    .get::<Arc<RouterState>>()
-    .and_then(|state| state.get_ref::<T>())
-    .or_else(get_state_ref::<T>)
+  extensions.get::<Arc<RouterState>>()?.get_ref::<T>()
 }
 
-fn get_state_ref<T: Send + Sync + 'static>() -> Option<StateRef<T>> {
-  let id = TypeId::of::<T>();
-  let seen = SEEN.try_with(|seen| {
-    let seen = seen.borrow();
-    seen
-      .iter()
-      .find(|(seen, _)| *seen == id)
-      .map(|(_, value)| value.clone())
-  });
-  let value = match seen {
-    Ok(Some(value)) => value,
-    Ok(None) => {
-      let value = StateRef::erase(get_state::<T>()?);
-      let _ = SEEN.try_with(|seen| seen.borrow_mut().push((id, value.clone())));
-      value
-    }
-    Err(_) => return get_state::<T>().map(StateRef::new),
-  };
-  StateRef::unerase(value)
+/// Reads the `T` that configures a request: its own extension, else its router's state.
+pub fn configured<T: Send + Sync + 'static, R>(
+  extensions: &http::Extensions,
+  read: impl FnOnce(&T) -> R,
+) -> Option<R> {
+  match extensions.get::<T>() {
+    Some(own) => Some(read(own)),
+    None => lookup::<T>(extensions).map(|inherited| read(&inherited)),
+  }
 }
 
 struct InitializationGuard;

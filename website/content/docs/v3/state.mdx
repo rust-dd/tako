@@ -1,6 +1,6 @@
 ---
 title: State
-description: Share database pools, configuration, and handles with handlers via per-router State<T> or process-global state in Tako.
+description: Share database pools, configuration, and handles with handlers with per-router State<T>, and with code outside requests.
 category: guide
 since: 2.0.0
 status: stable
@@ -9,22 +9,17 @@ crate: tako-rs-core
 
 # State
 
-Tako gives handlers access to shared application state — database
-pools, configuration, signal arbiters, queue handles — through two
-mechanisms:
+Handlers share application state — database pools, configuration,
+signal arbiters, queue handles — through their router.
+`Router::with_state(value)` stores one value per type, and `State<T>`
+reads it. Two routers in one process can hold different values of the
+same type, and neither sees the other's.
 
-- **Per-router state** via `Router::with_state(value)`. Each `Router`
-  carries its own typed store, so two routers in the same process can
-  hold different values of the same type.
-- **Process-global state** via `tako::state::{get_or_init_state, get_state}`.
-  The store is keyed by `TypeId`, so there is only one slot per `T` per
-  process.
+Code that runs outside a request can use the
+[process-global store](#process-global-state) instead. `State<T>` does not
+read that one.
 
-The `State<T>` extractor reads from the per-router store first and
-falls back to the process-global store, so most code only needs to
-care about one of the two paths at a time.
-
-## Per-router state (recommended)
+## Per-router state
 
 ```rust
 use tako::Method;
@@ -57,10 +52,10 @@ fn main() -> Result<(), ServerError> {
 
 `with_state` writes into the router's `Arc<RouterState>`. The
 `State<T>` extractor surfaces the stored value as a `tako::state::StateRef<T>`,
-which derefs to `T`; a missing value answers `500`. Values must be
+which derefs to `T`. When the router has no `T`, the request gets a `500` and the
+log names the missing type. Values must be
 `Clone + Send + Sync + 'static`, on [local routers](/docs/v3/local-router) too.
-When no caller ever invoked `with_state`, the router skips attaching its state
-to requests.
+A router that has never held a value does not attach its state to requests.
 
 Each worker thread keeps its own handle to every value it has read, so
 extracting `State<T>` takes no lock and changes no reference count that other
@@ -122,15 +117,41 @@ admin_server.trigger();
 admin_server.wait()?;
 ```
 
-Both routers carry an `AppConfig`, but the values differ. A nested router
-keeps its own state too: `nest` layers the child's store over the parent's.
+Both routers carry an `AppConfig`, but the values differ.
+
+## Nested routers
+
+A nested router keeps its own state. Its routes read the child's `T` first, and
+the parent's where the child has none; a sibling's is never read:
+
+```rust
+let mut users = Router::new();
+users.with_state(Limits { page: 20 });
+users.get("/users", list_users); // Limits { page: 20 }, DbPool of `root`
+
+let mut orders = Router::new();
+orders.get("/orders", list_orders); // Limits { page: 100 }, DbPool of `root`
+
+let mut root = Router::new();
+root.with_state(db_pool);
+root.with_state(Limits { page: 100 });
+root.nest("/api", users);
+root.nest("/api", orders);
+```
+
+The extractors' own settings follow the same order. `MultipartConfig`,
+`IpAddrConfig`, `UriPartsConfig` and `GraphQLOptions` are read from the
+request's extensions if a middleware put one there, then from the child router,
+then from its parent.
+
 See [Server](/docs/v3/server#starting-and-stopping) for `start`, `trigger`
 and `wait`.
 
 ## Process-global state
 
-The global store is useful when you don't have a `Router` in hand
-(background tasks, signal handlers, queue workers):
+The global store is for code that has no `Router` in hand, such as background
+tasks, signal handlers and queue workers. It holds one value per type for the
+whole process:
 
 ```rust
 use tako::state::{get_or_init_state, get_state};
@@ -148,9 +169,9 @@ if let Some(counter) = get_state::<Counter>() {
 
 `get_or_init_state` stores the value its closure returns the first time
 a `T` is requested and returns the stored `Arc<T>` afterwards;
-`get_state::<T>()` returns `Option<Arc<T>>`. Because the store is global
-and keyed by `TypeId`, there is one value per type per process. Reach for
-`with_state` whenever the value belongs to a single router.
+`get_state::<T>()` returns `Option<Arc<T>>`. A handler that needs such a value
+calls `get_state` too, or the router gets its own:
+`router.with_state(Counter(0))`.
 
 See [`examples/with-state`](https://github.com/rust-dd/tako/tree/v3/examples/with-state)
 for a runnable demonstration.

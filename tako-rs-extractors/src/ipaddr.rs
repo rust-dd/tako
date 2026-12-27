@@ -54,8 +54,8 @@ use tako_rs_core::types::Request;
 #[doc(alias = "ipaddr")]
 pub struct IpAddr(pub StdIpAddr);
 
-/// Trusted proxies, read from a request extension, then `Router::with_state`, then a
-/// process-global value from `get_or_init_state`. The default trusts nothing.
+/// Trusted proxies, read from a request extension, else from `Router::with_state`.
+/// The default trusts nothing.
 #[derive(Debug, Clone, Default)]
 pub struct IpAddrConfig {
   pub trusted_proxies: Vec<StdIpAddr>,
@@ -148,23 +148,13 @@ impl IpAddr {
     extensions: &http::Extensions,
     headers: &http::HeaderMap,
   ) -> Result<Self, IpAddrError> {
-    let peer = peer_ip_from_extensions(extensions);
-
-    let inherited = tako_rs_core::state::lookup::<IpAddrConfig>(extensions);
-    let cfg = extensions.get::<IpAddrConfig>().or(inherited.as_deref());
-    let trust_headers = match (peer.as_ref(), cfg.as_ref()) {
-      (Some(p), Some(cfg)) => cfg.is_trusted(p),
-      _ => false,
-    };
-
-    if trust_headers
-      && let Some(cfg) = cfg.as_ref()
-      && let Some(ip) = Self::parse_forwarded_headers(headers, cfg)
-    {
-      return Ok(Self(ip));
-    }
-
-    peer.map(Self).ok_or(IpAddrError::NoIpFound)
+    let peer = peer_ip_from_extensions(extensions).ok_or(IpAddrError::NoIpFound)?;
+    let forwarded = tako_rs_core::state::configured(extensions, |cfg: &IpAddrConfig| {
+      (cfg.is_trusted(&peer))
+        .then(|| Self::parse_forwarded_headers(headers, cfg))
+        .flatten()
+    });
+    Ok(Self(forwarded.flatten().unwrap_or(peer)))
   }
 
   fn parse_forwarded_headers(

@@ -1,9 +1,9 @@
-//! Per-router typed state; `State<T>` reads it before falling back to the process-global
-//! [`get_state`](crate::state::get_state).
+//! Per-router typed state, which `State<T>` reads.
 
 use std::any::TypeId;
 use std::cell::RefCell;
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
 
@@ -42,6 +42,8 @@ pub struct RouterState {
   parents: Vec<Arc<RouterState>>,
   /// A per-thread handle's target, which every call reaches instead.
   forward: Option<Forward>,
+  /// Set by the first insert, so that requests skip a state that has never held a value.
+  used: AtomicBool,
   placeholder: bool,
 }
 
@@ -74,6 +76,11 @@ impl RouterState {
     self.placeholder
   }
 
+  /// Whether a value was ever inserted; not for a handle or a layered state.
+  pub(crate) fn used(&self) -> bool {
+    self.used.load(Ordering::Acquire)
+  }
+
   pub(crate) fn layered(child: Arc<Self>, parent: Arc<Self>) -> Self {
     Self {
       parents: vec![child, parent],
@@ -99,6 +106,7 @@ impl RouterState {
       return forward.target.insert(value);
     }
     self.inner.upsert_sync(TypeId::of::<T>(), Arc::new(value));
+    self.used.store(true, Ordering::Release);
     VERSION.fetch_add(1, Ordering::Release);
   }
 

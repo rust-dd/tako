@@ -1,7 +1,6 @@
 use std::sync::Arc;
 
-/// Multipart limits, read from a request extension, then `Router::with_state`, then a
-/// process-global value registered with `get_or_init_state`.
+/// Multipart limits, read from a request extension, else from `Router::with_state`.
 #[derive(Debug, Clone)]
 pub struct MultipartConfig {
   /// Whole-request body cap in bytes. Typed extraction also applies `BodyLimit`, using
@@ -83,12 +82,7 @@ impl MultipartConfig {
   }
 
   pub(crate) fn lookup(req_ext: &http::Extensions) -> MultipartConfig {
-    if let Some(cfg) = req_ext.get::<MultipartConfig>() {
-      return cfg.clone();
-    }
-    tako_rs_core::state::lookup::<MultipartConfig>(req_ext)
-      .map(|cfg| (*cfg).clone())
-      .unwrap_or_default()
+    tako_rs_core::state::configured(req_ext, Self::clone).unwrap_or_default()
   }
 
   pub(crate) fn content_type_ok(&self, ct: Option<&str>) -> bool {

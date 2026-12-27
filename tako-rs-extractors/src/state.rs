@@ -1,5 +1,4 @@
-//! `State<T>`: the router's `T` from `Router::with_state`, else the process-global `T` from
-//! `get_or_init_state`, behind a [`StateRef`] that derefs to it.
+//! `State<T>`: the router's `T` from `Router::with_state`, behind a [`StateRef`] that derefs to it.
 //!
 //! # Examples
 //!
@@ -26,7 +25,7 @@ use tako_rs_core::state::StateRef;
 use tako_rs_core::state::lookup;
 use tako_rs_core::types::Request;
 
-/// Rejects with 500 when neither the router nor the process holds a `T`.
+/// Rejects with 500 when neither the route's router nor one it is nested in holds a `T`.
 pub struct State<T>(pub StateRef<T>);
 
 impl<T> Clone for State<T> {
@@ -35,11 +34,35 @@ impl<T> Clone for State<T> {
   }
 }
 
+/// No `T` for a [`State<T>`]. The type is logged, not sent.
 #[derive(Debug)]
-pub struct MissingState;
+pub struct MissingState {
+  type_name: &'static str,
+}
+
+impl MissingState {
+  fn of<T>() -> Self {
+    Self {
+      type_name: std::any::type_name::<T>(),
+    }
+  }
+}
+
+impl std::fmt::Display for MissingState {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    write!(
+      f,
+      "the router has no state of type {}; add it with `Router::with_state`",
+      self.type_name
+    )
+  }
+}
+
+impl std::error::Error for MissingState {}
 
 impl Responder for MissingState {
   fn into_response(self) -> tako_rs_core::types::Response {
+    tracing::error!("{self}");
     tako_rs_core::responder::FrameworkGenerated::mark(
       (
         http::StatusCode::INTERNAL_SERVER_ERROR,
@@ -48,6 +71,12 @@ impl Responder for MissingState {
         .into_response(),
     )
   }
+}
+
+fn found<T: Send + Sync + 'static>(
+  extensions: &http::Extensions,
+) -> Result<State<T>, MissingState> {
+  (lookup::<T>(extensions).map(State)).ok_or_else(MissingState::of::<T>)
 }
 
 impl<'a, T> FromRequest<'a> for State<T>
@@ -61,7 +90,7 @@ where
   fn from_request(
     req: &'a mut Request,
   ) -> impl core::future::Future<Output = core::result::Result<Self, Self::Error>> + Send + 'a {
-    futures_util::future::ready(lookup::<T>(req.extensions()).map(Self).ok_or(MissingState))
+    futures_util::future::ready(found(req.extensions()))
   }
 }
 
@@ -76,6 +105,6 @@ where
   fn from_request_parts(
     parts: &'a mut Parts,
   ) -> impl core::future::Future<Output = core::result::Result<Self, Self::Error>> + Send + 'a {
-    futures_util::future::ready(lookup::<T>(&parts.extensions).map(Self).ok_or(MissingState))
+    futures_util::future::ready(found(&parts.extensions))
   }
 }

@@ -99,14 +99,14 @@ async fn read_global(
 }
 
 #[tokio::test]
-async fn state_falls_back_to_the_process_global_value() {
+async fn state_does_not_read_the_process_global_value() {
   tako::state::get_or_init_state(|| GlobalOnly("global"));
 
   let mut router = Router::new();
   router.get("/g", read_global);
 
   let resp = router.dispatch(make_req(Method::GET, "/g")).await;
-  assert_eq!(body_str(resp).await, "global");
+  assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
 }
 
 #[tokio::test]

@@ -328,10 +328,7 @@ impl<M: Mode> Router<M> {
     {
       return Some(route.per_thread.state(state));
     }
-    self
-      .has_router_state
-      .load(Ordering::Acquire)
-      .then(|| self.per_thread.state(&self.router_state))
+    (self.router_state.used()).then(|| self.per_thread.state(&self.router_state))
   }
 }
 
