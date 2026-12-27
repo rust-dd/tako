@@ -172,6 +172,18 @@ the total shutdown past the global drain budget.
 ceiling. Raise `drain_timeout` too if you need a longer overall drain window.
 </Callout>
 
+### Certificate chains
+
+Until a client has proved its address, a QUIC server may send only three times
+what it received, often 3,600 bytes. A certificate chain that does not fit costs
+the handshake one more round trip. The chain is therefore sent compressed to
+clients that offer it, as browsers do: Let's Encrypt's own ECDSA chain takes 2,365
+bytes instead of 3,644, and the handshake 54 ms instead of 110 ms over a line with
+a round trip of 50 ms. A client that comes back within two weeks shows a token and
+has no such limit.
+
+Serve only the certificates a client needs, without the root, and prefer ECDSA.
+
 ### Clients that change address
 
 A QUIC connection survives a change of the client's address: a phone that moves

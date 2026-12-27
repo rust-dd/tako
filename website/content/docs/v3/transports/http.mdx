@@ -301,6 +301,12 @@ Use an ECDSA P-256 certificate if your clients allow it. A connection with a ful
 handshake and one request took 0.15 ms of CPU time with it and 0.70 ms with an
 RSA-2048 one, measured on Arm Linux; resumed sessions need no signature.
 
+With the `certificate-compression` feature, which `http3` turns on, TLS 1.3
+clients that offer it get the certificate chain compressed (RFC 8879), with Brotli
+or zlib. The chains of eight large sites shrink by 22% to 39%. A
+`TlsCert::rustls` config keeps its own settings. The feature adds about 1 MB to a
+binary without the compression plugin, so `tls` alone leaves it off.
+
 Mutual TLS is a `ClientAuth` policy (`Optional` or `Required`) attached with
 `.with_client_auth(...)` to any variant but `rustls`, whose config keeps its own.
 Clone the `TlsCert` to serve the same certificate on several listeners. See
