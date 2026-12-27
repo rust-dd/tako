@@ -30,6 +30,7 @@
 
 use http::StatusCode;
 use prost::Message;
+use tako_rs_core::body::SharedBuf;
 use tako_rs_core::extractors::Entries;
 use tako_rs_core::extractors::FromRequest;
 use tako_rs_core::extractors::Ready;
@@ -37,8 +38,8 @@ use tako_rs_core::extractors::body::collect_body;
 use tako_rs_core::responder::Responder;
 use tako_rs_core::types::Request;
 
-/// A message decoded from an `application/x-protobuf` or `application/protobuf` body; the
-/// route's body limit applies.
+/// A message decoded from an `application/x-protobuf` or `application/protobuf` body, whose
+/// memory its `Bytes` fields share; the route's body limit applies.
 #[doc(alias = "protobuf")]
 pub struct Protobuf<T>(pub T);
 
@@ -119,7 +120,7 @@ where
         .await
         .map_err(ProtobufError::BodyReadError)?;
 
-      let data = T::decode(&body_bytes[..])
+      let data = T::decode(SharedBuf::new(&body_bytes))
         .map_err(|e| ProtobufError::ProtobufDecodeError(e.to_string()))?;
 
       Ok(Protobuf(data))

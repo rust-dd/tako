@@ -193,6 +193,10 @@ parameters) and rejects everything else with
 `Responder`, encoding the message back out with
 `Content-Type: application/x-protobuf`.
 
+A `bytes` field that `prost` declares as `Bytes` shares the memory of the request
+body instead of a copy of its own, here and in gRPC messages. Copy such a field
+before keeping it for long, or it keeps the whole body in memory.
+
 ```rust
 use prost::Message;
 use tako::extractors::protobuf::Protobuf;

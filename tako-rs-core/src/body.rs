@@ -47,9 +47,12 @@ use crate::types::BoxBody;
 use crate::types::BoxError;
 
 mod channel;
+mod shared;
 
 pub use channel::BodyAborted;
 pub use channel::BodySender;
+#[doc(hidden)]
+pub use shared::SharedBuf;
 
 /// `Full`, `Empty`, connection-fed request bodies and data followed by trailers are stored
 /// unboxed; any other body is boxed.
