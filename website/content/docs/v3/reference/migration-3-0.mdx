@@ -256,10 +256,11 @@ See [Middleware](/docs/v3/middleware#named-middleware).
 not box a future per request the way a `Middleware` does. Most bundled
 middleware are now hooks, and so are the CORS and compression plugins and the
 in-memory rate limiter. Only those a request may have to wait for stay
-`Middleware`: `Timeout`, `HmacSignature`, `JsonSchema`, sessions, idempotency,
-`Csrf` with a store, `JwtAuth` with a key provider or an introspection, and
-`Healthcheck` with probes. All are registered as before, with `.wrap(..)`,
-`.middleware(x.into_middleware())` or `.plugin(..)`.
+`Middleware`: `Timeout`, `HmacSignature`, `JsonSchema`, idempotency, `Csrf` with a
+token store, sessions with a store other than `MemorySessionStore`, `JwtAuth` with
+a key provider or an introspection, and `Healthcheck` with probes. All are
+registered as before, with `.wrap(..)`, `.middleware(x.into_middleware())` or
+`.plugin(..)`.
 Middleware that only works on the request before the handler and on the
 response after it can move to `Hook`. See
 [Hooks](/docs/v3/middleware#hooks).

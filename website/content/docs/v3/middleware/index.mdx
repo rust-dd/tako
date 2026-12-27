@@ -122,9 +122,9 @@ router.wrap(Tag("v1"));
 `wrap` takes any `Storable<M>`: a `Middleware<M>`, a [hook](#hooks), or a
 configuration, which it prepares once into the layer that runs. Most bundled
 middleware are hooks. The exceptions are those a request may have to wait for:
-`Timeout`, `HmacSignature`, `JsonSchema`, `SessionMiddleware`, `Csrf` with a
-store, `JwtAuth` with a key provider or an introspection, and `Healthcheck` with
-probes.
+`Timeout`, `HmacSignature`, `JsonSchema`, `Csrf` with a token store,
+`SessionMiddleware` with a store other than `MemorySessionStore`, `JwtAuth` with
+a key provider or an introspection, and `Healthcheck` with probes.
 
 ### `IntoMiddleware`
 

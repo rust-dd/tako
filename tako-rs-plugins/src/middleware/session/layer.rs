@@ -1,3 +1,4 @@
+use std::any::Any;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -5,8 +6,12 @@ use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
-use http::HeaderValue;
+use futures_util::FutureExt;
 use http::StatusCode;
+use http::header::SET_COOKIE;
+use tako_rs_core::extractors::Entries;
+use tako_rs_core::middleware::After;
+use tako_rs_core::middleware::Hook;
 use tako_rs_core::middleware::IntoMiddleware;
 use tako_rs_core::middleware::Middleware;
 use tako_rs_core::middleware::Next;
@@ -17,12 +22,12 @@ use tako_rs_core::router::Mode;
 use tako_rs_core::types::Request;
 use tako_rs_core::types::Response;
 
+use super::cookie::Cookie;
 use super::cookie::SameSite;
-use super::cookie::build_cookie;
-use super::cookie::build_expired_cookie;
 use super::cookie::extract_cookie_value;
 use super::data::Session;
 use super::save;
+use super::save::Loaded;
 use super::save::Saved;
 use super::store::SessionStoreHandle;
 use super::store::SessionTtl;
@@ -31,14 +36,14 @@ use crate::stores::StoreResult;
 use crate::stores::memory::MemorySessionStore;
 use crate::stores::runtime;
 
-struct Config {
-  cookie_name: String,
+pub(super) struct Config {
   ttl: SessionTtl,
-  path: String,
-  domain: Option<String>,
-  secure: bool,
-  http_only: bool,
-  same_site: SameSite,
+  pub(super) cookie_name: String,
+  pub(super) path: String,
+  pub(super) domain: Option<String>,
+  pub(super) secure: bool,
+  pub(super) http_only: bool,
+  pub(super) same_site: SameSite,
 }
 
 /// Backend failures answer 503 without details. Shared backends compare Unix timestamps for
@@ -58,8 +63,8 @@ impl SessionMiddleware {
   pub fn new() -> Self {
     Self {
       config: Config {
-        cookie_name: "tako_session".into(),
         ttl: SessionTtl::default(),
+        cookie_name: "tako_session".into(),
         path: "/".into(),
         domain: None,
         secure: true,
@@ -125,16 +130,20 @@ impl<S: SessionStore> SessionMiddleware<S> {
 }
 
 /// A [`SessionMiddleware`] that sweeps its store from its first request on.
-pub struct SessionLayer<S> {
-  config: Arc<Config>,
+pub struct SessionLayer<S>(Arc<Sessions<S>>);
+
+struct Sessions<S> {
+  ttl: SessionTtl,
+  cookie: Cookie,
   store: Arc<S>,
   started: AtomicBool,
 }
 
 impl<S: SessionStore> SessionMiddleware<S> {
-  fn prepare(self) -> SessionLayer<S> {
-    SessionLayer {
-      config: Arc::new(self.config),
+  fn prepare(self) -> Sessions<S> {
+    Sessions {
+      ttl: self.config.ttl,
+      cookie: Cookie::new(self.config),
       store: self.store,
       started: AtomicBool::new(false),
     }
@@ -149,7 +158,7 @@ impl<S: SessionStore> IntoMiddleware for SessionMiddleware<S> {
   + Send
   + Sync
   + 'static {
-    self.prepare().into_middleware()
+    SessionLayer(Arc::new(self.prepare())).into_middleware()
   }
 }
 
@@ -158,86 +167,104 @@ where
   SessionLayer<S>: Storable<M>,
 {
   fn into_step(self) -> Step<M> {
-    self.prepare().into_step()
+    let sessions = self.prepare();
+    if (&*sessions.store as &dyn Any).is::<MemorySessionStore>() {
+      Step::hook(InMemory(sessions))
+    } else {
+      SessionLayer(Arc::new(sessions)).into_step()
+    }
   }
 }
 
 impl<S: SessionStore, M: Mode> Middleware<M> for SessionLayer<S> {
-  fn call(&self, request: Request, next: Next<M>) -> impl Future<Output = Response> + 'static {
-    if !self.started.swap(true, Ordering::Relaxed) {
-      runtime::sweep(
-        &self.store,
-        Duration::from_secs(self.config.ttl.idle_secs.clamp(60, 3600)),
-        |store| Box::pin(async move { store.sweep().await }),
-      );
-    }
-    let config = self.config.clone();
-    let store = self.store.clone();
+  fn call(&self, mut request: Request, next: Next<M>) -> impl Future<Output = Response> + 'static {
+    let sessions = Arc::clone(&self.0);
     async move {
-      handle(request, next, &config, store.as_ref())
-        .await
-        .unwrap_or_else(runtime::unavailable)
+      let opened = match sessions.open(&mut request).await {
+        Ok(opened) => opened,
+        Err(error) => return runtime::unavailable(error),
+      };
+      let response = next.run(request).await;
+      let finished = sessions.finish(opened, response).await;
+      finished.unwrap_or_else(runtime::unavailable)
     }
   }
 }
 
-async fn handle<S: SessionStore, M: Mode>(
-  mut request: Request,
-  next: Next<M>,
-  config: &Config,
-  store: &S,
-) -> StoreResult<Response> {
-  let found = match extract_cookie_value(&request, &config.cookie_name) {
-    Some(id) => save::load(store, &config.ttl, id).await?,
-    None => None,
-  };
-  let (loaded, values) =
-    found.map_or_else(Default::default, |(loaded, values)| (Some(loaded), values));
-  let session = Session::new(values);
-  request.extensions_mut().insert(session.clone());
-  let mut response = next.run(request).await;
-  if session.is_destroyed() {
-    if let Some(loaded) = loaded {
-      save::remove(store, loaded).await?;
-    }
-    let cookie = build_expired_cookie(
-      &config.cookie_name,
-      &config.path,
-      config.domain.as_deref(),
-      config.secure,
-      config.http_only,
-      config.same_site,
-    );
-    response
-      .headers_mut()
-      .append(http::header::SET_COOKIE, HeaderValue::from_str(&cookie)?);
-    return Ok(response);
+/// Sessions in a [`MemorySessionStore`], whose operations are ready on their first poll.
+struct InMemory<S>(Sessions<S>);
+
+const NEVER_WAITS: &str = "the in-memory session store never waits";
+
+impl<S: SessionStore, M: Mode> Hook<M> for InMemory<S> {
+  type Carry = Opened;
+
+  const ENTRIES: Entries = Entries::NONE;
+
+  fn before(&self, request: &mut Request) -> Result<Opened, Response> {
+    let opened = self.0.open(request).now_or_never();
+    opened.expect(NEVER_WAITS).map_err(runtime::unavailable)
   }
-  let (id, max_age) = match save::save(store, &config.ttl, &session, loaded).await? {
-    Saved::As { id, max_age } => (id, max_age),
-    Saved::Skipped => return Ok(response),
-    Saved::Refused => {
-      let reason = "The session was changed by another request";
-      return Ok((StatusCode::CONFLICT, reason).into_response());
-    }
-  };
-  for cookie in session.take_cookies() {
-    response
-      .headers_mut()
-      .append(http::header::SET_COOKIE, cookie);
+
+  fn after(&self, opened: Opened, response: Response) -> After<M> {
+    let finished = self.0.finish(opened, response).now_or_never();
+    let response = finished.expect(NEVER_WAITS);
+    After::Ready(response.unwrap_or_else(runtime::unavailable))
   }
-  let cookie = build_cookie(
-    &config.cookie_name,
-    &id,
-    &config.path,
-    config.domain.as_deref(),
-    max_age,
-    config.secure,
-    config.http_only,
-    config.same_site,
-  );
-  response
-    .headers_mut()
-    .append(http::header::SET_COOKIE, HeaderValue::from_str(&cookie)?);
-  Ok(response)
+}
+
+/// A request's session, and what was stored of it before.
+struct Opened {
+  session: Session,
+  loaded: Option<Loaded>,
+}
+
+impl<S: SessionStore> Sessions<S> {
+  /// Loads the session that the request's cookie names, or starts an empty one.
+  async fn open(&self, request: &mut Request) -> StoreResult<Opened> {
+    if !self.started.load(Ordering::Relaxed) && !self.started.swap(true, Ordering::Relaxed) {
+      runtime::sweep(
+        &self.store,
+        Duration::from_secs(self.ttl.idle_secs.clamp(60, 3600)),
+        |store| Box::pin(async move { store.sweep().await }),
+      );
+    }
+    let found = match extract_cookie_value(request, &self.cookie.name) {
+      Some(id) => save::load(&*self.store, &self.ttl, id).await?,
+      None => None,
+    };
+    let (loaded, values) =
+      found.map_or_else(Default::default, |(loaded, values)| (Some(loaded), values));
+    let session = Session::new(values);
+    request.extensions_mut().insert(session.clone());
+    Ok(Opened { session, loaded })
+  }
+
+  /// Stores what the request did to its session and sends the cookies.
+  async fn finish(&self, opened: Opened, mut response: Response) -> StoreResult<Response> {
+    let Opened { session, loaded } = opened;
+    let store = &*self.store;
+    if session.is_destroyed() {
+      if let Some(loaded) = loaded {
+        save::remove(store, loaded).await?;
+      }
+      let cookie = self.cookie.expired()?;
+      response.headers_mut().append(SET_COOKIE, cookie);
+      return Ok(response);
+    }
+    let (id, max_age) = match save::save(store, &self.ttl, &session, loaded).await? {
+      Saved::As { id, max_age } => (id, max_age),
+      Saved::Skipped => return Ok(response),
+      Saved::Refused => {
+        let reason = "The session was changed by another request";
+        return Ok((StatusCode::CONFLICT, reason).into_response());
+      }
+    };
+    let headers = response.headers_mut();
+    for cookie in session.take_cookies() {
+      headers.append(SET_COOKIE, cookie);
+    }
+    headers.append(SET_COOKIE, self.cookie.of(&id, max_age)?);
+    Ok(response)
+  }
 }
