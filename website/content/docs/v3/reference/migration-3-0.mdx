@@ -74,6 +74,7 @@ guides first, up to [2.6](/docs/v2/reference/migration-2-6), then the
 | gzip and DEFLATE | flate2 on miniz_oxide | flate2 on zlib-rs, and an encoder of tako's own at level 1 |
 | Compression with `enable_stream(true)` | ignores `min_size` for a body without `Content-Length`; sends after every frame | keeps to `min_size` where the length is known; sends when no more is ready |
 | `ETag` middleware and a body of unknown length | read to its end first; over `max_bytes` it answers `500` | passes as it is, without an `ETag` |
+| An idempotency store that fails after the handler has run | `503` and a free key, so a retry runs the handler again | the response goes out and is stored later; until then a retry gets a `409` |
 | Concurrent changes to one session | the last response replaces all of the data | changes to different keys are kept; a second change to one key gets a `409` |
 | A session nobody stored anything in | created on the first request | not created, no cookie |
 | `SessionStore` | an update keeps the version | every write changes the version; new `touch` |

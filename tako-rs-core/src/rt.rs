@@ -56,6 +56,18 @@ pub fn spawn(future: impl Future<Output = ()> + Send + 'static) {
   tokio::spawn(future);
 }
 
+/// Like [`spawn`], from a `Drop` that may come after the runtime, which drops `future` too.
+pub fn spawn_from_drop(future: impl Future<Output = ()> + Send + 'static) {
+  #[cfg(feature = "compio")]
+  if on_compio() {
+    compio::runtime::spawn(future).detach();
+    return;
+  }
+  if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+    runtime.spawn(future);
+  }
+}
+
 thread_local! {
   static WORKER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }

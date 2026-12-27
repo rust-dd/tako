@@ -292,6 +292,12 @@ Behavior:
 - Replays within the TTL return the cached result immediately.
 - Reusing a key with a *different* payload returns `409 Conflict` (when
   `verify_payload` is on).
+- A client that leaves while the handler runs cancels it and frees the key. Once
+  the handler has run, its response is stored even if the client is gone.
+- A store that fails before the handler runs gives a `503`. If it fails
+  afterwards, the client gets its response, and tako tries to store it four more
+  times within 27 seconds. Until then, or until the lease ends, a retry gets a
+  `409` rather than running the handler again.
 
 Bodies are buffered to compute a stable signature and to cache the response;
 `max_request_body_bytes` and `max_cached_body_bytes` bound that buffering.

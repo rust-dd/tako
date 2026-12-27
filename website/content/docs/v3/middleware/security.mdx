@@ -104,7 +104,11 @@ write:
   expired meanwhile gets the same `409`. It cannot restore the session, and it
   sends no session cookie. If it changed nothing, its response goes out without a
   session cookie.
-- `Session::destroy` removes the session whatever other requests write to it.
+- `Session::destroy` removes the session whatever other requests write to it. Only
+  a request that rotates the id at the same moment keeps it, under the new id.
+- A store that fails after the handler has run turns the response into a `503`, or
+  the client would not know that its changes are lost. A request that changed
+  nothing gets its response.
 
 A request sees the session as it was when the request started, so a value
 computed from a key another request changes meanwhile is not noticed unless
