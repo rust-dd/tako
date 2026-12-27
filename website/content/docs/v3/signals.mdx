@@ -123,23 +123,35 @@ Dropping it changes nothing.
 
 A signal carries strings, so a request with a listener builds them for each
 event something listens to, and runs through the router's full pipeline. Code that only needs the method, the
-route, the status and the duration of each request can use `Router::observe`,
+route, the outcome and the duration of each request can use `Router::observe`,
 which allocates nothing:
 
 ```rust
 router.observe(|done| {
   let route = done.route.unwrap_or("unmatched");
-  tracing::debug!(method = %done.method, route, status = %done.status, elapsed = ?done.elapsed);
+  tracing::debug!(method = %done.method, route, outcome = ?done.outcome, elapsed = ?done.elapsed);
 });
 ```
 
 The closure runs on the request's worker and must not block. It sees each
-request once, when the answer is ready, with the status the client gets: after
-the error handlers and the `request.completed` hooks. A timed-out request is
-reported with the status of its timeout answer, although it has no
-`request.completed`. Two kinds of requests are not reported: those whose client
-leaves before the answer is ready, and those whose handler panics, because the
-server answers these with 500 outside the router.
+request once, when the router is done with it:
+
+| `Outcome` | The request |
+|---|---|
+| `Answered(status)` | has its answer, after the error handlers and the `request.completed` hooks. A timed-out request has the status of its timeout answer |
+| `Panicked` | had a handler or a middleware that panicked. The server answers with 500 |
+| `Abandoned` | was dropped before its answer was ready: its client reset the stream or the connection, or the server closed the connection |
+
+`outcome.status()` gives the status the client gets, `None` for an abandoned
+request. Neither a panicked nor an abandoned request has a `request.completed`.
+
+An HTTP/1.1 client that only closes its side of the connection may still read the
+answer, so its request goes on, and is abandoned when
+[`half_close_timeout`](/docs/v3/transports/http) ends it.
+
+`Router::observe_start` calls a closure with the method and the route of each
+request that starts. Every start has one end, so the difference is the number of
+requests in progress.
 
 Observers of a nested router see every request of the router it is nested in,
 as its signal handlers do. The [metrics plugin](/docs/v3/middleware/metrics) is

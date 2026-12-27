@@ -4,6 +4,7 @@ use std::sync::Weak;
 
 use anyhow::Result;
 use http::Method;
+use http::StatusCode;
 use parking_lot::Mutex;
 use tako_rs_core::plugins::TakoPlugin;
 use tako_rs_core::router::Completed;
@@ -17,7 +18,10 @@ use tako_rs_core::signals::ids;
 /// Turns completed requests and connection signals into metric updates; methods run on the
 /// request's worker or the signal bus and must not block.
 pub trait MetricsBackend: Send + Sync + 'static {
-  /// Called once per request whose response is ready, whether or not a route matched.
+  /// Called when a request starts, with its route if one matched.
+  fn on_request_started(&self, _method: &Method, _route: Option<&str>) {}
+
+  /// Called once per request that started, however it ended.
   fn on_request_completed(&self, request: &Completed<'_>);
 
   fn on_connection_opened(&self, signal: &Signal);
@@ -91,6 +95,10 @@ struct Observer<B> {
 }
 
 impl<B: MetricsBackend> Observer<B> {
+  fn started(&self, method: &Method, route: Option<&str>) {
+    self.backend.on_request_started(method, route);
+  }
+
   fn completed(&self, request: &Completed<'_>) {
     self.backend.on_request_completed(request);
   }
@@ -102,10 +110,12 @@ impl<B: MetricsBackend, M: Mode> TakoPlugin<M> for MetricsPlugin<B> {
   }
 
   fn setup(&self, router: &Router<M>) -> Result<()> {
-    let observer = Observer {
+    let observer = Arc::new(Observer {
       backend: self.backend.clone(),
       _connections: self.connections(),
-    };
+    });
+    let starts = Arc::clone(&observer);
+    router.observe_start(move |method, route| starts.started(method, route));
     router.observe(move |request| observer.completed(request));
     Ok(())
   }
@@ -127,6 +137,11 @@ pub(super) fn transport_label(signal: &Signal) -> &'static str {
 /// The route template, or `unmatched`: raw paths would let scanners create unbounded series.
 pub(super) fn route_label(route: Option<&str>) -> &str {
   route.unwrap_or("unmatched")
+}
+
+/// The status the client gets, or `aborted` for a request without an answer.
+pub(super) fn status_label(status: Option<StatusCode>) -> String {
+  status.map_or_else(|| "aborted".to_owned(), |status| status.as_str().to_owned())
 }
 
 /// The method, or `_OTHER` for one that is neither standard nor a route's: clients can make up

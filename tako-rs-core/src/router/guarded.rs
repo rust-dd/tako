@@ -6,7 +6,6 @@ use std::ptr::NonNull;
 use std::sync::Arc;
 use std::task::Context;
 use std::task::Poll;
-use std::task::ready;
 use std::time::Instant;
 
 use http::Method;
@@ -14,6 +13,7 @@ use http::Method;
 use super::Mode;
 use super::Router;
 use super::dispatch::empty_status_response;
+use super::observe::Observed;
 use super::timeout::Limit;
 use crate::middleware::Started;
 use crate::route::Route;
@@ -36,7 +36,7 @@ impl<M: Mode> Held<M> for Arc<Arc<Router<M>>> {
   }
 }
 
-/// The route of a guarded request, and when it started if an observer asks.
+/// The route of a guarded request, and when it started while an observer waits for its end.
 pub(crate) struct Guard<M: Mode> {
   route: NonNull<Route<M>>,
   /// The request is a HEAD, which a GET route answers too.
@@ -48,23 +48,50 @@ pub(crate) struct Guard<M: Mode> {
 unsafe impl<M: Mode> Send for Guard<M> where Route<M>: Sync {}
 
 impl<M: Mode> Guard<M> {
-  pub(super) fn new(route: &Route<M>, head: bool, observed: bool) -> Self {
+  pub(super) fn new(route: &Route<M>, head: bool, started: Option<Instant>) -> Self {
     Self {
       route: NonNull::from(route),
       head,
-      started: observed.then(Instant::now),
+      started,
     }
+  }
+
+  /// # Safety
+  ///
+  /// The guard must come from `router`.
+  unsafe fn resume<'a>(&mut self, router: &'a Router<M>) -> (&'a Route<M>, Option<Observed<'a>>) {
+    // SAFETY: the route is one of `router`'s, which cannot drop or change it while it is shared.
+    let route = unsafe { self.route.as_ref() };
+    let observed = self.started.take().map(|at| {
+      let method = if self.head {
+        &Method::HEAD
+      } else {
+        &route.method
+      };
+      router.resume_observed(method, Some(&route.path), at)
+    });
+    (route, observed)
   }
 }
 
 pin_project_lite::pin_project! {
   /// A started request, then what its router does with the response.
-  pub(crate) struct Guarded<M: Mode, R> {
+  pub(crate) struct Guarded<M: Mode, R: Held<M>> {
     #[pin]
     pending: Started<M>,
     router: R,
     guard: Guard<M>,
     limit: Limit,
+  }
+
+  impl<M: Mode, R: Held<M>> PinnedDrop for Guarded<M, R> {
+    fn drop(this: Pin<&mut Self>) {
+      let this = this.project();
+      if this.guard.started.is_some() {
+        // SAFETY: by `new`, the guard comes from this router.
+        drop(unsafe { this.guard.resume(this.router.router()) });
+      }
+    }
   }
 }
 
@@ -90,28 +117,26 @@ impl<M: Mode, R: Held<M>> Future for Guarded<M, R> {
   fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Response> {
     let mut this = self.project();
     let router = this.router.router();
-    // SAFETY: by `new`, the route is one of `router`'s, which cannot drop or change it while
-    // it is shared.
-    let route = unsafe { this.guard.route.as_ref() };
-    let response = if let Poll::Ready(response) = this.pending.as_mut().poll(cx) {
-      response
-    } else {
-      let (scope, Some(after)) = router.timeout_of(Some(route)) else {
-        return Poll::Pending;
-      };
-      ready!(this.limit.poll(after, cx));
+    // SAFETY: by `new`, the guard comes from this router.
+    let (route, observed) = unsafe { this.guard.resume(router) };
+    let polled = if let Poll::Ready(response) = this.pending.as_mut().poll(cx) {
+      Poll::Ready(response)
+    } else if let (scope, Some(after)) = router.timeout_of(Some(route))
+      && this.limit.poll(after, cx).is_ready()
+    {
       // The handler is dropped before its replacement answer is made.
       this.pending.set(Started::never());
-      empty_status_response(scope.timeout_status)
+      Poll::Ready(empty_status_response(scope.timeout_status))
+    } else {
+      Poll::Pending
+    };
+    let Poll::Ready(response) = polled else {
+      this.guard.started = observed.map(Observed::pause);
+      return Poll::Pending;
     };
     let response = router.maybe_apply_error_handler(response);
-    if let Some(started) = this.guard.started {
-      let method = if this.guard.head {
-        &Method::HEAD
-      } else {
-        &route.method
-      };
-      router.report(method, Some(&route.path), response.status(), started);
+    if let Some(observed) = observed {
+      observed.answered(response.status());
     }
     Poll::Ready(response)
   }

@@ -20,6 +20,7 @@ pub mod prometheus_backend {
   use prometheus::Opts;
   use prometheus::Registry;
   use prometheus::core::Collector;
+  use tako_rs_core::Method;
   use tako_rs_core::router::Completed;
   use tako_rs_core::signals::Signal;
 
@@ -104,6 +105,10 @@ pub mod prometheus_backend {
   }
 
   impl MetricsBackend for Arc<PrometheusMetricsBackend> {
+    fn on_request_started(&self, _method: &Method, _route: Option<&str>) {
+      self.requests.start();
+    }
+
     fn on_request_completed(&self, request: &Completed<'_>) {
       self.requests.record(request);
     }

@@ -12,6 +12,7 @@ use super::Chain;
 use super::Guard;
 use super::Mode;
 use super::Router;
+use super::observe::Observed;
 use crate::conn_info::ConnInfo;
 use crate::extractors::Entries;
 use crate::extractors::body::BodyLimit;
@@ -182,14 +183,19 @@ impl<M: Mode> Router<M> {
     chain: Option<Arc<Chain<M>>>,
     req: Request,
   ) -> Dispatch<M> {
-    let guard = Guard::new(route, *req.method() == Method::HEAD, self.observers.any());
+    let head = *req.method() == Method::HEAD;
+    let method = if head { &Method::HEAD } else { &route.method };
+    let observed = (self.observers.any()).then(|| self.start_observed(method, Some(&route.path)));
     let started = match chain {
       Some(chain) => Self::start_chain(chain, req),
       None => Started::Handler {
         future: route.handler.call(req),
       },
     };
-    Dispatch::Guarded(started, guard)
+    Dispatch::Guarded(
+      started,
+      Guard::new(route, head, observed.map(Observed::pause)),
+    )
   }
 
   #[inline(never)]
