@@ -862,6 +862,8 @@ async fn ticker(req: Request) -> impl Responder {
 - `WebSocket` takes the session's locality as a parameter, `WebSocket<Shared>`
   by default, so code that names the type keeps working.
 - GraphQL subscriptions over WebSocket build with the `compio` feature too.
+- One connection runs up to 100 GraphQL operations at a time, whose messages take
+  up to 1 MiB together. `GraphQLSubscription::operation_limits` sets both.
 - A message in progress counts toward the
   [memory budget](/docs/v3/deployment#memory-budget). Without room for it the
   connection closes with 1013, and with 1008 when the message arrives too slowly.
