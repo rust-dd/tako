@@ -57,6 +57,7 @@ guides first, up to [2.6](/docs/v2/reference/migration-2-6), then the
 | `TraceContext`'s ids and `to_header()` | `String` | `TraceId`, `SpanId` and `HeaderValue` |
 | `method` label of a request without a route | whatever the client sent | `_OTHER` unless it is a standard method |
 | `MetricsBackend` | `on_request_completed` and `on_route_request_completed` take a `Signal` | one `on_request_completed`, which takes a `Completed` |
+| `Signal::metadata` | `HashMap` | `Arc<HashMap>`, shared by the signal's clones; `Signal::meta` adds to it |
 | Timed-out requests in the metrics | missing | counted, with the status of the timeout answer |
 | Timeouts | counted from the start of the request | counted from its first wait |
 | Socket activation | `ListenFds` returns Tokio sockets | `ListenFds` returns std sockets for `listen` |

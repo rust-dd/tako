@@ -12,7 +12,7 @@ use super::emit_queue_signal;
 use super::pending::PendingJob;
 use super::runtime::QueueInner;
 #[cfg(feature = "signals")]
-use super::signal_ids;
+use crate::signals::Event;
 
 pub(crate) async fn worker_loop(inner: Arc<QueueInner>) {
   let mut processed = 0;
@@ -76,7 +76,7 @@ pub(crate) async fn worker_loop(inner: Arc<QueueInner>) {
       tracing::warn!("No handler for job '{}', moving to DLQ", pending_job.name);
       #[cfg(feature = "signals")]
       emit_queue_signal(
-        signal_ids::QUEUE_JOB_DEAD_LETTER,
+        Event::JobDeadLetter,
         &pending_job.name,
         pending_job.id,
         pending_job.attempt + 1,
@@ -93,7 +93,7 @@ pub(crate) async fn worker_loop(inner: Arc<QueueInner>) {
 
     #[cfg(feature = "signals")]
     emit_queue_signal(
-      signal_ids::QUEUE_JOB_STARTED,
+      Event::JobStarted,
       &pending_job.name,
       pending_job.id,
       pending_job.attempt,
@@ -128,13 +128,13 @@ pub(crate) async fn worker_loop(inner: Arc<QueueInner>) {
       inflight.job.take();
       drop(inflight);
       #[cfg(feature = "signals")]
-      emit_queue_signal(signal_ids::QUEUE_JOB_COMPLETED, &name, id, attempt).await;
+      emit_queue_signal(Event::JobCompleted, &name, id, attempt).await;
       continue;
     }
 
     #[cfg(feature = "signals")]
     emit_queue_signal(
-      signal_ids::QUEUE_JOB_FAILED,
+      Event::JobFailed,
       &pending_job.name,
       pending_job.id,
       pending_job.attempt,
@@ -163,7 +163,7 @@ pub(crate) async fn worker_loop(inner: Arc<QueueInner>) {
 
         #[cfg(feature = "signals")]
         emit_queue_signal(
-          signal_ids::QUEUE_JOB_RETRYING,
+          Event::JobRetrying,
           &pending_job.name,
           pending_job.id,
           next_attempt,
@@ -173,7 +173,7 @@ pub(crate) async fn worker_loop(inner: Arc<QueueInner>) {
         let Some(run_after) = Instant::now().checked_add(delay) else {
           #[cfg(feature = "signals")]
           emit_queue_signal(
-            signal_ids::QUEUE_JOB_DEAD_LETTER,
+            Event::JobDeadLetter,
             &pending_job.name,
             pending_job.id,
             next_attempt,
@@ -211,7 +211,7 @@ pub(crate) async fn worker_loop(inner: Arc<QueueInner>) {
 
         #[cfg(feature = "signals")]
         emit_queue_signal(
-          signal_ids::QUEUE_JOB_DEAD_LETTER,
+          Event::JobDeadLetter,
           &pending_job.name,
           pending_job.id,
           pending_job.attempt + 1,

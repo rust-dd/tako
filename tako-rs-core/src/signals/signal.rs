@@ -23,13 +23,16 @@ pub mod ids {
   pub const ROUTE_REQUEST_COMPLETED: &str = "route.request.completed";
 }
 
+type Metadata = HashMap<Cow<'static, str>, String, BuildHasher>;
+
 /// A named event with string metadata, emitted through a
 /// [`SignalArbiter`](super::SignalArbiter).
 #[derive(Clone, Debug, Default)]
 pub struct Signal {
   /// For example `request.started` or `metrics.tick`.
   pub id: Cow<'static, str>,
-  pub metadata: HashMap<Cow<'static, str>, String, BuildHasher>,
+  /// Shared by the clones of a signal, so each listener gets one cheaply.
+  pub metadata: Arc<Metadata>,
 }
 
 impl Signal {
@@ -38,7 +41,7 @@ impl Signal {
   pub fn new(id: impl Into<Cow<'static, str>>) -> Self {
     Self {
       id: id.into(),
-      metadata: HashMap::with_hasher(BuildHasher::default()),
+      metadata: Arc::default(),
     }
   }
 
@@ -47,13 +50,16 @@ impl Signal {
   pub fn with_capacity(id: impl Into<Cow<'static, str>>, capacity: usize) -> Self {
     Self {
       id: id.into(),
-      metadata: HashMap::with_capacity_and_hasher(capacity, BuildHasher::default()),
+      metadata: Arc::new(HashMap::with_capacity_and_hasher(
+        capacity,
+        BuildHasher::default(),
+      )),
     }
   }
 
   #[inline]
   pub fn meta(mut self, key: impl Into<Cow<'static, str>>, value: impl Into<String>) -> Self {
-    self.metadata.insert(key.into(), value.into());
+    Arc::make_mut(&mut self.metadata).insert(key.into(), value.into());
     self
   }
 
@@ -65,10 +71,7 @@ impl Signal {
   ) -> Self {
     Self {
       id: id.into(),
-      metadata: metadata
-        .into_iter()
-        .map(|(key, value)| (Cow::Owned(key), value))
-        .collect(),
+      metadata: Arc::new(owned(metadata)),
     }
   }
 
@@ -77,13 +80,16 @@ impl Signal {
   pub fn from_payload<P: SignalPayload>(payload: &P) -> Self {
     Self {
       id: Cow::Borrowed(payload.id()),
-      metadata: payload
-        .to_metadata()
-        .into_iter()
-        .map(|(key, value)| (Cow::Owned(key), value))
-        .collect(),
+      metadata: Arc::new(owned(payload.to_metadata())),
     }
   }
+}
+
+fn owned(metadata: HashMap<String, String, BuildHasher>) -> Metadata {
+  metadata
+    .into_iter()
+    .map(|(key, value)| (Cow::Owned(key), value))
+    .collect()
 }
 
 /// A typed event, turned into a [`Signal`] by [`Signal::from_payload`].

@@ -1,5 +1,7 @@
+use crate::signals::Event;
 use crate::signals::Signal;
 use crate::signals::SignalArbiter;
+use crate::signals::app_signals;
 
 /// Ids of the signals the queue emits on the app arbiter.
 pub mod signal_ids {
@@ -11,9 +13,12 @@ pub mod signal_ids {
   pub const QUEUE_JOB_DEAD_LETTER: &str = "queue.job.dead_letter";
 }
 
-pub(crate) async fn emit_queue_signal(id: &'static str, name: &str, job_id: u64, attempt: u32) {
+pub(crate) async fn emit_queue_signal(event: Event, name: &str, job_id: u64, attempt: u32) {
+  if !app_signals().hears(event) {
+    return;
+  }
   SignalArbiter::emit_app(
-    Signal::with_capacity(id, 3)
+    Signal::with_capacity(event.id(), 3)
       .meta("name", name)
       .meta("id", job_id.to_string())
       .meta("attempt", attempt.to_string()),
