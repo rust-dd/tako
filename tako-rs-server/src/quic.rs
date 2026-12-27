@@ -143,7 +143,6 @@ pub(crate) async fn serve<A: App, S: Socket, L: Locality>(
     grace: app.grace().min(config.drain_timeout),
     drain_timeout: config.drain_timeout,
     retry: config.h3_use_retry,
-    max_connections: config.max_connections,
     windows: flow::Windows::new(config),
   };
   let mut driver =

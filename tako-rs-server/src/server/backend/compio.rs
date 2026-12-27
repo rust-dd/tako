@@ -14,11 +14,11 @@ use crate::server::bind::Serve;
 use crate::server::bind::Socket;
 use crate::server::error::WorkerError;
 use crate::server::error::WorkerErrorKind;
-use crate::server::handle::Supervisor;
 use crate::server::per_core::WorkerListener;
 use crate::server::run::Context;
 use crate::server::socket::for_http;
 use crate::server::socket::without_nagle;
+use crate::server::supervisor::Supervisor;
 
 /// Compio: a completion-based runtime per core, on `io_uring`, IOCP or kqueue.
 #[derive(Debug, Clone, Copy, Default)]

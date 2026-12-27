@@ -13,11 +13,12 @@ use super::balance::Balancer;
 use super::balance::WorkerBalance;
 use super::bind::Bound;
 use super::error::WorkerError;
+use super::error::WorkerErrorKind;
 use super::handle::ServerError;
 use super::handle::ServerHandle;
-use super::handle::Supervisor;
 use super::listen::Address;
 use super::listen::Spec;
+use super::supervisor::Supervisor;
 use crate::serve::mode::ServeMode;
 
 /// Thread-per-core settings and listeners on runtime `B`.
@@ -159,7 +160,7 @@ impl<B: Runtime> ServerBuilder<ThreadPerCore<B>> {
       super::socket::warn_reuseport_platform_once();
     }
     let mut workers = split(bound, mode.workers, |bound| mode.balancers(bound));
-    let supervisor = Supervisor::new(mode.workers, notices);
+    let supervisor = Supervisor::new(mode.workers, notices, ctx.config.drain_timeout);
     let config = Arc::clone(&ctx.config);
     let mut threads = Vec::with_capacity(mode.workers);
     for (id, listeners) in workers.drain(..).enumerate() {
@@ -171,12 +172,12 @@ impl<B: Runtime> ServerBuilder<ThreadPerCore<B>> {
         }
         B::run_worker(id, listeners, ctx, &worker_supervisor)
       };
-      threads.push(spawn_worker(id, run, &supervisor)?);
+      threads.extend(spawn_worker(id, run, &supervisor));
     }
-    let started = supervisor.wait_started();
+    let handle = ServerHandle::new(supervisor, addrs, &config, threads).started()?;
+    let addrs = handle.local_addrs();
     tracing::info!("tako listening on {addrs:?} with {} workers", mode.workers);
-    let handle = ServerHandle::new(supervisor, addrs, &config, threads);
-    started.map(|()| handle)
+    Ok(handle)
   }
 }
 
@@ -199,12 +200,13 @@ fn split<B: Runtime, X>(
   per_worker
 }
 
-/// Starts worker `id`'s thread; a panic is reported as that worker's failure.
+/// Starts worker `id`'s thread; a panic is reported as that worker's failure, and so is a thread
+/// the system refused.
 fn spawn_worker(
   id: usize,
   run: impl FnOnce() -> Result<(), WorkerError> + Send + 'static,
   supervisor: &Arc<Supervisor>,
-) -> Result<std::thread::JoinHandle<()>, ServerError> {
+) -> Option<std::thread::JoinHandle<()>> {
   let reporter = Arc::clone(supervisor);
   let body = move || {
     let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(run))
@@ -215,7 +217,10 @@ fn spawn_worker(
     .name(format!("tako-worker-{id}"))
     .spawn(body)
     .map_err(|error| {
-      supervisor.stop_all();
-      ServerError::from(error)
+      supervisor.finished(
+        id,
+        Err(WorkerError::new(id, WorkerErrorKind::Startup, error)),
+      );
     })
+    .ok()
 }

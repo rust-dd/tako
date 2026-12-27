@@ -15,6 +15,8 @@ use quinn_proto::Incoming;
 use tako_rs_core::router::Locality;
 use tako_rs_core::rt;
 use tako_rs_core::rt::Sleep;
+use tokio::sync::OwnedSemaphorePermit;
+use tokio::sync::Semaphore;
 
 use super::ConnectionConfig;
 use super::TaskSet;
@@ -52,7 +54,6 @@ pub(super) struct Settings {
   pub(super) grace: Duration,
   pub(super) drain_timeout: Duration,
   pub(super) retry: bool,
-  pub(super) max_connections: Option<usize>,
   pub(super) windows: Windows,
 }
 
@@ -64,6 +65,8 @@ struct Slot<C> {
   dirty: bool,
   /// QUIC is done with it.
   drained: bool,
+  /// Its share of `max_connections`.
+  _place: Option<OwnedSemaphorePermit>,
 }
 
 /// One UDP socket's QUIC endpoint and every connection on it, with the application on them.
@@ -84,6 +87,7 @@ pub(super) struct Driver<A: App, S, St, L: Locality> {
   armed: Option<Instant>,
   tasks: TaskSet<L>,
   router: Option<Router>,
+  places: Option<Arc<Semaphore>>,
   /// The order of a turn. What spent the budget goes to the end, so the rest comes first next.
   work: [Work; 3],
   ready: Arc<Ready>,
@@ -131,6 +135,7 @@ impl<A: App, S: Socket, St: Future<Output = ()>, L: Locality> Driver<A, S, St, L
       armed: None,
       tasks: TaskSet::new(),
       router: seat.router,
+      places: seat.places,
       work: [Work::Handlers, Work::Tasks, Work::Streams],
       ready: seat.ready,
       woken: Vec::new(),
@@ -240,11 +245,8 @@ impl<A: App, S: Socket, St: Future<Output = ()>, L: Locality> Driver<A, S, St, L
 
   fn incoming(&mut self, now: Instant, incoming: Incoming, cx: &mut Context<'_>) {
     self.response.clear();
-    let full = self
-      .settings
-      .max_connections
-      .is_some_and(|max| self.live >= max);
-    if self.shutdown.is_some() || full {
+    let place = self.places.clone().map(Semaphore::try_acquire_owned);
+    if self.shutdown.is_some() || matches!(place, Some(Err(_))) {
       let transmit = self.endpoint.refuse(incoming, &mut self.response);
       self
         .udp
@@ -290,6 +292,7 @@ impl<A: App, S: Socket, St: Future<Output = ()>, L: Locality> Driver<A, S, St, L
           timer: None,
           dirty: false,
           drained: false,
+          _place: place.and_then(Result::ok),
         };
         mark(&mut self.dirty, handle.0, &mut slot);
         self.conns[handle.0] = Some(Box::new(slot));
