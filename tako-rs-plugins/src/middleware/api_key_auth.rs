@@ -46,6 +46,8 @@ use tako_rs_core::router::Mode;
 use tako_rs_core::types::Request;
 use tako_rs_core::types::Response;
 
+use crate::check;
+
 /// Scans every candidate; timing can reveal a key's length but not its contents.
 pub(super) fn constant_time_contains(input: &[u8], candidates: &[Vec<u8>]) -> bool {
   let mut found = Choice::from(0u8);
@@ -108,17 +110,24 @@ pub struct ApiKeyAuth {
 }
 
 impl ApiKeyAuth {
+  /// Panics on an empty key, or one with white space around it.
+  #[track_caller]
   pub fn new(key: impl Into<String>) -> Self {
     Self::from_keys([key])
   }
 
+  /// Panics on an empty key, or one with white space around it.
+  #[track_caller]
   pub fn from_keys<I>(keys: I) -> Self
   where
     I: IntoIterator,
     I::Item: Into<String>,
   {
-    let keys = keys.into_iter().map(|key| key.into().into_bytes());
-    Self::build(keys.collect(), None)
+    let mut known = Vec::new();
+    for key in keys {
+      known.push(check::secret("API key", key.into()).into_bytes());
+    }
+    Self::build(known, None)
   }
 
   pub fn with_verify<F>(f: F) -> Self
@@ -128,14 +137,18 @@ impl ApiKeyAuth {
     Self::build(Vec::new(), Some(Box::new(f)))
   }
 
+  /// Panics on an empty key, or one with white space around it.
+  #[track_caller]
   pub fn from_keys_with_verify<I, F>(keys: I, f: F) -> Self
   where
     I: IntoIterator,
     I::Item: Into<String>,
     F: Fn(&str) -> bool + Send + Sync + 'static,
   {
-    let keys = keys.into_iter().map(|key| key.into().into_bytes());
-    Self::build(keys.collect(), Some(Box::new(f)))
+    Self {
+      verify: Some(Box::new(f)),
+      ..Self::from_keys(keys)
+    }
   }
 
   fn build(keys: Vec<Vec<u8>>, verify: Option<ApiKeyVerifyFn>) -> Self {
@@ -148,18 +161,21 @@ impl ApiKeyAuth {
     auth.location(ApiKeyLocation::default())
   }
 
-  /// A header name that is not valid finds no key.
+  /// Panics on a header name that no header can have.
+  #[track_caller]
   pub fn location(mut self, location: ApiKeyLocation) -> Self {
-    let (header, query) = match location {
-      ApiKeyLocation::Header(header) => (Some(header), None),
+    (self.header, self.query) = match location {
+      ApiKeyLocation::Header(header) => (Some(check::header_name(header)), None),
       ApiKeyLocation::Query(query) => (None, Some(query)),
-      ApiKeyLocation::HeaderOrQuery(header, query) => (Some(header), Some(query)),
+      ApiKeyLocation::HeaderOrQuery(header, query) => {
+        (Some(check::header_name(header)), Some(query))
+      }
     };
-    self.header = header.and_then(|name| name.parse::<HeaderName>().ok());
-    self.query = query;
     self
   }
 
+  /// Panics on a name that no header can have.
+  #[track_caller]
   pub fn header_name(self, name: &'static str) -> Self {
     self.location(ApiKeyLocation::Header(name))
   }

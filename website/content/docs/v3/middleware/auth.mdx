@@ -20,6 +20,13 @@ This page covers the **middleware** that *guards* a route. To read already-parse
 credentials inside a handler (for example `JwtClaimsVerified<T>` produced by
 `JwtAuth`), see the [auth extractors](/docs/v3/extractors/auth).
 
+<Callout type="warn">
+  A static secret must not be empty: the constructors panic on one, because a
+  request with an empty key, token or password would get in. That way a variable
+  missing from the environment stops the start, not the protection. A verify
+  closure of your own needs the same check.
+</Callout>
+
 ## Basic auth
 
 RFC 7617 HTTP Basic. Configure a single user, multiple users, or a custom

@@ -47,7 +47,7 @@ impl CorsBuilder {
     Self(Config::default())
   }
 
-  /// Exact match against the `Origin` header value.
+  /// Allows one origin, such as `https://app.example.com`.
   #[inline]
   pub fn allow_origin(mut self, o: impl Into<String>) -> Self {
     self.0.origins.push(o.into());
@@ -82,8 +82,7 @@ impl CorsBuilder {
     self
   }
 
-  /// Adds a suffix-style origin match (e.g. `example.com` accepts every
-  /// subdomain). Combine with [`Self::allow_origin`] for hybrid policies.
+  /// Allows a host and every one below it, such as `example.com`, on any scheme and port.
   #[inline]
   pub fn allow_origin_suffix(mut self, suffix: impl Into<String>) -> Self {
     self
@@ -114,15 +113,18 @@ impl CorsBuilder {
   }
 
   /// Panics when [`Config::validate`] fails; [`Self::try_build`] returns the error instead.
-  #[inline]
+  #[track_caller]
   pub fn build(self) -> CorsPlugin {
-    self.try_build().expect("invalid CORS configuration")
+    match self.try_build() {
+      Ok(plugin) => plugin,
+      Err(error) => panic!("{error}"),
+    }
   }
 
   /// Builds the CORS plugin, returning an error on invalid configuration instead of panicking.
   #[inline]
   pub fn try_build(self) -> Result<CorsPlugin, CorsConfigError> {
-    self.0.validate()?;
-    Ok(CorsPlugin { cfg: self.0 })
+    let cfg = self.0.prepared()?;
+    Ok(CorsPlugin { cfg })
   }
 }

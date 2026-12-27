@@ -40,8 +40,10 @@ where
     }
   }
 
-  /// Sends a `:keepalive` comment whenever `period` passes without an event.
+  /// Sends a `:keepalive` comment whenever `period` passes without an event. Panics on zero.
+  #[track_caller]
   pub fn keep_alive(mut self, period: Duration) -> Self {
+    assert!(!period.is_zero(), "the keep-alive period must not be zero");
     self.keepalive = Some(period);
     self
   }

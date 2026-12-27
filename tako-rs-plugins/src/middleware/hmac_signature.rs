@@ -38,11 +38,14 @@ pub struct HmacSignature {
 }
 
 impl HmacSignature {
-  /// Expects a hex digest in `header`; bodies are capped at 1 MiB.
+  /// Expects a hex digest in `header`; bodies are capped at 1 MiB. Panics on an empty secret.
+  #[track_caller]
   pub fn new(header: HeaderName, secret: impl Into<Vec<u8>>) -> Self {
+    let secret = secret.into();
+    assert!(!secret.is_empty(), "the signature's secret is empty");
     Self {
       header,
-      key: HmacSha256::new_from_slice(&secret.into()).expect("HMAC takes a key of any length"),
+      key: HmacSha256::new_from_slice(&secret).expect("HMAC takes a key of any length"),
       max_body_bytes: 1024 * 1024,
       canonical: None,
       hex: true,

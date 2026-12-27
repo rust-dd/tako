@@ -126,6 +126,10 @@ middleware are hooks. The exceptions are those a request may have to wait for:
 `SessionMiddleware` with a store other than `MemorySessionStore`, `JwtAuth` with
 a key provider or an introspection, and `Healthcheck` with probes.
 
+A setting that can never work, such as an empty API key, a cookie name with a space
+or a CORS origin with a path, panics in the call that makes it, so the application
+does not start with it. The documentation of each method says what it refuses.
+
 ### `IntoMiddleware`
 
 The 2.x registration still compiles. Every bundled middleware and every

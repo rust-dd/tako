@@ -80,8 +80,10 @@ impl CircuitBreaker {
     self
   }
 
-  /// Clamped to 0.0–1.0; a failure ratio at or above it trips the breaker.
+  /// Clamped to 0.0–1.0; a failure ratio at or above it trips the breaker. Panics on NaN.
+  #[track_caller]
   pub fn failure_ratio(mut self, ratio: f32) -> Self {
+    assert!(!ratio.is_nan(), "the failure ratio must be a number");
     self.limits.failure_ratio = ratio.clamp(0.0, 1.0);
     self
   }

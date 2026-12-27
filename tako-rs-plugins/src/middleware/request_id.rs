@@ -13,6 +13,8 @@ use tako_rs_core::router::Mode;
 use tako_rs_core::types::Request;
 use tako_rs_core::types::Response;
 
+use crate::check;
+
 /// A request ID value that can be extracted from request extensions.
 #[derive(Debug, Clone)]
 pub struct RequestIdValue(pub Arc<str>);
@@ -51,8 +53,9 @@ impl RequestId {
   }
 
   /// Panics if `name` is not a valid header name.
+  #[track_caller]
   pub fn header_name(mut self, name: &'static str) -> Self {
-    self.header = HeaderName::from_bytes(name.as_bytes()).expect("valid request ID header name");
+    self.header = check::header_name(name);
     self
   }
 

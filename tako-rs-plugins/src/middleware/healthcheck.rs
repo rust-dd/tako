@@ -28,6 +28,8 @@ use tako_rs_core::router::Mode;
 use tako_rs_core::types::Request;
 use tako_rs_core::types::Response;
 
+use crate::check;
+
 type ProbeFn =
   Arc<dyn Fn() -> Pin<Box<dyn Future<Output = Result<(), String>> + Send>> + Send + Sync>;
 
@@ -83,25 +85,32 @@ impl Healthcheck {
     }
   }
 
+  /// Panics on a path that does not start with `/`.
+  #[track_caller]
   pub fn live_path(mut self, p: impl Into<String>) -> Self {
-    self.live_path = p.into();
+    self.live_path = endpoint(p.into());
     self
   }
 
+  /// Panics on a path that does not start with `/`.
+  #[track_caller]
   pub fn ready_path(mut self, p: impl Into<String>) -> Self {
-    self.ready_path = p.into();
+    self.ready_path = endpoint(p.into());
     self
   }
 
+  /// Panics on a path that does not start with `/`.
+  #[track_caller]
   pub fn drain_path(mut self, p: impl Into<String>) -> Self {
-    self.drain_path = p.into();
+    self.drain_path = endpoint(p.into());
     self
   }
 
   /// Expected `X-Drain-Token` for POST and DELETE on the drain path; without a token both
-  /// always get 401.
+  /// always get 401. Panics on an empty token, or one with white space around it.
+  #[track_caller]
   pub fn drain_token(mut self, t: impl Into<String>) -> Self {
-    self.drain_token = Some(t.into());
+    self.drain_token = Some(check::secret("drain token", t.into()));
     self
   }
 
@@ -130,6 +139,16 @@ impl Healthcheck {
       drained: self.drained.clone(),
     }
   }
+}
+
+#[track_caller]
+fn endpoint(path: String) -> String {
+  without_slash(&check::path(path)).to_owned()
+}
+
+/// `path` without one trailing slash, which some orchestrators append.
+fn without_slash(path: &str) -> &str {
+  path.strip_suffix('/').unwrap_or(path)
 }
 
 #[derive(Clone)]
@@ -173,8 +192,7 @@ impl Healthcheck {
   /// `None` for a request that is not for one of the endpoints.
   fn reply(&self, req: &Request) -> Option<Reply> {
     let path = req.uri().path();
-    // Ignore one trailing slash, which some orchestrators append.
-    let path = path.strip_suffix('/').unwrap_or(path);
+    let path = without_slash(path);
     let get = req.method() == Method::GET;
     if get && path == self.live_path {
       let alive = r#"{"status":"alive"}"#;

@@ -81,11 +81,15 @@ An allowed origin gets `Access-Control-Allow-Origin` and, when configured,
 allowed headers and `Access-Control-Max-Age` are only sent in answer to a
 preflight, because browsers read them nowhere else.
 
-Origin matching can also use `allow_origin_suffix(suffix)` or
-`allow_origin_predicate(closure)` for dynamic decisions, and
-`allow_private_network(true)` opts into the Private Network Access preflight.
-`try_build()` returns a `Result` instead of panicking on an invalid config
-(for example credentialed wildcards).
+`allow_origin` takes a scheme, a host and a port when it is not the default one.
+Without any origin or matcher, every origin is allowed. `allow_origin_suffix("example.com")`
+allows that host and every one below it, `allow_origin_predicate(closure)` decides
+per request, and `allow_private_network(true)` opts into the Private Network
+Access preflight.
+
+`build()` panics on a configuration that cannot work, such as credentials for
+every origin, `*` or a URL with a path as an origin. `try_build()` returns the
+`CorsConfigError` instead, for origins that come from outside the program.
 
 ## Compression
 
