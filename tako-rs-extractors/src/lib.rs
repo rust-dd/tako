@@ -42,6 +42,7 @@ pub mod state;
 #[cfg_attr(docsrs, doc(cfg(feature = "typed-header")))]
 pub mod typed_header;
 pub mod uri_parts;
+mod urlencoded;
 #[cfg(any(feature = "validator", feature = "garde"))]
 #[cfg_attr(docsrs, doc(cfg(any(feature = "validator", feature = "garde"))))]
 pub mod validate;
