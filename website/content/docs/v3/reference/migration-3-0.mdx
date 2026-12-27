@@ -86,6 +86,8 @@ guides first, up to [2.6](/docs/v2/reference/migration-2-6), then the
 | A session nobody stored anything in | created on the first request | not created, no cookie |
 | `SessionStore` | an update keeps the version | every write changes the version; new `touch` |
 | `FormBorrowed` with a body that is not UTF-8 | wrong bytes are replaced | a `400`, as from `Form` |
+| `MemoryPersistedQueryStore` | 1,024 queries of any size, all dropped when it is full | up to 16 MiB too, and the queries not used lately go first |
+| Violations a `JsonSchema` answer lists | all | up to 32, or the first one for a body over 64 KiB |
 | Features of the `cookie` crate that tako turns on | `private` and `signed` | `signed`; turn on `private` yourself to call `CookieJar::private` |
 | `TakoMultipart`, `TakoTypedMultipart<T, F>` | a lifetime parameter; read with `from_request` | no lifetime; handler arguments |
 | A form's parts | `multer::Field` | `tako::extractors::multipart::Field` |

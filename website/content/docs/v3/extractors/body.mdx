@@ -359,6 +359,13 @@ JSON is deserialized directly from the collected bytes; multipart options
 come from `attach_graphql_options`, else from router state. Empty bodies, invalid JSON, or non-UTF-8 raw queries return 400;
 size-limit failures return 413.
 
+With Apollo Persisted Queries a client sends the hash of a query in its place.
+`tako::graphql::apq::process(request, &store)` looks such a query up, and keeps
+the ones that clients send in full. `MemoryPersistedQueryStore` holds up to 1,024
+queries and 16 MiB, or what `with_limits(max_entries, max_bytes)` allows. When it
+is full, queries that were not used lately make room; a client whose query is gone
+is told to send it again.
+
 ## `GraphQLBatchRequest`
 
 `tako::graphql::GraphQLBatchRequest`, also behind `async-graphql`, accepts a
