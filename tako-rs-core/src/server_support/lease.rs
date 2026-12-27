@@ -22,6 +22,10 @@ impl<S, L> Leased<S, L> {
   pub fn new(io: S, lease: L) -> Self {
     Self { io, _lease: lease }
   }
+
+  pub fn get_ref(&self) -> &S {
+    &self.io
+  }
 }
 
 impl<S: AsyncRead, L> AsyncRead for Leased<S, L> {

@@ -21,6 +21,7 @@ use tako_rs_core::server_support::H1Options;
 #[cfg(feature = "http2")]
 use tako_rs_core::server_support::H2Options;
 use tako_rs_core::server_support::Http;
+use tako_rs_core::server_support::SendFile;
 use tako_rs_core::server_support::ShutdownSignal;
 use tako_rs_core::server_support::UpgradeRegistry;
 use tako_rs_core::server_support::UpgradeSupervisor;
@@ -335,6 +336,7 @@ where
 /// does not keep its arguments next to the future they moved into.
 pub(crate) fn serve_http<S, M: Mode>(
   io: S,
+  send_file: Option<SendFile<S>>,
   wire: Wire,
   peer: Peer,
   tls: Option<TlsInfo>,
@@ -358,7 +360,7 @@ where
   let annotation = peer.annotation();
   if annotation.is_none() && settings.alt_svc.is_none() {
     let start = move |req| respond(&router, req, &info);
-    return Either::Left(serve_connection(io, http, stopping, start));
+    return Either::Left(serve_connection(io, send_file, http, stopping, start));
   }
 
   let alt_svc = settings.alt_svc.clone();
@@ -379,5 +381,5 @@ where
       response
     }
   };
-  Either::Right(serve_connection(io, http, stopping, start))
+  Either::Right(serve_connection(io, send_file, http, stopping, start))
 }

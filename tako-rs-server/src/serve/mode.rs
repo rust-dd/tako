@@ -8,12 +8,11 @@ use tako_rs_core::router::Local;
 use tako_rs_core::router::Locality;
 use tako_rs_core::router::Mode;
 use tako_rs_core::router::Shared;
-use tokio::io::AsyncRead;
-use tokio::io::AsyncWrite;
 use tokio::task::JoinSet;
 
 use super::Peer;
 use super::on_tokio::HttpServing;
+use super::on_tokio::Socket;
 
 pub(crate) trait ServeMode: Mode {
   /// Spawns the task serving one HTTP connection of a Tokio listener with locality `Loc`.
@@ -22,7 +21,7 @@ pub(crate) trait ServeMode: Mode {
     connections: &mut JoinSet<()>,
     connection: (S, Peer, G),
   ) where
-    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+    S: Socket,
     G: Send + 'static;
 }
 
@@ -32,7 +31,7 @@ impl ServeMode for Shared {
     connections: &mut JoinSet<()>,
     (stream, peer, lease): (S, Peer, G),
   ) where
-    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+    S: Socket,
     G: Send + 'static,
   {
     let connection = serving.serve(stream, peer, lease);
@@ -47,7 +46,7 @@ impl ServeMode for Local {
     connections: &mut JoinSet<()>,
     (stream, peer, lease): (S, Peer, G),
   ) where
-    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+    S: Socket,
     G: Send + 'static,
   {
     // Only thread-per-core workers, which run a `LocalSet`, serve a local router.

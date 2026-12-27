@@ -22,6 +22,7 @@ pub use date::http_date;
 use futures_util::future::Either;
 pub use graceful::Graceful;
 pub use h1::H1Options;
+pub use h1::SendFile;
 #[cfg(feature = "http2")]
 pub use h2::H2Options;
 pub use headers::sanitize_response;
@@ -40,6 +41,8 @@ pub use upgrades::UpgradeSupervisor;
 #[cfg(feature = "ws")]
 pub(crate) use wire::Writer;
 
+#[cfg(target_os = "linux")]
+pub use crate::file_io::page_cache::send as send_cached;
 pub use crate::recycle::recycle_headers;
 use crate::router::Mode;
 use crate::router::Router;
@@ -53,7 +56,8 @@ pub enum Http {
 }
 
 /// Serves one connection until it closes, upgrades, or `stopping` drains it; `start` answers each
-/// request. Timers run on the calling thread's runtime, Tokio or compio.
+/// request. Timers run on the calling thread's runtime, Tokio or compio. HTTP/1.1 sends large files
+/// through `send_file` if there is one, which is for a socket that takes bytes as they are.
 ///
 /// ```no_run
 /// # use std::sync::Arc;
@@ -65,7 +69,7 @@ pub enum Http {
 /// let router = connection_router(&router);
 /// let start = move |req| respond(&router, req, &info);
 /// let stopping = Arc::new(ShutdownSignal::default());
-/// serve_connection(io, Http::Http1(H1Options::default()), stopping, start).await
+/// serve_connection(io, None, Http::Http1(H1Options::default()), stopping, start).await
 /// # }
 /// ```
 ///
@@ -74,6 +78,7 @@ pub enum Http {
 /// The socket's I/O error, if reading or writing failed.
 pub fn serve_connection<S, M, F>(
   io: S,
+  send_file: Option<SendFile<S>>,
   http: Http,
   stopping: Arc<ShutdownSignal>,
   start: M,
@@ -85,14 +90,14 @@ where
 {
   #[cfg(feature = "http2")]
   match http {
-    Http::Http1(options) => Either::Left(h1::serve(io, options, stopping, start)),
+    Http::Http1(options) => Either::Left(h1::serve(io, send_file, options, stopping, start)),
     // Boxed, or every HTTP/1.1 connection's task would be the size of HTTP/2's state.
     Http::Http2(options) => Either::Right(Box::pin(h2::serve(io, options, stopping, start))),
   }
   #[cfg(not(feature = "http2"))]
   {
     let Http::Http1(options) = http;
-    h1::serve(io, options, stopping, start)
+    h1::serve(io, send_file, options, stopping, start)
   }
 }
 

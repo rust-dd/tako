@@ -10,12 +10,12 @@ use tako_rs_core::server_support::Leased;
 use tako_rs_core::server_support::UpgradeSupervisor;
 #[cfg(feature = "signals")]
 use tako_rs_core::signals::transport as signal_tx;
-use tokio::io::AsyncRead;
-use tokio::io::AsyncWrite;
 use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 
 use super::Serving;
+use super::Socket;
+use super::socket::send_file;
 use crate::ServerConfig;
 use crate::serve::Peer;
 use crate::serve::Protocol;
@@ -42,7 +42,7 @@ pub(crate) struct HttpServing<M: Mode> {
 
 impl<S, M> Serving<S> for Arc<HttpServing<M>>
 where
-  S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+  S: Socket,
   M: ServeMode,
 {
   fn name(&self) -> &'static str {
@@ -86,7 +86,7 @@ impl<M: Mode> HttpServing<M> {
     lease: G,
   ) -> impl Future<Output = ()> + 'static
   where
-    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+    S: Socket,
     G: Send + 'static,
   {
     Arc::clone(self).connection(Leased::new(stream, lease), peer)
@@ -131,7 +131,7 @@ impl<M: Mode> HttpServing<M> {
     mut io: S,
     peer: Peer,
   ) where
-    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+    S: Socket,
   {
     let result = match &self.protocol {
       Protocol::Http1 => self.plain(io, Wire::Http1, peer).await,
@@ -165,7 +165,16 @@ impl<M: Mode> HttpServing<M> {
               proxy,
             };
             let settings = &self.settings;
-            serve_http(io, Wire::Http1, peer, None, self.router(), settings).await
+            serve_http(
+              io,
+              send_file(),
+              Wire::Http1,
+              peer,
+              None,
+              self.router(),
+              settings,
+            )
+            .await
           }
           Ok(Err(err)) => {
             tracing::warn!("invalid PROXY protocol header from {proxy}: {err}");
@@ -185,7 +194,7 @@ impl<M: Mode> HttpServing<M> {
 
   async fn plain<S>(&self, io: S, wire: Wire, peer: Peer) -> io::Result<()>
   where
-    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+    S: Socket,
   {
     #[cfg(feature = "signals")]
     let addr = peer.signal_addr();
@@ -193,7 +202,16 @@ impl<M: Mode> HttpServing<M> {
     if let Some(addr) = addr {
       signal_tx::emit_connection_opened(addr, false, None).await;
     }
-    let result = serve_http(io, wire, peer, None, self.router(), &self.settings).await;
+    let result = serve_http(
+      io,
+      send_file(),
+      wire,
+      peer,
+      None,
+      self.router(),
+      &self.settings,
+    )
+    .await;
     #[cfg(feature = "signals")]
     if let Some(addr) = addr {
       signal_tx::emit_connection_closed(addr, false, None).await;
@@ -204,7 +222,7 @@ impl<M: Mode> HttpServing<M> {
   #[cfg(feature = "tls")]
   async fn tls<S>(&self, io: S, peer: Peer) -> io::Result<()>
   where
-    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+    S: Socket,
   {
     let Some(acceptor) = &self.acceptor else {
       return Ok(());
@@ -223,7 +241,16 @@ impl<M: Mode> HttpServing<M> {
     if let Some(addr) = addr {
       signal_tx::emit_connection_opened(addr, true, None).await;
     }
-    let result = serve_http(stream, wire, peer, Some(tls), self.router(), &self.settings).await;
+    let result = serve_http(
+      stream,
+      None,
+      wire,
+      peer,
+      Some(tls),
+      self.router(),
+      &self.settings,
+    )
+    .await;
     #[cfg(feature = "signals")]
     if let Some(addr) = addr {
       signal_tx::emit_connection_closed(addr, true, None).await;

@@ -3389,6 +3389,7 @@ dependencies = [
  "http-body",
  "http-body-util",
  "httpdate",
+ "libc",
  "linkme",
  "matchit",
  "mime",
@@ -3498,6 +3499,7 @@ name = "tako-rs-proto"
 version = "2.8.1"
 dependencies = [
  "bytes",
+ "http",
  "httparse",
 ]
 

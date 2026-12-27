@@ -45,6 +45,7 @@ guides first, up to [2.6](/docs/v2/reference/migration-2-6), then the
 | The `compio` feature | replaces the Tokio server | adds Compio; `Backend::Tokio` and `multi_threaded` stay |
 | Thread-per-core server | `tako-rs-server-pt`, `per-thread` feature | always built into `tako-rs-server` |
 | SSE, file streaming, static files | `tako-rs-streams` | `tako-rs-core` |
+| `file_stream::FileByteStream` | an alias of a boxed stream | a type of its own that implements `Stream` |
 | Timers on either runtime | none | `tako::time` |
 | `!Send` handler futures | not possible | `Router::local()` on nightly, with the `local-router` feature |
 | Raw handler futures (`Tcp`, `Udp`, `RawUnix`, `Quic`) | `Send` on Tokio | `Send` on `multi_threaded` only; thread-per-core, on Tokio and Compio, need not be |
@@ -730,14 +731,15 @@ it changes as follows:
 | `http_service`, `http_service_with_upgrades` | `serve_connection` with `Http::Http1` or `Http::Http2`; `respond` starts one request on a router |
 | `UpgradeRegistry::attach` | `H1Options::upgrades` |
 
-`serve_connection(io, http, stopping, start)` serves one connection: `http` is
-`Http::Http1(options)` or, with the `http2` feature, `Http::Http2(options)`, and
-`start` answers each request. Timers run on the calling thread's runtime, Tokio
-or Compio. To answer with a router, pass
+`serve_connection(io, send_file, http, stopping, start)` serves one connection:
+`http` is `Http::Http1(options)` or, with the `http2` feature,
+`Http::Http2(options)`, and `start` answers each request. `send_file` sends part
+of a file to `io` without reading it; pass `None` to have files read. Timers run
+on the calling thread's runtime, Tokio or Compio. To answer with a router, pass
 `move |req| respond(Arc::clone(&router), req, &info)`, with `router` from
-`connection_router`, which gives the connection its own reference count.
-A `start` that panics, or a future it returns that panics, gets the same `500`
-as on tako's listeners.
+`connection_router`, which gives the connection its own reference count. A
+`start` that panics, or a future it returns that panics, gets the same `500` as
+on tako's listeners.
 `Graceful`, `ShutdownSignal`, `Leased`, `UpgradeRegistry`, `UpgradeSupervisor`,
 and `dispatch_with_info` remain.
 

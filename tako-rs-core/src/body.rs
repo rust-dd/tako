@@ -42,6 +42,7 @@ use http_body_util::Empty;
 use http_body_util::Full;
 use http_body_util::StreamBody;
 
+use crate::file_io::FileByteStream;
 use crate::types::BoxBody;
 use crate::types::BoxError;
 
@@ -60,6 +61,7 @@ enum BodyInner {
   Empty(Empty<Bytes>),
   Trailed(Option<Bytes>, Option<http::HeaderMap>),
   Channel(channel::Receiver),
+  File(FileByteStream),
   Boxed(BoxBody),
 }
 
@@ -195,6 +197,18 @@ impl TakoBody {
     Self(BodyInner::Boxed(body))
   }
 
+  /// The chunks of a file, which a connection may send without reading them.
+  pub(crate) fn file(chunks: FileByteStream) -> Self {
+    Self(BodyInner::File(chunks))
+  }
+
+  pub(crate) fn as_file(&mut self) -> Option<&mut FileByteStream> {
+    match &mut self.0 {
+      BodyInner::File(chunks) => Some(chunks),
+      _ => None,
+    }
+  }
+
   /// Creates a body from a stream of HTTP frames.
   #[inline]
   pub fn from_try_stream<S, E>(stream: S) -> Self
@@ -297,6 +311,9 @@ impl Body for TakoBody {
           .map(Ok),
       ),
       BodyInner::Channel(body) => body.poll_frame(cx),
+      BodyInner::File(chunks) => Pin::new(chunks)
+        .poll_next(cx)
+        .map(|chunk| chunk.map(|chunk| chunk.map(Frame::data).map_err(Into::into))),
       BodyInner::Boxed(body) => Pin::new(body).poll_frame(cx),
     }
   }
@@ -312,7 +329,8 @@ impl Body for TakoBody {
         hint.set_lower(data.as_ref().map_or(0, |data| data.len() as u64));
         hint
       }
-      BodyInner::Channel(_) => SizeHint::new(),
+      // Known for a file, but middleware takes a known length as leave to collect the body.
+      BodyInner::Channel(_) | BodyInner::File(_) => SizeHint::new(),
       BodyInner::Boxed(body) => body.size_hint(),
     }
   }
@@ -325,6 +343,7 @@ impl Body for TakoBody {
       BodyInner::Empty(body) => body.is_end_stream(),
       BodyInner::Trailed(data, trailers) => data.is_none() && trailers.is_none(),
       BodyInner::Channel(body) => body.is_end_stream(),
+      BodyInner::File(_) => false,
       BodyInner::Boxed(body) => body.is_end_stream(),
     }
   }

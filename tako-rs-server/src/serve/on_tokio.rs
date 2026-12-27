@@ -10,8 +10,6 @@ use tako_rs_core::router::Locality;
 #[cfg(feature = "signals")]
 use tako_rs_core::signals::transport as signal_tx;
 use tako_rs_core::types::BoxError;
-use tokio::io::AsyncRead;
-use tokio::io::AsyncWrite;
 use tokio::net::TcpListener;
 use tokio::net::TcpStream;
 use tokio::task::JoinSet;
@@ -24,11 +22,13 @@ use crate::server::handler::TcpHandler;
 use crate::server::handler::UnixHandler;
 
 mod http;
+mod socket;
 pub(crate) use http::HttpServing;
+pub(crate) use socket::Socket;
 
 /// A Tokio listener the accept loop can drive.
 pub(crate) trait Listener: Send + 'static {
-  type Stream: AsyncRead + AsyncWrite + Unpin + Send + 'static;
+  type Stream: Socket;
   /// Held for as long as the connection lives, such as a per-core balancer slot.
   type Guard: Send + 'static;
 

@@ -161,6 +161,7 @@ impl<M: Mode> HttpServing<M> {
         let io = Leased::new(Socket::new(stream)?, lease);
         serve_http(
           io,
+          None,
           Wire::Http1,
           peer,
           None,
@@ -194,6 +195,7 @@ impl<M: Mode> HttpServing<M> {
     }
     let result = serve_http(
       io,
+      None,
       wire,
       peer,
       None,
@@ -234,6 +236,7 @@ impl<M: Mode> HttpServing<M> {
     }
     let result = serve_http(
       stream,
+      None,
       wire,
       peer,
       Some(tls),
