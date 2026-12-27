@@ -30,22 +30,29 @@ pub(crate) fn empty_status_response(status: StatusCode) -> Response {
   crate::responder::FrameworkGenerated::mark(resp)
 }
 
-/// Turns a GET's response into the one to its HEAD: the same fields, with the length the body
-/// had if it is known, and no body.
-pub(crate) fn drop_body(response: &mut Response) {
-  let status = response.status();
-  if !status.is_informational()
-    && status != StatusCode::NO_CONTENT
-    && status != StatusCode::NOT_MODIFIED
-    && !response
-      .headers()
-      .contains_key(http::header::TRANSFER_ENCODING)
-    && let Some(length) = response.body().size_hint().exact()
-  {
-    response
-      .headers_mut()
-      .entry(http::header::CONTENT_LENGTH)
-      .or_insert(http::HeaderValue::from(length));
+/// Drops the body that no response to a HEAD and no 204 or 304 may have, and the length of a 204.
+/// A HEAD gets the length that the body had, if it is known.
+#[inline]
+pub(crate) fn drop_forbidden(response: &mut Response, head: bool) {
+  match response.status() {
+    StatusCode::NO_CONTENT => {
+      response.headers_mut().remove(http::header::CONTENT_LENGTH);
+    }
+    StatusCode::NOT_MODIFIED => {}
+    _ if !head => return,
+    status => {
+      if !status.is_informational()
+        && !response
+          .headers()
+          .contains_key(http::header::TRANSFER_ENCODING)
+        && let Some(length) = response.body().size_hint().exact()
+      {
+        response
+          .headers_mut()
+          .entry(http::header::CONTENT_LENGTH)
+          .or_insert(http::HeaderValue::from(length));
+      }
+    }
   }
   *response.body_mut() = TakoBody::empty();
 }
@@ -121,9 +128,7 @@ impl<M: Mode> Router<M> {
     let head = req.method() == Method::HEAD;
     let begun = self.begin(req, None);
     let mut response = self.finish(begun).await;
-    if head {
-      drop_body(&mut response);
-    }
+    drop_forbidden(&mut response, head);
     response
   }
 

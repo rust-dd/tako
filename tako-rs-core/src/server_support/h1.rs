@@ -7,7 +7,6 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::task::Context;
 use std::task::Poll;
-use std::time::Duration;
 
 use bytes::BufMut;
 use bytes::Bytes;
@@ -42,15 +41,20 @@ use crate::upgrade::Upgraded;
 mod file;
 mod half_close;
 mod input;
+mod options;
 mod output;
 mod request;
 mod response;
+mod socket;
 mod upload;
 
 pub use file::SendFile;
 use half_close::HalfClose;
 use input::Input;
+pub use options::H1Options;
 use output::Output;
+use socket::Close;
+pub use socket::SocketCalls;
 use upload::Failure;
 use upload::Upload;
 
@@ -65,41 +69,10 @@ const WHOLE_BODY: usize = 64 << 10;
 const HANDLER: &str = "HTTP/1.1 request handler";
 const BODY: &str = "HTTP/1.1 response body";
 
-/// HTTP/1.1 settings of [`super::serve_connection`].
-#[derive(Clone)]
-pub struct H1Options {
-  pub limits: Limits,
-  /// Serves more than one request per connection.
-  pub keep_alive: bool,
-  /// A connection without a request in flight closes after 1 to 1.5 times this long; that
-  /// includes one still sending its request head.
-  pub idle_timeout: Option<Duration>,
-  /// How long a request goes on without a response byte once its client closed its side;
-  /// `None` for as long as it takes.
-  pub half_close_timeout: Option<Duration>,
-  /// Where upgraded connections register for graceful shutdown.
-  pub upgrades: Option<UpgradeRegistry>,
-  /// The connection is a TCP socket without TLS, which closing ends as a client expects.
-  pub plain_tcp: bool,
-}
-
-impl Default for H1Options {
-  fn default() -> Self {
-    Self {
-      limits: Limits::default(),
-      keep_alive: true,
-      idle_timeout: None,
-      half_close_timeout: Some(Duration::from_secs(30)),
-      upgrades: None,
-      plain_tcp: false,
-    }
-  }
-}
-
 /// Serves one HTTP/1.1 connection with `start` answering each request.
 pub(super) fn serve<S, M, F>(
   io: S,
-  send_file: Option<SendFile<S>>,
+  calls: SocketCalls<S>,
   options: H1Options,
   stopping: Arc<ShutdownSignal>,
   start: M,
@@ -109,7 +82,7 @@ where
   M: FnMut(Request) -> F + Unpin,
   F: Future<Output = Response>,
 {
-  let driver = Driver::new(io, send_file, options, start);
+  let driver = Driver::new(io, calls, options, start);
   Graceful::new(driver, Driver::graceful_shutdown, stopping)
 }
 
@@ -143,7 +116,7 @@ enum First {
 
 struct Driver<S, M, F> {
   io: Option<S>,
-  send_file: Option<SendFile<S>>,
+  calls: SocketCalls<S>,
   read: BytesMut,
   output: Output,
   start: M,
@@ -157,6 +130,7 @@ struct Driver<S, M, F> {
   input: Input,
   /// No request is started after the one in flight.
   closing: bool,
+  close: Close,
   plain_tcp: bool,
   half_close: HalfClose,
   first: First,
@@ -171,10 +145,10 @@ where
   M: FnMut(Request) -> F + Unpin,
   F: Future<Output = Response>,
 {
-  fn new(io: S, send_file: Option<SendFile<S>>, options: H1Options, start: M) -> Self {
+  fn new(io: S, calls: SocketCalls<S>, options: H1Options, start: M) -> Self {
     Self {
       io: Some(io),
-      send_file,
+      calls,
       read: BytesMut::new(),
       output: Output::new(),
       start,
@@ -186,6 +160,7 @@ where
       upload: Upload::Done,
       input: Input::Wanted,
       closing: false,
+      close: Close::Plain,
       plain_tcp: options.plain_tcp,
       half_close: HalfClose::new(options.half_close_timeout),
       first: First::Exchange,
@@ -411,8 +386,12 @@ where
       exchange.phase = Phase::Sent;
       return;
     }
+    // One that is buffered has a known length.
     if !body.is_buffered() {
-      let direct = self.send_file.is_some() && file::is_sendable(&mut body, encoder);
+      if encoder == BodyEncoder::Close {
+        self.close = Close::CutsBody;
+      }
+      let direct = self.calls.send_file.is_some() && file::is_sendable(&mut body, encoder);
       exchange.phase = if direct {
         Phase::File(body, encoder)
       } else {
@@ -469,6 +448,9 @@ where
         Ok(Poll::Pending) => return progress,
       }
     };
+    if complete && self.close == Close::CutsBody {
+      self.close = Close::EndsBody;
+    }
     exchange.meta.keep_alive &= complete;
     exchange.phase = Phase::Sent;
     true
@@ -555,6 +537,10 @@ where
       }
       let watching = !progress && this.watches_client();
       if this.output.is_idle() && this.exchange.is_none() && this.closing {
+        if this.close == Close::CutsBody {
+          return Poll::Ready(Ok(()));
+        }
+        this.close = Close::Plain;
         // Nothing read from here on is parsed, and a rejected head left the buffer at its largest.
         buffers::give_back(&mut this.read);
         this.output.release();

@@ -13,9 +13,11 @@ use compio::runtime::Runtime;
 use compio::runtime::fd::PollFd;
 use rustix::net::SendAncillaryBuffer;
 use rustix::net::SendFlags;
+use socket2::SockRef;
 use socket2::Socket;
 
 use super::queued;
+use crate::serve::close_with_reset;
 
 /// With `io_uring` the sockets are in blocking mode.
 #[cfg(not(target_vendor = "apple"))]
@@ -82,6 +84,10 @@ impl<W: AsyncWrite + ToSharedFd<Socket> + 'static> Writer<W> {
         Err(error) => return Poll::Ready(Err(error)),
       }
     }
+  }
+
+  pub(super) fn reset_on_drop(&self) {
+    close_with_reset(SockRef::from(&*self.socket));
   }
 
   fn send(&self, parts: &[IoSlice<'_>]) -> io::Result<usize> {

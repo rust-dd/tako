@@ -40,7 +40,8 @@ where
 {
   /// Sends the next piece of a file once all before it is written.
   pub(super) fn poll_file(&mut self, cx: &mut Context<'_>) -> bool {
-    let (Some(send), Some(io), Some(exchange)) = (self.send_file, &self.io, &mut self.exchange)
+    let (Some(send), Some(io), Some(exchange)) =
+      (self.calls.send_file, &self.io, &mut self.exchange)
     else {
       return false;
     };

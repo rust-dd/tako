@@ -21,8 +21,10 @@ use tako_rs_core::server_support::H1Options;
 #[cfg(feature = "http2")]
 use tako_rs_core::server_support::H2Options;
 use tako_rs_core::server_support::Http;
+use tako_rs_core::server_support::Leased;
 use tako_rs_core::server_support::SendFile;
 use tako_rs_core::server_support::ShutdownSignal;
+use tako_rs_core::server_support::SocketCalls;
 use tako_rs_core::server_support::UpgradeRegistry;
 use tako_rs_core::server_support::UpgradeSupervisor;
 #[cfg(unix)]
@@ -48,6 +50,32 @@ pub(crate) mod on_tokio;
 pub(crate) mod sniff;
 #[cfg(feature = "tls")]
 mod tls;
+
+/// A socket whose drop can reset the connection, which tells the peer that a body was cut off.
+pub(crate) trait ResetOnDrop {
+  fn reset_on_drop(&self);
+}
+
+impl<S: ResetOnDrop, L> ResetOnDrop for Leased<S, L> {
+  fn reset_on_drop(&self) {
+    self.get_ref().reset_on_drop();
+  }
+}
+
+#[cfg(feature = "tls")]
+impl<S: ResetOnDrop> ResetOnDrop for tokio_rustls::server::TlsStream<S> {
+  fn reset_on_drop(&self) {
+    self.get_ref().0.reset_on_drop();
+  }
+}
+
+/// The macOS kernel loses the reset to a peer whose window is full, and the peer waits forever.
+const RESETS: bool = !cfg!(target_vendor = "apple");
+
+fn close_with_reset(socket: socket2::SockRef<'_>) {
+  // Fails only for a connection that is gone already.
+  let _ = socket.set_linger(Some(std::time::Duration::ZERO));
+}
 
 /// What a listener speaks on every connection it accepts.
 #[derive(Clone)]
@@ -346,8 +374,12 @@ pub(crate) fn serve_http<S, M: Mode>(
   settings: &Settings,
 ) -> impl Future<Output = io::Result<()>> + use<S, M>
 where
-  S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+  S: AsyncRead + AsyncWrite + ResetOnDrop + Unpin + Send + 'static,
 {
+  let calls = SocketCalls {
+    send_file,
+    reset_on_drop: RESETS.then_some(S::reset_on_drop as fn(&S)),
+  };
   let plain_tcp = tls.is_none() && peer.is_tcp();
   let info = peer.info(wire, tls);
   let stopping = Arc::clone(&settings.stopping);
@@ -367,7 +399,7 @@ where
     respond(&router, req, &info)
   };
   let Some(alt_svc) = settings.alt_svc.clone() else {
-    return Either::Left(serve_connection(io, send_file, http, stopping, answer));
+    return Either::Left(serve_connection(io, calls, http, stopping, answer));
   };
   let start = move |req| {
     let pending = answer(req);
@@ -381,5 +413,5 @@ where
       response
     }
   };
-  Either::Right(serve_connection(io, send_file, http, stopping, start))
+  Either::Right(serve_connection(io, calls, http, stopping, start))
 }

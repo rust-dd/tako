@@ -14,6 +14,7 @@ use send_wrapper::SendWrapper;
 use tokio::io::ReadBuf;
 
 use super::Stream;
+use crate::serve::ResetOnDrop;
 
 #[cfg(unix)]
 mod direct;
@@ -53,6 +54,12 @@ impl<S: Stream> Socket<S> {
       #[cfg(not(unix))]
       writer: queued::Writer::new(write),
     })))
+  }
+}
+
+impl<S: Stream> ResetOnDrop for Socket<S> {
+  fn reset_on_drop(&self) {
+    self.0.writer.reset_on_drop();
   }
 }
 

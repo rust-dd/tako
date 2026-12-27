@@ -73,6 +73,7 @@ guides first, up to [2.6](/docs/v2/reference/migration-2-6), then the
 | Certificate chains with `http3` or `certificate-compression` | sent as they are | compressed for clients that offer it |
 | gzip and DEFLATE | flate2 on miniz_oxide | flate2 on zlib-rs, and an encoder of tako's own at level 1 |
 | Compression with `enable_stream(true)` | ignores `min_size` for a body without `Content-Length`; sends after every frame | keeps to `min_size` where the length is known; sends when no more is ready |
+| `ETag` middleware and a body of unknown length | read to its end first; over `max_bytes` it answers `500` | passes as it is, without an `ETag` |
 | Concurrent changes to one session | the last response replaces all of the data | changes to different keys are kept; a second change to one key gets a `409` |
 | A session nobody stored anything in | created on the first request | not created, no cookie |
 | `SessionStore` | an update keeps the version | every write changes the version; new `touch` |
@@ -521,7 +522,7 @@ or the handler sends `Connection: close`, or `ServerConfig::keep_alive` is
 `false`; an HTTP/1.0 connection stays open only with `Connection: keep-alive`.
 Graceful shutdown finishes the request in flight, then closes the connection.
 When a streamed response body fails, the connection closes and the client sees
-the body cut short.
+the body cut short, [over HTTP/1.0 too](/docs/v3/transports/http#handler-panics).
 
 As in 2.8, a request whose client is gone is dropped with its handler, even when
 a streamed response has nothing to write. A reset does so at once. End of file
@@ -809,7 +810,8 @@ miniz_oxide; both are pure Rust. At level 1, the default for gzip, bodies in
 memory go through an encoder of tako's own, which is faster, most of all for
 bodies of a few KiB, and gives output of about the same size. The compressed bytes
 can differ from 2.8 and decode to the same body. The compression API and its
-defaults do not change.
+defaults do not change. A strong `ETag` becomes a weak one when its response is
+compressed.
 
 ## Custom servers on `tako-rs-core`
 
@@ -825,10 +827,12 @@ it changes as follows:
 | `http_service`, `http_service_with_upgrades` | `serve_connection` with `Http::Http1` or `Http::Http2`; `respond` starts one request on a router |
 | `UpgradeRegistry::attach` | `H1Options::upgrades` |
 
-`serve_connection(io, send_file, http, stopping, start)` serves one connection:
+`serve_connection(io, calls, http, stopping, start)` serves one connection:
 `http` is `Http::Http1(options)` or, with the `http2` feature,
-`Http::Http2(options)`, and `start` answers each request. `send_file` sends part
-of a file to `io` without reading it; pass `None` to have files read. Timers run
+`Http::Http2(options)`, and `start` answers each request. `calls` is what tako may
+ask of `io` beyond reads and writes: to send part of a file without reading it, and
+to reset the connection when it is dropped. `SocketCalls::default()` does without
+both. Timers run
 on the calling thread's runtime, Tokio or Compio. To answer with a router, pass
 `move |req| respond(Arc::clone(&router), req, &info)`, with `router` from
 `connection_router`, which gives the connection its own reference count. A

@@ -25,6 +25,16 @@ pub(super) struct Writer<W> {
   shut: bool,
 }
 
+#[cfg(not(unix))]
+impl<W: compio::driver::ToSharedFd<socket2::Socket>> Writer<W> {
+  pub(super) fn reset_on_drop(&self) {
+    // An operation in flight keeps the half, and its socket closes as usual.
+    if let Some(half) = &self.half {
+      crate::serve::close_with_reset(socket2::SockRef::from(&*half.to_shared_fd()));
+    }
+  }
+}
+
 impl<W: AsyncWrite + 'static> Writer<W> {
   pub(super) fn new(half: W) -> Self {
     Self {

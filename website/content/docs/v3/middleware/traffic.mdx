@@ -1,6 +1,6 @@
 ---
 title: Traffic
-description: Rate limiting, CORS, response compression, idempotency-key de-duplication, and Alt-Svc advertisement for Tako.
+description: Rate limiting, CORS, response compression, ETags, idempotency-key de-duplication, and Alt-Svc advertisement for Tako.
 category: middleware
 crate: tako-rs-plugins
 since: 2.0.0
@@ -16,7 +16,7 @@ registered with `Router::plugin` (global) or `Route::plugin` (per-route)
 to install their middleware. Idempotency can also be registered with
 `route.wrap(..)` for explicit ordering after authentication. All four require
 the `plugins` feature; compression's zstd path additionally needs `zstd`. The
-[`AltSvc`](#alt-svc) middleware needs no feature.
+[`ETag`](#etag) and [`AltSvc`](#alt-svc) middleware need no feature.
 
 ```toml
 [dependencies]
@@ -122,7 +122,9 @@ and zstd to 3. The highest `Accept-Encoding` q-value wins; equal ones prefer
 gzip, then Brotli, DEFLATE and zstd, since gzip is the cheapest to produce per
 request. Precompressed `.br` sidecars served by `ServeDir` are not affected. `content_types(policy)` controls which MIME
 types are compressed, and `protect_sensitive(true)` skips compression on
-responses that could be vulnerable to compression side-channels.
+responses that could be vulnerable to compression side-channels. A compressed
+response with a strong `ETag` gets the weak form of it, since a strong one names
+the exact bytes.
 
 Each thread that compresses keeps the state of its encoders for the next
 response: 32 KiB for gzip and DEFLATE at level 1, about 370 KiB for each of the
@@ -146,6 +148,23 @@ as the body has nothing more ready, so an event never waits for the next one. Ea
   `zstd` feature; without it the zstd path is compiled out. See the
   [feature reference](/docs/v3/reference/features).
 </Callout>
+
+## ETag
+
+`etag::ETag` gives `200` responses to GET and HEAD a weak `ETag`, the SHA-256 of
+the body, and answers `304` when `If-None-Match` lists it. A response that brings
+its own `ETag` keeps it and is compared by it, and `If-Modified-Since` is compared
+with the `Last-Modified` of the response.
+
+```rust
+use tako::middleware::etag::ETag;
+
+router.wrap(ETag::new().max_bytes(256 * 1024));
+```
+
+Only a body whose length is known, and is at most `max_bytes` (1 MiB by default),
+is read and hashed. A stream, such as server-sent events or a file, passes as it
+is and gets no tag. Trailers stay with their body.
 
 ## Idempotency
 
