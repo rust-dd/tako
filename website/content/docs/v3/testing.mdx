@@ -1,0 +1,188 @@
+---
+title: Testing
+description: Test an application in process with TestClient, without a server or a socket, and against a real server where that matters.
+category: guide
+since: 3.0.0
+status: stable
+crate: tako-rs-core
+runtime: both
+---
+
+# Testing
+
+`tako::testing::TestClient` sends requests straight to a router. They pass through
+the same routes, middleware, plugins and extractors as on a server, with no port to
+bind and nothing to wait for:
+
+```rust
+use serde::{Deserialize, Serialize};
+use tako::extractors::json::Json;
+use tako::router::Router;
+
+#[derive(Serialize, Deserialize)]
+struct Pet {
+  name: String,
+}
+
+pub fn app() -> Router {
+  let mut router = Router::new();
+  router.post("/pets", |Json(pet): Json<Pet>| async move { Json(pet) });
+  router
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+  use tako::testing::TestClient;
+
+  #[tokio::test]
+  async fn a_pet_comes_back() {
+    let client = TestClient::new(app());
+    let pet = Pet { name: "Bodri".into() };
+
+    let response = client.post("/pets").json(&pet).send().await;
+
+    assert_eq!(response.status(), 200);
+    assert_eq!(response.json::<Pet>().await.name, "Bodri");
+  }
+}
+```
+
+Keep the function that builds the router apart from `main`, so that a test and the
+server run the same one. State and configuration
+[belong to their router](/docs/v3/state), so each test that builds its own shares
+nothing with the others.
+
+The client is made for tests: it panics when a request cannot be built, when a
+plugin of the router fails to set up, and when a body does not hold what the test
+asks for. The message says what was wrong.
+
+## Requests
+
+| Method | Sends |
+|---|---|
+| `.header(name, value)` | a header, also in place of one that the client adds to every request |
+| `.query([("page", "2")])` | pairs in the query, percent-encoded |
+| `.json(&value)` | `value` as JSON, with its content type |
+| `.form([("name", "Bodri")])` | pairs as a URL-encoded form, with its content type |
+| `.body(body)` | text, bytes, or a `TakoBody`, which can be a stream |
+| `.extension(value)` | a value in the request's extensions |
+
+`TestClient::header` adds a header to every request, such as `Authorization`.
+
+## Sessions and cookies
+
+A client keeps the cookies that responses set, with their path and lifetime, and
+sends them back. A login therefore lasts for the later requests of the same client,
+and a second client is a second user:
+
+```rust
+use tako::extractors::form::Form;
+use tako::middleware::session::{Session, SessionMiddleware};
+use tako::router::Router;
+use tako::testing::TestClient;
+use tako::types::Request;
+
+fn app() -> Router {
+  let mut router = Router::new();
+  router.wrap(SessionMiddleware::new());
+  router.post("/visit", |req: Request| async move {
+    let session = req.extensions().get::<Session>().expect("the middleware adds one");
+    let visits = session.get::<u32>("visits").unwrap_or(0) + 1;
+    session.set("visits", visits);
+    visits.to_string()
+  });
+  router
+}
+
+async fn visits_are_counted() {
+  let client = TestClient::new(app());
+  assert_eq!(client.post("/visit").send().await.text().await, "1");
+  assert_eq!(client.post("/visit").send().await.text().await, "2");
+}
+```
+
+`cookie(name)` reads one, `set_cookie` adds one and `clear_cookies` forgets them.
+`Domain` and `Secure` are ignored.
+
+## The connection
+
+Middleware such as an IP filter or a rate limiter looks at the client's address.
+Requests come from `127.0.0.1` over HTTP/1.1 unless the test says otherwise:
+
+```rust
+use tako::conn_info::ConnInfo;
+use tako::router::Router;
+use tako::testing::TestClient;
+
+fn from_outside(app: Router) -> TestClient {
+  let address = "203.0.113.9:4000".parse().expect("an address");
+  TestClient::new(app).conn_info(ConnInfo::tcp(address))
+}
+```
+
+## Streams
+
+`send()` returns when the head of the response is there. `chunk()` then waits for the
+next piece, so a test can follow a [stream](/docs/v3/streams) while the handler still
+writes it. After the last piece, `trailers()` has the trailers.
+
+```rust
+use tako::testing::TestClient;
+
+async fn the_first_price_arrives(client: TestClient) {
+  let mut response = client.get("/prices").send().await;
+  let first = response.chunk().await.expect("a piece").expect("no error");
+  assert!(first.starts_with(b"data: "));
+}
+```
+
+## Time
+
+With `#[tokio::test(start_paused = true)]` Tokio's clock jumps ahead when every task
+waits, and `tako::time` follows it. A test of a one-hour timeout takes no time. The
+attribute needs Tokio's `test-util` feature.
+
+## Compio
+
+The client works on any runtime. An application that runs on
+`Backend::Compio` and uses Compio's I/O in its handlers is tested with
+`#[compio::test]` instead of `#[tokio::test]`.
+
+## With a server
+
+Some things only exist on a server: TLS, WebSocket and other upgrades, limits of a
+connection, back-pressure, and the `500` for a handler that panics, which reaches
+the test itself here. For those, start one on port 0 and ask for its address:
+
+```rust
+use std::time::Duration;
+use tako::router::Router;
+use tako::server::Http;
+use tako::{Backend, Server};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpStream;
+
+async fn a_panic_becomes_a_500(app: Router) -> Result<(), Box<dyn std::error::Error>> {
+  let server = Server::builder()
+    .thread_per_core(Backend::Tokio)
+    .workers(1)
+    .listen(Http, "127.0.0.1:0")
+    .start(app)?;
+  let address = server.local_addr().expect("one listener");
+
+  let mut socket = TcpStream::connect(address).await?;
+  socket
+    .write_all(b"GET /panics HTTP/1.1\r\nhost: localhost\r\nconnection: close\r\n\r\n")
+    .await?;
+  let mut answer = String::new();
+  socket.read_to_string(&mut answer).await?;
+  assert!(answer.starts_with("HTTP/1.1 500"));
+
+  server.shutdown(Duration::from_secs(5)).await;
+  Ok(())
+}
+```
+
+Any HTTP client works against that address. The port is free by construction, so
+tests with a server can also run side by side.

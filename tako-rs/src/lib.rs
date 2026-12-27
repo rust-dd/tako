@@ -49,6 +49,7 @@ pub use tako_rs_core::router_state;
 #[cfg_attr(docsrs, doc(cfg(feature = "signals")))]
 pub use tako_rs_core::signals;
 pub use tako_rs_core::state;
+pub use tako_rs_core::testing;
 pub use tako_rs_core::time;
 #[cfg(feature = "tls")]
 #[cfg_attr(docsrs, doc(cfg(feature = "tls")))]
