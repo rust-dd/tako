@@ -54,6 +54,7 @@ pub struct RawPath(pub String);
 
 impl<'a> FromRequest<'a> for RawPath {
   type Error = Infallible;
+  const ENTRIES: Entries = Entries::NONE;
   const READY: Ready = Ready::Always;
 
   fn from_request(
@@ -65,6 +66,7 @@ impl<'a> FromRequest<'a> for RawPath {
 
 impl<'a> FromRequestParts<'a> for RawPath {
   type Error = Infallible;
+  const ENTRIES: Entries = Entries::NONE;
   const READY: Ready = Ready::Always;
 
   fn from_request_parts(

@@ -3,6 +3,7 @@
 
 use http::StatusCode;
 use http::request::Parts;
+use tako_rs_core::extractors::Entries;
 use tako_rs_core::extractors::FromRequest;
 use tako_rs_core::extractors::FromRequestParts;
 use tako_rs_core::extractors::Ready;
@@ -33,6 +34,7 @@ where
   C: Clone + Send + Sync + 'static,
 {
   type Error = UnverifiedClaims;
+  const ENTRIES: Entries = Entries::NONE;
   const READY: Ready = Ready::Always;
 
   fn from_request(
@@ -54,6 +56,7 @@ where
   C: Clone + Send + Sync + 'static,
 {
   type Error = UnverifiedClaims;
+  const ENTRIES: Entries = Entries::NONE;
   const READY: Ready = Ready::Always;
 
   fn from_request_parts(

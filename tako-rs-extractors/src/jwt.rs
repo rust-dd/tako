@@ -37,6 +37,7 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use http::StatusCode;
 use http::request::Parts;
 use serde::de::DeserializeOwned;
+use tako_rs_core::extractors::Entries;
 use tako_rs_core::extractors::FromRequest;
 use tako_rs_core::extractors::FromRequestParts;
 use tako_rs_core::extractors::Ready;
@@ -248,6 +249,7 @@ where
 
 impl<'a> FromRequest<'a> for Jwt {
   type Error = JwtError;
+  const ENTRIES: Entries = Entries::NONE;
   const READY: Ready = Ready::Always;
 
   fn from_request(
@@ -259,6 +261,7 @@ impl<'a> FromRequest<'a> for Jwt {
 
 impl<'a> FromRequestParts<'a> for Jwt {
   type Error = JwtError;
+  const ENTRIES: Entries = Entries::NONE;
   const READY: Ready = Ready::Always;
 
   fn from_request_parts(
@@ -273,6 +276,7 @@ where
   T: DeserializeOwned + Send + 'a,
 {
   type Error = JwtError;
+  const ENTRIES: Entries = Entries::NONE;
   const READY: Ready = Ready::Always;
 
   fn from_request(
@@ -287,6 +291,7 @@ where
   T: DeserializeOwned + Send + 'a,
 {
   type Error = JwtError;
+  const ENTRIES: Entries = Entries::NONE;
   const READY: Ready = Ready::Always;
 
   fn from_request_parts(
