@@ -1,5 +1,10 @@
 //! DEFLATE (RFC 1951) in one pass with the fixed Huffman codes, as zlib's fastest level works, for
-//! bodies in memory. A new body needs no reset, as the state of the last one cannot do harm.
+//! bodies in memory and for streams. A new body needs no reset, as the state of the last one cannot
+//! do harm.
+
+mod stream;
+
+pub(super) use stream::Stream;
 
 const SLOT_BITS: u32 = 13;
 const WINDOW: usize = 32 * 1024;
@@ -27,12 +32,25 @@ impl Encoder {
   /// Appends `data` to `out` as a whole DEFLATE stream.
   pub(super) fn deflate(&mut self, data: &[u8], out: &mut Vec<u8>) {
     let before = out.len();
-    // The last block, with the fixed codes.
-    let mut bits = Bits {
-      word: 0b011,
-      len: 3,
-    };
-    let mut at = 0;
+    let mut bits = Bits::default();
+    bits.put(LAST_BLOCK);
+    let mut bits = self.code(data, 0, bits, out);
+    bits.put(END_OF_BLOCK);
+    bits.align(out);
+    self.start = self.start.wrapping_add(data.len() as u32);
+
+    // What does not compress would grow by up to an eighth.
+    let blocks = data.len().div_ceil(STORED_MAX).max(1);
+    if out.len() - before > data.len() + STORED_HEAD * blocks {
+      out.truncate(before);
+      store(data, out);
+    }
+  }
+
+  /// Codes `data[at..]`, whose matches may start anywhere in `data`. Leaves less than a byte in
+  /// the bits it returns.
+  #[inline]
+  fn code(&mut self, data: &[u8], mut at: usize, mut bits: Bits, out: &mut Vec<u8>) -> Bits {
     while let Some(bytes) = data[at..].first_chunk::<MIN_MATCH>() {
       let position = self.start.wrapping_add(at as u32);
       let slot = &mut self.seen[hash(*bytes)];
@@ -65,17 +83,8 @@ impl Encoder {
     for &byte in &data[at..] {
       bits.put(LITERALS[usize::from(byte)]);
     }
-    bits.put(symbol(256));
-    bits.len = bits.len.next_multiple_of(8);
     bits.flush(out);
-    self.start = self.start.wrapping_add(data.len() as u32);
-
-    // What does not compress would grow by up to an eighth.
-    let blocks = data.len().div_ceil(STORED_MAX).max(1);
-    if out.len() - before > data.len() + STORED_HEAD * blocks {
-      out.truncate(before);
-      store(data, out);
-    }
+    bits
   }
 }
 
@@ -104,15 +113,33 @@ const STORED_MAX: usize = u16::MAX as usize;
 fn store(data: &[u8], out: &mut Vec<u8>) {
   let mut blocks = data.chunks(STORED_MAX).peekable();
   while let Some(block) = blocks.next() {
-    let len = block.len() as u16;
     out.push(u8::from(blocks.peek().is_none()));
-    out.extend_from_slice(&len.to_le_bytes());
-    out.extend_from_slice(&(!len).to_le_bytes());
-    out.extend_from_slice(block);
+    stored(block, out);
   }
 }
 
+/// A stored block after its first byte.
+fn stored(block: &[u8], out: &mut Vec<u8>) {
+  let len = block.len() as u16;
+  out.extend_from_slice(&len.to_le_bytes());
+  out.extend_from_slice(&(!len).to_le_bytes());
+  out.extend_from_slice(block);
+}
+
+const END_OF_BLOCK: Code = symbol(256);
+
+/// The start of a block with the fixed codes, one that others follow and the last one.
+const BLOCK: Code = Code {
+  bits: 0b010,
+  len: 3,
+};
+const LAST_BLOCK: Code = Code {
+  bits: 0b011,
+  len: 3,
+};
+
 /// Bits on their way out, the first of them lowest.
+#[derive(Clone, Copy, Default)]
 struct Bits {
   word: u64,
   len: u32,
@@ -135,6 +162,12 @@ impl Bits {
     out.truncate(end);
     self.word >>= 8 * whole;
     self.len %= 8;
+  }
+
+  /// Writes out all there is, up to a whole byte.
+  fn align(&mut self, out: &mut Vec<u8>) {
+    self.len = self.len.next_multiple_of(8);
+    self.flush(out);
   }
 }
 
@@ -211,10 +244,10 @@ fn distance_code(distance: u32) -> Code {
   }
 }
 
-/// The checksum at the end of a zlib stream (RFC 1950).
-pub(super) fn adler32(data: &[u8]) -> u32 {
+/// The checksum at the end of a zlib stream (RFC 1950), `sum` being that of the data before.
+pub(super) fn adler32(sum: u32, data: &[u8]) -> u32 {
   const PRIME: u32 = 65_521;
-  let (mut a, mut b) = (1, 0);
+  let (mut a, mut b) = (sum & 0xffff, sum >> 16);
   // The most bytes `b` can take in before it overflows.
   for chunk in data.chunks(5552) {
     for &byte in chunk {

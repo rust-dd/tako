@@ -56,7 +56,7 @@ pub struct Config {
   /// Zstandard compression level (1-22, where 22 is maximum compression).
   #[cfg(feature = "zstd")]
   pub zstd_level: i32,
-  /// Compress chunk by chunk instead of buffering the whole body.
+  /// Compress a body while it is sent instead of buffering it, and event streams too.
   pub stream: bool,
   pub content_types: ContentTypePolicy,
   /// Skip compression when the response sets cookies or the request carried credentials.

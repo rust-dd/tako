@@ -66,7 +66,7 @@ impl CompressionBuilder {
     self.toggle(Encoding::Zstd, yes)
   }
 
-  /// Compresses chunk by chunk instead of buffering the whole body.
+  /// Compresses a body while it is sent instead of buffering it, and event streams too.
   pub fn enable_stream(mut self, stream: bool) -> Self {
     self.0.stream = stream;
     self

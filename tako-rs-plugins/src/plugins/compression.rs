@@ -56,6 +56,7 @@ mod negotiate;
 #[cfg(test)]
 mod negotiation_tests;
 mod plugin;
+mod stream;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]

@@ -20,6 +20,7 @@ use tako_rs_core::types::Request;
 use tako_rs_core::types::Response;
 use thread_local::ThreadLocal;
 
+use super::brotli_stream;
 use super::brotli_stream::stream_brotli;
 use super::config::Config;
 use super::deflate_stream::stream_deflate;
@@ -31,6 +32,8 @@ use super::encoder::compress_zstd;
 use super::encoding::Encoding;
 use super::fields;
 use super::gzip_stream::stream_gzip;
+#[cfg(feature = "zstd")]
+use super::zstd_stream;
 #[cfg(feature = "zstd")]
 use super::zstd_stream::stream_zstd;
 
@@ -95,14 +98,11 @@ impl<M: Mode> Hook<M> for CompressionLayer {
   }
 
   fn after(&self, (chosen, authenticated): Self::Carry, mut resp: Response) -> After<M> {
-    if self.cfg.stream {
-      compress_stream(&mut resp, &self.cfg, chosen, authenticated);
-      return After::Ready(resp);
-    }
-    let Some((enc, len)) = buffered_encoding(&mut resp, &self.cfg, chosen, authenticated) else {
+    let Some(plan) = plan(&mut resp, &self.cfg, chosen, authenticated) else {
       return After::Ready(resp);
     };
-    if len < self.cfg.blocking_threshold as u64 {
+    let enc = plan.encoding;
+    if (plan.len).is_some_and(|len| len < self.cfg.blocking_threshold as u64) {
       match std::mem::take(resp.body_mut()).into_owned() {
         Ok(data) => return After::Ready(compress_in_memory(resp, data, enc, &self.cfg)),
         Err(mut body) => match body.take_buffered() {
@@ -111,28 +111,57 @@ impl<M: Mode> Hook<M> for CompressionLayer {
         },
       }
     }
+    if self.cfg.stream {
+      let body = compress_stream(std::mem::take(resp.body_mut()), &plan, &self.cfg);
+      encoded(&mut resp, body, enc);
+      return After::Ready(resp);
+    }
     let cfg = Arc::clone(self.per_thread.get_or(|| Arc::new(self.cfg.clone())));
     After::later(compress_buffered(resp, enc, cfg))
   }
 }
 
-/// The encoding to compress a buffered `resp` with and the length of its body, after marking an
-/// eligible one as varying by `Accept-Encoding`.
-fn buffered_encoding(
+/// How to compress a response.
+struct Plan {
+  encoding: Encoding,
+  /// The length of the body, if it is known.
+  len: Option<u64>,
+  event_stream: bool,
+}
+
+/// Marks a `resp` that may be compressed as varying by `Accept-Encoding`, and says how to compress
+/// it unless it stays as it is.
+fn plan(
   resp: &mut Response,
   cfg: &Config,
   chosen: Option<Encoding>,
   authenticated: bool,
-) -> Option<(Encoding, u64)> {
-  let verdict = fields::response(resp, cfg, authenticated).filter(|v| !v.event_stream)?;
+) -> Option<Plan> {
+  let verdict = fields::response(resp, cfg, authenticated)?;
+  let len = resp.body().size_hint().exact();
   // Open-ended bodies must keep yielding frames without waiting for stream completion.
-  let len = resp.body().size_hint().exact()?;
+  if !cfg.stream && (verdict.event_stream || len.is_none()) {
+    return None;
+  }
   // Eligible from here on, so caches must key on `Accept-Encoding` even when none applies.
   if !verdict.varies {
     vary_by_accept_encoding(resp);
   }
-  let enc = chosen.filter(|_| len >= cfg.min_size as u64)?;
-  Some((enc, len))
+  let encoding = chosen?;
+  let declared = len.or_else(|| declared_len(resp));
+  if declared.is_some_and(|len| len < cfg.min_size as u64) {
+    return None;
+  }
+  Some(Plan {
+    encoding,
+    len,
+    event_stream: verdict.event_stream,
+  })
+}
+
+fn declared_len(resp: &Response) -> Option<u64> {
+  let value = resp.headers().get(CONTENT_LENGTH)?;
+  value.to_str().ok()?.parse::<u64>().ok()
 }
 
 fn compress_in_memory<B>(mut resp: Response, data: B, enc: Encoding, cfg: &Config) -> Response
@@ -220,39 +249,16 @@ fn compress_buffer(body: &[u8], encoding: Encoding, cfg: &Config) -> Option<Vec<
   }
 }
 
-fn compress_stream(
-  resp: &mut Response,
-  cfg: &Config,
-  chosen: Option<Encoding>,
-  authenticated: bool,
-) {
-  let Some(verdict) = fields::response(resp, cfg, authenticated) else {
-    return;
-  };
-  if !verdict.varies {
-    vary_by_accept_encoding(resp);
-  }
-
-  if let Some(len) = resp
-    .headers()
-    .get(CONTENT_LENGTH)
-    .and_then(|v| v.to_str().ok())
-    .and_then(|v| v.parse::<usize>().ok())
-    && len < cfg.min_size
-  {
-    return;
-  }
-
-  if let Some(enc) = chosen {
-    let body = std::mem::replace(resp.body_mut(), TakoBody::empty());
-    let new_body = match enc {
-      Encoding::Gzip => stream_gzip(body, cfg.gzip_level),
-      Encoding::Brotli => stream_brotli(body, cfg.brotli_level),
-      Encoding::Deflate => stream_deflate(body, cfg.deflate_level),
-      #[cfg(feature = "zstd")]
-      Encoding::Zstd => stream_zstd(body, cfg.zstd_level),
-    };
-    encoded(resp, new_body, enc);
+fn compress_stream(body: TakoBody, plan: &Plan, cfg: &Config) -> TakoBody {
+  match plan.encoding {
+    Encoding::Gzip => stream_gzip(body, cfg.gzip_level),
+    Encoding::Deflate => stream_deflate(body, cfg.deflate_level),
+    Encoding::Brotli if plan.event_stream => brotli_stream::stream_events(body, cfg.brotli_level),
+    Encoding::Brotli => stream_brotli(body, cfg.brotli_level),
+    #[cfg(feature = "zstd")]
+    Encoding::Zstd if plan.event_stream => zstd_stream::stream_events(body, cfg.zstd_level),
+    #[cfg(feature = "zstd")]
+    Encoding::Zstd => stream_zstd(body, cfg.zstd_level),
   }
 }
 

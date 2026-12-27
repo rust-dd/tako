@@ -1,108 +1,85 @@
-#![cfg(feature = "zstd")]
-
+//! Zstandard for bodies that are compressed while they are sent.
+//!
 //! # Examples
 //!
 //! ```rust
 //! # #[cfg(feature = "zstd")]
 //! use tako::plugins::compression::zstd_stream::stream_zstd;
-//! # #[cfg(feature = "zstd")]
 //! use tako::body::TakoBody;
-//! # #[cfg(feature = "zstd")]
 //!
 //! # #[cfg(feature = "zstd")]
 //! # fn example() {
-//! // Compress a response body with Zstandard level 3
+//! // Compress a response body with Zstandard level 3 (balanced)
 //! let body = TakoBody::from("Hello, World! This is test content.");
 //! let compressed = stream_zstd(body, 3);
-//!
-//! // High compression for static assets
-//! let static_content = TakoBody::from("Large static file content...");
-//! let high_compressed = stream_zstd(static_content, 19);
 //! # }
 //! ```
-
-use std::io::Write;
-use std::pin::Pin;
-use std::task::Context;
-use std::task::Poll;
+#![cfg(feature = "zstd")]
+#![cfg_attr(docsrs, doc(cfg(feature = "zstd")))]
 
 use bytes::Bytes;
-use futures_util::Stream;
 use http_body::Body;
-use pin_project_lite::pin_project;
 use tako_rs_core::body::TakoBody;
 use tako_rs_core::types::BoxError;
-use zstd::stream::Encoder;
+use zstd::stream::raw::CParameter;
+use zstd::stream::raw::Encoder;
+use zstd::stream::raw::InBuffer;
+use zstd::stream::raw::Operation;
+use zstd::stream::raw::OutBuffer;
 
-/// Flushes after every input chunk, trading compression ratio for latency.
+use super::stream::Encode;
+use super::stream::encode;
+
+/// For events, which mostly resemble those just before: a sixth of level 3's memory.
+const FOR_EVENTS: [CParameter; 3] = [
+  CParameter::WindowLog(16),
+  CParameter::HashLog(14),
+  CParameter::ChainLog(14),
+];
+
+/// Sends what it has coded as soon as `body` has nothing more ready.
 pub fn stream_zstd<B>(body: B, level: i32) -> TakoBody
 where
   B: Body<Data = Bytes, Error = BoxError> + Send + 'static,
 {
-  super::frames::encode(body, |stream| ZstdStream::new(stream, level))
+  encode(body, Encoder::new(level).expect("zstd encoder"))
 }
 
-pin_project! {
-    pub struct ZstdStream<S> {
-        #[pin] inner: S,
-        // Taken at EOF, since `finish` consumes it.
-        encoder: Option<Encoder<'static, Vec<u8>>>,
-        tail: Vec<u8>,
-    }
+/// [`stream_zstd`] for a stream of events, which stays open for long.
+pub(super) fn stream_events(body: TakoBody, level: i32) -> TakoBody {
+  let mut encoder = Encoder::new(level).expect("zstd encoder");
+  for parameter in FOR_EVENTS {
+    encoder.set_parameter(parameter).expect("zstd parameter");
+  }
+  encode(body, encoder)
 }
 
-impl<S> ZstdStream<S> {
-  fn new(stream: S, level: i32) -> Self {
-    Self {
-      inner: stream,
-      encoder: Some(Encoder::new(Vec::new(), level).expect("zstd encoder")),
-      tail: Vec::new(),
+impl Encode for Encoder<'static> {
+  fn write(&mut self, data: &[u8], out: &mut Vec<u8>) -> std::io::Result<()> {
+    let mut input = InBuffer::around(data);
+    while input.pos() < data.len() {
+      append(out, |out| self.run(&mut input, out))?;
     }
+    Ok(())
+  }
+
+  fn flush(&mut self, out: &mut Vec<u8>) -> std::io::Result<()> {
+    while append(out, |out| Operation::flush(self, out))? > 0 {}
+    Ok(())
+  }
+
+  fn finish(&mut self, out: &mut Vec<u8>) -> std::io::Result<()> {
+    while append(out, |out| Operation::finish(self, out, true))? > 0 {}
+    Ok(())
   }
 }
 
-impl<S> Stream for ZstdStream<S>
-where
-  S: Stream<Item = Result<Bytes, BoxError>>,
-{
-  type Item = Result<Bytes, BoxError>;
-
-  fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
-    let mut this = self.project();
-
-    loop {
-      let Some(enc) = this.encoder.as_mut() else {
-        if this.tail.is_empty() {
-          return Poll::Ready(None);
-        }
-        return Poll::Ready(Some(Ok(Bytes::from(std::mem::take(this.tail)))));
-      };
-      if !enc.get_ref().is_empty() {
-        let chunk = std::mem::take(enc.get_mut());
-        return Poll::Ready(Some(Ok(Bytes::from(chunk))));
-      }
-
-      match this.inner.as_mut().poll_next(cx) {
-        Poll::Ready(Some(Ok(data))) => {
-          if let Err(e) = enc.write_all(&data).and_then(|()| enc.flush()) {
-            return Poll::Ready(Some(Err(e.into())));
-          }
-        }
-        Poll::Ready(Some(Err(e))) => {
-          return Poll::Ready(Some(Err(e)));
-        }
-        Poll::Ready(None) => {
-          if let Some(enc) = this.encoder.take() {
-            match enc.finish() {
-              Ok(vec) => *this.tail = vec,
-              Err(e) => return Poll::Ready(Some(Err(e.into()))),
-            }
-          }
-        }
-        Poll::Pending => {
-          return Poll::Pending;
-        }
-      }
-    }
-  }
+/// Runs a step of the encoder that writes to the free end of `out`.
+fn append(
+  out: &mut Vec<u8>,
+  step: impl FnOnce(&mut OutBuffer<'_, Vec<u8>>) -> std::io::Result<usize>,
+) -> std::io::Result<usize> {
+  out.reserve(256);
+  let len = out.len();
+  step(&mut OutBuffer::around_pos(out, len))
 }

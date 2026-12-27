@@ -125,6 +125,18 @@ response: 32 KiB for gzip and DEFLATE at level 1, about 370 KiB for each of the
 two at any other level, and for zstd up to 1.3 MiB at level 3 and never more
 than 4 MiB.
 
+With `enable_stream(true)`, event streams, bodies that are not in memory and
+those from `Config::blocking_threshold` on are compressed while they are sent.
+What is ready at once is compressed together, up to 64 KiB, and goes out as soon
+as the body has nothing more ready, so an event never waits for the next one. Each open response has an encoder of its own:
+
+| | Event stream | Other body |
+| --- | --- | --- |
+| gzip or DEFLATE at level 1 | up to 100 KiB | up to 100 KiB |
+| gzip or DEFLATE at other levels | 370 KiB | 370 KiB |
+| Brotli at level 3 | 540 KiB | up to 2.7 MiB |
+| zstd at level 3 | 590 KiB | up to 3.6 MiB |
+
 <Callout type="warn">
   `enable_zstd(true)` only has an effect when the crate is built with the
   `zstd` feature; without it the zstd path is compiled out. See the
