@@ -164,7 +164,7 @@ impl QueueInner {
       Arc::new(DeadJob {
         id: job.id,
         name: job.name,
-        payload: job.payload,
+        payload: job.payload.into(),
         attempts,
         error,
         failed_at: Instant::now(),
@@ -193,7 +193,7 @@ impl QueueInner {
       state.finishing = true;
     }
     self.drain_pending();
-    let handlers = std::mem::take(&mut *self.handlers.lock());
+    let handlers = std::mem::take(&mut *self.handlers.write());
     for handler in handlers.into_values() {
       if std::panic::catch_unwind(AssertUnwindSafe(|| drop(handler))).is_err() {
         self

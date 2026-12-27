@@ -3,6 +3,7 @@ use std::sync::atomic::AtomicBool;
 use std::sync::atomic::AtomicU64;
 
 use parking_lot::Mutex;
+use parking_lot::RwLock;
 use tokio::sync::Notify;
 
 use super::QueueLimits;
@@ -44,7 +45,7 @@ impl QueueBuilder {
     let inner = Arc::new(QueueInner {
       pending: Mutex::default(),
       budget: Arc::new(Budget::new(self.limits)),
-      handlers: Mutex::default(),
+      handlers: RwLock::default(),
       dead_letters: Mutex::new(Retention::new(self.limits)),
       notify: Notify::new(),
       next_id: AtomicU64::new(1),

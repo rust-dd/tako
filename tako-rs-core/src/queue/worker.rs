@@ -1,4 +1,5 @@
 use std::panic::AssertUnwindSafe;
+use std::pin::pin;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Instant;
@@ -10,229 +11,200 @@ use super::QueueError;
 #[cfg(feature = "signals")]
 use super::emit_queue_signal;
 use super::pending::PendingJob;
+use super::runtime::Handler;
 use super::runtime::QueueInner;
 #[cfg(feature = "signals")]
 use crate::signals::Event;
+
+/// What a worker found in the queue.
+enum Found {
+  Job(PendingJob),
+  /// Nothing to run yet; the next delayed job is due then.
+  Nothing(Option<Instant>),
+  Shutdown,
+}
+
+impl QueueInner {
+  fn claim(&self) -> Found {
+    let mut pending = self.pending.lock();
+    if self.shutdown.load(Ordering::SeqCst) {
+      return Found::Shutdown;
+    }
+    let deadline = pending.next_deadline();
+    // Reading the clock costs a tenth of a small job.
+    let job = match deadline {
+      Some(_) => pending.pop_ready(Instant::now()),
+      None => pending.pop_next(),
+    };
+    let Some(job) = job else {
+      return Found::Nothing(deadline);
+    };
+    // Shutdown observes claimed jobs before it can acquire the same pending lock.
+    self.inflight.fetch_add(1, Ordering::SeqCst);
+    Found::Job(job)
+  }
+
+  /// The next job, once there is one; `None` after shutdown.
+  async fn next_job(&self, waited: &mut bool) -> Option<PendingJob> {
+    loop {
+      if let Found::Job(job) = self.claim() {
+        return Some(job);
+      }
+      let mut notified = pin!(self.notify.notified());
+      // Registered before the second look, so enqueue and shutdown cannot lose a wake-up.
+      notified.as_mut().enable();
+      match self.claim() {
+        Found::Job(job) => return Some(job),
+        Found::Shutdown => return None,
+        Found::Nothing(Some(deadline)) => {
+          let _ = futures_util::future::select(notified, crate::rt::sleep_until(deadline)).await;
+        }
+        Found::Nothing(None) => notified.await,
+      }
+      *waited = true;
+    }
+  }
+}
 
 pub(crate) async fn worker_loop(inner: Arc<QueueInner>) {
   let mut processed = 0;
   loop {
     if processed == 64 {
-      // Ready futures need an explicit yield so a busy queue cannot starve I/O or shutdown.
-      let mut yielded = false;
-      std::future::poll_fn(|cx| {
-        if std::mem::replace(&mut yielded, true) {
-          std::task::Poll::Ready(())
-        } else {
-          cx.waker().wake_by_ref();
-          std::task::Poll::Pending
-        }
-      })
-      .await;
+      yield_now().await;
       processed = 0;
     }
-
-    let notified = inner.notify.notified();
-    let mut notified = std::pin::pin!(notified);
-    // Register before checking the queue so enqueue/shutdown cannot lose a wake-up.
-    notified.as_mut().enable();
-
-    if inner.shutdown.load(Ordering::SeqCst) {
+    let mut waited = false;
+    let Some(job) = inner.next_job(&mut waited).await else {
       break;
-    }
-
-    let (job, deadline) = {
-      let mut pending = inner.pending.lock();
-      if inner.shutdown.load(Ordering::SeqCst) {
-        continue;
-      }
-      let job = pending.pop_ready(Instant::now());
-      if job.is_some() {
-        // Shutdown observes claimed jobs before it can acquire the same pending lock.
-        inner.inflight.fetch_add(1, Ordering::SeqCst);
-      }
-      (job, pending.next_deadline())
     };
-
-    let Some(pending_job) = job else {
-      if let Some(deadline) = deadline {
-        let _ = futures_util::future::select(notified, crate::rt::sleep_until(deadline)).await;
-      } else {
-        notified.await;
-      }
-      processed = 0;
-      continue;
-    };
-    let mut inflight = InflightJob {
-      inner: &inner,
-      job: Some(pending_job),
-    };
-    let pending_job = inflight.job.as_ref().unwrap();
-    processed += 1;
-
-    let handler = inner.handlers.lock().get(&pending_job.name).cloned();
-
-    let Some(handler) = handler else {
-      tracing::warn!("No handler for job '{}', moving to DLQ", pending_job.name);
-      #[cfg(feature = "signals")]
-      emit_queue_signal(
-        Event::JobDeadLetter,
-        &pending_job.name,
-        pending_job.id,
-        pending_job.attempt + 1,
-      )
-      .await;
-      let attempts = pending_job.attempt + 1;
-      inner.dead_letter(
-        inflight.job.take().unwrap(),
-        attempts,
-        "no handler registered".into(),
-      );
-      continue;
-    };
-
-    #[cfg(feature = "signals")]
-    emit_queue_signal(
-      Event::JobStarted,
-      &pending_job.name,
-      pending_job.id,
-      pending_job.attempt,
-    )
-    .await;
-
-    let job = Job {
-      payload: pending_job.payload.clone(),
-      name: pending_job.name.clone(),
-      attempt: pending_job.attempt,
-      id: pending_job.id,
-    };
-
-    let (result, panicked) = match AssertUnwindSafe(async { handler(job).await })
-      .catch_unwind()
-      .await
-    {
-      Ok(result) => (result, false),
-      Err(_) => (
-        Err(QueueError::HandlerError("job handler panicked".into())),
-        true,
-      ),
-    };
-
-    if result.is_ok() {
-      #[cfg(feature = "signals")]
-      let (name, id, attempt) = {
-        let completed = inflight.job.take().unwrap();
-        (completed.name, completed.id, completed.attempt)
-      };
-      #[cfg(not(feature = "signals"))]
-      inflight.job.take();
-      drop(inflight);
-      #[cfg(feature = "signals")]
-      emit_queue_signal(Event::JobCompleted, &name, id, attempt).await;
-      continue;
-    }
-
-    #[cfg(feature = "signals")]
-    emit_queue_signal(
-      Event::JobFailed,
-      &pending_job.name,
-      pending_job.id,
-      pending_job.attempt,
-    )
-    .await;
-
-    if let Err(e) = result {
-      let max_retries = if panicked {
-        0
-      } else {
-        inner.retry_policy.max_retries()
-      };
-
-      if pending_job.attempt < max_retries {
-        let next_attempt = pending_job.attempt + 1;
-        let delay = inner.retry_policy.delay_for_attempt(pending_job.attempt);
-
-        tracing::debug!(
-          "Job '{}' (id={}) failed (attempt {}/{}), retrying in {:?}",
-          pending_job.name,
-          pending_job.id,
-          next_attempt,
-          max_retries,
-          delay
-        );
-
-        #[cfg(feature = "signals")]
-        emit_queue_signal(
-          Event::JobRetrying,
-          &pending_job.name,
-          pending_job.id,
-          next_attempt,
-        )
-        .await;
-
-        let Some(run_after) = Instant::now().checked_add(delay) else {
-          #[cfg(feature = "signals")]
-          emit_queue_signal(
-            Event::JobDeadLetter,
-            &pending_job.name,
-            pending_job.id,
-            next_attempt,
-          )
-          .await;
-          inner.dead_letter(
-            inflight.job.take().unwrap(),
-            next_attempt,
-            format!("retry delay cannot be represented: {e}"),
-          );
-          continue;
-        };
-
-        let mut job = inflight.job.take().unwrap();
-        job.attempt = next_attempt;
-        job.run_after = Some(run_after);
-        {
-          let mut pending = inner.pending.lock();
-          if inner.shutdown.load(Ordering::SeqCst) {
-            inner.dead_letter(job, next_attempt, "queue shutdown before retry ran".into());
-          } else {
-            pending.push(job);
-          }
-        }
-
-        inner.notify.notify_one();
-      } else {
-        tracing::warn!(
-          "Job '{}' (id={}) exhausted {} retries, moving to DLQ: {}",
-          pending_job.name,
-          pending_job.id,
-          max_retries,
-          e
-        );
-
-        #[cfg(feature = "signals")]
-        emit_queue_signal(
-          Event::JobDeadLetter,
-          &pending_job.name,
-          pending_job.id,
-          pending_job.attempt + 1,
-        )
-        .await;
-
-        let attempts = pending_job.attempt + 1;
-        inner.dead_letter(inflight.job.take().unwrap(), attempts, e.to_string());
-      }
-    }
+    processed = if waited { 1 } else { processed + 1 };
+    run(&inner, job).await;
   }
 }
 
-struct InflightJob<'a> {
-  inner: &'a QueueInner,
-  job: Option<PendingJob>,
+/// Ready futures need an explicit yield so a busy queue cannot starve I/O or shutdown.
+async fn yield_now() {
+  let mut yielded = false;
+  std::future::poll_fn(|cx| {
+    if std::mem::replace(&mut yielded, true) {
+      std::task::Poll::Ready(())
+    } else {
+      cx.waker().wake_by_ref();
+      std::task::Poll::Pending
+    }
+  })
+  .await;
 }
 
-impl Drop for InflightJob<'_> {
+async fn run(inner: &QueueInner, job: PendingJob) {
+  let (id, attempt) = (job.id, job.attempt);
+  let handler = inner.handlers.read().get(&job.name).cloned();
+  let mut inflight = Inflight {
+    inner,
+    job: Some(job),
+    handler,
+  };
+  let Some(handler) = inflight.handler.clone() else {
+    let name = &inflight.job.as_ref().unwrap().name;
+    tracing::warn!("No handler for job '{name}', moving to DLQ");
+    #[cfg(feature = "signals")]
+    emit_queue_signal(Event::JobDeadLetter, name, id, attempt + 1).await;
+    inner.dead_letter(inflight.take(), attempt + 1, "no handler registered".into());
+    return;
+  };
+  let name = handler.name.as_str();
+  #[cfg(feature = "signals")]
+  emit_queue_signal(Event::JobStarted, name, id, attempt).await;
+
+  let job = inflight.lend();
+  let result = AssertUnwindSafe(async { (handler.run)(job).await })
+    .catch_unwind()
+    .await;
+  let (error, max_retries) = match result {
+    Ok(Ok(())) => {
+      inflight.job = None;
+      drop(inflight);
+      #[cfg(feature = "signals")]
+      emit_queue_signal(Event::JobCompleted, name, id, attempt).await;
+      return;
+    }
+    Ok(Err(error)) => (error, inner.retry_policy.max_retries()),
+    Err(_) => (QueueError::HandlerError("job handler panicked".into()), 0),
+  };
+  #[cfg(feature = "signals")]
+  emit_queue_signal(Event::JobFailed, name, id, attempt).await;
+
+  let next_attempt = attempt + 1;
+  if attempt >= max_retries {
+    tracing::warn!(
+      "Job '{name}' (id={id}) exhausted {max_retries} retries, moving to DLQ: {error}"
+    );
+    #[cfg(feature = "signals")]
+    emit_queue_signal(Event::JobDeadLetter, name, id, next_attempt).await;
+    inner.dead_letter(inflight.take(), next_attempt, error.to_string());
+    return;
+  }
+
+  let delay = inner.retry_policy.delay_for_attempt(attempt);
+  tracing::debug!(
+    "Job '{name}' (id={id}) failed (attempt {next_attempt}/{max_retries}), retrying in {delay:?}"
+  );
+  #[cfg(feature = "signals")]
+  emit_queue_signal(Event::JobRetrying, name, id, next_attempt).await;
+  let Some(run_after) = Instant::now().checked_add(delay) else {
+    #[cfg(feature = "signals")]
+    emit_queue_signal(Event::JobDeadLetter, name, id, next_attempt).await;
+    let error = format!("retry delay cannot be represented: {error}");
+    inner.dead_letter(inflight.take(), next_attempt, error);
+    return;
+  };
+
+  let mut job = inflight.take();
+  job.attempt = next_attempt;
+  job.run_after = Some(run_after);
+  {
+    let mut pending = inner.pending.lock();
+    if inner.shutdown.load(Ordering::SeqCst) {
+      inner.dead_letter(job, next_attempt, "queue shutdown before retry ran".into());
+    } else {
+      pending.push(job);
+    }
+  }
+  inner.notify.notify_one();
+}
+
+/// A claimed job, which becomes a dead letter if its worker is dropped before it is done.
+struct Inflight<'a> {
+  inner: &'a QueueInner,
+  job: Option<PendingJob>,
+  handler: Option<Arc<Handler>>,
+}
+
+impl Inflight<'_> {
+  /// The job for its handler, which gets the name itself: `take` restores it from the handler's.
+  fn lend(&mut self) -> Job {
+    let job = self.job.as_mut().unwrap();
+    Job {
+      payload: job.payload.clone(),
+      name: std::mem::take(&mut job.name),
+      attempt: job.attempt,
+      id: job.id,
+    }
+  }
+
+  fn take(&mut self) -> PendingJob {
+    let mut job = self.job.take().unwrap();
+    if let Some(handler) = &self.handler {
+      job.name.clone_from(&handler.name);
+    }
+    job
+  }
+}
+
+impl Drop for Inflight<'_> {
   fn drop(&mut self) {
-    if let Some(job) = self.job.take() {
+    if self.job.is_some() {
+      let job = self.take();
       let attempts = job.attempt + 1;
       self
         .inner

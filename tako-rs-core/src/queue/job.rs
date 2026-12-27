@@ -1,10 +1,12 @@
 use std::time::Instant;
 
+use bytes::Bytes;
+
 use super::QueueError;
 
 /// A job as its handler receives it, with a JSON payload.
 pub struct Job {
-  pub(crate) payload: Vec<u8>,
+  pub(crate) payload: Bytes,
   /// Name the handler was registered under.
   pub name: String,
   /// Zero for the first run.

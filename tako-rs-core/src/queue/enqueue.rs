@@ -133,7 +133,7 @@ impl Queue {
       pending.push(PendingJob {
         id,
         name,
-        payload: bytes,
+        payload: bytes.into(),
         attempt: 0,
         run_after,
         dedup_key: dedup_key.map(Into::into),

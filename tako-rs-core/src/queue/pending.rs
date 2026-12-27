@@ -5,11 +5,13 @@ use std::collections::VecDeque;
 use std::sync::Arc;
 use std::time::Instant;
 
+use bytes::Bytes;
+
 pub(crate) struct PendingJob {
   pub(crate) _permit: Option<super::capacity::Permit>,
   pub(crate) id: u64,
   pub(crate) name: String,
-  pub(crate) payload: Vec<u8>,
+  pub(crate) payload: Bytes,
   pub(crate) attempt: u32,
   pub(crate) run_after: Option<Instant>,
   pub(crate) dedup_key: Option<Arc<str>>,
@@ -75,6 +77,11 @@ impl PendingQueue {
     while self.delayed.peek().is_some_and(|job| job.deadline <= now) {
       self.ready.push_back(self.delayed.pop().unwrap().job);
     }
+    self.pop_next()
+  }
+
+  /// The next job, leaving the delayed ones where they are.
+  pub(crate) fn pop_next(&mut self) -> Option<PendingJob> {
     let job = self.ready.pop_front()?;
     if let Some(key) = &job.dedup_key {
       let remove = if let Some(ids) = self.dedup.get_mut(key) {
@@ -115,7 +122,7 @@ mod tests {
       id,
       _permit: None,
       name: "test".into(),
-      payload: vec![],
+      payload: Bytes::new(),
       attempt: 0,
       run_after: deadline,
       dedup_key: key.map(Into::into),
