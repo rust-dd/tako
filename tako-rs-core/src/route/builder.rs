@@ -93,25 +93,34 @@ impl<M: Mode> Route<M> {
     self
   }
 
-  /// Runs the plugins' `setup` once against a scratch router and prepends the middleware
-  /// they register.
+  /// Runs the plugins' `setup` once against a scratch router, prepends the middleware they
+  /// register and takes over their signal handlers.
   #[cfg(feature = "plugins")]
   pub(crate) fn setup_plugins_once(&self) -> Result<(), String> {
     self
       .plugins_initialized
       .get_or_init(|| {
-        let mini_router = crate::router::Router::<M>::empty();
+        let scratch = crate::router::Router::<M>::empty();
 
         let plugins = self.plugins.read();
         for plugin in plugins.iter() {
-          plugin.setup(&mini_router).map_err(|error| {
+          let setup = plugin.setup(&scratch).and_then(|()| {
+            anyhow::ensure!(
+              !scratch.observers.any() && !scratch.router_state.used(),
+              "it observes requests or adds state, so it needs `Router::plugin`"
+            );
+            Ok(())
+          });
+          setup.map_err(|error| {
             let message = format!("plugin {}: {error:#}", plugin.name());
             tracing::error!(error = %message, "route plugin initialization failed");
             message
           })?;
         }
 
-        let plugin_middlewares = mini_router.middlewares.load_full();
+        #[cfg(feature = "signals")]
+        self.signals.merge_from(&scratch.signals);
+        let plugin_middlewares = scratch.middlewares.load_full();
         if !plugin_middlewares.is_empty() {
           self.middlewares.rcu(|existing| {
             let mut merged = Vec::with_capacity(plugin_middlewares.len() + existing.len());

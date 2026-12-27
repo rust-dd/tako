@@ -238,14 +238,7 @@ fn serve_until_signal(handle: ServerHandle) -> Result<(), ServerError> {
     .enable_all()
     .build()
     .map_err(ServerError::from)
-    .and_then(|runtime| {
-      runtime.block_on(async {
-        tokio::select! {
-          () = handle.join() => Ok(()),
-          signal = tako_rs_core::server_support::shutdown_signal() => signal.map_err(ServerError::from),
-        }
-      })
-    });
+    .and_then(|runtime| runtime.block_on(handle.signalled()));
   handle.trigger();
   let result = handle.wait();
   signalled.and(result)

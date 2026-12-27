@@ -35,7 +35,7 @@ pub(crate) struct Observers {
 
 impl Observers {
   #[inline]
-  pub(super) fn any(&self) -> bool {
+  pub(crate) fn any(&self) -> bool {
     self.any.load(Ordering::Acquire)
   }
 

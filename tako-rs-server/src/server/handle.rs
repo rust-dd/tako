@@ -287,16 +287,27 @@ impl ServerHandle {
     }
   }
 
-  /// Waits for Ctrl+C or SIGTERM, then drains the server.
+  /// Waits for Ctrl+C, SIGTERM or a worker failure, then drains the server for up to
+  /// [`ServerHandle::drain_timeout`].
   ///
   /// # Errors
   ///
-  /// Installing the signal handler failed.
-  pub async fn shutdown_on_signal(self) -> io::Result<()> {
-    tako_rs_core::server_support::shutdown_signal().await?;
-    let timeout = self.drain_timeout;
-    self.shutdown(timeout).await;
-    Ok(())
+  /// A signal handler that could not install, or the first worker failure.
+  pub async fn shutdown_on_signal(self) -> Result<(), ServerError> {
+    let signalled = self.signalled().await;
+    self.trigger();
+    let result = self.result().await;
+    signalled.and(result)
+  }
+
+  /// Waits for Ctrl+C, SIGTERM or the server's end.
+  pub(super) async fn signalled(&self) -> Result<(), ServerError> {
+    let ended = std::pin::pin!(self.join());
+    let signal = std::pin::pin!(tako_rs_core::server_support::shutdown_signal());
+    match futures_util::future::select(ended, signal).await {
+      futures_util::future::Either::Left(_) => Ok(()),
+      futures_util::future::Either::Right((signal, _)) => signal.map_err(ServerError::from),
+    }
   }
 
   /// `ServerConfig::drain_timeout`, which also caps [`ServerHandle::shutdown`].

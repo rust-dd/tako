@@ -238,7 +238,7 @@ too.
 | `join()` | async | Waits until every worker stopped, without starting a shutdown |
 | `result()` | async | Like `join`, and returns the first worker failure |
 | `shutdown(timeout)` | async | `trigger`, then waits at most `timeout` or `drain_timeout`, whichever is shorter, before dropping what still runs |
-| `shutdown_on_signal()` | async | Waits for Ctrl+C or SIGTERM, then `shutdown(drain_timeout)` |
+| `shutdown_on_signal()` | async | Waits for Ctrl+C, SIGTERM or a worker failure, then drains; returns the first worker failure |
 | `local_addr()`, `local_addrs()` | sync | The bound TCP and UDP addresses, in `listen` order; Unix and vsock listeners have none |
 | `workers()` | sync | Each worker's `WorkerState`: `Starting`, `Running`, `Stopped` or `Failed` |
 | `drain_timeout()` | sync | `ServerConfig::drain_timeout` |
