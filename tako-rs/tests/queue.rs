@@ -5,6 +5,7 @@ use std::sync::atomic::AtomicU32;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
+use tako::queue::EnqueueError;
 use tako::queue::Job;
 use tako::queue::Queue;
 use tako::queue::QueueError;
@@ -230,7 +231,10 @@ async fn shutdown_rejects_new_jobs() {
 
   let result = queue.push("noop", &()).await;
   assert!(result.is_err());
-  assert!(matches!(result.unwrap_err(), QueueError::Shutdown));
+  assert!(matches!(
+    result.unwrap_err(),
+    EnqueueError::Queue(QueueError::Shutdown)
+  ));
 }
 
 #[tokio::test]

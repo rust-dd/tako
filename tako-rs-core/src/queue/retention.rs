@@ -54,6 +54,14 @@ impl<T> Retention<T> {
     }
   }
 
+  /// The first entry that `wanted` accepts. It does not count as evicted.
+  pub(crate) fn remove(&mut self, wanted: impl Fn(&T) -> bool) -> Option<T> {
+    let at = self.iter().position(wanted)?;
+    let (entry, bytes) = self.entries.remove(at)?;
+    self.bytes -= bytes;
+    Some(entry)
+  }
+
   pub(crate) fn len(&self) -> usize {
     self.entries.len()
   }

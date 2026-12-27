@@ -27,6 +27,16 @@ impl std::fmt::Display for QueueRunError {
 
 impl std::error::Error for QueueRunError {}
 
+/// Jobs that shutdown kept from ending.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[non_exhaustive]
+pub struct Unfinished {
+  /// Waited for a run or a retry, and are dead letters now. A store keeps its jobs, uncounted.
+  pub waiting: u64,
+  /// Were cancelled while they ran. In memory they are dead letters, and a store runs them again.
+  pub cancelled: u64,
+}
+
 /// Worker lifecycle handle; dropping the last clone cancels its workers.
 #[derive(Clone)]
 pub struct QueueHandle {
@@ -56,6 +66,11 @@ impl QueueHandle {
   /// After a timeout, [`join`](Self::join) waits for cooperative cancellation to finish.
   pub async fn shutdown(&self, timeout: Duration) -> Result<(), QueueRunError> {
     self.owner.0.shutdown_workers(timeout).await
+  }
+
+  /// What shutdown left undone, complete once [`join`](Self::join) returns.
+  pub fn unfinished(&self) -> Unfinished {
+    self.owner.0.unfinished()
   }
 }
 

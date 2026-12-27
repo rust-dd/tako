@@ -4,6 +4,7 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 use std::time::Instant;
 
+use tako::queue::PushOptions;
 use tako::queue::Queue;
 use tako::queue::RetryPolicy;
 
@@ -125,7 +126,11 @@ async fn delayed_jobs_do_not_block_ready_jobs_or_run_early() {
     }
   });
   queue
-    .push_delayed("delayed", &(), Duration::from_secs(60))
+    .push_with(
+      "delayed",
+      &(),
+      PushOptions::default().delay(Duration::from_secs(60)),
+    )
     .await
     .unwrap();
   for _ in 0..100 {
@@ -153,7 +158,11 @@ async fn earlier_delayed_jobs_wake_workers_waiting_on_a_later_deadline() {
     }
   });
   queue
-    .push_delayed("scheduled", &(), Duration::from_secs(60))
+    .push_with(
+      "scheduled",
+      &(),
+      PushOptions::default().delay(Duration::from_secs(60)),
+    )
     .await
     .unwrap();
   queue.start();
@@ -163,7 +172,11 @@ async fn earlier_delayed_jobs_wake_workers_waiting_on_a_later_deadline() {
   compio::time::sleep(Duration::from_millis(5)).await;
   let enqueued = Instant::now();
   queue
-    .push_delayed("scheduled", &(), Duration::from_millis(10))
+    .push_with(
+      "scheduled",
+      &(),
+      PushOptions::default().delay(Duration::from_millis(10)),
+    )
     .await
     .unwrap();
   wait_until(|| completed.load(Ordering::SeqCst) == 1).await;

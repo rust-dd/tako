@@ -79,7 +79,9 @@ guides first, up to [2.6](/docs/v2/reference/migration-2-6), then the
 | `setup` of a route's plugin | on the route's first request; an error answers `500` | when the server starts; an error stops it |
 | `ServerHandle::shutdown_on_signal` | `io::Result<()>`; waits for a signal | `Result<(), ServerError>`; a worker failure ends it too |
 | Queue job ids | `u64`; `JobId(u64)` for a backend | `tako::queue::JobId`, 128 bits, for both |
-| `push_dedup` | A key counted for all job names | A key counts for one name |
+| `Queue::push` | `QueueError`, with a full queue as `HandlerError` | `EnqueueError`, with a full queue as `Capacity`; `try_push` is gone |
+| `push_delayed`, `push_dedup` and their `try_` forms | A method for each option | `push_with(name, payload, PushOptions)`, with `delay`, `dedup_key` and `wait` |
+| A deduplication key | Counted for all job names | Counts for one name |
 | `QueueBackend` | Fed by cron only; `reserve(queue)`, `fail`, ids | Runs `Queue::builder().backend(..)`; leases, `extend`, `retry`, `release`, `ready` |
 | `CronScheduler::new` | Took an `Arc<dyn QueueBackend>` | Takes a `Queue`; the payload is the job's JSON |
 | `MemoryBackend::with_max_pending`, `try_push`, `dedup_size`, `purge_dedup_key` | Available | Removed: use `with_limits` and `push`; a key ends when its job runs |

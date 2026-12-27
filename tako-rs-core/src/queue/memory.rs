@@ -22,6 +22,7 @@ use super::backend::ReservedJob;
 use super::capacity::Budget;
 use super::pending::PendingJob;
 use super::pending::PendingQueue;
+use super::pending::after;
 use super::retention::Retention;
 use crate::types::BuildHasher;
 
@@ -56,14 +57,6 @@ struct Reserved {
   job: PendingJob,
   generation: u64,
   until: Instant,
-}
-
-/// `delay` from now, or a day if the clock cannot tell.
-fn after(delay: Duration) -> Instant {
-  let now = Instant::now();
-  now
-    .checked_add(delay)
-    .unwrap_or(now + Duration::from_secs(86_400))
 }
 
 impl Inner {
@@ -214,7 +207,7 @@ impl QueueBackend for MemoryBackend {
       {
         return Ok(Pushed::Duplicate(id));
       }
-      let permit = self.budget.reserve(payload.len(), &self.limits)?;
+      let permit = self.budget.reserve(payload.len(), &self.limits, false)?;
       inner.last_id += 1;
       let id = JobId::new(inner.last_id);
       inner.put(PendingJob {

@@ -1,23 +1,25 @@
 use std::io;
+use std::pin::pin;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
-use std::time::Duration;
-use std::time::Instant;
 
 use bytes::Bytes;
 use futures_util::future::BoxFuture;
 use futures_util::future::Either;
 use futures_util::future::Ready;
 use futures_util::future::ready;
+use futures_util::future::select;
 
 use super::CapacityExceeded;
 use super::EnqueueError;
+use super::JobId;
+use super::PushOptions;
 use super::Queue;
 use super::QueueError;
-use super::backend::JobId;
-use super::backend::PushOptions;
 use super::backend::Pushed;
 use super::pending::PendingJob;
+use super::pending::after;
+use super::runtime::QueueInner;
 #[cfg(feature = "signals")]
 use crate::signals::Event;
 #[cfg(feature = "signals")]
@@ -31,75 +33,66 @@ type Enqueued<'a> =
   Either<Ready<Result<JobId, EnqueueError>>, BoxFuture<'a, Result<JobId, EnqueueError>>>;
 
 impl Queue {
-  /// Capacity failures use `HandlerError`; [`Self::try_push`] returns a typed error.
+  /// Queues a job with a JSON `payload`; refused at once while the queue is full.
   pub async fn push(
     &self,
     name: impl Into<String>,
     payload: &(impl serde::Serialize + ?Sized),
-  ) -> Result<JobId, QueueError> {
-    self.try_push(name, payload).await.map_err(Into::into)
-  }
-
-  /// Queues a JSON payload without waiting for capacity to become available.
-  pub async fn try_push(
-    &self,
-    name: impl Into<String>,
-    payload: &(impl serde::Serialize + ?Sized),
   ) -> Result<JobId, EnqueueError> {
     let payload = |limit| serialize(payload, limit);
-    self
-      .enqueue(name.into(), payload, PushOptions::default())
-      .await
-  }
-
-  /// Like [`Self::push`], but no worker picks the job up before `delay` elapses.
-  pub async fn push_delayed(
-    &self,
-    name: impl Into<String>,
-    payload: &(impl serde::Serialize + ?Sized),
-    delay: Duration,
-  ) -> Result<JobId, QueueError> {
-    self
-      .try_push_delayed(name, payload, delay)
-      .await
-      .map_err(Into::into)
-  }
-
-  /// Reserves capacity immediately for a job that becomes ready after `delay`.
-  pub async fn try_push_delayed(
-    &self,
-    name: impl Into<String>,
-    payload: &(impl serde::Serialize + ?Sized),
-    delay: Duration,
-  ) -> Result<JobId, EnqueueError> {
-    let payload = |limit| serialize(payload, limit);
-    let options = PushOptions::default().delay(delay);
+    let options = PushOptions::default();
     self.enqueue(name.into(), payload, options).await
   }
 
-  /// Returns the id of a waiting job of the same name and `dedup_key`, if there is one.
-  pub async fn push_dedup(
+  /// Like [`push`](Self::push), with a delay, a deduplication key or a wait for room.
+  ///
+  /// # Examples
+  ///
+  /// ```rust,ignore
+  /// let options = PushOptions::default()
+  ///     .dedup_key("user-42")
+  ///     .wait(Duration::from_secs(2));
+  /// queue.push_with("reindex", &42, options).await?;
+  /// ```
+  pub async fn push_with(
     &self,
     name: impl Into<String>,
     payload: &(impl serde::Serialize + ?Sized),
-    dedup_key: impl Into<String>,
-  ) -> Result<JobId, QueueError> {
-    self
-      .try_push_dedup(name, payload, dedup_key)
-      .await
-      .map_err(Into::into)
-  }
-
-  /// Like [`Self::push_dedup`]; a duplicate takes no capacity.
-  pub async fn try_push_dedup(
-    &self,
-    name: impl Into<String>,
-    payload: &(impl serde::Serialize + ?Sized),
-    dedup_key: impl Into<String>,
+    options: PushOptions,
   ) -> Result<JobId, EnqueueError> {
     let payload = |limit| serialize(payload, limit);
-    let options = PushOptions::default().dedup_key(dedup_key);
     self.enqueue(name.into(), payload, options).await
+  }
+
+  /// Queues a dead letter again, with its id and all of its retries. `false` if there is none
+  /// with this id. One that is refused, as by a full queue, stays a dead letter.
+  pub fn requeue_dead_letter(&self, id: JobId) -> Result<bool, EnqueueError> {
+    let inner = &self.inner;
+    let news = {
+      let mut pending = inner.pending.lock();
+      if inner.shutdown.load(Ordering::SeqCst) {
+        return Err(QueueError::Shutdown.into());
+      }
+      let mut dead_letters = inner.dead_letters.lock();
+      let Some(dead) = dead_letters.iter().find(|dead| dead.id == id).cloned() else {
+        return Ok(false);
+      };
+      let permit = (inner.budget).reserve(dead.payload.len(), &inner.limits, false)?;
+      dead_letters.remove(|dead| dead.id == id);
+      pending.push(PendingJob {
+        _permit: Some(permit),
+        id,
+        name: dead.name.clone(),
+        payload: dead.payload.clone().into(),
+        attempt: 0,
+        lost: 0,
+        run_after: None,
+        dedup_key: None,
+      });
+      News::new(&dead.name)
+    };
+    news.tell(inner, id);
+    Ok(true)
   }
 
   /// Queues a job whose payload is JSON already.
@@ -110,76 +103,76 @@ impl Queue {
       .await
   }
 
-  /// Adds a job at once if it stays in memory. `payload` gets the most bytes that it may take.
+  /// Adds a job at once if it stays in memory and need not wait. `payload` gets the most bytes
+  /// that it may take.
   fn enqueue(
     &self,
     name: String,
     payload: impl FnOnce(Option<usize>) -> Result<Bytes, EnqueueError>,
     options: PushOptions,
   ) -> Enqueued<'_> {
-    if self.inner.shutdown.load(Ordering::SeqCst) {
+    let inner = &*self.inner;
+    if inner.shutdown.load(Ordering::SeqCst) {
       return Either::Left(ready(Err(QueueError::Shutdown.into())));
     }
-    #[cfg(feature = "signals")]
-    let signal = (app_signals().hears(Event::JobQueued))
-      .then(|| Signal::with_capacity(Event::JobQueued.id(), 2).meta("name", name.clone()));
-    let announce = move |pushed: Pushed| {
-      if let Pushed::New(_) = pushed {
-        self.inner.notify.notify_one();
-        #[cfg(feature = "signals")]
-        if let Some(signal) = signal {
-          let signal = signal.meta("id", pushed.id().to_string());
-          crate::rt::spawn(SignalArbiter::emit_app(signal));
-        }
+    let news = News::new(&name);
+    let done = move |pushed: Pushed| {
+      if let Pushed::New(id) = pushed {
+        news.tell(inner, id);
       }
       pushed.id()
     };
-    let Some(remote) = &self.inner.remote else {
-      let pushed = self.enqueue_in_memory(name, payload, options);
-      return Either::Left(ready(pushed.map(announce)));
+    if inner.remote.is_none() && options.wait.is_none() {
+      let pushed = inner.admit(name, payload, options, false);
+      return Either::Left(ready(pushed.map(done)));
+    }
+    let limit = match inner.remote {
+      Some(_) => None,
+      None => inner.limits.payload_bytes,
     };
-    let payload = payload(None);
+    let payload = payload(limit);
     Either::Right(Box::pin(async move {
-      let pushed = remote.backend.push(&name, payload?, options).await?;
-      Ok(announce(pushed))
+      let pushed = match &inner.remote {
+        Some(remote) => remote.push(inner, &name, payload?, options).await,
+        None => inner.wait_for_room(&name, payload?, options).await,
+      };
+      pushed.map(done)
     }))
   }
+}
 
-  fn enqueue_in_memory(
+impl QueueInner {
+  /// Admits a job, or finds the one that waits with its key. `first` is for the producer that is
+  /// next in line.
+  fn admit(
     &self,
     name: String,
     payload: impl FnOnce(Option<usize>) -> Result<Bytes, EnqueueError>,
     options: PushOptions,
+    first: bool,
   ) -> Result<Pushed, EnqueueError> {
-    let run_after = match options.delay {
-      Some(delay) => Some(
-        Instant::now()
-          .checked_add(delay)
-          .ok_or_else(|| QueueError::HandlerError("job delay exceeds the clock range".into()))?,
-      ),
-      None => None,
-    };
+    let run_after = options.delay.map(after);
     // Jobs of all names wait in one queue, and a key is that of its name's jobs.
     let dedup_key = (options.dedup_key).map(|key| Arc::<str>::from(format!("{name}\0{key}")));
     if let Some(key) = &dedup_key {
-      let pending = self.inner.pending.lock();
-      if self.inner.shutdown.load(Ordering::SeqCst) {
+      let pending = self.pending.lock();
+      if self.shutdown.load(Ordering::SeqCst) {
         return Err(QueueError::Shutdown.into());
       }
       if let Some(id) = pending.existing_id(key) {
         return Ok(Pushed::Duplicate(id));
       }
     }
-    let payload = payload(self.inner.limits.payload_bytes)?;
-    let mut pending = self.inner.pending.lock();
-    if self.inner.shutdown.load(Ordering::SeqCst) {
+    let payload = payload(self.limits.payload_bytes)?;
+    let mut pending = self.pending.lock();
+    if self.shutdown.load(Ordering::SeqCst) {
       return Err(QueueError::Shutdown.into());
     }
     if let Some(id) = dedup_key.as_ref().and_then(|key| pending.existing_id(key)) {
       return Ok(Pushed::Duplicate(id));
     }
-    let permit = (self.inner.budget).reserve(payload.len(), &self.inner.limits)?;
-    let id = JobId::new(self.inner.next_id.fetch_add(1, Ordering::SeqCst).into());
+    let permit = (self.budget).reserve(payload.len(), &self.limits, first)?;
+    let id = JobId::new(self.next_id.fetch_add(1, Ordering::SeqCst).into());
     pending.push(PendingJob {
       _permit: Some(permit),
       id,
@@ -191,6 +184,67 @@ impl Queue {
       dedup_key,
     });
     Ok(Pushed::New(id))
+  }
+
+  /// Admits a job once there is room and the producers that came earlier have theirs.
+  async fn wait_for_room(
+    &self,
+    name: &str,
+    payload: Bytes,
+    options: PushOptions,
+  ) -> Result<Pushed, EnqueueError> {
+    let over = crate::rt::sleep_until(after(options.wait.unwrap_or_default()));
+    let admit = |first| {
+      let payload = payload.clone();
+      self.admit(name.to_owned(), |_| Ok(payload), options.clone(), first)
+    };
+    let refused = match admit(false) {
+      Err(EnqueueError::Capacity(error)) if self.limits.jobs != Some(0) => error,
+      ended => return ended,
+    };
+    let room = async {
+      let turn = self.budget.turn().await;
+      loop {
+        match admit(true) {
+          Err(EnqueueError::Capacity(_)) => turn.freed().await,
+          ended => return ended,
+        }
+      }
+    };
+    match select(pin!(room), over).await {
+      Either::Left((ended, _)) => ended,
+      Either::Right(_) => Err(refused.into()),
+    }
+  }
+}
+
+/// Tells a worker and the listeners about a new job.
+struct News {
+  #[cfg(feature = "signals")]
+  signal: Option<Signal>,
+}
+
+impl News {
+  #[cfg_attr(not(feature = "signals"), expect(unused_variables))]
+  fn new(name: &str) -> Self {
+    Self {
+      #[cfg(feature = "signals")]
+      signal: (app_signals().hears(Event::JobQueued))
+        .then(|| Signal::with_capacity(Event::JobQueued.id(), 2).meta("name", name.to_owned())),
+    }
+  }
+
+  #[cfg_attr(not(feature = "signals"), expect(unused_variables))]
+  fn tell(self, inner: &QueueInner, id: JobId) {
+    inner.notify.notify_one();
+    let Self {
+      #[cfg(feature = "signals")]
+      signal,
+    } = self;
+    #[cfg(feature = "signals")]
+    if let Some(signal) = signal {
+      crate::rt::spawn(SignalArbiter::emit_app(signal.meta("id", id.to_string())));
+    }
   }
 }
 

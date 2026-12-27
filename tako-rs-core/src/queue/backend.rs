@@ -46,6 +46,9 @@ pub struct PushOptions {
   pub dedup_key: Option<String>,
   /// Time from now, on the store's clock, before which the job must not run.
   pub delay: Option<Duration>,
+  /// How long the [`Queue`](super::Queue) waits for room, or for a store that is down; by default
+  /// not at all. A store need not look at it.
+  pub wait: Option<Duration>,
 }
 
 impl PushOptions {
@@ -58,6 +61,12 @@ impl PushOptions {
   #[must_use]
   pub fn delay(mut self, delay: Duration) -> Self {
     self.delay = Some(delay);
+    self
+  }
+
+  #[must_use]
+  pub fn wait(mut self, wait: Duration) -> Self {
+    self.wait = Some(wait);
     self
   }
 }

@@ -46,10 +46,12 @@ mod signals;
 mod worker;
 
 pub use backend::JobId;
+pub use backend::PushOptions;
 pub use builder::QueueBuilder;
 pub use error::QueueError;
 pub use handle::QueueHandle;
 pub use handle::QueueRunError;
+pub use handle::Unfinished;
 pub use job::DeadJob;
 pub use job::Job;
 pub use limits::CapacityExceeded;

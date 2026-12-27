@@ -1,6 +1,7 @@
 use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
 use std::sync::Weak;
+use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
@@ -13,6 +14,7 @@ use tokio::sync::Notify;
 
 use super::QueueHandle;
 use super::QueueRunError;
+use super::Unfinished;
 use super::handle::HandleOwner;
 use super::pending::PendingJob;
 use super::remote;
@@ -23,6 +25,8 @@ use super::worker::worker_loop;
 pub(crate) struct Lifecycle {
   state: Mutex<WorkerState>,
   done: Notify,
+  pub(crate) waiting: AtomicU64,
+  pub(crate) cancelled: AtomicU64,
 }
 
 #[derive(Default)]
@@ -112,6 +116,7 @@ impl QueueInner {
     };
     self.drain_pending();
     self.notify.notify_waiters();
+    self.budget.wake();
     if idle {
       self.finish_workers();
     }
@@ -172,9 +177,18 @@ impl QueueInner {
     if pending.is_empty() {
       return;
     }
+    let waiting = pending.len() as u64;
+    self.lifecycle.waiting.fetch_add(waiting, Ordering::SeqCst);
     for job in pending.drain() {
       let attempts = job.attempt;
       self.dead_letter(job, attempts, "queue shutdown before job ran".into());
+    }
+  }
+
+  pub(crate) fn unfinished(&self) -> Unfinished {
+    Unfinished {
+      waiting: self.lifecycle.waiting.load(Ordering::SeqCst),
+      cancelled: self.lifecycle.cancelled.load(Ordering::SeqCst),
     }
   }
 
@@ -197,6 +211,10 @@ impl QueueInner {
           .error
           .get_or_insert(QueueRunError::WorkerPanicked);
       }
+    }
+    let Unfinished { waiting, cancelled } = self.unfinished();
+    if waiting + cancelled > 0 {
+      tracing::warn!("queue stopped with {waiting} jobs still waiting and {cancelled} cancelled");
     }
     {
       let mut state = self.lifecycle.state.lock();
