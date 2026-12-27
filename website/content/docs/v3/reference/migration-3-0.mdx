@@ -78,6 +78,7 @@ guides first, up to [2.6](/docs/v2/reference/migration-2-6), then the
 | A form field over `per_part_size_limit` | `400` | `413` |
 | `setup` of a route's plugin | on the route's first request; an error answers `500` | when the server starts; an error stops it |
 | `ServerHandle::shutdown_on_signal` | `io::Result<()>`; waits for a signal | `Result<(), ServerError>`; a worker failure ends it too |
+| `SignalHandler`, `SignalExporter` | public type aliases | gone; `on` and `register_exporter` take closures and return a `Registration` |
 | Queue job ids | `u64`; `JobId(u64)` for a backend | `tako::queue::JobId`, 128 bits, for both |
 | `Queue::push` | `QueueError`, with a full queue as `HandlerError` | `EnqueueError`, with a full queue as `Capacity`; `try_push` is gone |
 | `push_delayed`, `push_dedup` and their `try_` forms | A method for each option | `push_with(name, payload, PushOptions)`, with `delay`, `dedup_key` and `wait` |
