@@ -119,18 +119,17 @@ let router = Router::new();
 router.wrap(Tag("v1"));
 ```
 
-`wrap` takes any `Storable<M>`: a `Middleware<M>`, or a configuration that
-builds one. `Csrf`, `JwtAuth`, `SessionMiddleware` and `IdempotencyPlugin` are
-such configurations; `wrap` prepares them once into the layer that runs.
-`RequestId`, `SecurityHeaders`, `AccessLog`, `Traceparent` and `CircuitBreaker`
-are [hooks](#hooks), which `wrap` takes too, and `JwtAuth` becomes one unless it
-has a key provider or an introspection. Every other bundled middleware
-implements `Middleware<M>` directly.
+`wrap` takes any `Storable<M>`: a `Middleware<M>`, a [hook](#hooks), or a
+configuration, which it prepares once into the layer that runs. Most bundled
+middleware are hooks. The exceptions are those a request may have to wait for:
+`Timeout`, `HmacSignature`, `JsonSchema`, `SessionMiddleware`, `Csrf` with a
+store, `JwtAuth` with a key provider or an introspection, and `Healthcheck` with
+probes.
 
 ### `IntoMiddleware`
 
-The 2.x registration still compiles. Every shared-router `Middleware`, each of
-those four configurations and each of the hooks implement `IntoMiddleware`, so
+The 2.x registration still compiles. Every bundled middleware and every
+shared-router `Middleware` implement `IntoMiddleware`, so
 `router.middleware(x.into_middleware())` registers it as a closure:
 
 ```rust
@@ -208,9 +207,8 @@ router.hook(Tag("v1"));
 The router runs hooks inside its own future and keeps a carry of up to two
 words inline, so a hook costs no allocation per request. A larger carry is
 boxed, and so is the rest of the chain after every fourth hook in a row.
-`RequestId`, `SecurityHeaders` and the CORS and
-compression plugins are hooks, and so is the rate limiter unless it uses a
-shared store.
+Most bundled middleware are hooks, and so are the CORS and compression plugins
+and the rate limiter unless it uses a shared store.
 
 ## Ordering
 

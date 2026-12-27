@@ -7,18 +7,12 @@
 
 use std::fmt;
 use std::future::Future;
-use std::pin::Pin;
 
 use http::HeaderName;
 use http::HeaderValue;
 use tako_rs_core::extractors::Entries;
 use tako_rs_core::middleware::After;
 use tako_rs_core::middleware::Hook;
-use tako_rs_core::middleware::IntoMiddleware;
-use tako_rs_core::middleware::Next;
-use tako_rs_core::middleware::Step;
-use tako_rs_core::middleware::Storable;
-use tako_rs_core::middleware::from_hook;
 use tako_rs_core::router::Mode;
 use tako_rs_core::types::Request;
 use tako_rs_core::types::Response;
@@ -189,20 +183,4 @@ impl<M: Mode> Hook<M> for Traceparent {
   }
 }
 
-impl<M: Mode> Storable<M> for Traceparent {
-  fn into_step(self) -> Step<M> {
-    Step::hook(self)
-  }
-}
-
-impl IntoMiddleware for Traceparent {
-  fn into_middleware(
-    self,
-  ) -> impl Fn(Request, Next) -> Pin<Box<dyn Future<Output = Response> + Send + 'static>>
-  + Clone
-  + Send
-  + Sync
-  + 'static {
-    from_hook(self)
-  }
-}
+install_hook!(Traceparent);

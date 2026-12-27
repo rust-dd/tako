@@ -68,14 +68,14 @@ fn normalize_origin(raw: &str) -> String {
 }
 
 pub(crate) fn build_cookie(name: &str, token: &str, secure: bool, same_site: SameSite) -> String {
-  let mut s = format!(
-    "{}={}; Path=/; SameSite={}",
+  let secure = secure || matches!(same_site, SameSite::None);
+  let parts = [
     name,
+    "=",
     token,
-    same_site.as_str()
-  );
-  if secure || matches!(same_site, SameSite::None) {
-    s.push_str("; Secure");
-  }
-  s
+    "; Path=/; SameSite=",
+    same_site.as_str(),
+    if secure { "; Secure" } else { "" },
+  ];
+  parts.concat()
 }

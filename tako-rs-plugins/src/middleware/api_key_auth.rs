@@ -30,18 +30,17 @@
 //! ```
 
 use std::borrow::Cow;
-use std::future::Future;
-use std::sync::Arc;
 
+use http::HeaderName;
 use http::HeaderValue;
 use http::StatusCode;
 use http::header;
 use subtle::Choice;
 use subtle::ConstantTimeEq;
 use tako_rs_core::body::TakoBody;
-use tako_rs_core::middleware::Middleware;
-use tako_rs_core::middleware::Next;
-use tako_rs_core::responder::Responder;
+use tako_rs_core::extractors::Entries;
+use tako_rs_core::middleware::After;
+use tako_rs_core::middleware::Hook;
 use tako_rs_core::router::Mode;
 use tako_rs_core::types::Request;
 use tako_rs_core::types::Response;
@@ -53,6 +52,14 @@ pub(super) fn constant_time_contains(input: &[u8], candidates: &[Vec<u8>]) -> bo
     found |= input.ct_eq(candidate.as_slice());
   }
   bool::from(found)
+}
+
+/// A 401 that names how to authenticate.
+pub(super) fn unauthorized(challenge: HeaderValue, body: impl Into<TakoBody>) -> Response {
+  let mut response = Response::new(body.into());
+  *response.status_mut() = StatusCode::UNAUTHORIZED;
+  (response.headers_mut()).insert(header::WWW_AUTHENTICATE, challenge);
+  response
 }
 
 /// Defaults to the `X-API-Key` header.
@@ -71,7 +78,7 @@ impl Default for ApiKeyLocation {
 }
 
 /// Custom verification closure for [`ApiKeyAuth`].
-pub type ApiKeyVerifyFn = Arc<dyn Fn(&str) -> bool + Send + Sync + 'static>;
+pub type ApiKeyVerifyFn = Box<dyn Fn(&str) -> bool + Send + Sync + 'static>;
 
 /// Rejects a missing or unknown key with 401 and `WWW-Authenticate: ApiKey`.
 ///
@@ -94,19 +101,16 @@ pub type ApiKeyVerifyFn = Arc<dyn Fn(&str) -> bool + Send + Sync + 'static>;
 /// });
 /// ```
 pub struct ApiKeyAuth {
-  keys: Option<Arc<Vec<Vec<u8>>>>,
+  keys: Vec<Vec<u8>>,
   verify: Option<ApiKeyVerifyFn>,
-  location: ApiKeyLocation,
+  /// Looked in first.
+  header: Option<HeaderName>,
+  query: Option<&'static str>,
 }
 
 impl ApiKeyAuth {
   pub fn new(key: impl Into<String>) -> Self {
-    let key: String = key.into();
-    Self {
-      keys: Some(Arc::new(vec![key.into_bytes()])),
-      verify: None,
-      location: ApiKeyLocation::default(),
-    }
+    Self::from_keys([key])
   }
 
   pub fn from_keys<I>(keys: I) -> Self
@@ -114,27 +118,15 @@ impl ApiKeyAuth {
     I: IntoIterator,
     I::Item: Into<String>,
   {
-    Self {
-      keys: Some(Arc::new(
-        keys
-          .into_iter()
-          .map(|k| Into::<String>::into(k).into_bytes())
-          .collect(),
-      )),
-      verify: None,
-      location: ApiKeyLocation::default(),
-    }
+    let keys = keys.into_iter().map(|key| key.into().into_bytes());
+    Self::build(keys.collect(), None)
   }
 
   pub fn with_verify<F>(f: F) -> Self
   where
     F: Fn(&str) -> bool + Send + Sync + 'static,
   {
-    Self {
-      keys: None,
-      verify: Some(Arc::new(f)),
-      location: ApiKeyLocation::default(),
-    }
+    Self::build(Vec::new(), Some(Box::new(f)))
   }
 
   pub fn from_keys_with_verify<I, F>(keys: I, f: F) -> Self
@@ -143,35 +135,52 @@ impl ApiKeyAuth {
     I::Item: Into<String>,
     F: Fn(&str) -> bool + Send + Sync + 'static,
   {
-    Self {
-      keys: Some(Arc::new(
-        keys
-          .into_iter()
-          .map(|k| Into::<String>::into(k).into_bytes())
-          .collect(),
-      )),
-      verify: Some(Arc::new(f)),
-      location: ApiKeyLocation::default(),
-    }
+    let keys = keys.into_iter().map(|key| key.into().into_bytes());
+    Self::build(keys.collect(), Some(Box::new(f)))
   }
 
+  fn build(keys: Vec<Vec<u8>>, verify: Option<ApiKeyVerifyFn>) -> Self {
+    let auth = Self {
+      keys,
+      verify,
+      header: None,
+      query: None,
+    };
+    auth.location(ApiKeyLocation::default())
+  }
+
+  /// A header name that is not valid finds no key.
   pub fn location(mut self, location: ApiKeyLocation) -> Self {
-    self.location = location;
+    let (header, query) = match location {
+      ApiKeyLocation::Header(header) => (Some(header), None),
+      ApiKeyLocation::Query(query) => (None, Some(query)),
+      ApiKeyLocation::HeaderOrQuery(header, query) => (Some(header), Some(query)),
+    };
+    self.header = header.and_then(|name| name.parse::<HeaderName>().ok());
+    self.query = query;
     self
   }
 
-  pub fn header_name(mut self, name: &'static str) -> Self {
-    self.location = ApiKeyLocation::Header(name);
-    self
+  pub fn header_name(self, name: &'static str) -> Self {
+    self.location(ApiKeyLocation::Header(name))
   }
 
-  pub fn query_param(mut self, name: &'static str) -> Self {
-    self.location = ApiKeyLocation::Query(name);
-    self
+  pub fn query_param(self, name: &'static str) -> Self {
+    self.location(ApiKeyLocation::Query(name))
+  }
+
+  fn find<'a>(&self, req: &'a Request) -> Option<Cow<'a, str>> {
+    let header = self.header.as_ref().and_then(|name| header_key(req, name));
+    header.or_else(|| query_key(req, self.query?))
+  }
+
+  fn accepts(&self, key: &str) -> bool {
+    constant_time_contains(key.as_bytes(), &self.keys)
+      || self.verify.as_ref().is_some_and(|verify| verify(key))
   }
 }
 
-fn header_key<'a>(req: &'a Request, name: &str) -> Option<Cow<'a, str>> {
+fn header_key<'a>(req: &'a Request, name: &HeaderName) -> Option<Cow<'a, str>> {
   req
     .headers()
     .get(name)
@@ -187,50 +196,23 @@ fn query_key<'a>(req: &'a Request, name: &str) -> Option<Cow<'a, str>> {
   })
 }
 
-fn extract_api_key<'a>(req: &'a Request, location: &ApiKeyLocation) -> Option<Cow<'a, str>> {
-  match location {
-    ApiKeyLocation::Header(name) => header_key(req, name),
-    ApiKeyLocation::Query(name) => query_key(req, name),
-    ApiKeyLocation::HeaderOrQuery(header, query) => {
-      header_key(req, header).or_else(|| query_key(req, query))
-    }
+impl<M: Mode> Hook<M> for ApiKeyAuth {
+  type Carry = ();
+
+  const ENTRIES: Entries = Entries::NONE;
+
+  fn before(&self, req: &mut Request) -> Result<(), Response> {
+    let why = match self.find(req) {
+      None => "API key is missing",
+      Some(key) if self.accepts(&key) => return Ok(()),
+      Some(_) => "Invalid API key",
+    };
+    Err(unauthorized(HeaderValue::from_static("ApiKey"), why))
+  }
+
+  fn after(&self, (): (), response: Response) -> After<M> {
+    After::Ready(response)
   }
 }
 
-impl<M: Mode> Middleware<M> for ApiKeyAuth {
-  fn call(&self, req: Request, next: Next<M>) -> impl Future<Output = Response> + 'static {
-    let keys = self.keys.clone();
-    let verify = self.verify.clone();
-    let location = self.location.clone();
-    let api_key_authenticate = HeaderValue::from_static("ApiKey");
-    async move {
-      let Some(api_key) = extract_api_key(&req, &location) else {
-        return http::Response::builder()
-          .status(StatusCode::UNAUTHORIZED)
-          .header(header::WWW_AUTHENTICATE, api_key_authenticate.clone())
-          .body(TakoBody::from("API key is missing"))
-          .unwrap()
-          .into_response();
-      };
-
-      if let Some(set) = &keys
-        && constant_time_contains(api_key.as_bytes(), set)
-      {
-        return next.run(req).await.into_response();
-      }
-
-      if let Some(v) = verify.as_ref()
-        && v(api_key.as_ref())
-      {
-        return next.run(req).await.into_response();
-      }
-
-      http::Response::builder()
-        .status(StatusCode::UNAUTHORIZED)
-        .header(header::WWW_AUTHENTICATE, api_key_authenticate)
-        .body(TakoBody::from("Invalid API key"))
-        .unwrap()
-        .into_response()
-    }
-  }
-}
+install_hook!(ApiKeyAuth);

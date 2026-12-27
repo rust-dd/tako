@@ -1,10 +1,9 @@
 //! Rewrites handlers' non-JSON 4xx/5xx responses into RFC 9457 problem documents; the router's
 //! [`use_problem_json`](tako_rs_core::router::Router::use_problem_json) covers only its own.
 
-use std::future::Future;
-
-use tako_rs_core::middleware::Middleware;
-use tako_rs_core::middleware::Next;
+use tako_rs_core::extractors::Entries;
+use tako_rs_core::middleware::After;
+use tako_rs_core::middleware::Hook;
 use tako_rs_core::problem::default_problem_responder;
 use tako_rs_core::router::Mode;
 use tako_rs_core::types::Request;
@@ -41,19 +40,25 @@ impl ProblemJson {
   }
 }
 
-impl<M: Mode> Middleware<M> for ProblemJson {
-  fn call(&self, req: Request, next: Next<M>) -> impl Future<Output = Response> + 'static {
-    let client = self.client_errors;
-    let server = self.server_errors;
-    async move {
-      let resp = next.run(req).await;
-      let status = resp.status();
-      let should_convert =
-        (client && status.is_client_error()) || (server && status.is_server_error());
-      if !should_convert {
-        return resp;
-      }
-      default_problem_responder(resp)
-    }
+impl<M: Mode> Hook<M> for ProblemJson {
+  type Carry = ();
+
+  const ENTRIES: Entries = Entries::NONE;
+
+  fn before(&self, _: &mut Request) -> Result<(), Response> {
+    Ok(())
+  }
+
+  fn after(&self, (): (), response: Response) -> After<M> {
+    let status = response.status();
+    let convert = (self.client_errors && status.is_client_error())
+      || (self.server_errors && status.is_server_error());
+    After::Ready(if convert {
+      default_problem_responder(response)
+    } else {
+      response
+    })
   }
 }
+
+install_hook!(ProblemJson);

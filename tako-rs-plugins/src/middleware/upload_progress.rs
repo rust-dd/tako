@@ -20,7 +20,6 @@
 //! router.wrap(progress);
 //! ```
 
-use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::atomic::AtomicU64;
@@ -34,8 +33,9 @@ use http_body::Frame;
 use http_body::SizeHint;
 use pin_project_lite::pin_project;
 use tako_rs_core::body::TakoBody;
-use tako_rs_core::middleware::Middleware;
-use tako_rs_core::middleware::Next;
+use tako_rs_core::extractors::Entries;
+use tako_rs_core::middleware::After;
+use tako_rs_core::middleware::Hook;
 use tako_rs_core::router::Mode;
 use tako_rs_core::types::BoxError;
 use tako_rs_core::types::Request;
@@ -211,38 +211,36 @@ where
   }
 }
 
-impl<M: Mode> Middleware<M> for UploadProgress {
-  fn call(&self, mut req: Request, next: Next<M>) -> impl Future<Output = Response> + 'static {
-    let callback = self.callback.clone();
-    let min_interval = self.min_notify_interval;
-    async move {
-      let total_bytes = req
-        .headers()
-        .get(http::header::CONTENT_LENGTH)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|s| s.parse::<u64>().ok());
+impl<M: Mode> Hook<M> for UploadProgress {
+  type Carry = ();
 
-      let bytes_read = Arc::new(AtomicU64::new(0));
+  const ENTRIES: Entries = Entries::NONE;
 
-      let tracker = ProgressTracker {
-        bytes_read: Arc::clone(&bytes_read),
-        total_bytes,
-      };
-      req.extensions_mut().insert(tracker);
+  fn before(&self, req: &mut Request) -> Result<(), Response> {
+    let total_bytes = (req.headers().get(http::header::CONTENT_LENGTH))
+      .and_then(|value| value.to_str().ok())
+      .and_then(|value| value.parse::<u64>().ok());
+    let bytes_read = Arc::new(AtomicU64::new(0));
+    req.extensions_mut().insert(ProgressTracker {
+      bytes_read: Arc::clone(&bytes_read),
+      total_bytes,
+    });
+    let inner = std::mem::take(req.body_mut());
+    *req.body_mut() = TakoBody::new(ProgressBody {
+      inner,
+      bytes_read,
+      total_bytes,
+      last_notified_at: 0,
+      min_interval: self.min_notify_interval,
+      callback: self.callback.clone(),
+      final_notified: false,
+    });
+    Ok(())
+  }
 
-      let (parts, body) = req.into_parts();
-      let progress_body = ProgressBody {
-        inner: body,
-        bytes_read,
-        total_bytes,
-        last_notified_at: 0,
-        min_interval,
-        callback,
-        final_notified: false,
-      };
-      let req = http::Request::from_parts(parts, TakoBody::new(progress_body));
-
-      next.run(req).await
-    }
+  fn after(&self, (): (), response: Response) -> After<M> {
+    After::Ready(response)
   }
 }
+
+install_hook!(UploadProgress);

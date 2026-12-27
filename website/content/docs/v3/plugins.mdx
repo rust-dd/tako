@@ -113,11 +113,10 @@ compression, rate-limiter, idempotency and metrics plugins implement
   `alt_svc::AltSvc`, plus feature-gated `ip_filter::IpFilter`,
   `hmac_signature::HmacSignature`, and `json_schema::JsonSchema`.
 
-Every one of them works on both router modes. `Csrf`, `JwtAuth` and
-`SessionMiddleware` are configurations: `wrap` turns them into the layer that
-runs. `RequestId`, `SecurityHeaders`, `AccessLog`, `Traceparent` and
-`CircuitBreaker` are [hooks](/docs/v3/middleware#hooks), so they need no future
-of their own, and neither does a `JwtAuth` that waits for nothing.
+Every one of them works on both router modes. Most are
+[hooks](/docs/v3/middleware#hooks), so they need no future of their own; only
+those a request [may have to wait for](/docs/v3/middleware#named-middleware)
+do.
 
 **Plugins** (`tako::plugins::*`):
 

@@ -253,11 +253,13 @@ See [Middleware](/docs/v3/middleware#named-middleware).
 `Hook<M>` is new: middleware with a `before` that sees the request and an
 `after` that finishes the response, registered with `router.hook(..)` or
 `route.hook(..)`. The router runs hooks inside its own future, so a hook does
-not box a future per request the way a `Middleware` does. `RequestId`,
-`SecurityHeaders`, `AccessLog`, `Traceparent`, `CircuitBreaker`, the CORS and
-compression plugins and the in-memory rate limiter are now hooks, and so is
-`JwtAuth` without a key provider or introspection; they are registered as before,
-with `.wrap(..)`, `.middleware(x.into_middleware())` or `.plugin(..)`.
+not box a future per request the way a `Middleware` does. Most bundled
+middleware are now hooks, and so are the CORS and compression plugins and the
+in-memory rate limiter. Only those a request may have to wait for stay
+`Middleware`: `Timeout`, `HmacSignature`, `JsonSchema`, sessions, idempotency,
+`Csrf` with a store, `JwtAuth` with a key provider or an introspection, and
+`Healthcheck` with probes. All are registered as before, with `.wrap(..)`,
+`.middleware(x.into_middleware())` or `.plugin(..)`.
 Middleware that only works on the request before the handler and on the
 response after it can move to `Hook`. See
 [Hooks](/docs/v3/middleware#hooks).

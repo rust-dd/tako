@@ -23,14 +23,20 @@
 //! ```
 
 use std::future::Future;
-use std::sync::Arc;
+use std::pin::Pin;
 
 use http::StatusCode;
 use http::header::CONTENT_LENGTH;
 use http_body_util::Limited;
 use tako_rs_core::body::TakoBody;
-use tako_rs_core::middleware::Middleware;
+use tako_rs_core::extractors::Entries;
+use tako_rs_core::middleware::After;
+use tako_rs_core::middleware::Hook;
+use tako_rs_core::middleware::IntoMiddleware;
 use tako_rs_core::middleware::Next;
+use tako_rs_core::middleware::Step;
+use tako_rs_core::middleware::Storable;
+use tako_rs_core::middleware::from_hook;
 use tako_rs_core::responder::Responder;
 use tako_rs_core::router::Mode;
 use tako_rs_core::types::Request;
@@ -60,10 +66,9 @@ pub struct BodyLimit<F = fn(&Request) -> usize>
 where
   F: Fn(&Request) -> usize + Send + Sync + 'static,
 {
-  limit: Limit<Arc<F>>,
+  limit: Limit<F>,
 }
 
-#[derive(Clone)]
 enum Limit<F> {
   Static(usize),
   Dynamic(F),
@@ -83,38 +88,75 @@ where
 {
   pub fn with_dynamic_limit(f: F) -> Self {
     Self {
-      limit: Limit::Dynamic(Arc::new(f)),
+      limit: Limit::Dynamic(f),
     }
   }
 }
 
-impl<F, M: Mode> Middleware<M> for BodyLimit<F>
+/// The limit as a hook, which needs every request entry only for a closure (`ANY`).
+struct Layer<F, const ANY: bool>(Limit<F>);
+
+impl<F, M: Mode, const ANY: bool> Hook<M> for Layer<F, ANY>
 where
   F: Fn(&Request) -> usize + Send + Sync + 'static,
 {
-  fn call(&self, req: Request, next: Next<M>) -> impl Future<Output = Response> + 'static {
-    let limit = self.limit.clone();
-    async move {
-      let limit = match &limit {
-        Limit::Static(n) => *n,
-        Limit::Dynamic(f) => f(&req),
-      };
+  type Carry = ();
 
-      if let Some(len) = req
-        .headers()
-        .get(CONTENT_LENGTH)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|s| s.parse::<usize>().ok())
-        && len > limit
-      {
-        return (StatusCode::PAYLOAD_TOO_LARGE, "Body exceeds allowed size").into_response();
-      }
+  const ENTRIES: Entries = if ANY { Entries::ALL } else { Entries::NONE };
 
-      // Reads past `limit` fail with `LengthLimitError`; handlers can downcast it to answer 413.
-      let (parts, body) = req.into_parts();
-      let limited = Limited::new(body, limit);
-      let req = http::Request::from_parts(parts, TakoBody::new(limited));
-      next.run(req).await.into_response()
+  fn before(&self, req: &mut Request) -> Result<(), Response> {
+    let limit = match &self.0 {
+      Limit::Static(limit) => *limit,
+      Limit::Dynamic(limit) => limit(req),
+    };
+    let declared = (req.headers().get(CONTENT_LENGTH))
+      .and_then(|value| value.to_str().ok())
+      .and_then(|value| value.parse::<usize>().ok());
+    if declared.is_some_and(|declared| declared > limit) {
+      return Err((StatusCode::PAYLOAD_TOO_LARGE, "Body exceeds allowed size").into_response());
     }
+    let body = std::mem::take(req.body_mut());
+    *req.body_mut() = cap(body, limit);
+    Ok(())
+  }
+
+  fn after(&self, (): (), response: Response) -> After<M> {
+    After::Ready(response)
+  }
+}
+
+/// Reads past `limit` fail with `LengthLimitError`; handlers can downcast it to answer 413.
+fn cap(mut body: TakoBody, limit: usize) -> TakoBody {
+  match body.take_buffered() {
+    Some(data) if data.len() <= limit => TakoBody::from(data),
+    Some(data) => TakoBody::new(Limited::new(TakoBody::from(data), limit)),
+    None => TakoBody::new(Limited::new(body, limit)),
+  }
+}
+
+impl<F, M: Mode> Storable<M> for BodyLimit<F>
+where
+  F: Fn(&Request) -> usize + Send + Sync + 'static,
+{
+  fn into_step(self) -> Step<M> {
+    match self.limit {
+      Limit::Static(_) => Step::hook(Layer::<F, false>(self.limit)),
+      Limit::Dynamic(_) => Step::hook(Layer::<F, true>(self.limit)),
+    }
+  }
+}
+
+impl<F> IntoMiddleware for BodyLimit<F>
+where
+  F: Fn(&Request) -> usize + Send + Sync + 'static,
+{
+  fn into_middleware(
+    self,
+  ) -> impl Fn(Request, Next) -> Pin<Box<dyn Future<Output = Response> + Send + 'static>>
+  + Clone
+  + Send
+  + Sync
+  + 'static {
+    from_hook(Layer::<F, true>(self.limit))
   }
 }
