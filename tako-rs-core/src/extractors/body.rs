@@ -82,7 +82,8 @@ impl BodyReadError {
     crate::responder::FrameworkGenerated::mark(response)
   }
 
-  pub(crate) fn from_boxed(error: crate::types::BoxError) -> Self {
+  #[doc(hidden)]
+  pub fn from_boxed(error: crate::types::BoxError) -> Self {
     let mut source = Some(error.as_ref() as &(dyn std::error::Error + 'static));
     while let Some(error) = source {
       if error.is::<LengthLimitError>() {
@@ -115,7 +116,8 @@ impl Responder for BodyReadError {
 }
 
 /// The `Content-Length` a request declares, when it is a single number.
-pub(crate) fn declared_length(headers: &http::HeaderMap) -> Option<u64> {
+#[doc(hidden)]
+pub fn declared_length(headers: &http::HeaderMap) -> Option<u64> {
   headers
     .get(http::header::CONTENT_LENGTH)?
     .to_str()
@@ -200,8 +202,9 @@ const PROOF: usize = 2;
 /// A body's or a message's frames until it is whole. Small ones are copied into shared blocks:
 /// kept apart, a body in tiny chunks costs a handle per frame and pins the buffers they were cut
 /// from.
+#[doc(hidden)]
 #[derive(Default)]
-pub(crate) struct Parts {
+pub struct Parts {
   /// The length the client declared, 0 if it did not. A body of several large frames is then
   /// copied as it arrives, into one buffer, while the bytes are still in the CPU's cache.
   declared: usize,
@@ -214,11 +217,19 @@ pub(crate) struct Parts {
 }
 
 impl Parts {
-  pub(crate) fn new(declared: usize) -> Self {
+  pub fn new(declared: usize) -> Self {
     Self {
       declared,
       ..Self::default()
     }
+  }
+
+  #[expect(
+    clippy::len_without_is_empty,
+    reason = "a buffer of parts, not a collection"
+  )]
+  pub fn len(&self) -> usize {
+    self.len
   }
 
   /// How much of the declared length has not arrived.
@@ -232,7 +243,7 @@ impl Parts {
     self.held
   }
 
-  pub(crate) fn push(&mut self, data: Bytes) {
+  pub fn push(&mut self, data: Bytes) {
     self.len += data.len();
     let proven = self.len > SMALL_FRAME.max(data.len())
       && (self.declared / PROOF..=self.declared).contains(&self.len);
@@ -272,7 +283,7 @@ impl Parts {
     self.held = self.one.len();
   }
 
-  pub(crate) fn finish(mut self) -> Bytes {
+  pub fn finish(mut self) -> Bytes {
     if !self.one.is_empty() {
       return self.one.freeze();
     }

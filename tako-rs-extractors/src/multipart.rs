@@ -15,21 +15,25 @@
 //! }
 //!
 //! async fn upload_handler(
-//!     TakoTypedMultipart { data: form, .. }: TakoTypedMultipart<'_, FileUploadForm, UploadedFile>
+//!     TakoTypedMultipart { data: form, .. }: TakoTypedMultipart<FileUploadForm, UploadedFile>
 //! ) {
 //!     println!("Uploaded file: {:?}", form.file.file_name);
 //!     println!("File size: {} bytes", form.file.size);
 //!     println!("Saved to: {:?}", form.file.path);
 //! }
+//!
+//! tako::router::Router::new().post("/upload", upload_handler);
 //! ```
 
 mod cleanup;
 mod content;
-mod counted;
 mod error;
 mod extractor;
 mod field;
+mod head;
 mod limits;
+mod part;
+mod reader;
 mod runtime;
 mod stream;
 mod writer;
@@ -44,4 +48,5 @@ pub use field::InMemoryFile;
 pub use field::TempFileCleanup;
 pub use field::UploadedFile;
 pub use limits::MultipartConfig;
+pub use part::Field;
 pub use stream::MultipartFields;

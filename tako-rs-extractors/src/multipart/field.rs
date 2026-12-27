@@ -1,22 +1,24 @@
+use std::future::poll_fn;
 use std::path::PathBuf;
 
 use serde::Deserialize;
 use serde::Serialize;
+use tako_rs_core::extractors::body::Parts;
 
+use super::Field;
+use super::MultipartConfig;
 pub use super::cleanup::TempFileCleanup;
 use super::content::with_whole_data;
 use super::runtime;
-use super::writer::UploadWriter;
-use crate::multipart::MultipartConfig;
+use super::writer::Upload;
 
 /// A type built from one multipart file field.
 ///
 /// # Examples
 ///
 /// ```rust
-/// use tako::extractors::multipart::FromMultipartField;
+/// use tako::extractors::multipart::{Field, FromMultipartField};
 /// use serde::{Serialize, Deserialize};
-/// use multer::Field;
 ///
 /// #[derive(Serialize, Deserialize)]
 /// struct CustomFile {
@@ -37,13 +39,12 @@ use crate::multipart::MultipartConfig;
 /// ```
 pub trait FromMultipartField: Serialize + Sized {
   /// An error rejects the request with 400.
-  fn from_field(
-    field: multer::Field<'_>,
-  ) -> impl std::future::Future<Output = anyhow::Result<Self>> + Send;
+  fn from_field(field: Field<'_>)
+  -> impl std::future::Future<Output = anyhow::Result<Self>> + Send;
 
   /// What the typed extractor calls, with the request's resolved config; defaults to `from_field`.
   fn from_field_with(
-    field: multer::Field<'_>,
+    field: Field<'_>,
     _config: &MultipartConfig,
   ) -> impl std::future::Future<Output = anyhow::Result<Self>> + Send {
     Self::from_field(field)
@@ -101,6 +102,20 @@ impl<'de> Deserialize<'de> for UploadedFile {
 }
 
 impl UploadedFile {
+  /// Writes what is left of `field` to a file, behind the data in `upload`.
+  async fn write(mut field: Field<'_>, mut upload: Upload) -> anyhow::Result<Self> {
+    poll_fn(|cx| upload.poll_receive(&mut field, cx)).await?;
+    let (path, size, cleanup) = upload.finish().await?;
+    let (file_name, content_type) = field.take_file();
+    Ok(Self {
+      file_name,
+      content_type,
+      path,
+      size,
+      cleanup,
+    })
+  }
+
   /// Keeps the temp file on drop, for when the caller already moved it.
   pub fn disarm_cleanup(&mut self) {
     self.cleanup.disarm();
@@ -128,21 +143,8 @@ impl FromMultipartField for UploadedFile {
     std::mem::take(&mut self.cleanup)
   }
 
-  async fn from_field(mut field: multer::Field<'_>) -> anyhow::Result<Self> {
-    let original = field.file_name().map(std::borrow::ToOwned::to_owned);
-    let content_type = field.content_type().map(std::string::ToString::to_string);
-    let mut outfile = UploadWriter::create().await?;
-    while let Some(chunk) = field.chunk().await? {
-      outfile = outfile.write(chunk).await?;
-    }
-    let (path, size, cleanup) = outfile.finish().await?;
-    Ok(UploadedFile {
-      file_name: original,
-      content_type,
-      path,
-      size,
-      cleanup,
-    })
+  async fn from_field(field: Field<'_>) -> anyhow::Result<Self> {
+    Self::write(field, Upload::default()).await
   }
 }
 
@@ -159,12 +161,10 @@ pub struct InMemoryFile {
 }
 
 impl FromMultipartField for InMemoryFile {
-  async fn from_field(field: multer::Field<'_>) -> anyhow::Result<Self> {
-    let file_name = field.file_name().map(std::borrow::ToOwned::to_owned);
-    let content_type = field.content_type().map(std::string::ToString::to_string);
+  async fn from_field(mut field: Field<'_>) -> anyhow::Result<Self> {
+    let (file_name, content_type) = field.take_file();
     let data = field.bytes().await?.into();
-
-    Ok(InMemoryFile {
+    Ok(Self {
       file_name,
       content_type,
       data,
@@ -214,7 +214,7 @@ impl FromMultipartField for BufferedUploadedFile {
   }
 
   fn from_field(
-    field: multer::Field<'_>,
+    field: Field<'_>,
   ) -> impl std::future::Future<Output = anyhow::Result<Self>> + Send {
     let threshold =
       tako_rs_core::state::get_state::<MultipartConfig>().and_then(|cfg| cfg.disk_spill_threshold);
@@ -222,7 +222,7 @@ impl FromMultipartField for BufferedUploadedFile {
   }
 
   fn from_field_with(
-    field: multer::Field<'_>,
+    field: Field<'_>,
     config: &MultipartConfig,
   ) -> impl std::future::Future<Output = anyhow::Result<Self>> + Send {
     buffer_or_spill(field, config.disk_spill_threshold)
@@ -230,47 +230,26 @@ impl FromMultipartField for BufferedUploadedFile {
 }
 
 async fn buffer_or_spill(
-  mut field: multer::Field<'_>,
+  mut field: Field<'_>,
   threshold: Option<u64>,
 ) -> anyhow::Result<BufferedUploadedFile> {
-  let file_name = field.file_name().map(std::borrow::ToOwned::to_owned);
-  let content_type = field.content_type().map(std::string::ToString::to_string);
-
-  let mut buffer = Vec::new();
-  let mut spilled = None::<UploadWriter>;
-
-  while let Some(chunk) = field.chunk().await? {
-    if let Some(file) = spilled.take() {
-      spilled = Some(file.write(chunk).await?);
-    } else {
-      // An allocation failure becomes an error instead of aborting the process.
-      buffer
-        .try_reserve(chunk.len())
-        .map_err(|e| anyhow::anyhow!("multipart buffer alloc failed: {e}"))?;
-      buffer.extend_from_slice(&chunk);
-      if let Some(t) = threshold
-        && (buffer.len() as u64) > t
-      {
-        let file = UploadWriter::create().await?;
-        spilled = Some(file.write(std::mem::take(&mut buffer).into()).await?);
-      }
+  let threshold = threshold.map_or(usize::MAX, |bytes| {
+    usize::try_from(bytes).unwrap_or(usize::MAX)
+  });
+  let mut parts = Parts::new(field.left().min(threshold));
+  while let Some(data) = field.chunk().await? {
+    parts.push(data);
+    if parts.len() > threshold {
+      let mut upload = Upload::default();
+      upload.push(parts.finish());
+      let file = UploadedFile::write(field, upload).await?;
+      return Ok(BufferedUploadedFile::Disk(file));
     }
   }
-
-  if let Some(file) = spilled {
-    let (path, size, cleanup) = file.finish().await?;
-    Ok(BufferedUploadedFile::Disk(UploadedFile {
-      file_name,
-      content_type,
-      path,
-      size,
-      cleanup,
-    }))
-  } else {
-    Ok(BufferedUploadedFile::Memory(InMemoryFile {
-      file_name,
-      content_type,
-      data: buffer,
-    }))
-  }
+  let (file_name, content_type) = field.take_file();
+  Ok(BufferedUploadedFile::Memory(InMemoryFile {
+    file_name,
+    content_type,
+    data: parts.finish().into(),
+  }))
 }

@@ -66,9 +66,9 @@ libc = "0.2.192"
 linkme = "0.3.36"
 listenfd = "1.0.2"
 matchit = "0.9.1"
+memchr = "2.8.0"
 mime = "0.3.17"
 mime_guess = "2.0.5"
-multer = "3.1.0"
 opentelemetry = "0.33.0"
 opentelemetry-otlp = { version = "0.33.0", features = ["metrics", "http-proto"] }
 opentelemetry_sdk = { version = "0.33.0", features = ["rt-tokio"] }

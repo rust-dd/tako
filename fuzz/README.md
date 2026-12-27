@@ -66,7 +66,6 @@ Then write a regression unit test against the same input and fix the parser.
 
 The following targets are on the roadmap but not yet wired:
 
-- `multipart` parsing (`multer`-backed extractor)
 - `JSON` extractor (covers both `serde_json` and the `simd-json` / `sonic-rs`
   fast paths)
 - `urlencoded` form parsing
