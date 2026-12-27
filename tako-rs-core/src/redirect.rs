@@ -78,17 +78,14 @@ impl Redirect {
 
 impl Responder for Redirect {
   fn into_response(self) -> Response {
-    let Ok(value) = http::HeaderValue::try_from(self.location.as_str()) else {
+    let Ok(value) = http::HeaderValue::try_from(self.location) else {
       let mut resp = http::Response::new(TakoBody::from(
         "redirect location contains invalid header characters",
       ));
       *resp.status_mut() = StatusCode::INTERNAL_SERVER_ERROR;
       return resp;
     };
-    let mut resp = http::Response::new(TakoBody::empty());
-    *resp.status_mut() = self.status;
-    resp.headers_mut().insert(LOCATION, value);
-    resp
+    (self.status, [(LOCATION, value)], ()).into_response()
   }
 }
 

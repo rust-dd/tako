@@ -9,12 +9,12 @@ use http::HeaderName;
 use http::HeaderValue;
 use http::StatusCode;
 use http::header::RETRY_AFTER;
-use tako_rs_core::body::TakoBody;
 use tako_rs_core::extractors::Entries;
 use tako_rs_core::middleware::After;
 use tako_rs_core::middleware::Hook;
 use tako_rs_core::middleware::Middleware;
 use tako_rs_core::middleware::Next;
+use tako_rs_core::responder::Responder;
 use tako_rs_core::router::Mode;
 use tako_rs_core::types::Request;
 use tako_rs_core::types::Response;
@@ -43,14 +43,8 @@ fn write_headers(headers: &mut HeaderMap, limit: HeaderValue, remaining: u32, re
   headers.entry(RESET).or_insert_with(|| reset_secs.into());
 }
 
-fn rejected(status: StatusCode) -> Response {
-  let mut resp = Response::new(TakoBody::empty());
-  *resp.status_mut() = status;
-  resp
-}
-
 fn over_limit(status: StatusCode, quota: &RateLimitSnapshot) -> Response {
-  let mut resp = rejected(status);
+  let mut resp = status.into_response();
   let headers = resp.headers_mut();
   write_headers(
     headers,
@@ -99,7 +93,7 @@ impl<M: Mode, K: Keyed> Hook<M> for MemoryLimit<K> {
     let Some(key) = self.key.of(req, &self.cfg) else {
       return match self.cfg.on_unkeyed {
         UnkeyedBehavior::Allow => Ok((None, 0)),
-        UnkeyedBehavior::Reject => Err(rejected(self.cfg.status_on_limit)),
+        UnkeyedBehavior::Reject => Err(self.cfg.status_on_limit.into_response()),
       };
     };
     let new_key = || {
@@ -150,7 +144,7 @@ impl<M: Mode> Middleware<M> for RateLimiterLayer {
       let Some(key) = key else {
         return match on_unkeyed {
           UnkeyedBehavior::Allow => next.run(req).await,
-          UnkeyedBehavior::Reject => rejected(status),
+          UnkeyedBehavior::Reject => status.into_response(),
         };
       };
       let quota = match backend.consume(&key.storage_key(), 1).await {

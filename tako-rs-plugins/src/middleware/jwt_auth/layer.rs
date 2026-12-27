@@ -215,9 +215,8 @@ impl<V: JwtVerifier, M: Mode> Middleware<M> for JwtLayer<V> {
 }
 
 fn unauthorized() -> Response {
-  http::Response::builder()
-    .status(StatusCode::UNAUTHORIZED)
-    .header(http::header::WWW_AUTHENTICATE, "Bearer")
-    .body(tako_rs_core::body::TakoBody::from("Invalid token"))
-    .expect("valid JWT rejection")
+  crate::middleware::api_key_auth::unauthorized(
+    http::HeaderValue::from_static("Bearer"),
+    "Invalid token",
+  )
 }

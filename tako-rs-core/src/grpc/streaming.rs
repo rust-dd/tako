@@ -28,6 +28,7 @@ use crate::extractors::Ready;
 use crate::extractors::body::Intake;
 use crate::extractors::body::Terms;
 use crate::responder::Responder;
+use crate::responder::new_response;
 use crate::types::Request;
 use crate::types::Response;
 
@@ -77,7 +78,7 @@ where
 {
   fn into_response(self) -> Response {
     let body = GrpcStreamBody::new(self.stream, self.deadline);
-    let mut resp = Response::new(TakoBody::new(body));
+    let mut resp = new_response(TakoBody::new(body));
     let headers = resp.headers_mut();
     headers.insert(
       http::header::CONTENT_TYPE,

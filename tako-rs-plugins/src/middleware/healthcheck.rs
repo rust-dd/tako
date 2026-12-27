@@ -22,6 +22,7 @@ use tako_rs_core::middleware::Middleware;
 use tako_rs_core::middleware::Next;
 use tako_rs_core::middleware::Step;
 use tako_rs_core::middleware::Storable;
+use tako_rs_core::responder::Responder;
 use tako_rs_core::router::Mode;
 use tako_rs_core::types::Request;
 use tako_rs_core::types::Response;
@@ -150,10 +151,8 @@ enum Reply {
 }
 
 fn json(status: StatusCode, body: impl Into<TakoBody>) -> Response {
-  let mut response = Response::new(body.into());
-  *response.status_mut() = status;
-  (response.headers_mut()).insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
-  response
+  let content_type = HeaderValue::from_static("application/json");
+  (status, [(CONTENT_TYPE, content_type)], body.into()).into_response()
 }
 
 fn ready() -> Response {

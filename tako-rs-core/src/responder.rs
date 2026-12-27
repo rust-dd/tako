@@ -153,11 +153,18 @@ impl<R: Responder, const N: usize> Responder for ([(HeaderName, HeaderValue); N]
   fn into_response(self) -> Response {
     let mut response = self.1.into_response();
     let headers = response.headers_mut();
-    for (name, _) in &self.0 {
-      headers.remove(name);
+    let repeated = (1..N).any(|at| self.0[..at].iter().any(|(name, _)| *name == self.0[at].0));
+    if repeated {
+      for (name, _) in &self.0 {
+        headers.remove(name);
+      }
     }
     for (name, value) in self.0 {
-      headers.append(name, value);
+      if repeated {
+        headers.append(name, value);
+      } else {
+        headers.insert(name, value);
+      }
     }
     response
   }
