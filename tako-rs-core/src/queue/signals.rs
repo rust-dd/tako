@@ -1,3 +1,4 @@
+use super::backend::JobId;
 use crate::signals::Event;
 use crate::signals::Signal;
 use crate::signals::SignalArbiter;
@@ -13,7 +14,7 @@ pub mod signal_ids {
   pub const QUEUE_JOB_DEAD_LETTER: &str = "queue.job.dead_letter";
 }
 
-pub(crate) async fn emit_queue_signal(event: Event, name: &str, job_id: u64, attempt: u32) {
+pub(crate) async fn emit_queue_signal(event: Event, name: &str, job_id: JobId, attempt: u32) {
   if !app_signals().hears(event) {
     return;
   }

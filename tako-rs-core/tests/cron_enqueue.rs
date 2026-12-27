@@ -8,13 +8,16 @@ use std::sync::atomic::AtomicBool;
 use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
-use std::time::Instant;
 
 use async_trait::async_trait;
+use bytes::Bytes;
+use tako_rs_core::queue::Queue;
+use tako_rs_core::queue::QueueLimits;
 use tako_rs_core::queue::backend::BackendError;
-use tako_rs_core::queue::backend::JobId;
+use tako_rs_core::queue::backend::Lease;
 use tako_rs_core::queue::backend::MemoryBackend;
 use tako_rs_core::queue::backend::PushOptions;
+use tako_rs_core::queue::backend::Pushed;
 use tako_rs_core::queue::backend::QueueBackend;
 use tako_rs_core::queue::backend::ReservedJob;
 use tako_rs_core::queue::cron::CronScheduler;
@@ -48,53 +51,66 @@ impl QueueBackend for Backend {
   async fn push(
     &self,
     queue: &str,
-    payload: &[u8],
+    payload: Bytes,
     options: PushOptions,
-  ) -> Result<JobId, BackendError> {
+  ) -> Result<Pushed, BackendError> {
     self.attempts.fetch_add(1, Ordering::SeqCst);
     if self.unavailable.load(Ordering::SeqCst) {
-      return Err(BackendError::Transport("unavailable".into()));
+      return Err(BackendError::unavailable("unavailable"));
     }
     self.memory.push(queue, payload, options).await
   }
 
-  async fn reserve(&self, queue: &str) -> Result<Option<ReservedJob>, BackendError> {
-    self.memory.reserve(queue).await
+  async fn reserve(
+    &self,
+    queues: &[String],
+    lease: Duration,
+  ) -> Result<Option<ReservedJob>, BackendError> {
+    self.memory.reserve(queues, lease).await
   }
 
-  async fn complete(&self, id: JobId) -> Result<(), BackendError> {
-    self.memory.complete(id).await
+  async fn extend(&self, held: &Lease, lease: Duration) -> Result<(), BackendError> {
+    self.memory.extend(held, lease).await
   }
 
-  async fn fail(&self, id: JobId, retry_at: Option<Instant>) -> Result<(), BackendError> {
-    self.memory.fail(id, retry_at).await
+  async fn complete(&self, held: &Lease) -> Result<(), BackendError> {
+    self.memory.complete(held).await
   }
 
-  async fn dead_letter(&self, id: JobId) -> Result<(), BackendError> {
-    self.memory.dead_letter(id).await
+  async fn retry(&self, held: &Lease, delay: Duration, error: &str) -> Result<(), BackendError> {
+    self.memory.retry(held, delay, error).await
   }
+
+  async fn release(&self, held: &Lease) -> Result<(), BackendError> {
+    self.memory.release(held).await
+  }
+
+  async fn dead_letter(&self, held: &Lease, error: &str) -> Result<(), BackendError> {
+    self.memory.dead_letter(held, error).await
+  }
+}
+
+async fn reserve(backend: &Backend) -> ReservedJob {
+  let queues = ["cron".to_owned()];
+  let lease = Duration::from_secs(60);
+  backend.reserve(&queues, lease).await.unwrap().unwrap()
 }
 
 async fn failed_occurrence_is_observable_and_not_retried(full: bool) {
   let backend = Arc::new(Backend {
-    memory: MemoryBackend::new().with_max_pending(1),
+    memory: MemoryBackend::new().with_limits(QueueLimits::new().max_jobs(1)),
     unavailable: AtomicBool::new(!full),
     attempts: AtomicUsize::new(0),
   });
   if full {
     backend
       .memory
-      .push("cron", b"existing", PushOptions::default())
+      .push("cron", "existing".into(), PushOptions::default())
       .await
       .unwrap();
   }
-  let scheduler = CronScheduler::new(
-    "* * * * * *",
-    "cron",
-    b"scheduled".to_vec(),
-    backend.clone(),
-  )
-  .unwrap();
+  let queue = Queue::builder().backend(backend.clone()).build();
+  let scheduler = CronScheduler::new("* * * * * *", "cron", "scheduled", queue).unwrap();
   let (recorder, mut logs) = LogRecorder::channel();
   let mut run = Box::pin(scheduler.run().with_subscriber(recorder));
   let log = bounded(async {
@@ -108,7 +124,11 @@ async fn failed_occurrence_is_observable_and_not_retried(full: bool) {
   assert_eq!(log.fields["queue"], "cron");
   assert!(log.fields.contains_key("scheduled_at"));
   assert_eq!(log.fields["policy"], "drop");
-  assert!(log.fields["error"].contains(if full { "queue full" } else { "unavailable" }));
+  assert!(log.fields["error"].contains(if full {
+    "queue capacity exceeded"
+  } else {
+    "unavailable"
+  }));
 
   tokio::select! {
     () = &mut run => panic!("scheduler unexpectedly stopped"),
@@ -117,9 +137,9 @@ async fn failed_occurrence_is_observable_and_not_retried(full: bool) {
   assert_eq!(backend.attempts.load(Ordering::SeqCst), 1);
   assert!(logs.try_recv().is_err());
   if full {
-    let existing = backend.reserve("cron").await.unwrap().unwrap();
-    assert_eq!(existing.payload, b"existing");
-    backend.complete(existing.id).await.unwrap();
+    let existing = reserve(&backend).await;
+    assert_eq!(existing.payload.as_ref(), b"existing");
+    backend.complete(&existing.lease).await.unwrap();
   }
   backend.unavailable.store(false, Ordering::SeqCst);
   bounded(async {
@@ -135,10 +155,7 @@ async fn failed_occurrence_is_observable_and_not_retried(full: bool) {
   .await;
   assert_eq!(backend.attempts.load(Ordering::SeqCst), 2);
   assert_eq!(backend.memory.pending_count(), 1);
-  assert_eq!(
-    backend.reserve("cron").await.unwrap().unwrap().payload,
-    b"scheduled"
-  );
+  assert_eq!(reserve(&backend).await.payload.as_ref(), b"scheduled");
   assert!(logs.try_recv().is_err());
   drop(run);
 }

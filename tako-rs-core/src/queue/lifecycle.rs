@@ -3,7 +3,6 @@ use std::sync::Arc;
 use std::sync::Weak;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
-use std::time::Instant;
 
 use futures_util::FutureExt;
 use futures_util::future::AbortHandle;
@@ -12,11 +11,11 @@ use futures_util::future::Either;
 use parking_lot::Mutex;
 use tokio::sync::Notify;
 
-use super::DeadJob;
 use super::QueueHandle;
 use super::QueueRunError;
 use super::handle::HandleOwner;
 use super::pending::PendingJob;
+use super::remote;
 use super::runtime::QueueInner;
 use super::worker::worker_loop;
 
@@ -84,7 +83,11 @@ impl QueueInner {
 
     for (completion, registration) in tasks {
       let task = async move {
-        let worker = worker_loop(completion.inner.clone());
+        let inner = completion.inner.clone();
+        let worker = match inner.remote {
+          None => Either::Left(worker_loop(inner)),
+          Some(_) => Either::Right(Box::pin(remote::worker_loop(inner))),
+        };
         let result = match AssertUnwindSafe(Abortable::new(worker, registration))
           .catch_unwind()
           .await
@@ -160,17 +163,8 @@ impl QueueInner {
 
   pub(crate) fn dead_letter(&self, job: PendingJob, attempts: u32, error: String) {
     let bytes = job.payload.len();
-    self.dead_letters.lock().push(
-      Arc::new(DeadJob {
-        id: job.id,
-        name: job.name,
-        payload: job.payload.into(),
-        attempts,
-        error,
-        failed_at: Instant::now(),
-      }),
-      bytes,
-    );
+    let dead = Arc::new(job.into_dead(attempts, error));
+    self.dead_letters.lock().push(dead, bytes);
   }
 
   pub(crate) fn drain_pending(&self) {

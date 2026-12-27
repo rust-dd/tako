@@ -22,6 +22,7 @@ use super::capacity::Budget;
 use super::lifecycle::Lifecycle;
 use super::lifecycle::QueueOwner;
 use super::pending::PendingQueue;
+use super::remote::Remote;
 use super::retention::Retention;
 use crate::types::BuildHasher;
 
@@ -35,7 +36,10 @@ pub(crate) struct Handler {
 }
 
 pub(crate) struct QueueInner {
+  /// Keeps the jobs instead of `pending`, `budget` and `dead_letters`.
+  pub(crate) remote: Option<Remote>,
   pub(crate) pending: Mutex<PendingQueue>,
+  pub(crate) limits: QueueLimits,
   pub(crate) budget: Arc<Budget>,
   pub(crate) handlers: RwLock<HashMap<String, Arc<Handler>, BuildHasher>>,
   /// `Arc` entries let [`Queue::dead_letters`] snapshot without copying payloads.
@@ -49,8 +53,10 @@ pub(crate) struct QueueInner {
   pub(crate) lifecycle: Lifecycle,
 }
 
-/// In-memory background job queue; clones share it, and jobs run only after
-/// [`start`](Queue::start).
+/// Background job queue; clones share it, and jobs run only after [`start`](Queue::start).
+///
+/// The counts and dead letters are those of jobs in memory: with a
+/// [`backend`](QueueBuilder::backend), only [`inflight_count`](Queue::inflight_count) counts.
 #[derive(Clone)]
 pub struct Queue {
   pub(crate) inner: Arc<QueueInner>,
@@ -68,6 +74,9 @@ impl Queue {
       workers: 4,
       retry: RetryPolicy::default(),
       limits: QueueLimits::default(),
+      backend: None,
+      lease: Duration::from_secs(60),
+      poll_interval: Duration::from_secs(1),
     }
   }
 
@@ -97,7 +106,12 @@ impl Queue {
       if self.inner.shutdown.load(Ordering::SeqCst) {
         return;
       }
-      handlers.insert(name, handler)
+      let previous = handlers.insert(name, handler);
+      if let Some(remote) = &self.inner.remote {
+        *remote.names.write() = handlers.keys().cloned().collect();
+        self.inner.notify.notify_waiters();
+      }
+      previous
     };
     drop(previous);
   }

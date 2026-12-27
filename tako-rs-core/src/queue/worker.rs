@@ -83,7 +83,7 @@ pub(crate) async fn worker_loop(inner: Arc<QueueInner>) {
 }
 
 /// Ready futures need an explicit yield so a busy queue cannot starve I/O or shutdown.
-async fn yield_now() {
+pub(super) async fn yield_now() {
   let mut yielded = false;
   std::future::poll_fn(|cx| {
     if std::mem::replace(&mut yielded, true) {
@@ -96,15 +96,37 @@ async fn yield_now() {
   .await;
 }
 
+/// Runs a job; `Err` after a panic.
+pub(super) fn execute(
+  handler: &Handler,
+  job: Job,
+) -> impl Future<Output = std::thread::Result<Result<(), QueueError>>> + Send {
+  AssertUnwindSafe(async move { (handler.run)(job).await }).catch_unwind()
+}
+
+impl QueueInner {
+  /// The error of a run and how many retries it may have, which is none after a panic.
+  pub(super) fn judge(
+    &self,
+    result: std::thread::Result<Result<(), QueueError>>,
+  ) -> Result<(), (QueueError, u32)> {
+    match result {
+      Ok(Ok(())) => Ok(()),
+      Ok(Err(error)) => Err((error, self.retry_policy.max_retries())),
+      Err(_) => Err((QueueError::HandlerError("job handler panicked".into()), 0)),
+    }
+  }
+}
+
 async fn run(inner: &QueueInner, job: PendingJob) {
   let (id, attempt) = (job.id, job.attempt);
   let handler = inner.handlers.read().get(&job.name).cloned();
   let mut inflight = Inflight {
     inner,
     job: Some(job),
-    handler,
+    name: handler.as_ref().map(|handler| handler.name.as_str()),
   };
-  let Some(handler) = inflight.handler.clone() else {
+  let Some(handler) = &handler else {
     let name = &inflight.job.as_ref().unwrap().name;
     tracing::warn!("No handler for job '{name}', moving to DLQ");
     #[cfg(feature = "signals")]
@@ -117,19 +139,12 @@ async fn run(inner: &QueueInner, job: PendingJob) {
   emit_queue_signal(Event::JobStarted, name, id, attempt).await;
 
   let job = inflight.lend();
-  let result = AssertUnwindSafe(async { (handler.run)(job).await })
-    .catch_unwind()
-    .await;
-  let (error, max_retries) = match result {
-    Ok(Ok(())) => {
-      inflight.job = None;
-      drop(inflight);
-      #[cfg(feature = "signals")]
-      emit_queue_signal(Event::JobCompleted, name, id, attempt).await;
-      return;
-    }
-    Ok(Err(error)) => (error, inner.retry_policy.max_retries()),
-    Err(_) => (QueueError::HandlerError("job handler panicked".into()), 0),
+  let Err((error, max_retries)) = inner.judge(execute(handler, job).await) else {
+    inflight.job = None;
+    drop(inflight);
+    #[cfg(feature = "signals")]
+    emit_queue_signal(Event::JobCompleted, name, id, attempt).await;
+    return;
   };
   #[cfg(feature = "signals")]
   emit_queue_signal(Event::JobFailed, name, id, attempt).await;
@@ -177,7 +192,8 @@ async fn run(inner: &QueueInner, job: PendingJob) {
 struct Inflight<'a> {
   inner: &'a QueueInner,
   job: Option<PendingJob>,
-  handler: Option<Arc<Handler>>,
+  /// Of the job, once its handler has it.
+  name: Option<&'a str>,
 }
 
 impl Inflight<'_> {
@@ -194,8 +210,8 @@ impl Inflight<'_> {
 
   fn take(&mut self) -> PendingJob {
     let mut job = self.job.take().unwrap();
-    if let Some(handler) = &self.handler {
-      job.name.clone_from(&handler.name);
+    if let Some(name) = self.name {
+      name.clone_into(&mut job.name);
     }
     job
   }

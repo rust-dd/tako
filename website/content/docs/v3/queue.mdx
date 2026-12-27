@@ -1,6 +1,6 @@
 ---
 title: Queue
-description: In-process background job queue with retry, dead-lettering, deduplication, and delayed execution.
+description: Background job queue with retries, dead letters, deduplication and delays, in memory or on a store of your own.
 category: guide
 since: 2.0.0
 status: stable
@@ -10,7 +10,9 @@ runtime: both
 
 # Queue
 
-Tako ships an in-process background job queue at `tako::queue`. It is
+Tako ships a background job queue at `tako::queue`. Jobs are kept in memory, or
+in [a store of your own](#a-store-of-your-own) that survives restarts and that
+several processes share. The queue is
 designed for the "fire-and-forget" workloads that usually end up
 hand-rolled on top of `tokio::spawn` — send-email, dispatch-webhook,
 reindex, etc. — with retry, dead-lettering, deduplication, and
@@ -32,7 +34,11 @@ QueueError>`. Push jobs with `queue.push(name, payload)`,
 `queue.push_dedup(name, payload, key)` to collapse duplicate pending
 jobs by an idempotency key.
 
-Operational helpers:
+A key collapses jobs of one name that wait, for their first run or for a retry.
+Once a job runs, a push with its key adds a new one, because the running job may
+have read what has changed since.
+
+Operational helpers for jobs in memory:
 
 - `queue.pending_count()`, `queue.inflight_count()` — gauge-style
   metrics for dashboards.
@@ -40,8 +46,8 @@ Operational helpers:
   exhaust their retry budget land here for manual inspection.
 - `queue.spawn()` — start workers and retain a `QueueHandle` for shutdown and completion.
 - `queue.shutdown(timeout)` — stop workers while ignoring the shutdown result.
-- `tako::queue::cron::CronScheduler` (feature `queue-cron`) — wire
-  a crontab spec into a `QueueBackend`. Expressions start with seconds
+- `tako::queue::cron::CronScheduler` (feature `queue-cron`) — pushes a job
+  to a queue on a crontab schedule. Expressions start with seconds
   (`sec min hour day-of-month month day-of-week [year]`), day-of-week 1 is
   Sunday, and a restricted day-of-month and day-of-week must both match.
 
@@ -98,11 +104,6 @@ The canonical strings live under `tako::queue::signal_ids`. The queue integrates
 the in-process [signals](/docs/v3/signals) bus, so any listener can react
 to job lifecycle events.
 
-The default `MemoryBackend` keeps everything in process. Companion
-crates `tako-stores-redis` and `tako-stores-postgres` are on the
-follow-up list and will implement `QueueBackend` plus the session /
-rate-limit / idempotency / JWKS / CSRF stores.
-
 See [`examples/job-queue`](https://github.com/rust-dd/tako/tree/v3/examples/job-queue)
 for a full end-to-end demo including retries, delayed jobs, and the
 dead-letter queue.
@@ -156,9 +157,66 @@ alive until the caller drops them.
 `outstanding_count()` and `outstanding_payload_bytes()` report active admission
 usage. `pending_count()` continues to count only jobs waiting to run.
 
-The separate `MemoryBackend` accepts the same policy through
-`MemoryBackend::new().with_limits(limits)`, counting pending and reserved jobs.
-Its `try_push` returns `CapacityExceeded` directly; the `QueueBackend` trait maps
-that failure to `BackendError::Transport`. The older `with_max_pending` limit
-counts pending jobs only. If that limit prevents a retry, `fail` returns an error
-and leaves the job reserved so the consumer can retry later or dead-letter it.
+## A store of your own
+
+Implement `tako::queue::backend::QueueBackend` for Redis, Postgres or anything
+else that keeps jobs, and give it to the builder. Handlers, retries, cron and
+the `QueueHandle` work the same:
+
+```rust
+use std::sync::Arc;
+use std::time::Duration;
+use tako::queue::{Queue, RetryPolicy};
+use tako::queue::backend::QueueBackend;
+
+fn build(store: Arc<dyn QueueBackend>) -> Queue {
+  Queue::builder()
+    .workers(8)
+    .retry(RetryPolicy::exponential(5, Duration::from_secs(1)))
+    .backend(store)
+    .lease(Duration::from_secs(30))
+    .poll_interval(Duration::from_millis(500))
+    .build()
+}
+```
+
+**Jobs run at least once.** A worker reserves a job under a lease, which it
+extends every third of `lease` (60 s by default) while the handler runs. If its
+process ends, the lease runs out and another worker takes the job. Handlers must
+therefore be idempotent, and must not block their thread for as long as a lease.
+A worker that could not extend its lease in time, because the store failed or did
+not answer, cancels the handler. It can no longer settle the job, since every
+reservation has a `generation` of its own.
+A job on which more than five leases ran out becomes a dead letter.
+
+| Method | What the store does |
+| --- | --- |
+| `push` | Stores the job. For a waiting duplicate, returns `Pushed::Duplicate` with its id. |
+| `reserve` | Leases one job that may run, of the names that have a handler here. |
+| `extend` | Lets the lease run out later. |
+| `complete` | Removes the job. |
+| `retry` | Puts the job back for after the delay and counts the attempt. |
+| `release` | Puts the job back untouched, when shutdown comes before its run. |
+| `dead_letter` | Sets the job aside with its last error. |
+| `ready` | Optional: resolves when there may be a job, so that idle workers need not poll. |
+
+A `JobId` has 128 bits, enough for a number, a UUID or a Redis stream id. Times
+are durations from now, so the store measures them on its own clock. A payload
+outlives the code that wrote it: keep new versions of a job's type readable for
+the old one, or give the job a new name.
+
+`BackendError` tells what a failure left behind. After `Unavailable`, nothing
+has changed. After `Uncertain`, the job may or may not be stored; push it again
+only with a deduplication key. `Capacity` becomes `EnqueueError::Capacity`, as
+for a queue in memory, and the others `EnqueueError::Backend`. Workers wait up
+to 30 seconds between attempts while the store fails. They stop waiting for an
+answer about a job once its lease is over. `reserve` has no such end, so give it a
+timeout of its own.
+
+Shutdown leaves the jobs that wait in the store and lets running handlers
+finish. A handler that shutdown cancels runs again once its lease is over. The
+store has its own limits and dead letters: the builder's `limits` and the counts
+on `Queue`, except `inflight_count()`, are those of jobs in memory.
+
+`MemoryBackend` implements the trait in memory, with the same `QueueLimits`. Use
+it to test handlers against the contract, or as a model for a store.

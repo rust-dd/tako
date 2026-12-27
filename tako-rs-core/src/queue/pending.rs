@@ -7,14 +7,33 @@ use std::time::Instant;
 
 use bytes::Bytes;
 
+use super::DeadJob;
+use super::backend::JobId;
+
 pub(crate) struct PendingJob {
   pub(crate) _permit: Option<super::capacity::Permit>,
-  pub(crate) id: u64,
+  pub(crate) id: JobId,
   pub(crate) name: String,
   pub(crate) payload: Bytes,
   pub(crate) attempt: u32,
+  /// Leases that ran out; none do on jobs that never leave the process.
+  pub(crate) lost: u32,
   pub(crate) run_after: Option<Instant>,
   pub(crate) dedup_key: Option<Arc<str>>,
+}
+
+impl PendingJob {
+  /// Gives the job's capacity back.
+  pub(crate) fn into_dead(self, attempts: u32, error: String) -> DeadJob {
+    DeadJob {
+      id: self.id,
+      name: self.name,
+      payload: self.payload.into(),
+      attempts,
+      error,
+      failed_at: Instant::now(),
+    }
+  }
 }
 
 struct ScheduledJob {
@@ -46,7 +65,7 @@ pub(crate) struct PendingQueue {
   ready: VecDeque<PendingJob>,
   delayed: BinaryHeap<ScheduledJob>,
   // Retries can overlap a newer job whose dedup window started after the claim.
-  dedup: HashMap<Arc<str>, smallvec::SmallVec<[u64; 1]>>,
+  dedup: HashMap<Arc<str>, smallvec::SmallVec<[JobId; 1]>>,
 }
 
 impl PendingQueue {
@@ -58,7 +77,7 @@ impl PendingQueue {
     self.ready.is_empty() && self.delayed.is_empty()
   }
 
-  pub(crate) fn existing_id(&self, key: &str) -> Option<u64> {
+  pub(crate) fn existing_id(&self, key: &str) -> Option<JobId> {
     self.dedup.get(key).and_then(|ids| ids.first().copied())
   }
 
@@ -101,6 +120,14 @@ impl PendingQueue {
     self.delayed.peek().map(|job| job.deadline)
   }
 
+  /// When the next job may run: now, if one is ready.
+  pub(crate) fn next_run(&self) -> Option<Instant> {
+    match self.ready.front() {
+      Some(_) => Some(Instant::now()),
+      None => self.next_deadline(),
+    }
+  }
+
   pub(crate) fn drain(&mut self) -> Vec<PendingJob> {
     self.dedup.clear();
     self
@@ -117,13 +144,14 @@ mod tests {
 
   use super::*;
 
-  fn job(id: u64, deadline: Option<Instant>, key: Option<&str>) -> PendingJob {
+  fn job(id: u128, deadline: Option<Instant>, key: Option<&str>) -> PendingJob {
     PendingJob {
-      id,
+      id: JobId::new(id),
       _permit: None,
       name: "test".into(),
       payload: Bytes::new(),
       attempt: 0,
+      lost: 0,
       run_after: deadline,
       dedup_key: key.map(Into::into),
     }
@@ -136,17 +164,17 @@ mod tests {
     queue.push(job(1, Some(now + Duration::from_secs(20)), Some("same")));
     queue.push(job(2, None, Some("same")));
     queue.push(job(3, Some(now + Duration::from_secs(10)), None));
-    assert_eq!(queue.pop_ready(now).unwrap().id, 2);
-    assert_eq!(queue.existing_id("same"), Some(1));
+    assert_eq!(queue.pop_ready(now).unwrap().id, JobId::new(2));
+    assert_eq!(queue.existing_id("same"), Some(JobId::new(1)));
     assert_eq!(queue.next_deadline(), Some(now + Duration::from_secs(10)));
     assert_eq!(
       queue.pop_ready(now + Duration::from_secs(15)).unwrap().id,
-      3
+      JobId::new(3)
     );
     assert!(queue.pop_ready(now + Duration::from_secs(15)).is_none());
     assert_eq!(
       queue.pop_ready(now + Duration::from_secs(20)).unwrap().id,
-      1
+      JobId::new(1)
     );
     assert_eq!(queue.existing_id("same"), None);
     assert!(queue.is_empty());
