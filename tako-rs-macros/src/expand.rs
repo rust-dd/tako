@@ -9,6 +9,7 @@ use syn::LitStr;
 use syn::Type;
 use syn::parse_macro_input;
 
+use crate::check;
 use crate::parse::ShortcutArgs;
 use crate::parse::parse_path;
 
@@ -39,7 +40,10 @@ pub(crate) fn expand_route(
   let path_str = path.value();
   let (stripped, params) = match parse_path(&path_str, span) {
     Ok(v) => v,
-    Err(e) => return e.to_compile_error().into(),
+    Err(e) => {
+      let error = e.to_compile_error();
+      return quote!(#error #func).into();
+    }
   };
 
   let fn_name = &func.sig.ident;
@@ -60,10 +64,13 @@ pub(crate) fn expand_route(
     span = fn_name.span()
   );
 
+  let checks = check::expand(&func, check::Options::default());
   if params.is_empty() {
     // An explicit `name` still gets a unit struct carrying `METHOD` and `PATH`.
     if let Some(struct_name) = name_override {
       let expanded: TokenStream2 = quote! {
+        #checks
+
         pub struct #struct_name;
 
         impl #struct_name {
@@ -83,6 +90,8 @@ pub(crate) fn expand_route(
     }
 
     let expanded: TokenStream2 = quote! {
+      #checks
+
       #[::tako::__private::linkme::distributed_slice(::tako::router::TAKO_ROUTES)]
       #[linkme(crate = ::tako::__private::linkme)]
       static #registrar_ident: fn(&mut ::tako::router::Router) = |__router| {
@@ -107,6 +116,8 @@ pub(crate) fn expand_route(
   let field_types: Vec<&Type> = params.iter().map(|p| &p.ty).collect();
 
   let expanded: TokenStream2 = quote! {
+    #checks
+
     pub struct #struct_name {
       #(pub #field_idents: #field_types,)*
     }

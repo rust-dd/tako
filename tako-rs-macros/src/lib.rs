@@ -1,5 +1,6 @@
 //! The `#[route]` attribute and its method shortcuts, re-exported by `tako`.
 
+mod check;
 mod expand;
 mod parse;
 mod utoipa_routes;
@@ -83,6 +84,24 @@ pub fn head(attr: TokenStream, item: TokenStream) -> TokenStream {
 #[proc_macro_attribute]
 pub fn options(attr: TokenStream, item: TokenStream) -> TokenStream {
   shortcut("OPTIONS", attr, item)
+}
+
+/// Checks that a function can be a handler, and points at the argument or result that cannot.
+///
+/// The route attributes do the same. `#[handler(local)]` leaves out that the future is `Send`,
+/// for a local router.
+///
+/// ```ignore
+/// #[tako::handler]
+/// async fn create(user: Json<User>, id: Path<u64>) {}
+/// //                    ^^^^^^^^^^ not a `FromRequestParts` extractor
+/// ```
+#[proc_macro_attribute]
+pub fn handler(attr: TokenStream, item: TokenStream) -> TokenStream {
+  let options = parse_macro_input!(attr as check::Options);
+  let func = parse_macro_input!(item as ItemFn);
+  let checks = check::expand(&func, options);
+  quote::quote!(#checks #func).into()
 }
 
 /// Registers `#[utoipa::path]` handlers under their documented methods and path, and returns

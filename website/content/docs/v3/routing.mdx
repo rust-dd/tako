@@ -117,6 +117,35 @@ under a prefix use `mount_all_into("/api/v1")`. Both exist on the shared
 `Router` only. See
 [`examples/typed-routes`](https://github.com/rust-dd/tako/tree/v3/examples/typed-routes).
 
+## When a handler does not compile
+
+A handler is an `async fn`, or a closure that returns a future, whose arguments are
+[extractors](/docs/v3/extractors) and whose result implements `Responder`. When one
+of these does not hold, `router.get(..)` can only say that the function is not a
+handler. Put `#[tako::handler]` on it, and the compiler points at the part that is
+wrong:
+
+```text
+error[E0277]: `Json<User>` does not extract from the head of a request
+ --> src/main.rs:9:23
+  |
+9 | async fn create(user: Json<User>, page: Query<Page>) -> String {
+  |                       ^^^^^^^^^^ not a `FromRequestParts` extractor
+  |
+  = note: every argument of a handler but the last implements `FromRequestParts`
+  = note: an extractor that reads the body, such as `Json`, must be the last argument
+```
+
+For a future that is not `Send`, it names the value that is held across an `.await`.
+On a [local router](/docs/v3/local-router), where that is allowed, write
+`#[tako::handler(local)]`.
+
+The attribute adds nothing to the program. `#[tako::get]` and the other route macros
+make the same checks. A generic function is not checked.
+
+The macros refer to the crate as `tako`. If your `Cargo.toml` gives the dependency
+another name, such as `web`, add `extern crate web as tako;` to the crate root.
+
 ## Sub-routing: `nest` and `scope`
 
 Both attach a prefix to a group of routes. They differ in *when* the

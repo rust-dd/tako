@@ -81,6 +81,15 @@ use crate::types::Response;
 /// async fn two_bodies(_: Json<String>, _: Json<String>) {}
 /// Router::new().post("/", two_bodies);
 /// ```
+#[diagnostic::on_unimplemented(
+  message = "`{Self}` is not a handler",
+  label = "not a handler",
+  note = "a handler is an `async fn`, or a closure that returns a future, with at most 12 arguments",
+  note = "its arguments are extractors, and only the last one may read the body, as `Json` does",
+  note = "its result implements `Responder`, and so does the error of a `Result`",
+  note = "its future is `Send`, except on a local router",
+  note = "`#[tako::handler]` on the function shows which of these is wrong"
+)]
 pub trait Handler<T>: Send + Sync + 'static {
   /// Framework entries the handler's extractors read.
   const ENTRIES: Entries = Entries::ALL;
@@ -109,6 +118,15 @@ mod private {
 }
 
 /// A handler a router of mode `M` can run; a shared router's must have a `Send` future.
+#[diagnostic::on_unimplemented(
+  message = "`{Self}` is not a handler",
+  label = "not a handler",
+  note = "a handler is an `async fn`, or a closure that returns a future, with at most 12 arguments",
+  note = "its arguments are extractors, and only the last one may read the body, as `Json` does",
+  note = "its result implements `Responder`, and so does the error of a `Result`",
+  note = "its future is `Send`, except on a local router",
+  note = "`#[tako::handler]` on the function shows which of these is wrong"
+)]
 pub trait RouteHandler<T, M: Mode>: Handler<T> + Clone {
   #[doc(hidden)]
   fn into_box_handler(self) -> BoxHandler<M>;

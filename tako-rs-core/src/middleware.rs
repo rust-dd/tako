@@ -118,6 +118,11 @@ pub trait Middleware<M: Mode = Shared>: Send + Sync + 'static {
 
 /// What `Router::wrap` takes: a [`Middleware`], whose futures must be `Send` on a shared
 /// router, or a configuration that builds one.
+#[diagnostic::on_unimplemented(
+  message = "`{Self}` is not middleware",
+  label = "cannot be wrapped around a route",
+  note = "`wrap` takes a type with `Middleware`; a closure of a request and `Next` goes to `middleware`"
+)]
 pub trait Storable<M: Mode> {
   #[doc(hidden)]
   fn into_step(self) -> Step<M>;

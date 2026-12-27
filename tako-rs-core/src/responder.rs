@@ -57,6 +57,12 @@ pub const NOT_FOUND: (StatusCode, &str) = (StatusCode::NOT_FOUND, "Not Found");
 /// }
 /// ```
 #[doc(alias = "response")]
+#[diagnostic::on_unimplemented(
+  message = "`{Self}` is not a response",
+  label = "does not implement `Responder`",
+  note = "a value is sent as JSON with `Json(value)`, and a status or headers go in a tuple with it",
+  note = "in a `Result`, the error implements `Responder` too"
+)]
 pub trait Responder {
   fn into_response(self) -> Response;
 }
