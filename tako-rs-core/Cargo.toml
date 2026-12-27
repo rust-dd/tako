@@ -63,7 +63,7 @@ utoipa = { workspace = true, optional = true }
 vespera_core = { workspace = true, optional = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-rustix = { workspace = true }
+rustix = { workspace = true, features = ["fs"] }
 
 [features]
 async-graphql = ["tako-rs/async-graphql", "dep:async-graphql", "dep:sha2"]

@@ -52,17 +52,23 @@ impl OpenFile {
     if crate::rt::on_compio() {
       return Self::open_compio(path).await;
     }
+    if let Some(file) = Self::open_cached(path, 0) {
+      return Ok(file);
+    }
     let path = path.to_path_buf();
     crate::rt::spawn_blocking(move || Self::open_blocking(&path, 0))
       .await
       .unwrap_or_else(|| Err(io::Error::other("opening the file failed")))
   }
 
-  /// Opens `path` for a static response; off compio a blocking thread reads small files whole.
+  /// Opens `path` for a static response; off compio small files are read whole.
   pub(crate) async fn open_static(path: PathBuf) -> Option<Self> {
     #[cfg(feature = "compio")]
     if crate::rt::on_compio() {
       return Self::open_compio(&path).await.ok();
+    }
+    if let Some(file) = Self::open_cached(&path, INLINE_READ_MAX) {
+      return Some(file);
     }
     crate::rt::spawn_blocking(move || Self::open_blocking(&path, INLINE_READ_MAX).ok())
       .await
@@ -84,6 +90,27 @@ impl OpenFile {
       })
     })
     .await
+  }
+
+  /// [`open_blocking`](Self::open_blocking) for a file the kernel has at hand, which spares a
+  /// trip to another thread.
+  fn open_cached(path: &Path, inline: u64) -> Option<Self> {
+    let file = page_cache::open(path)?;
+    let metadata = file.metadata().ok().filter(std::fs::Metadata::is_file)?;
+    let source = if metadata.len() > inline {
+      Source::File(file)
+    } else {
+      let contents = page_cache::read(&file, metadata.len() as usize)?;
+      if contents.len() as u64 != metadata.len() {
+        return None;
+      }
+      Source::Read(Bytes::from(contents))
+    };
+    Some(Self {
+      source,
+      size: metadata.len(),
+      modified: metadata.modified().ok(),
+    })
   }
 
   /// Reads files of up to `inline` bytes whole.
