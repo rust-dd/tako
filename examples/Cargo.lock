@@ -3516,6 +3516,7 @@ dependencies = [
  "pin-project-lite",
  "quinn-proto",
  "quinn-udp",
+ "rustix",
  "rustls",
  "send_wrapper",
  "socket2",
