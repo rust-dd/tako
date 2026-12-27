@@ -134,7 +134,7 @@ async fn send_request(
   .with_no_client_auth();
   tls.alpn_protocols = vec![b"h3".to_vec()];
   let config = wtransport::ClientConfig::builder()
-    .with_bind_default()
+    .with_bind_address("127.0.0.1:0".parse().unwrap())
     .with_custom_tls(tls)
     .build();
   let endpoint = wtransport::Endpoint::client(config).unwrap();
