@@ -1,6 +1,8 @@
 //! Feeds Tako signals into a pluggable metrics backend; the `metrics-prometheus` and
 //! `metrics-opentelemetry` features each provide one.
 
+#[cfg(any(feature = "metrics-opentelemetry", feature = "metrics-prometheus"))]
+mod counts;
 mod recorder;
 
 pub use recorder::DEFAULT_LATENCY_BUCKETS_SEC;
