@@ -34,7 +34,7 @@ places where the two differ.
 | `axum::serve` | `Server::builder()...listen(Http, addr).serve(router)` |
 | `with_graceful_shutdown` | Built into `serve`; `ServerHandle` for manual control |
 | `WebSocketUpgrade` | `WebSocketUpgrade::new(req, handler)` |
-| `sse::Sse`, `Event` | `Sse::events`, `SseEvent` |
+| `sse::Sse`, `Event` | `Sse::new`, `SseEvent` |
 | `ServiceExt::oneshot` | `router.dispatch(request)` |
 
 ## Dependencies
@@ -277,7 +277,7 @@ async fn echo(req: Request) -> impl Responder {
 }
 ```
 
-Axum's `Sse` takes a stream of `Result<Event, E>`; Tako's `Sse::events` takes a
+Axum's `Sse` takes a stream of `Result<Event, E>`; Tako's `Sse::new` takes a
 stream of `SseEvent`:
 
 ```rust
@@ -285,7 +285,7 @@ use futures_util::{stream, StreamExt};
 use tako::sse::{Sse, SseEvent};
 
 async fn ticks(_: Request) -> impl Responder {
-    Sse::events(stream::iter(0..3).map(|i| SseEvent::data(format!("tick {i}"))))
+    Sse::new(stream::iter(0..3).map(|i| SseEvent::data(format!("tick {i}"))))
 }
 ```
 

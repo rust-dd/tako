@@ -4789,6 +4789,7 @@ dependencies = [
  "libc",
  "linkme",
  "matchit",
+ "memchr",
  "mime",
  "mime_guess",
  "parking_lot 0.13.0",

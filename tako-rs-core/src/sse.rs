@@ -15,7 +15,7 @@
 //!   SseEvent::retry(Duration::from_secs(5)),
 //! ]);
 //!
-//! Sse::events(events).keep_alive(Duration::from_secs(15));
+//! Sse::new(events).keep_alive(Duration::from_secs(15));
 //! ```
 
 mod event;
@@ -25,6 +25,5 @@ mod timer;
 pub use event::SseEvent;
 pub use event::SseFrame;
 pub use stream::Sse;
-pub use stream::SseEvents;
 pub use stream::last_event_id;
 pub use stream::last_event_id_bytes;

@@ -17,14 +17,14 @@ in `tako-rs-server`; all four are re-exported under `tako::*`.
 
 ## Server-Sent Events
 
-`Sse::new(stream)` accepts any `Send` `Stream<Item = Bytes>` and frames
-it as `text/event-stream`. Default headers include `Cache-Control:
+`Sse::new(stream)` sends each item of a `Send` stream as one event of a
+`text/event-stream` response: text and bytes, `SseEvent`s, or `SseFrame`s encoded
+before. Default headers include `Cache-Control:
 no-cache` plus `X-Accel-Buffering: no` so reverse proxies do not
 buffer the response.
 
 ```rust
 use std::time::Duration;
-use bytes::Bytes;
 use futures_util::stream;
 use tako::Method;
 use tako::responder::Responder;
@@ -36,7 +36,7 @@ use tako::{Backend, Server, ServerError};
 async fn ticker() -> impl Responder {
   let s = stream::unfold(0u64, |i| async move {
     tako::time::sleep(Duration::from_secs(1)).await;
-    Some((Bytes::from(format!("tick: {i}")), i + 1))
+    Some((format!("tick: {i}"), i + 1))
   });
   Sse::new(s)
 }
@@ -56,9 +56,8 @@ fn main() -> Result<(), ServerError> {
 and its timers are `Send`, so they drive an `Sse` stream on both runtimes. See
 [Runtimes](/docs/v3/concepts/runtimes#timers-on-either-runtime).
 
-For structured SSE with `event:`, `id:`, and `retry:` fields, use
-`Sse::events(stream)` plus the `SseEvent` builder, and call
-`.keep_alive(Duration::from_secs(15))` to emit `:keep-alive` comments
+The `SseEvent` builder adds `event:`, `id:`, and `retry:` fields, and
+`.keep_alive(Duration::from_secs(15))` sends `:keepalive` comments
 during idle periods. `tako::sse::last_event_id(headers)` reads the
 `Last-Event-ID` header sent by EventSource clients on reconnect.
 
