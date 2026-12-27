@@ -85,12 +85,13 @@ impl Inner {
     self.turn = self.turn.wrapping_add(1);
     let start = self.turn % queues.len().max(1);
     let (last, first) = queues.split_at(start);
+    let many = self.queues.len() > IDLE_QUEUES;
     for name in first.iter().chain(last) {
       let Some(queue) = self.queues.get_mut(name) else {
         continue;
       };
       let job = queue.pop_ready(now);
-      if queue.is_empty() && self.queues.len() > IDLE_QUEUES {
+      if many && queue.is_idle(now) {
         self.queues.remove(name);
       }
       if job.is_some() {
@@ -218,8 +219,15 @@ impl QueueBackend for MemoryBackend {
         attempt: 0,
         lost: 0,
         run_after: options.delay.map(after),
-        dedup_key,
+        dedup_key: dedup_key.clone(),
       });
+      if let (Some(key), Some(time)) = (dedup_key, options.dedup_for) {
+        inner
+          .queues
+          .entry(queue.to_owned())
+          .or_default()
+          .hold(key, id, time);
+      }
       id
     };
     self.changed.notify_waiters();

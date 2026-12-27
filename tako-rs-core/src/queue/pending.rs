@@ -1,4 +1,5 @@
 use std::cmp::Ordering;
+use std::collections::BTreeSet;
 use std::collections::BinaryHeap;
 use std::collections::HashMap;
 use std::collections::VecDeque;
@@ -75,6 +76,23 @@ pub(crate) struct PendingQueue {
   delayed: BinaryHeap<ScheduledJob>,
   // Retries can overlap a newer job whose dedup window started after the claim.
   dedup: HashMap<Arc<str>, smallvec::SmallVec<[JobId; 1]>>,
+  held: Held,
+}
+
+/// Keys that count for a time, whatever becomes of their job.
+#[derive(Default)]
+struct Held {
+  keys: HashMap<Arc<str>, (JobId, Instant)>,
+  ends: BTreeSet<(Instant, Arc<str>)>,
+}
+
+impl Held {
+  fn sweep(&mut self, now: Instant) {
+    while self.ends.first().is_some_and(|(end, _)| *end <= now) {
+      let (_, key) = self.ends.pop_first().unwrap();
+      self.keys.remove(&key);
+    }
+  }
 }
 
 impl PendingQueue {
@@ -87,7 +105,27 @@ impl PendingQueue {
   }
 
   pub(crate) fn existing_id(&self, key: &str) -> Option<JobId> {
-    self.dedup.get(key).and_then(|ids| ids.first().copied())
+    let waiting = self.dedup.get(key).and_then(|ids| ids.first().copied());
+    waiting.or_else(|| {
+      let (id, end) = self.held.keys.get(key)?;
+      (*end > Instant::now()).then_some(*id)
+    })
+  }
+
+  /// Lets `key` stand for the job `id` for `time`.
+  pub(crate) fn hold(&mut self, key: Arc<str>, id: JobId, time: Duration) {
+    self.held.sweep(Instant::now());
+    let end = after(time);
+    if let Some((_, old)) = self.held.keys.insert(key.clone(), (id, end)) {
+      self.held.ends.remove(&(old, key.clone()));
+    }
+    self.held.ends.insert((end, key));
+  }
+
+  /// Without jobs and keys that still count.
+  pub(crate) fn is_idle(&mut self, now: Instant) -> bool {
+    self.held.sweep(now);
+    self.is_empty() && self.held.keys.is_empty()
   }
 
   pub(crate) fn push(&mut self, job: PendingJob) {
@@ -139,6 +177,7 @@ impl PendingQueue {
 
   pub(crate) fn drain(&mut self) -> Vec<PendingJob> {
     self.dedup.clear();
+    self.held = Held::default();
     self
       .ready
       .drain(..)

@@ -9,19 +9,31 @@ use croner::Cron;
 use croner::parser::CronParser;
 use croner::parser::Seconds;
 use croner::parser::Year;
+use jiff::SignedDuration;
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
 
 use super::EnqueueError;
+use super::PushOptions;
 use super::Queue;
 use super::QueueError;
 
-/// Pushes the same job each time a cron schedule fires. Every process that runs one pushes.
+/// The longest sleep. Timers stand still while a machine is suspended, and clocks get set.
+const LOOK: Duration = Duration::from_secs(30);
+/// How long the store keeps the key of an occurrence, for processes whose clocks differ.
+const ONCE_FOR: Duration = Duration::from_secs(3600);
+
+/// Pushes the same job each time a cron schedule fires. Every process that runs one pushes,
+/// unless it is told to push [`once_per_store`](Self::once_per_store).
 pub struct CronScheduler {
   schedule: Cron,
   name: String,
   payload: Bytes,
   queue: Queue,
+  options: PushOptions,
+  /// Begins the keys of the occurrences, if each is to be pushed once.
+  key: Option<String>,
+  expression: String,
 }
 
 /// A cron expression that [`CronScheduler::new`] could not parse.
@@ -64,7 +76,38 @@ impl CronScheduler {
       name: name.into(),
       payload: payload.into(),
       queue,
+      options: PushOptions::default(),
+      key: None,
+      expression: expression.to_owned(),
     })
+  }
+
+  /// Options for every push. With a key, an occurrence is skipped while the job of an earlier
+  /// one waits, and with a wait, it is not dropped at once when the queue is full or its store
+  /// is down.
+  #[must_use]
+  pub fn options(mut self, options: PushOptions) -> Self {
+    self.options = options;
+    self
+  }
+
+  /// Pushes each occurrence once, even if several processes run this schedule on one store,
+  /// which then keeps a key for each of them for an hour. It replaces the key in the options.
+  #[must_use]
+  pub fn once_per_store(mut self) -> Self {
+    let schedule = [self.expression.as_bytes(), &self.payload].concat();
+    self.key = Some(format!("cron-{:016x}", fnv1a(&schedule)));
+    self
+  }
+
+  fn options_at(&self, occurrence: Timestamp) -> PushOptions {
+    let options = self.options.clone();
+    match &self.key {
+      Some(key) => options
+        .dedup_key(format!("{key}-{}", occurrence.as_second()))
+        .dedup_for(ONCE_FOR),
+      None => options,
+    }
   }
 
   fn next_after(&self, after: Timestamp) -> Option<Timestamp> {
@@ -77,32 +120,50 @@ impl CronScheduler {
 
   /// Pushes at every fire time until the schedule runs out or the queue shuts down; drop the
   /// future to stop it.
-  /// Each occurrence gets one enqueue attempt. Failures are logged with the queue and
-  /// scheduled time, then dropped without retry; later occurrences still run.
-  /// This avoids duplicating a job when a backend error leaves its acceptance uncertain.
+  ///
+  /// An occurrence that could not be pushed is logged and dropped. Those that pass during a push
+  /// that waits are skipped, and of those that pass while the machine is suspended, the first is
+  /// pushed late.
   pub async fn run(self) {
+    let mut from = Timestamp::now();
     loop {
-      let Some(next) = self.next_after(Timestamp::now()) else {
+      let Some(next) = self.next_after(from) else {
         return;
       };
-      let wait =
-        Duration::try_from(next.duration_since(Timestamp::now())).unwrap_or(Duration::ZERO);
-      crate::rt::sleep(wait).await;
-      let pushed = self.queue.push_json(&self.name, self.payload.clone()).await;
-      if let Err(EnqueueError::Queue(QueueError::Shutdown)) = pushed {
-        return;
+      let now = Timestamp::now();
+      if let Ok(wait) = Duration::try_from(next.duration_since(now))
+        && !wait.is_zero()
+      {
+        crate::rt::sleep(wait.min(LOOK)).await;
+        // The clock was set back, so what comes after `from` is too far away.
+        if Timestamp::now().duration_since(from) < -SignedDuration::from_mins(1) {
+          from = Timestamp::now();
+        }
+        continue;
       }
-      if let Err(error) = pushed {
-        tracing::error!(
+      let options = self.options_at(next);
+      let pushed = (self.queue).push_json(&self.name, self.payload.clone(), options);
+      match pushed.await {
+        Ok(_) => {}
+        Err(EnqueueError::Queue(QueueError::Shutdown)) => return,
+        Err(error) => tracing::error!(
           queue = %self.name,
           scheduled_at = %next,
           %error,
           policy = "drop",
           "cron enqueue failed; dropping scheduled occurrence"
-        );
+        ),
       }
+      from = Timestamp::now().max(next);
     }
   }
+}
+
+/// The same in every process and version, unlike the hashes of the standard library.
+fn fnv1a(bytes: &[u8]) -> u64 {
+  bytes.iter().fold(0xcbf2_9ce4_8422_2325, |hash, byte| {
+    (hash ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3)
+  })
 }
 
 const FULL_NAMES: [(&str, &str); 20] = [

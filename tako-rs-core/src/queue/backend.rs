@@ -44,6 +44,9 @@ pub struct PushOptions {
   /// A job with this key that waits in the same queue, for its first run or a retry, takes the
   /// place of the new one. A running job does not: what it has read may be out of date.
   pub dedup_key: Option<String>,
+  /// How long the key counts from the push on, also while the job runs and after it ended. By
+  /// default it counts while the job waits.
+  pub dedup_for: Option<Duration>,
   /// Time from now, on the store's clock, before which the job must not run.
   pub delay: Option<Duration>,
   /// How long the [`Queue`](super::Queue) waits for room, or for a store that is down; by default
@@ -55,6 +58,12 @@ impl PushOptions {
   #[must_use]
   pub fn dedup_key(mut self, key: impl Into<String>) -> Self {
     self.dedup_key = Some(key.into());
+    self
+  }
+
+  #[must_use]
+  pub fn dedup_for(mut self, time: Duration) -> Self {
+    self.dedup_for = Some(time);
     self
   }
 
