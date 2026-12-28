@@ -2,12 +2,12 @@
 //! cross-origin policies are opt-in. `X-XSS-Protection` is omitted: browsers ignore it.
 
 use std::future::Future;
-use std::pin::Pin;
 use std::sync::Arc;
 
 use http::HeaderValue;
-use tako_rs_core::middleware::IntoMiddleware;
+use tako_rs_core::middleware::Middleware;
 use tako_rs_core::middleware::Next;
+use tako_rs_core::router::Mode;
 use tako_rs_core::types::Request;
 use tako_rs_core::types::Response;
 
@@ -34,8 +34,10 @@ pub struct SecurityHeaders {
   hsts_max_age: u64,
   hsts_include_subdomains: bool,
   hsts_preload: bool,
+  /// The `Strict-Transport-Security` value the four `hsts` settings make.
+  hsts_value: Option<HeaderValue>,
   referrer_policy: HeaderValue,
-  csp: Option<CspMode>,
+  csp: Arc<Option<CspMode>>,
   coop: Option<HeaderValue>,
   coep: Option<HeaderValue>,
   corp: Option<HeaderValue>,
@@ -56,8 +58,9 @@ impl SecurityHeaders {
       hsts_max_age: 31_536_000,
       hsts_include_subdomains: true,
       hsts_preload: false,
+      hsts_value: None,
       referrer_policy: HeaderValue::from_static("strict-origin-when-cross-origin"),
-      csp: None,
+      csp: Arc::new(None),
       coop: None,
       coep: None,
       corp: None,
@@ -74,18 +77,21 @@ impl SecurityHeaders {
   /// Off by default; once on, `includeSubDomains` is sent unless disabled.
   pub fn hsts(mut self, enable: bool) -> Self {
     self.hsts = enable;
+    self.refresh_hsts();
     self
   }
 
   /// Seconds; defaults to one year.
   pub fn hsts_max_age(mut self, seconds: u64) -> Self {
     self.hsts_max_age = seconds;
+    self.refresh_hsts();
     self
   }
 
   /// Defaults to true.
   pub fn hsts_include_subdomains(mut self, on: bool) -> Self {
     self.hsts_include_subdomains = on;
+    self.refresh_hsts();
     self
   }
 
@@ -93,6 +99,7 @@ impl SecurityHeaders {
   /// `includeSubDomains`.
   pub fn hsts_preload(mut self, on: bool) -> Self {
     self.hsts_preload = on;
+    self.refresh_hsts();
     self
   }
 
@@ -104,26 +111,26 @@ impl SecurityHeaders {
 
   /// Emits a static `Content-Security-Policy` header.
   pub fn csp(mut self, value: &'static str) -> Self {
-    self.csp = Some(CspMode::Static(HeaderValue::from_static(value)));
+    self.csp = Arc::new(Some(CspMode::Static(HeaderValue::from_static(value))));
     self
   }
 
   /// Replaces `{nonce}` in `template` with a fresh nonce per request, also exposed as
   /// [`CspNonce`]; a result that is not a valid header value is not sent.
   pub fn csp_with_nonce(mut self, template: impl Into<String>) -> Self {
-    self.csp = Some(CspMode::WithNonce {
+    self.csp = Arc::new(Some(CspMode::WithNonce {
       template: template.into(),
       report_only: false,
-    });
+    }));
     self
   }
 
   /// Same as [`Self::csp_with_nonce`], but emit `Content-Security-Policy-Report-Only`.
   pub fn csp_report_only(mut self, template: impl Into<String>) -> Self {
-    self.csp = Some(CspMode::WithNonce {
+    self.csp = Arc::new(Some(CspMode::WithNonce {
       template: template.into(),
       report_only: true,
-    });
+    }));
     self
   }
 
@@ -146,6 +153,19 @@ impl SecurityHeaders {
     self.permissions_policy = Some(HeaderValue::from_static(value));
     self
   }
+
+  fn refresh_hsts(&mut self) {
+    self.hsts_value = self.hsts.then(|| {
+      let mut buf = format!("max-age={}", self.hsts_max_age);
+      if self.hsts_include_subdomains {
+        buf.push_str("; includeSubDomains");
+      }
+      if self.hsts_preload {
+        buf.push_str("; preload");
+      }
+      HeaderValue::from_str(&buf).expect("valid HSTS header")
+    });
+  }
 }
 
 fn rand_nonce() -> String {
@@ -160,100 +180,71 @@ fn rand_nonce() -> String {
   base64::engine::general_purpose::STANDARD_NO_PAD.encode(buf)
 }
 
-impl IntoMiddleware for SecurityHeaders {
-  fn into_middleware(
-    self,
-  ) -> impl Fn(Request, Next) -> Pin<Box<dyn Future<Output = Response> + Send + 'static>>
-  + Clone
-  + Send
-  + Sync
-  + 'static {
-    let frame_options = self.frame_options;
-    let hsts_value = if self.hsts {
-      let mut buf = format!("max-age={}", self.hsts_max_age);
-      if self.hsts_include_subdomains {
-        buf.push_str("; includeSubDomains");
-      }
-      if self.hsts_preload {
-        buf.push_str("; preload");
-      }
-      Some(HeaderValue::from_str(&buf).expect("valid HSTS header"))
-    } else {
-      None
-    };
-    let referrer_policy = self.referrer_policy;
-    let csp = Arc::new(self.csp);
-    let coop = self.coop;
-    let coep = self.coep;
-    let corp = self.corp;
-    let permissions_policy = self.permissions_policy;
+impl<M: Mode> Middleware<M> for SecurityHeaders {
+  fn call(&self, mut req: Request, next: Next<M>) -> impl Future<Output = Response> + 'static {
+    let frame_options = self.frame_options.clone();
+    let hsts_value = self.hsts_value.clone();
+    let referrer_policy = self.referrer_policy.clone();
+    let csp = self.csp.clone();
+    let coop = self.coop.clone();
+    let coep = self.coep.clone();
+    let corp = self.corp.clone();
+    let permissions_policy = self.permissions_policy.clone();
+    async move {
+      // Before `next`, so the handler can read the nonce from request extensions.
+      let prepared_csp: Option<(HeaderValue, bool)> = match csp.as_ref() {
+        None => None,
+        Some(CspMode::Static(v)) => Some((v.clone(), false)),
+        Some(CspMode::WithNonce {
+          template,
+          report_only,
+        }) => {
+          let nonce = rand_nonce();
+          let value = template.replace("{nonce}", &nonce);
+          req.extensions_mut().insert(CspNonce(nonce));
+          HeaderValue::from_str(&value)
+            .ok()
+            .map(|hv| (hv, *report_only))
+        }
+      };
 
-    move |mut req: Request, next: Next| {
-      let frame_options = frame_options.clone();
-      let hsts_value = hsts_value.clone();
-      let referrer_policy = referrer_policy.clone();
-      let csp = csp.clone();
-      let coop = coop.clone();
-      let coep = coep.clone();
-      let corp = corp.clone();
-      let permissions_policy = permissions_policy.clone();
+      let mut resp = next.run(req).await;
+      let headers = resp.headers_mut();
 
-      Box::pin(async move {
-        // Before `next`, so the handler can read the nonce from request extensions.
-        let prepared_csp: Option<(HeaderValue, bool)> = match csp.as_ref() {
-          None => None,
-          Some(CspMode::Static(v)) => Some((v.clone(), false)),
-          Some(CspMode::WithNonce {
-            template,
-            report_only,
-          }) => {
-            let nonce = rand_nonce();
-            let value = template.replace("{nonce}", &nonce);
-            req.extensions_mut().insert(CspNonce(nonce));
-            HeaderValue::from_str(&value)
-              .ok()
-              .map(|hv| (hv, *report_only))
-          }
+      headers.insert(
+        "x-content-type-options",
+        HeaderValue::from_static("nosniff"),
+      );
+      headers.insert("x-frame-options", frame_options);
+      headers.insert("referrer-policy", referrer_policy);
+
+      if let Some(hsts) = hsts_value {
+        headers.insert("strict-transport-security", hsts);
+      }
+
+      if let Some((v, report_only)) = prepared_csp {
+        let key = if report_only {
+          "content-security-policy-report-only"
+        } else {
+          "content-security-policy"
         };
+        headers.insert(key, v);
+      }
 
-        let mut resp = next.run(req).await;
-        let headers = resp.headers_mut();
+      if let Some(v) = coop {
+        headers.insert("cross-origin-opener-policy", v);
+      }
+      if let Some(v) = coep {
+        headers.insert("cross-origin-embedder-policy", v);
+      }
+      if let Some(v) = corp {
+        headers.insert("cross-origin-resource-policy", v);
+      }
+      if let Some(v) = permissions_policy {
+        headers.insert("permissions-policy", v);
+      }
 
-        headers.insert(
-          "x-content-type-options",
-          HeaderValue::from_static("nosniff"),
-        );
-        headers.insert("x-frame-options", frame_options);
-        headers.insert("referrer-policy", referrer_policy);
-
-        if let Some(hsts) = hsts_value {
-          headers.insert("strict-transport-security", hsts);
-        }
-
-        if let Some((v, report_only)) = prepared_csp {
-          let key = if report_only {
-            "content-security-policy-report-only"
-          } else {
-            "content-security-policy"
-          };
-          headers.insert(key, v);
-        }
-
-        if let Some(v) = coop {
-          headers.insert("cross-origin-opener-policy", v);
-        }
-        if let Some(v) = coep {
-          headers.insert("cross-origin-embedder-policy", v);
-        }
-        if let Some(v) = corp {
-          headers.insert("cross-origin-resource-policy", v);
-        }
-        if let Some(v) = permissions_policy {
-          headers.insert("permissions-policy", v);
-        }
-
-        resp
-      })
+      resp
     }
   }
 }

@@ -1,15 +1,13 @@
 //! Type-erased handler future that small handlers run without a heap allocation.
 
-use std::any::Any;
 use std::future::Future;
 use std::marker::PhantomData;
 use std::marker::PhantomPinned;
+use std::mem::ManuallyDrop;
 use std::mem::MaybeUninit;
 use std::pin::Pin;
 use std::task::Context;
 use std::task::Poll;
-
-use futures_util::future::BoxFuture;
 
 use crate::types::Response;
 
@@ -20,15 +18,20 @@ const WORDS: usize = 8;
 type Slot = MaybeUninit<[usize; WORDS]>;
 
 /// A handler's future, inline when it fits in [`WORDS`] words and boxed otherwise; it is
-/// `!Unpin`, so a pinned inline future never moves.
-pub(crate) struct HandlerFuture {
+/// `!Unpin`, so a pinned inline future never moves. It is `Send` exactly when `K` is.
+pub struct HandlerFuture<K = ()> {
   repr: Repr,
   _pinned: PhantomPinned,
+  _kind: PhantomData<K>,
 }
+
+// SAFETY: every constructor stores a future that is `Send` whenever `K` is, and the inline
+// slot is reached only through that future's vtable.
+unsafe impl<K: Send> Send for HandlerFuture<K> {}
 
 enum Repr {
   Inline { slot: Slot, vtable: &'static VTable },
-  Boxed(BoxFuture<'static, Response>),
+  Boxed(Pin<Box<dyn Future<Output = Response>>>),
 }
 
 struct VTable {
@@ -46,21 +49,84 @@ impl<F: Future<Output = Response>> Table<F> {
 }
 
 impl HandlerFuture {
-  /// Stores `future` inline when it fits, boxing it otherwise, and passes an erased one
-  /// through. `Send` is required here because the inline slot hides the future's type.
+  #[cfg(test)]
   pub(crate) fn new<F>(future: F) -> Self
   where
     F: Future<Output = Response> + Send + 'static,
   {
-    let mut future = Some(future);
-    if let Some(erased) = (&mut future as &mut dyn Any).downcast_mut::<Option<Self>>()
-      && let Some(erased) = erased.take()
-    {
-      return erased;
+    Self::sendable(future)
+  }
+}
+
+impl<F: Future<Output = Response> + 'static> HandlerFuture<F> {
+  /// Erases `future`, which is `Send` exactly when its kind is.
+  pub(crate) fn of(future: F) -> Self {
+    // SAFETY: the kind is the future's own type.
+    unsafe { Self::store(future) }
+  }
+}
+
+impl<A, B> HandlerFuture<(A, B)>
+where
+  A: Future<Output = Response> + 'static,
+  B: Future<Output = Response> + 'static,
+{
+  /// One of the two futures a handler can return; `(A, B)` is `Send` only when both are.
+  pub(crate) fn first(future: A) -> Self {
+    // SAFETY: `(A, B)` is `Send` only when `A` is.
+    unsafe { Self::store(future) }
+  }
+
+  pub(crate) fn second(future: B) -> Self {
+    // SAFETY: `(A, B)` is `Send` only when `B` is.
+    unsafe { Self::store(future) }
+  }
+}
+
+impl<K> HandlerFuture<K> {
+  /// Erases a `Send` future under any kind.
+  pub(crate) fn sendable<F>(future: F) -> Self
+  where
+    F: Future<Output = Response> + Send + 'static,
+  {
+    // SAFETY: the future is `Send` whatever `K` is.
+    unsafe { Self::store(future) }
+  }
+
+  /// The same future under kind `J`, which a `Send` future may take.
+  pub(crate) fn retag<J>(self) -> HandlerFuture<J>
+  where
+    K: Send,
+  {
+    // SAFETY: the future is `Send`, since its kind `K` is.
+    unsafe { self.assume() }
+  }
+
+  /// The same future under kind `J`.
+  ///
+  /// # Safety
+  ///
+  /// The future must be `Send` whenever `J` is.
+  pub(crate) unsafe fn assume<J>(self) -> HandlerFuture<J> {
+    let this = ManuallyDrop::new(self);
+    HandlerFuture {
+      // SAFETY: `this` is never used or dropped again, so the future moves exactly once,
+      // and it was never pinned, since `self` came by value.
+      repr: unsafe { std::ptr::read(&raw const this.repr) },
+      _pinned: PhantomPinned,
+      _kind: PhantomData,
     }
-    let Some(future) = future else {
-      unreachable!("the future is taken only when it is already erased")
-    };
+  }
+
+  /// Stores `future` inline when it fits, boxing it otherwise.
+  ///
+  /// # Safety
+  ///
+  /// `future` must be `Send` whenever `K` is.
+  unsafe fn store<F>(future: F) -> Self
+  where
+    F: Future<Output = Response> + 'static,
+  {
     let repr = if size_of::<F>() <= size_of::<Slot>() && align_of::<F>() <= align_of::<Slot>() {
       let mut slot = Slot::uninit();
       // SAFETY: the slot is large and aligned enough for `F`, checked above.
@@ -75,6 +141,7 @@ impl HandlerFuture {
     Self {
       repr,
       _pinned: PhantomPinned,
+      _kind: PhantomData,
     }
   }
 
@@ -84,7 +151,7 @@ impl HandlerFuture {
   }
 }
 
-impl Future for HandlerFuture {
+impl<K> Future for HandlerFuture<K> {
   type Output = Response;
 
   #[inline]
@@ -93,17 +160,17 @@ impl Future for HandlerFuture {
     // its slot because `HandlerFuture` is `!Unpin`.
     let this = unsafe { self.get_unchecked_mut() };
     match &mut this.repr {
-      // SAFETY: the slot holds the live future that `new` wrote for this vtable.
+      // SAFETY: the slot holds the live future that `store` wrote for this vtable.
       Repr::Inline { slot, vtable } => unsafe { (vtable.poll)(slot.as_mut_ptr().cast(), cx) },
       Repr::Boxed(future) => future.as_mut().poll(cx),
     }
   }
 }
 
-impl Drop for HandlerFuture {
+impl<K> Drop for HandlerFuture<K> {
   fn drop(&mut self) {
     if let Repr::Inline { slot, vtable } = &mut self.repr {
-      // SAFETY: the slot holds the live future that `new` wrote; this is its only drop.
+      // SAFETY: the slot holds the live future that `store` wrote; this is its only drop.
       unsafe { (vtable.drop)(slot.as_mut_ptr().cast()) }
     }
   }

@@ -13,6 +13,7 @@ use tako_rs_core::conn_info::TlsInfo;
 use tako_rs_core::conn_info::Transport;
 #[cfg(unix)]
 use tako_rs_core::conn_info::UnixPeerAddr;
+use tako_rs_core::router::Mode;
 use tako_rs_core::router::Router;
 use tako_rs_core::server_support::H1Options;
 #[cfg(feature = "http2")]
@@ -32,6 +33,7 @@ use crate::ServerConfig;
 #[cfg(feature = "proxy-protocol")]
 use crate::proxy_protocol::ProxyHeader;
 
+pub(crate) mod mode;
 #[cfg(feature = "compio")]
 pub(crate) mod on_compio;
 #[cfg(not(feature = "compio"))]
@@ -191,8 +193,8 @@ impl Annotation {
 
 /// What one HTTP listener serves: the router, its protocol, the `Alt-Svc` its TLS responses
 /// carry, and the supervisor of its upgraded connections.
-pub(crate) struct Service {
-  pub(crate) router: Arc<Router>,
+pub(crate) struct Service<M: Mode> {
+  pub(crate) router: Arc<Router<M>>,
   pub(crate) protocol: Protocol,
   pub(crate) alt_svc: Option<http::HeaderValue>,
   pub(crate) upgrades: UpgradeSupervisor,
@@ -272,12 +274,12 @@ where
 }
 
 /// Serves HTTP on an accepted, handshaken connection.
-pub(crate) async fn serve_http<S>(
+pub(crate) async fn serve_http<S, M: Mode>(
   io: S,
   wire: Wire,
   peer: Peer,
   tls: Option<TlsInfo>,
-  router: &Arc<Router>,
+  router: &Arc<Router<M>>,
   settings: &Settings,
 ) -> io::Result<()>
 where
@@ -293,7 +295,7 @@ where
   let router = connection_router(router);
   let annotation = peer.annotation();
   if annotation.is_none() && settings.alt_svc.is_none() {
-    let start = move |req| respond(Arc::clone(&router), req, &info);
+    let start = move |req| respond(&router, req, &info);
     return serve_connection(io, http, stopping, start).await;
   }
 
@@ -302,7 +304,7 @@ where
     if let Some(annotation) = &annotation {
       annotation.apply(&mut req);
     }
-    let pending = respond(Arc::clone(&router), req, &info);
+    let pending = respond(&router, req, &info);
     let alt_svc = alt_svc.clone();
     async move {
       let mut response = pending.await;

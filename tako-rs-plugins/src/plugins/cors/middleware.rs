@@ -12,12 +12,13 @@ use http::header::ORIGIN;
 use http::header::VARY;
 use tako_rs_core::body::TakoBody;
 use tako_rs_core::middleware::Next;
+use tako_rs_core::router::Mode;
 use tako_rs_core::types::Request;
 use tako_rs_core::types::Response;
 
 use super::config::Config;
 
-pub(crate) async fn handle_cors(req: Request, next: Next, cfg: &Config) -> Response {
+pub(crate) async fn handle_cors<M: Mode>(req: Request, next: Next<M>, cfg: &Config) -> Response {
   let origin = req.headers().get(ORIGIN).cloned();
   let request_headers = req.headers().get(ACCESS_CONTROL_REQUEST_HEADERS).cloned();
   let pna_request = req

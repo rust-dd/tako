@@ -72,6 +72,8 @@ ws = ["tako-rs/ws", "dep:base64", "dep:sha1", "dep:url", "futures-util/sink"]
 file-stream = ["tako-rs/file-stream"]
 http2 = ["tako-rs/http2"]
 jemalloc = ["tako-rs/jemalloc"]
+# Routers whose handler and middleware futures need not be `Send`; needs a nightly compiler.
+local-router = ["tako-rs/local-router"]
 multipart = ["tako-rs/multipart"]
 plugins = ["tako-rs/plugins"]
 protobuf = ["tako-rs/protobuf", "dep:prost"]

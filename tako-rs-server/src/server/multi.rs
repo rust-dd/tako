@@ -184,7 +184,7 @@ impl ServerBuilder<CurrentRuntime<Tokio>> {
 /// Runs one task per listener on the current multi-thread runtime until they all stopped.
 async fn run(
   bound: Vec<Bound<Tokio>>,
-  ctx: Context,
+  ctx: Context<tako_rs_core::router::Shared>,
   supervisor: Arc<Supervisor>,
 ) -> Result<(), WorkerError> {
   supervisor.running(0);

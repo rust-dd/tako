@@ -53,6 +53,22 @@ jobs:
       # after statements, ignored unit patterns, map_unwrap_or).
       - run: scripts/check-workspace.sh clippy "${{ matrix.label }}"
 
+  local-router:
+    name: clippy (nightly / local-router)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      # Pinned: the feature rides on unstable return type notation, so a moving nightly would break the job by itself.
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: nightly-2026-11-11
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: clippy-nightly-local-router
+      - run: cargo clippy --workspace --features "tako-rs/local-router,ws,sse,tls,http2,plugins,grpc,multipart,signals" --no-deps --tests --examples -- -D warnings
+      - run: cargo clippy -p tako-rs --features "compio,local-router,tls,http2,ws,sse,plugins" --no-deps --tests -- -D warnings
+
   test:
     name: test (${{ matrix.os }} / ${{ matrix.toolchain }} / ${{ matrix.label }})
     runs-on: ${{ matrix.os }}

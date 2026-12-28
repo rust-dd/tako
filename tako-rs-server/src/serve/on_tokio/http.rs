@@ -4,6 +4,7 @@ use std::future::Future;
 use std::io;
 use std::sync::Arc;
 
+use tako_rs_core::router::Mode;
 use tako_rs_core::router::Router;
 use tako_rs_core::server_support::Leased;
 use tako_rs_core::server_support::UpgradeSupervisor;
@@ -11,20 +12,23 @@ use tako_rs_core::server_support::UpgradeSupervisor;
 use tako_rs_core::signals::transport as signal_tx;
 use tokio::io::AsyncRead;
 use tokio::io::AsyncWrite;
+use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 
 use super::Serving;
+use super::Spawn;
 use crate::ServerConfig;
 use crate::serve::Peer;
 use crate::serve::Protocol;
 use crate::serve::Service;
 use crate::serve::Settings;
 use crate::serve::Wire;
+use crate::serve::mode::ServeMode;
 use crate::serve::serve_http;
 
 /// What every HTTP connection of one listener shares.
-pub(crate) struct HttpServing {
-  router: Arc<Router>,
+pub(crate) struct HttpServing<M: Mode> {
+  router: Arc<Router<M>>,
   protocol: Protocol,
   settings: Settings,
   #[cfg(feature = "tls")]
@@ -32,9 +36,10 @@ pub(crate) struct HttpServing {
   upgrades: UpgradeSupervisor,
 }
 
-impl<S> Serving<S> for Arc<HttpServing>
+impl<S, M> Serving<S> for Arc<HttpServing<M>>
 where
   S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+  M: ServeMode,
 {
   fn name(&self) -> &'static str {
     self.protocol.name()
@@ -45,14 +50,14 @@ where
     self.protocol.is_tls()
   }
 
-  fn serve<G: Send + 'static>(
+  fn start<G: Send + 'static>(
     &self,
-    stream: S,
-    peer: Peer,
-    lease: G,
+    connections: &mut JoinSet<()>,
+    spawn: Spawn,
+    connection: (S, Peer, G),
     cancel: &CancellationToken,
-  ) -> impl Future<Output = ()> + Send + 'static {
-    Arc::clone(self).connection(Leased::new(stream, lease), peer, cancel.clone())
+  ) {
+    M::spawn_http(self, connections, spawn, connection, cancel);
   }
 
   fn stop(&self) {
@@ -69,8 +74,23 @@ where
   }
 }
 
-impl HttpServing {
-  pub(crate) fn new(service: Service, config: &ServerConfig) -> Self {
+impl<M: Mode> HttpServing<M> {
+  /// Serves one connection, holding `lease` until it ends.
+  pub(crate) fn serve<S, G>(
+    self: &Arc<Self>,
+    stream: S,
+    peer: Peer,
+    lease: G,
+    cancel: &CancellationToken,
+  ) -> impl Future<Output = ()> + 'static
+  where
+    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+    G: Send + 'static,
+  {
+    Arc::clone(self).connection(Leased::new(stream, lease), peer, cancel.clone())
+  }
+
+  pub(crate) fn new(service: Service<M>, config: &ServerConfig) -> Self {
     let Service {
       router,
       protocol,

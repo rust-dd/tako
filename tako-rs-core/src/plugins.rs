@@ -39,7 +39,9 @@
 
 use anyhow::Result;
 
+use crate::router::Mode;
 use crate::router::Router;
+use crate::router::Shared;
 
 /// A reusable feature, such as CORS, that registers its middleware in `setup`.
 ///
@@ -83,10 +85,10 @@ use crate::router::Router;
 /// let route = router.route(Method::GET, "/api/data", handler);
 /// route.plugin(CachePlugin { ttl_seconds: 600 });
 /// ```
-pub trait TakoPlugin: Send + Sync + 'static {
+pub trait TakoPlugin<M: Mode = Shared>: Send + Sync + 'static {
   /// Identifies the plugin in setup error messages.
   fn name(&self) -> &'static str;
 
   /// Runs once; a route plugin gets a scratch router whose middleware moves to the route.
-  fn setup(&self, router: &Router) -> Result<()>;
+  fn setup(&self, router: &Router<M>) -> Result<()>;
 }

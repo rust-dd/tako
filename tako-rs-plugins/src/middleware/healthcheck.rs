@@ -14,8 +14,9 @@ use http::header::CONTENT_TYPE;
 use http::header::RETRY_AFTER;
 use subtle::ConstantTimeEq;
 use tako_rs_core::body::TakoBody;
-use tako_rs_core::middleware::IntoMiddleware;
+use tako_rs_core::middleware::Middleware;
 use tako_rs_core::middleware::Next;
+use tako_rs_core::router::Mode;
 use tako_rs_core::types::Request;
 use tako_rs_core::types::Response;
 
@@ -47,12 +48,12 @@ impl Probe {
 }
 
 pub struct Healthcheck {
-  live_path: String,
-  ready_path: String,
-  drain_path: String,
-  drain_token: Option<String>,
+  live_path: Arc<String>,
+  ready_path: Arc<String>,
+  drain_path: Arc<String>,
+  drain_token: Option<Arc<String>>,
   retry_after_secs: u32,
-  probes: Vec<Probe>,
+  probes: Arc<Vec<Probe>>,
   drained: Arc<AtomicBool>,
 }
 
@@ -66,35 +67,35 @@ impl Healthcheck {
   /// Serves `/live`, `/ready` and `/__drain`.
   pub fn new() -> Self {
     Self {
-      live_path: "/live".to_string(),
-      ready_path: "/ready".to_string(),
-      drain_path: "/__drain".to_string(),
+      live_path: Arc::new("/live".to_string()),
+      ready_path: Arc::new("/ready".to_string()),
+      drain_path: Arc::new("/__drain".to_string()),
       drain_token: None,
       retry_after_secs: 30,
-      probes: Vec::new(),
+      probes: Arc::default(),
       drained: Arc::new(AtomicBool::new(false)),
     }
   }
 
   pub fn live_path(mut self, p: impl Into<String>) -> Self {
-    self.live_path = p.into();
+    self.live_path = Arc::new(p.into());
     self
   }
 
   pub fn ready_path(mut self, p: impl Into<String>) -> Self {
-    self.ready_path = p.into();
+    self.ready_path = Arc::new(p.into());
     self
   }
 
   pub fn drain_path(mut self, p: impl Into<String>) -> Self {
-    self.drain_path = p.into();
+    self.drain_path = Arc::new(p.into());
     self
   }
 
   /// Expected `X-Drain-Token` for POST and DELETE on the drain path; without a token both
   /// always get 401.
   pub fn drain_token(mut self, t: impl Into<String>) -> Self {
-    self.drain_token = Some(t.into());
+    self.drain_token = Some(Arc::new(t.into()));
     self
   }
 
@@ -106,7 +107,7 @@ impl Healthcheck {
 
   /// Adds a readiness probe; called sequentially on every `/ready` hit.
   pub fn probe(mut self, p: Probe) -> Self {
-    self.probes.push(p);
+    Arc::make_mut(&mut self.probes).push(p);
     self
   }
 
@@ -150,78 +151,29 @@ fn json_response(status: StatusCode, body: String) -> Response {
   resp
 }
 
-impl IntoMiddleware for Healthcheck {
-  fn into_middleware(
-    self,
-  ) -> impl Fn(Request, Next) -> Pin<Box<dyn Future<Output = Response> + Send + 'static>>
-  + Clone
-  + Send
-  + Sync
-  + 'static {
-    let live_path = Arc::new(self.live_path);
-    let ready_path = Arc::new(self.ready_path);
-    let drain_path = Arc::new(self.drain_path);
-    let drain_token = self.drain_token.map(Arc::new);
+impl<M: Mode> Middleware<M> for Healthcheck {
+  fn call(&self, req: Request, next: Next<M>) -> impl Future<Output = Response> + 'static {
+    let live_path = self.live_path.clone();
+    let ready_path = self.ready_path.clone();
+    let drain_path = self.drain_path.clone();
+    let drain_token = self.drain_token.clone();
     let retry_after = self.retry_after_secs;
-    let probes = Arc::new(self.probes);
-    let drained = self.drained;
+    let probes = self.probes.clone();
+    let drained = self.drained.clone();
+    async move {
+      let path = req.uri().path();
+      // Ignore one trailing slash, which some orchestrators append.
+      let path_norm = path.strip_suffix('/').unwrap_or(path);
 
-    move |req: Request, next: Next| {
-      let live_path = live_path.clone();
-      let ready_path = ready_path.clone();
-      let drain_path = drain_path.clone();
-      let drain_token = drain_token.clone();
-      let probes = probes.clone();
-      let drained = drained.clone();
+      if path_norm == live_path.as_str() && req.method() == Method::GET {
+        return json_response(StatusCode::OK, r#"{"status":"alive"}"#.to_string());
+      }
 
-      Box::pin(async move {
-        let path = req.uri().path();
-        // Ignore one trailing slash, which some orchestrators append.
-        let path_norm = path.strip_suffix('/').unwrap_or(path);
-
-        if path_norm == live_path.as_str() && req.method() == Method::GET {
-          return json_response(StatusCode::OK, r#"{"status":"alive"}"#.to_string());
-        }
-
-        if path_norm == ready_path.as_str() && req.method() == Method::GET {
-          if drained.load(Ordering::Acquire) {
-            let mut resp = json_response(
-              StatusCode::SERVICE_UNAVAILABLE,
-              r#"{"status":"draining"}"#.to_string(),
-            );
-            if let Ok(v) = HeaderValue::from_str(&retry_after.to_string()) {
-              resp.headers_mut().insert(RETRY_AFTER, v);
-            }
-            return resp;
-          }
-
-          let mut failures: Vec<(String, String)> = Vec::new();
-          for probe in probes.iter() {
-            if let Err(e) = (probe.check)().await {
-              failures.push((probe.name.to_string(), e));
-            }
-          }
-
-          if failures.is_empty() {
-            return json_response(StatusCode::OK, r#"{"status":"ready"}"#.to_string());
-          }
-
-          let detail: Vec<serde_json::Value> = failures
-            .into_iter()
-            .map(|(n, e)| {
-              serde_json::json!({
-                "probe": n,
-                "error": e,
-              })
-            })
-            .collect();
-          let body = serde_json::json!({
-            "status": "unready",
-            "failures": detail,
-          });
+      if path_norm == ready_path.as_str() && req.method() == Method::GET {
+        if drained.load(Ordering::Acquire) {
           let mut resp = json_response(
             StatusCode::SERVICE_UNAVAILABLE,
-            serde_json::to_string(&body).unwrap_or_default(),
+            r#"{"status":"draining"}"#.to_string(),
           );
           if let Ok(v) = HeaderValue::from_str(&retry_after.to_string()) {
             resp.headers_mut().insert(RETRY_AFTER, v);
@@ -229,61 +181,94 @@ impl IntoMiddleware for Healthcheck {
           return resp;
         }
 
-        if path_norm == drain_path.as_str() {
-          // Writes need the token; GET only reveals what `/ready` already exposes.
-          let is_write = matches!(*req.method(), Method::POST | Method::DELETE);
-          if is_write {
-            match drain_token.as_ref() {
-              None => {
-                return json_response(
-                  StatusCode::UNAUTHORIZED,
-                  r#"{"error":"drain endpoint requires Healthcheck::drain_token(...) to be configured"}"#
-                    .to_string(),
-                );
-              }
-              Some(expected) => {
-                let provided = req
-                  .headers()
-                  .get("x-drain-token")
-                  .and_then(|v| v.to_str().ok())
-                  .unwrap_or("");
-                if !bool::from(provided.as_bytes().ct_eq(expected.as_bytes())) {
-                  return json_response(
-                    StatusCode::UNAUTHORIZED,
-                    r#"{"error":"invalid drain token"}"#.to_string(),
-                  );
-                }
-              }
-            }
-          }
-          match *req.method() {
-            Method::POST => {
-              drained.store(true, Ordering::Release);
-              return json_response(StatusCode::OK, r#"{"status":"draining"}"#.to_string());
-            }
-            Method::DELETE => {
-              drained.store(false, Ordering::Release);
-              return json_response(StatusCode::OK, r#"{"status":"undrained"}"#.to_string());
-            }
-            Method::GET => {
-              let body = if drained.load(Ordering::Acquire) {
-                r#"{"draining":true}"#
-              } else {
-                r#"{"draining":false}"#
-              };
-              return json_response(StatusCode::OK, body.to_string());
-            }
-            _ => {
-              return json_response(
-                StatusCode::METHOD_NOT_ALLOWED,
-                r#"{"error":"use GET, POST or DELETE"}"#.to_string(),
-              );
-            }
+        let mut failures: Vec<(String, String)> = Vec::new();
+        for probe in probes.iter() {
+          if let Err(e) = (probe.check)().await {
+            failures.push((probe.name.to_string(), e));
           }
         }
 
-        next.run(req).await
-      })
+        if failures.is_empty() {
+          return json_response(StatusCode::OK, r#"{"status":"ready"}"#.to_string());
+        }
+
+        let detail: Vec<serde_json::Value> = failures
+          .into_iter()
+          .map(|(n, e)| {
+            serde_json::json!({
+              "probe": n,
+              "error": e,
+            })
+          })
+          .collect();
+        let body = serde_json::json!({
+          "status": "unready",
+          "failures": detail,
+        });
+        let mut resp = json_response(
+          StatusCode::SERVICE_UNAVAILABLE,
+          serde_json::to_string(&body).unwrap_or_default(),
+        );
+        if let Ok(v) = HeaderValue::from_str(&retry_after.to_string()) {
+          resp.headers_mut().insert(RETRY_AFTER, v);
+        }
+        return resp;
+      }
+
+      if path_norm == drain_path.as_str() {
+        // Writes need the token; GET only reveals what `/ready` already exposes.
+        let is_write = matches!(*req.method(), Method::POST | Method::DELETE);
+        if is_write {
+          match drain_token.as_ref() {
+            None => {
+              return json_response(
+                StatusCode::UNAUTHORIZED,
+                r#"{"error":"drain endpoint requires Healthcheck::drain_token(...) to be configured"}"#
+                  .to_string(),
+              );
+            }
+            Some(expected) => {
+              let provided = req
+                .headers()
+                .get("x-drain-token")
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("");
+              if !bool::from(provided.as_bytes().ct_eq(expected.as_bytes())) {
+                return json_response(
+                  StatusCode::UNAUTHORIZED,
+                  r#"{"error":"invalid drain token"}"#.to_string(),
+                );
+              }
+            }
+          }
+        }
+        match *req.method() {
+          Method::POST => {
+            drained.store(true, Ordering::Release);
+            return json_response(StatusCode::OK, r#"{"status":"draining"}"#.to_string());
+          }
+          Method::DELETE => {
+            drained.store(false, Ordering::Release);
+            return json_response(StatusCode::OK, r#"{"status":"undrained"}"#.to_string());
+          }
+          Method::GET => {
+            let body = if drained.load(Ordering::Acquire) {
+              r#"{"draining":true}"#
+            } else {
+              r#"{"draining":false}"#
+            };
+            return json_response(StatusCode::OK, body.to_string());
+          }
+          _ => {
+            return json_response(
+              StatusCode::METHOD_NOT_ALLOWED,
+              r#"{"error":"use GET, POST or DELETE"}"#.to_string(),
+            );
+          }
+        }
+      }
+
+      next.run(req).await
     }
   }
 }

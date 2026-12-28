@@ -3,6 +3,7 @@
 use std::future::Future;
 use std::time::Duration;
 
+use super::Mode;
 use super::Router;
 use super::dispatch::empty_status_response;
 use crate::types::Request;
@@ -18,7 +19,7 @@ pub(super) async fn run_with_timeout(
   crate::rt::timeout(duration, work).await.map_err(|_| ())
 }
 
-impl Router {
+impl<M: Mode> Router<M> {
   pub(super) fn snapshot_for_timeout(&self, req: &Request) -> Option<Request> {
     self.timeout_fallback.as_ref().map(|_| {
       let mut saved = Request::default();

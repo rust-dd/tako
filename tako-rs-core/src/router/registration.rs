@@ -4,12 +4,13 @@ use std::sync::Arc;
 
 use http::Method;
 
+use super::Mode;
 use super::Router;
 use crate::handler::BoxHandler;
-use crate::handler::Handler;
+use crate::handler::RouteHandler;
 use crate::route::Route;
 
-impl Router {
+impl<M: Mode> Router<M> {
   /// Registers `handler` for `method` and `path`, whose `{name}` segments become parameters;
   /// panics if that method and path are already registered.
   ///
@@ -31,15 +32,15 @@ impl Router {
   /// router.route(Method::POST, "/users", create_user);
   /// router.route(Method::GET, "/health", || async { "OK" });
   /// ```
-  pub fn route<H, T>(&mut self, method: Method, path: &str, handler: H) -> Arc<Route>
+  pub fn route<H, T>(&mut self, method: Method, path: &str, handler: H) -> Arc<Route<M>>
   where
-    H: Handler<T> + Clone + 'static,
+    H: RouteHandler<T, M>,
   {
     let final_path = self.apply_pending_prefix(path);
     let route = Arc::new(Route::new(
       final_path.clone(),
       method.clone(),
-      BoxHandler::new::<H, T>(handler),
+      BoxHandler::from_handler::<H, T>(handler),
       None,
     ));
 
@@ -88,63 +89,63 @@ impl Router {
 
   /// Registers a `GET` route. Shorthand for [`Router::route`] with [`Method::GET`].
   #[inline]
-  pub fn get<H, T>(&mut self, path: &str, handler: H) -> Arc<Route>
+  pub fn get<H, T>(&mut self, path: &str, handler: H) -> Arc<Route<M>>
   where
-    H: Handler<T> + Clone + 'static,
+    H: RouteHandler<T, M>,
   {
     self.route(Method::GET, path, handler)
   }
 
   /// Registers a `POST` route. Shorthand for [`Router::route`] with [`Method::POST`].
   #[inline]
-  pub fn post<H, T>(&mut self, path: &str, handler: H) -> Arc<Route>
+  pub fn post<H, T>(&mut self, path: &str, handler: H) -> Arc<Route<M>>
   where
-    H: Handler<T> + Clone + 'static,
+    H: RouteHandler<T, M>,
   {
     self.route(Method::POST, path, handler)
   }
 
   /// Registers a `PUT` route. Shorthand for [`Router::route`] with [`Method::PUT`].
   #[inline]
-  pub fn put<H, T>(&mut self, path: &str, handler: H) -> Arc<Route>
+  pub fn put<H, T>(&mut self, path: &str, handler: H) -> Arc<Route<M>>
   where
-    H: Handler<T> + Clone + 'static,
+    H: RouteHandler<T, M>,
   {
     self.route(Method::PUT, path, handler)
   }
 
   /// Registers a `DELETE` route. Shorthand for [`Router::route`] with [`Method::DELETE`].
   #[inline]
-  pub fn delete<H, T>(&mut self, path: &str, handler: H) -> Arc<Route>
+  pub fn delete<H, T>(&mut self, path: &str, handler: H) -> Arc<Route<M>>
   where
-    H: Handler<T> + Clone + 'static,
+    H: RouteHandler<T, M>,
   {
     self.route(Method::DELETE, path, handler)
   }
 
   /// Registers a `PATCH` route. Shorthand for [`Router::route`] with [`Method::PATCH`].
   #[inline]
-  pub fn patch<H, T>(&mut self, path: &str, handler: H) -> Arc<Route>
+  pub fn patch<H, T>(&mut self, path: &str, handler: H) -> Arc<Route<M>>
   where
-    H: Handler<T> + Clone + 'static,
+    H: RouteHandler<T, M>,
   {
     self.route(Method::PATCH, path, handler)
   }
 
   /// Registers a `HEAD` route. Shorthand for [`Router::route`] with [`Method::HEAD`].
   #[inline]
-  pub fn head<H, T>(&mut self, path: &str, handler: H) -> Arc<Route>
+  pub fn head<H, T>(&mut self, path: &str, handler: H) -> Arc<Route<M>>
   where
-    H: Handler<T> + Clone + 'static,
+    H: RouteHandler<T, M>,
   {
     self.route(Method::HEAD, path, handler)
   }
 
   /// Registers an `OPTIONS` route. Shorthand for [`Router::route`] with [`Method::OPTIONS`].
   #[inline]
-  pub fn options<H, T>(&mut self, path: &str, handler: H) -> Arc<Route>
+  pub fn options<H, T>(&mut self, path: &str, handler: H) -> Arc<Route<M>>
   where
-    H: Handler<T> + Clone + 'static,
+    H: RouteHandler<T, M>,
   {
     self.route(Method::OPTIONS, path, handler)
   }
@@ -165,9 +166,9 @@ impl Router {
   /// // Both "/api" and "/api/" will redirect to the canonical form
   /// router.route_with_tsr(Method::GET, "/api", api_handler);
   /// ```
-  pub fn route_with_tsr<H, T>(&mut self, method: Method, path: &str, handler: H) -> Arc<Route>
+  pub fn route_with_tsr<H, T>(&mut self, method: Method, path: &str, handler: H) -> Arc<Route<M>>
   where
-    H: Handler<T> + Clone + 'static,
+    H: RouteHandler<T, M>,
   {
     assert!(path != "/", "Cannot route with TSR for root path");
 
@@ -175,7 +176,7 @@ impl Router {
     let route = Arc::new(Route::new(
       final_path.clone(),
       method.clone(),
-      BoxHandler::new::<H, T>(handler),
+      BoxHandler::from_handler::<H, T>(handler),
       Some(true),
     ));
 

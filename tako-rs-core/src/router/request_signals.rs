@@ -4,6 +4,7 @@ use std::time::Instant;
 use http::StatusCode;
 
 use crate::route::Route;
+use crate::router::Mode;
 use crate::signals::Signal;
 use crate::signals::SignalArbiter;
 use crate::signals::app_signals;
@@ -19,14 +20,18 @@ pub(super) struct RequestSignals {
 }
 
 /// Whether any app, router, or route listener wants request signals.
-pub(super) fn listening(router: &SignalArbiter, route: Option<&Route>) -> bool {
+pub(super) fn listening<M: Mode>(router: &SignalArbiter, route: Option<&Route<M>>) -> bool {
   app_signals().has_listeners()
     || router.has_listeners()
     || route.is_some_and(|route| route.signals.has_listeners())
 }
 
 impl RequestSignals {
-  pub fn new(router: &SignalArbiter, route: Option<&Route>, req: &Request) -> Option<Self> {
+  pub fn new<M: Mode>(
+    router: &SignalArbiter,
+    route: Option<&Route<M>>,
+    req: &Request,
+  ) -> Option<Self> {
     if !listening(router, route) {
       return None;
     }

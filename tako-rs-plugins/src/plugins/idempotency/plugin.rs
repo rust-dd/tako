@@ -13,10 +13,14 @@ use sha2::Digest;
 use sha2::Sha256;
 use tako_rs_core::body::TakoBody;
 use tako_rs_core::middleware::IntoMiddleware;
+use tako_rs_core::middleware::Middleware;
 use tako_rs_core::middleware::Next;
+use tako_rs_core::middleware::Storable;
 use tako_rs_core::plugins::TakoPlugin;
 use tako_rs_core::responder::Responder;
+use tako_rs_core::router::Mode;
 use tako_rs_core::router::Router;
+use tako_rs_core::types::BoxMiddleware;
 use tako_rs_core::types::Request;
 use tako_rs_core::types::Response;
 
@@ -62,12 +66,34 @@ impl IdempotencyPlugin {
   }
 }
 
-impl TakoPlugin for IdempotencyPlugin {
+/// An [`IdempotencyPlugin`] ready to answer requests.
+pub struct IdempotencyLayer {
+  cfg: Arc<Config>,
+  store: Arc<dyn IdempotencyStore>,
+  identity_source: IdentitySource,
+  janitor_started: Arc<AtomicBool>,
+}
+
+impl IdempotencyPlugin {
+  fn prepare(self) -> IdempotencyLayer {
+    IdempotencyLayer {
+      cfg: Arc::new(self.cfg),
+      store: self.store,
+      identity_source: self.identity_source,
+      janitor_started: self.janitor_started,
+    }
+  }
+}
+
+impl<M: Mode> TakoPlugin<M> for IdempotencyPlugin
+where
+  IdempotencyLayer: Storable<M>,
+{
   fn name(&self) -> &'static str {
     "IdempotencyPlugin"
   }
-  fn setup(&self, router: &Router) -> Result<()> {
-    router.middleware(self.clone().into_middleware());
+  fn setup(&self, router: &Router<M>) -> Result<()> {
+    router.wrap(self.clone().prepare());
     Ok(())
   }
 }
@@ -80,34 +106,43 @@ impl IntoMiddleware for IdempotencyPlugin {
   + Send
   + Sync
   + 'static {
-    let cfg = Arc::new(self.cfg);
-    let store = self.store;
-    let identity_source = self.identity_source;
-    let janitor_started = self.janitor_started;
-    move |request, next| {
-      let cfg = cfg.clone();
-      let store = store.clone();
-      let identity_source = identity_source.clone();
-      let janitor_started = janitor_started.clone();
-      Box::pin(async move {
-        if !janitor_started.swap(true, Ordering::Relaxed) {
-          runtime::sweep(
-            &store,
-            Duration::from_secs(cfg.ttl_secs.clamp(5, 3600)),
-            |store| Box::pin(async move { store.sweep().await }),
-          );
-        }
-        handle(request, next, &cfg, store, &identity_source)
-          .await
-          .unwrap_or_else(runtime::unavailable)
-      })
+    self.prepare().into_middleware()
+  }
+}
+
+impl<M: Mode> Storable<M> for IdempotencyPlugin
+where
+  IdempotencyLayer: Storable<M>,
+{
+  fn into_boxed(self) -> BoxMiddleware<M> {
+    self.prepare().into_boxed()
+  }
+}
+
+impl<M: Mode> Middleware<M> for IdempotencyLayer {
+  fn call(&self, request: Request, next: Next<M>) -> impl Future<Output = Response> + 'static {
+    let cfg = self.cfg.clone();
+    let store = self.store.clone();
+    let identity_source = self.identity_source.clone();
+    let janitor_started = self.janitor_started.clone();
+    async move {
+      if !janitor_started.swap(true, Ordering::Relaxed) {
+        runtime::sweep(
+          &store,
+          Duration::from_secs(cfg.ttl_secs.clamp(5, 3600)),
+          |store| Box::pin(async move { store.sweep().await }),
+        );
+      }
+      handle(request, next, &cfg, store, &identity_source)
+        .await
+        .unwrap_or_else(runtime::unavailable)
     }
   }
 }
 
-async fn handle(
+async fn handle<M: Mode>(
   request: Request,
-  next: Next,
+  next: Next<M>,
   cfg: &Config,
   store: Arc<dyn IdempotencyStore>,
   identity_source: &IdentitySource,

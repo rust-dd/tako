@@ -1,3 +1,4 @@
+use std::future::Future;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
@@ -8,9 +9,14 @@ use anyhow::Result;
 use http::StatusCode;
 use parking_lot::Mutex;
 use scc::HashMap as SccHashMap;
+use tako_rs_core::middleware::Middleware;
+use tako_rs_core::middleware::Next;
+use tako_rs_core::middleware::Storable;
 use tako_rs_core::plugins::TakoPlugin;
+use tako_rs_core::router::Mode;
 use tako_rs_core::router::Router;
 use tako_rs_core::types::Request;
+use tako_rs_core::types::Response;
 
 use super::algorithm::Bucket;
 use super::algorithm::handle;
@@ -161,23 +167,38 @@ pub struct RateLimiterPlugin {
   task_started: Arc<AtomicBool>,
 }
 
-impl TakoPlugin for RateLimiterPlugin {
-  fn name(&self) -> &'static str {
-    "RateLimiterPlugin"
-  }
+/// The middleware a [`RateLimiterPlugin`] registers.
+pub struct RateLimiterLayer {
+  cfg: Config,
+  store: Arc<SccHashMap<BucketKey, Mutex<Bucket>>>,
+  key_fn: Option<KeyFn>,
+  backend: Option<Arc<dyn RateLimitStore>>,
+}
 
-  fn setup(&self, router: &Router) -> Result<()> {
+impl<M: Mode> Middleware<M> for RateLimiterLayer {
+  fn call(&self, req: Request, next: Next<M>) -> impl Future<Output = Response> + 'static {
     let cfg = self.cfg.clone();
     let store = self.store.clone();
     let key_fn = self.key_fn.clone();
     let backend = self.backend.clone();
+    async move { handle(req, next, cfg, store, key_fn, backend).await }
+  }
+}
 
-    router.middleware(move |req, next| {
-      let cfg = cfg.clone();
-      let store = store.clone();
-      let key_fn = key_fn.clone();
-      let backend = backend.clone();
-      async move { handle(req, next, cfg, store, key_fn, backend).await }
+impl<M: Mode> TakoPlugin<M> for RateLimiterPlugin
+where
+  RateLimiterLayer: Storable<M>,
+{
+  fn name(&self) -> &'static str {
+    "RateLimiterPlugin"
+  }
+
+  fn setup(&self, router: &Router<M>) -> Result<()> {
+    router.wrap(RateLimiterLayer {
+      cfg: self.cfg.clone(),
+      store: self.store.clone(),
+      key_fn: self.key_fn.clone(),
+      backend: self.backend.clone(),
     });
 
     if !self.task_started.swap(true, Ordering::SeqCst) {

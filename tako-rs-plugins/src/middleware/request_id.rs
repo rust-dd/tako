@@ -2,13 +2,13 @@
 //! extension and echoing it in the response header.
 
 use std::future::Future;
-use std::pin::Pin;
 use std::sync::Arc;
 
 use http::HeaderName;
 use http::HeaderValue;
-use tako_rs_core::middleware::IntoMiddleware;
+use tako_rs_core::middleware::Middleware;
 use tako_rs_core::middleware::Next;
+use tako_rs_core::router::Mode;
 use tako_rs_core::types::Request;
 use tako_rs_core::types::Response;
 
@@ -61,41 +61,29 @@ impl RequestId {
   }
 }
 
-impl IntoMiddleware for RequestId {
-  fn into_middleware(
-    self,
-  ) -> impl Fn(Request, Next) -> Pin<Box<dyn Future<Output = Response> + Send + 'static>>
-  + Clone
-  + Send
-  + Sync
-  + 'static {
-    let header = self.header;
-    let generator = self.generator;
+impl<M: Mode> Middleware<M> for RequestId {
+  fn call(&self, mut req: Request, next: Next<M>) -> impl Future<Output = Response> + 'static {
+    let header = self.header.clone();
+    let generator = self.generator.clone();
+    async move {
+      // The common CDN cap; keeps peers from pinning large ids into logs and headers.
+      const MAX_INBOUND_LEN: usize = 256;
+      let id = req
+        .headers()
+        .get(&header)
+        .and_then(|v| v.to_str().ok())
+        .filter(|s| !s.is_empty() && s.len() <= MAX_INBOUND_LEN)
+        .map_or_else(|| generator(), std::string::ToString::to_string);
 
-    move |mut req: Request, next: Next| {
-      let header = header.clone();
-      let generator = generator.clone();
+      req.extensions_mut().insert(RequestIdValue(id.clone()));
 
-      Box::pin(async move {
-        // The common CDN cap; keeps peers from pinning large ids into logs and headers.
-        const MAX_INBOUND_LEN: usize = 256;
-        let id = req
-          .headers()
-          .get(&header)
-          .and_then(|v| v.to_str().ok())
-          .filter(|s| !s.is_empty() && s.len() <= MAX_INBOUND_LEN)
-          .map_or_else(|| generator(), std::string::ToString::to_string);
+      let mut resp = next.run(req).await;
 
-        req.extensions_mut().insert(RequestIdValue(id.clone()));
+      if let Ok(val) = HeaderValue::from_str(&id) {
+        resp.headers_mut().insert(header, val);
+      }
 
-        let mut resp = next.run(req).await;
-
-        if let Ok(val) = HeaderValue::from_str(&id) {
-          resp.headers_mut().insert(header, val);
-        }
-
-        resp
-      })
+      resp
     }
   }
 }

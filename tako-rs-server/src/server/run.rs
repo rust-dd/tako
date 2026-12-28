@@ -2,6 +2,7 @@
 
 use std::sync::Arc;
 
+use tako_rs_core::router::Mode;
 use tako_rs_core::router::Router;
 use tako_rs_core::server_support::UpgradeRegistry;
 use tako_rs_core::server_support::UpgradeSupervisor;
@@ -11,19 +12,30 @@ use super::backend::Runtime;
 use super::bind::Serve;
 use super::bind::Socket;
 use crate::ServerConfig;
+use crate::serve::mode::ServeMode;
 
 /// What every listener of one server shares.
-#[derive(Clone)]
-pub(crate) struct Context {
-  pub(crate) router: Arc<Router>,
+pub(crate) struct Context<M: Mode> {
+  pub(crate) router: Arc<Router<M>>,
   pub(crate) config: Arc<ServerConfig>,
   pub(crate) upgrades: UpgradeRegistry,
   /// `h3=":port"` of the server's first HTTP/3 listener, sent by its TLS listeners.
   pub(crate) alt_svc: Option<http::HeaderValue>,
 }
 
-impl Context {
-  fn service(&self, protocol: crate::serve::Protocol) -> crate::serve::Service {
+impl<M: Mode> Clone for Context<M> {
+  fn clone(&self) -> Self {
+    Self {
+      router: Arc::clone(&self.router),
+      config: Arc::clone(&self.config),
+      upgrades: self.upgrades.clone(),
+      alt_svc: self.alt_svc.clone(),
+    }
+  }
+}
+
+impl<M: Mode> Context<M> {
+  fn service(&self, protocol: crate::serve::Protocol) -> crate::serve::Service<M> {
     crate::serve::Service {
       router: Arc::clone(&self.router),
       protocol,
@@ -54,12 +66,17 @@ fn mismatch() -> BoxError {
   "listener and socket kinds do not match".into()
 }
 
+#[cfg(feature = "http3")]
+pub(super) fn local_h3() -> BoxError {
+  "HTTP/3 listeners serve shared routers only".into()
+}
+
 /// Serves `socket` on Tokio until `stop` resolves.
 #[cfg(not(feature = "compio"))]
-pub(crate) async fn on_tokio(
+pub(crate) async fn on_tokio<M: ServeMode>(
   serve: Serve<super::backend::Tokio>,
   socket: Socket,
-  ctx: Context,
+  ctx: Context<M>,
   stop: impl std::future::Future<Output = ()> + Send + 'static,
   spawn: crate::serve::on_tokio::Spawn,
   balance: Option<(usize, super::balance::WorkerBalance)>,
@@ -111,7 +128,7 @@ pub(crate) async fn on_tokio(
     #[cfg(feature = "http3")]
     (Serve::H3(connections), Socket::Udp(socket)) => {
       let endpoint = crate::server_h3::endpoint_on(socket, connections)?;
-      let router = Arc::clone(&ctx.router);
+      let router = M::shared(&ctx.router).ok_or_else(local_h3)?;
       crate::server_h3::run_endpoint(endpoint, router, Some(stop), (**config).clone()).await
     }
     #[cfg(feature = "http3")]
@@ -153,10 +170,10 @@ pub(crate) async fn on_tokio(
 
 /// Serves `socket` on compio until `stop` resolves.
 #[cfg(feature = "compio")]
-pub(crate) async fn on_compio(
+pub(crate) async fn on_compio<M: ServeMode>(
   serve: Serve<super::backend::Compio>,
   socket: Socket,
-  ctx: Context,
+  ctx: Context<M>,
   stop: impl std::future::Future<Output = ()> + 'static,
 ) -> Result<(), BoxError> {
   use crate::serve::on_compio::HttpServing;
@@ -189,7 +206,7 @@ pub(crate) async fn on_compio(
     #[cfg(feature = "http3")]
     (Serve::H3(connections), Socket::Udp(socket)) => {
       let endpoint = crate::server_compio::h3::endpoint_on(socket, connections)?;
-      let router = Arc::clone(&ctx.router);
+      let router = M::shared(&ctx.router).ok_or_else(local_h3)?;
       crate::server_compio::h3::run_endpoint(endpoint, router, stop, (**config).clone()).await
     }
     #[cfg(feature = "http3")]

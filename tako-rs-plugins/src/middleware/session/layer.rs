@@ -9,7 +9,11 @@ use std::time::UNIX_EPOCH;
 
 use http::HeaderValue;
 use tako_rs_core::middleware::IntoMiddleware;
+use tako_rs_core::middleware::Middleware;
 use tako_rs_core::middleware::Next;
+use tako_rs_core::middleware::Storable;
+use tako_rs_core::router::Mode;
+use tako_rs_core::types::BoxMiddleware;
 use tako_rs_core::types::Request;
 use tako_rs_core::types::Response;
 
@@ -120,6 +124,23 @@ impl<S: SessionStore> SessionMiddleware<S> {
   }
 }
 
+/// A [`SessionMiddleware`] that sweeps its store from its first request on.
+pub struct SessionLayer<S> {
+  config: Arc<Config>,
+  store: Arc<S>,
+  started: AtomicBool,
+}
+
+impl<S: SessionStore> SessionMiddleware<S> {
+  fn prepare(self) -> SessionLayer<S> {
+    SessionLayer {
+      config: Arc::new(self.config),
+      store: self.store,
+      started: AtomicBool::new(false),
+    }
+  }
+}
+
 impl<S: SessionStore> IntoMiddleware for SessionMiddleware<S> {
   fn into_middleware(
     self,
@@ -128,31 +149,41 @@ impl<S: SessionStore> IntoMiddleware for SessionMiddleware<S> {
   + Send
   + Sync
   + 'static {
-    let config = Arc::new(self.config);
-    let store = self.store;
-    let started = Arc::new(AtomicBool::new(false));
-    move |request: Request, next: Next| {
-      if !started.swap(true, Ordering::Relaxed) {
-        runtime::sweep(
-          &store,
-          Duration::from_secs(config.ttl.idle_secs.clamp(60, 3600)),
-          |store| Box::pin(async move { store.sweep().await }),
-        );
-      }
-      let config = config.clone();
-      let store = store.clone();
-      Box::pin(async move {
-        handle(request, next, &config, store.as_ref())
-          .await
-          .unwrap_or_else(runtime::unavailable)
-      })
+    self.prepare().into_middleware()
+  }
+}
+
+impl<S: SessionStore, M: Mode> Storable<M> for SessionMiddleware<S>
+where
+  SessionLayer<S>: Storable<M>,
+{
+  fn into_boxed(self) -> BoxMiddleware<M> {
+    self.prepare().into_boxed()
+  }
+}
+
+impl<S: SessionStore, M: Mode> Middleware<M> for SessionLayer<S> {
+  fn call(&self, request: Request, next: Next<M>) -> impl Future<Output = Response> + 'static {
+    if !self.started.swap(true, Ordering::Relaxed) {
+      runtime::sweep(
+        &self.store,
+        Duration::from_secs(self.config.ttl.idle_secs.clamp(60, 3600)),
+        |store| Box::pin(async move { store.sweep().await }),
+      );
+    }
+    let config = self.config.clone();
+    let store = self.store.clone();
+    async move {
+      handle(request, next, &config, store.as_ref())
+        .await
+        .unwrap_or_else(runtime::unavailable)
     }
   }
 }
 
-async fn handle<S: SessionStore>(
+async fn handle<S: SessionStore, M: Mode>(
   mut request: Request,
-  next: Next,
+  next: Next<M>,
   config: &Config,
   store: &S,
 ) -> StoreResult<Response> {

@@ -1,14 +1,14 @@
 //! Advertise an alternate HTTP service on HTTP/1 and HTTP/2 responses.
 
 use std::future::Future;
-use std::pin::Pin;
 use std::time::Duration;
 
 use http::HeaderValue;
 use http::Version;
 use http::header;
-use tako_rs_core::middleware::IntoMiddleware;
+use tako_rs_core::middleware::Middleware;
 use tako_rs_core::middleware::Next;
+use tako_rs_core::router::Mode;
 use tako_rs_core::types::Request;
 use tako_rs_core::types::Response;
 
@@ -36,27 +36,19 @@ impl AltSvc {
   }
 }
 
-impl IntoMiddleware for AltSvc {
-  fn into_middleware(
-    self,
-  ) -> impl Fn(Request, Next) -> Pin<Box<dyn Future<Output = Response> + Send>>
-  + Clone
-  + Send
-  + Sync
-  + 'static {
-    move |request: Request, next: Next| {
-      let advertised = request.version() != Version::HTTP_3;
-      let value = self.value.clone();
-      Box::pin(async move {
-        let mut response = next.run(request).await;
-        if advertised {
-          response
-            .headers_mut()
-            .entry(header::ALT_SVC)
-            .or_insert(value);
-        }
+impl<M: Mode> Middleware<M> for AltSvc {
+  fn call(&self, request: Request, next: Next<M>) -> impl Future<Output = Response> + 'static {
+    let advertised = request.version() != Version::HTTP_3;
+    let value = self.value.clone();
+    async move {
+      let mut response = next.run(request).await;
+      if advertised {
         response
-      })
+          .headers_mut()
+          .entry(header::ALT_SVC)
+          .or_insert(value);
+      }
+      response
     }
   }
 }

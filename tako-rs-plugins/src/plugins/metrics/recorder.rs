@@ -2,6 +2,7 @@ use std::sync::Arc;
 
 use anyhow::Result;
 use tako_rs_core::plugins::TakoPlugin;
+use tako_rs_core::router::Mode;
 use tako_rs_core::router::Router;
 use tako_rs_core::signals::Signal;
 use tako_rs_core::signals::app_signals;
@@ -46,12 +47,12 @@ impl<B: MetricsBackend> MetricsPlugin<B> {
   }
 }
 
-impl<B: MetricsBackend> TakoPlugin for MetricsPlugin<B> {
+impl<B: MetricsBackend, M: Mode> TakoPlugin<M> for MetricsPlugin<B> {
   fn name(&self) -> &'static str {
     "MetricsPlugin"
   }
 
-  fn setup(&self, router: &Router) -> Result<()> {
+  fn setup(&self, router: &Router<M>) -> Result<()> {
     let backend = self.backend.clone();
     let app_arbiter = app_signals();
 

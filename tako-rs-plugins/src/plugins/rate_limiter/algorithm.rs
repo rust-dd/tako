@@ -7,6 +7,7 @@ use parking_lot::Mutex;
 use scc::HashMap as SccHashMap;
 use tako_rs_core::body::TakoBody;
 use tako_rs_core::middleware::Next;
+use tako_rs_core::router::Mode;
 use tako_rs_core::types::Request;
 use tako_rs_core::types::Response;
 
@@ -96,9 +97,9 @@ fn write_rate_limit_headers(headers: &mut http::HeaderMap, outcome: &Outcome) {
     .or_insert(HeaderValue::from(outcome.reset_secs));
 }
 
-pub(crate) async fn handle(
+pub(crate) async fn handle<M: Mode>(
   req: Request,
-  next: Next,
+  next: Next<M>,
   cfg: Config,
   store: Arc<SccHashMap<BucketKey, Mutex<Bucket>>>,
   key_fn: Option<KeyFn>,

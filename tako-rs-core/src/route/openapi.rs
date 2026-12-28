@@ -3,7 +3,7 @@
 use super::Route;
 use crate::openapi::RouteOpenApi;
 
-impl Route {
+impl<M: crate::router::Mode> Route<M> {
   /// Sets a unique operation ID for this route in `OpenAPI` documentation.
   ///
   /// # Examples

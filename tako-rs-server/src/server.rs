@@ -25,6 +25,7 @@ use tako_rs_core::router::Router;
 use tako_rs_core::server_support::UpgradeRegistry;
 
 use crate::ServerConfig;
+use crate::serve::mode::ServeMode;
 
 mod affinity;
 pub(crate) mod backend;
@@ -182,14 +183,22 @@ impl<M: Mode> ServerBuilder<M> {
 }
 
 /// Validates the configuration, sets up the router, and binds every listener for `workers`.
-fn prepare<B: Runtime>(
+fn prepare<B: Runtime, M: ServeMode>(
   common: Common,
   listeners: Vec<(Spec<B>, listen::Address)>,
   workers: usize,
   backlog: i32,
-  router: Router,
-) -> Result<Prepared<B>, ServerError> {
+  router: Router<M>,
+) -> Result<Prepared<B, M>, ServerError> {
   common.config.validate()?;
+  #[cfg(feature = "http3")]
+  if !M::SHARED
+    && listeners
+      .iter()
+      .any(|(spec, _)| matches!(spec.0, listen::Kind::H3(_)))
+  {
+    return Err(ServerError::from(run::local_h3()));
+  }
   #[cfg(feature = "tako-tracing")]
   tako_rs_core::tracing::init_tracing();
   #[cfg(feature = "plugins")]
@@ -227,8 +236,8 @@ fn alt_svc<B: Runtime>(bound: &[Bound<B>]) -> Option<http::HeaderValue> {
 }
 
 /// A server ready to start: its shared context, bound listeners, and their addresses.
-struct Prepared<B: Runtime> {
-  ctx: Context,
+struct Prepared<B: Runtime, M: tako_rs_core::router::Mode> {
+  ctx: Context<M>,
   bound: Vec<Bound<B>>,
   addrs: Vec<std::net::SocketAddr>,
 }

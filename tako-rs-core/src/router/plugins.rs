@@ -3,11 +3,12 @@
 #[cfg(any(feature = "utoipa", feature = "vespera"))]
 use http::Method;
 
+use super::Mode;
 use super::Router;
 #[cfg(feature = "plugins")]
 use crate::plugins::TakoPlugin;
 
-impl Router {
+impl<M: Mode> Router<M> {
   /// Adds a router-wide plugin; its `setup` runs once, at server start or on first dispatch.
   ///
   /// # Examples
@@ -44,7 +45,7 @@ impl Router {
   #[cfg_attr(docsrs, doc(cfg(feature = "plugins")))]
   pub fn plugin<P>(&mut self, plugin: P) -> &mut Self
   where
-    P: TakoPlugin + Clone + Send + Sync + 'static,
+    P: TakoPlugin<M> + Clone + Send + Sync + 'static,
   {
     self.plugins.push(Box::new(plugin));
     self
