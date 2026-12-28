@@ -90,11 +90,15 @@ async fn send_webhook_handler(
 async fn delayed_handler(queue: State<Queue>) -> impl Responder {
   match queue
     .0
-    .push_with("send_email", &EmailPayload {
+    .push_with(
+      "send_email",
+      &EmailPayload {
         to: "delayed@example.com".into(),
         subject: "Delayed email".into(),
         body: "This was sent after a 5s delay".into(),
-      }, PushOptions::default().delay(Duration::from_secs(5)))
+      },
+      PushOptions::default().delay(Duration::from_secs(5)),
+    )
     .await
   {
     Ok(id) => format!("Delayed job queued (id: {id}), will run in 5s\n"),
@@ -136,7 +140,7 @@ async fn health(_: Request) -> impl Responder {
   "ok"
 }
 
-#[tokio::main]
+#[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<()> {
   tracing_subscriber::fmt::init();
 
@@ -185,9 +189,8 @@ async fn main() -> Result<()> {
   router.route(Method::GET, "/stats", stats_handler);
   router.route(Method::GET, "/health", health);
 
-  let handle = Server::builder()
-    .multi_threaded(Backend::Tokio)
-    .on_current_runtime()
+  let server = Server::builder()
+    .thread_per_core(Backend::Tokio)
     .listen(Http1, "127.0.0.1:8080")
     .start(router)?;
 
@@ -211,15 +214,9 @@ async fn main() -> Result<()> {
   println!("  curl -X POST http://127.0.0.1:8080/fail");
   println!("  curl http://127.0.0.1:8080/stats");
 
-  tokio::select! {
-    result = handle.result() => result?,
-    signal = tako::shutdown_signal() => {
-      signal?;
-      handle.shutdown(Duration::from_secs(5)).await;
-    }
-  }
-
+  let served = server.shutdown_on_signal().await;
+  // Requests that finish during the drain can still push jobs, so the queue stops last.
   workers.shutdown(Duration::from_secs(5)).await?;
-
+  served?;
   Ok(())
 }
