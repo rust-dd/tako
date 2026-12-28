@@ -1,6 +1,7 @@
 //! A connection's unidirectional streams: our control stream, and the peer's control, QPACK
 //! and WebTransport streams.
 
+use std::time::Duration;
 use std::time::Instant;
 
 use bytes::BytesMut;
@@ -9,6 +10,7 @@ use quinn_proto::ReadError;
 use quinn_proto::StreamId;
 use tako_rs_core::router::Mode;
 use tako_rs_proto::h3::Code;
+use tako_rs_proto::h3::conn::Connection as Engine;
 use tako_rs_proto::h3::conn::Error;
 use tako_rs_proto::h3::conn::UniEvent;
 use tako_rs_proto::h3::conn::UniKind;
@@ -16,6 +18,11 @@ use tako_rs_proto::h3::conn::UniKind;
 use super::conn::Conn;
 use super::conn::Ctx;
 use super::varint;
+
+/// A client gets three round trips and this much to hear of a shutdown, so that one lost packet
+/// does not matter, but no more than `MAX_HEARING`.
+const HEARING: Duration = Duration::from_millis(25);
+const MAX_HEARING: Duration = Duration::from_secs(1);
 
 impl<M: Mode> Conn<M> {
   pub(super) fn read_uni(&mut self, id: StreamId, ctx: &mut Ctx<'_, '_, M>) -> Result<(), Code> {
@@ -125,20 +132,32 @@ impl<M: Mode> Conn<M> {
     }
   }
 
-  /// Starts a graceful close: GOAWAY, after which new requests are rejected, and the end of a
-  /// WebTransport session.
-  pub(super) fn send_goaway(&mut self) {
+  /// Starts a graceful close: the client gets time to hear of it, and what it had sent by then
+  /// is served. A WebTransport session ends.
+  pub(super) fn announce_goaway(&mut self, now: Instant) {
     if self.closed {
       return;
     }
     if self.control.is_none() {
-      self.close(Code::H3_NO_ERROR, Instant::now());
+      self.close(Code::H3_NO_ERROR, now);
       return;
     }
+    let wait = self.core.quic.rtt() * 3 + HEARING;
+    self.leaving = Some(now + wait.min(MAX_HEARING));
+    self.send_goaway(Engine::announce_goaway);
+  }
+
+  /// The client had its time: requests it still opens are rejected.
+  pub(super) fn finish_goaway(&mut self) {
+    self.send_goaway(Engine::goaway);
+  }
+
+  fn send_goaway(&mut self, encode: fn(&mut Engine, &mut BytesMut)) {
     #[cfg(feature = "webtransport")]
     self.end_session();
     let mut out = BytesMut::new();
-    if self.core.h3.goaway(&mut out) {
+    encode(&mut self.core.h3, &mut out);
+    if !out.is_empty() {
       self.control_out.push(out.freeze());
       self.flush_control();
     }

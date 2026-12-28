@@ -490,9 +490,10 @@ Unfinished bodies now share a [memory budget](/docs/v3/deployment#memory-budget)
   deadline of every HTTP/1.1 and HTTP/2 connection. A connection without a
   request in flight closes after 1 to 1.5 times the timeout. On HTTP/1.1 that
   includes a client still sending its request head; on HTTP/2, one that never
-  sends its preface, and the connection gets `GOAWAY(NO_ERROR)`. An open HTTP/2
-  stream keeps the connection up; keep-alive PINGs do not. Raise the timeout, or
-  set it to `None`, for clients that hold idle HTTP/2 connections open.
+  sends its preface. An HTTP/2 connection gets `GOAWAY(NO_ERROR)`, and a request
+  that crosses with it is still served. An open HTTP/2 stream keeps the
+  connection up; keep-alive PINGs do not. Raise the timeout, or set it to
+  `None`, for clients that hold idle HTTP/2 connections open.
 - A zero `header_read_timeout` or `h2_keep_alive_interval` turns that timer off,
   like `None`.
 - `half_close_timeout` is new: how long an HTTP/1.1 request goes on without a
@@ -603,7 +604,8 @@ go on, and the panic is logged once at error level.
 
 Idle connections and keep-alive PINGs follow `header_read_timeout` and
 `h2_keep_alive_interval`, described under [ServerConfig](#serverconfig).
-Graceful shutdown sends `GOAWAY(NO_ERROR)` and lets open streams finish.
+Graceful shutdown sends `GOAWAY(NO_ERROR)`, serves the requests the client sent
+before it heard, and lets open streams finish.
 WebSocket over HTTP/2 (RFC 8441) is still not supported.
 
 ## HTTP/3
