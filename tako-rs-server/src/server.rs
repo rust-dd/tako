@@ -214,7 +214,7 @@ fn prepare<B: Runtime, M: ServeMode>(
 fn alt_svc<B: Runtime>(bound: &[Bound<B>]) -> Option<http::HeaderValue> {
   #[cfg(feature = "http3")]
   for listener in bound {
-    if let (bind::Serve::H3(_), Some(bind::Socket::Udp(socket))) =
+    if let (bind::Serve::H3(_), Some(bind::Socket::Quic(socket, _))) =
       (&listener.serve, listener.sockets.first())
     {
       let port = socket.local_addr().ok()?.port();

@@ -13,12 +13,15 @@ use super::RecvStream;
 use super::SendStream;
 use super::Shared;
 use super::WINDOW;
+use crate::quic::Quic;
 
 /// The driver's side of a stream, which moves its bytes between QUIC and the handles.
 pub(crate) struct Pump {
   shared: Arc<Shared>,
   reading: bool,
   writing: bool,
+  /// The connection knows that the reader is behind.
+  behind: bool,
 }
 
 impl Pump {
@@ -32,6 +35,7 @@ impl Pump {
       shared,
       reading: true,
       writing: id.dir() == Dir::Bi,
+      behind: false,
     }
   }
 
@@ -41,6 +45,7 @@ impl Pump {
       shared: Shared::new(driver, header),
       reading: id.dir() == Dir::Bi,
       writing: true,
+      behind: false,
     }
   }
 
@@ -57,13 +62,14 @@ impl Pump {
   }
 
   /// Moves bytes both ways as far as QUIC and the handles allow; `true` once both are done.
-  pub(crate) fn pump(&mut self, quic: &mut quinn_proto::Connection, id: StreamId) -> bool {
+  pub(crate) fn pump(&mut self, quic: &mut Quic, id: StreamId) -> bool {
     let mut state = self.shared.lock();
     if self.reading && state.reader_gone {
       let _ = quic.recv_stream(id).stop(VarInt::from_u32(0));
       self.reading = false;
     }
     if self.reading {
+      let before = state.recv_len;
       match quic.recv_stream(id).read(true) {
         Ok(mut chunks) => loop {
           if state.recv_len >= WINDOW {
@@ -86,14 +92,16 @@ impl Pump {
         },
         Err(_) => state.fin = true,
       }
+      quic.read(state.recv_len - before);
       if state.fin || state.reset.is_some() {
         self.reading = false;
         state.wake_reader();
       }
     }
+    quic.note_behind(&mut self.behind, self.reading && state.recv_blocked);
     // Writes until QUIC says Blocked: only that registers the stream for Writable.
     while self.writing && state.stopped.is_none() && !state.send.is_empty() {
-      match quic.send_stream(id).write_chunks(state.sending()) {
+      match quic.write(id, state.sending()) {
         Ok(written) if written.bytes > 0 => state.sent(written.chunks, written.bytes),
         Ok(_) | Err(WriteError::Blocked) => break,
         Err(WriteError::Stopped(code)) => state.stopped = Some(code.into_inner()),

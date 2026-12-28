@@ -25,6 +25,7 @@ use tako_rs_proto::h3::conn::Config;
 
 use crate::ServerConfig;
 use crate::quic::Io;
+use crate::quic::Quic;
 
 /// The HTTP/3 side of one driver: the router, and what its connections share.
 pub(crate) struct Http3<M: Mode> {
@@ -68,7 +69,7 @@ impl<M: Mode> crate::quic::App for Http3<M> {
     self.goaway_grace
   }
 
-  fn connect(&mut self, quic: quinn_proto::Connection, _: &mut Io<'_, '_>) -> conn::Conn<M> {
+  fn connect(&mut self, quic: Quic, _: &mut Io<'_, '_>) -> conn::Conn<M> {
     conn::Conn::new(quic, self)
   }
 

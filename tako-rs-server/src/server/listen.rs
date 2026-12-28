@@ -99,19 +99,6 @@ pub(crate) enum Kind<B: Runtime> {
   Quic(TlsCert, QuicHandler),
 }
 
-impl<B: Runtime> Kind<B> {
-  /// Whether this listener binds UDP rather than a stream socket.
-  pub(crate) fn is_datagram(&self) -> bool {
-    match self {
-      #[cfg(feature = "http3")]
-      Self::H3(_) | Self::Quic(..) => true,
-      #[cfg(feature = "udp")]
-      Self::Udp(_) => true,
-      _ => false,
-    }
-  }
-}
-
 macro_rules! listen_on_every_mode {
   ($ty:ty => $spec:expr) => {
     impl<M: Mode> sealed::IntoSpec<M> for $ty {

@@ -541,6 +541,11 @@ names; what changes:
   no limit, and 1.25 MB. `ServerConfig::h3_send_window`, `h3_receive_window` and
   `h3_stream_receive_window` set them, for WebTransport and raw QUIC too; raise
   them for [fast transfers over long distances](/docs/v3/transports/http3#flow-control-windows).
+  A connection starts with 64 KiB each way, and what it gets beyond that counts in
+  the [memory budget](/docs/v3/deployment#memory-budget).
+- A QUIC client that changes its address keeps its connection on a server with
+  several workers. The connection IDs of such a server carry the worker's number,
+  [encrypted](/docs/v3/transports/http3#clients-that-change-address).
 - HTTP/3 and raw QUIC sockets get 2 MiB kernel buffers, set by
   `ServerConfig::h3_socket_buffer`.
 - A local router can serve HTTP/3 and WebTransport on a thread-per-core server.

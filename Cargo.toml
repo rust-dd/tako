@@ -61,6 +61,7 @@ ipnet = "2.11.0"
 jiff = { version = "1.1.1", default-features = false, features = ["std"] }
 jsonschema = { version = "0.58.1", default-features = false }
 jwt-simple = { version = "0.15.0", default-features = false }
+libc = "0.2.192"
 linkme = "0.3.36"
 listenfd = "1.0.2"
 matchit = "0.9.1"

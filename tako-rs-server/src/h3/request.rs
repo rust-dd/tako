@@ -23,6 +23,7 @@ use super::handlers::Started;
 use super::response::Out;
 use super::response::Progress;
 use super::varint;
+use crate::quic::Quic;
 
 #[cfg(feature = "webtransport")]
 mod connect;
@@ -40,6 +41,8 @@ pub(super) struct Exchange {
   handler: Option<AbortHandle>,
   out: Option<Out>,
   responded: bool,
+  /// The connection knows that the handler is behind.
+  behind: bool,
   /// The stream's waker, made once a body or upload has to wait.
   waker: Option<Waker>,
   #[cfg(feature = "webtransport")]
@@ -67,6 +70,7 @@ impl Exchange {
       handler: None,
       out: None,
       responded: false,
+      behind: false,
       waker: None,
       #[cfg(feature = "webtransport")]
       wt: connect::Wt::None,
@@ -81,6 +85,13 @@ impl Exchange {
   /// A handler or a response is still in progress, which a draining connection waits for.
   pub(super) fn is_busy(&self) -> bool {
     self.handler.is_some() || self.out.is_some()
+  }
+
+  /// Tells the connection whether the handler leaves request bytes in QUIC.
+  pub(super) fn note_behind(&mut self, quic: &mut Quic) {
+    let behind = self.upload.as_ref();
+    let behind = behind.is_some_and(|upload| upload.unread >= UPLOAD_WINDOW);
+    quic.note_behind(&mut self.behind, behind);
   }
 
   /// Drops the handler, the upload and the response; the connection is going away.
@@ -136,9 +147,9 @@ impl Exchange {
   ) -> Result<(), Code> {
     let mut end = End::Open;
     let mut failure = None;
+    let mut taken = 0;
     match core.quic.recv_stream(id).read(true) {
       Ok(mut chunks) => {
-        let mut taken = 0;
         while taken < room && failure.is_none() && !self.is_handed_off() {
           match chunks.next(usize::MAX) {
             Ok(Some(chunk)) => {
@@ -176,6 +187,7 @@ impl Exchange {
       }
       Err(_) => end = End::Reset,
     }
+    core.quic.read(taken);
     if let Some(error) = failure {
       return self.fail(core, id, error, ctx);
     }

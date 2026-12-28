@@ -5028,6 +5028,7 @@ dependencies = [
  "http-body-util",
  "hyper",
  "hyper-util",
+ "libc",
  "listenfd",
  "pin-project-lite",
  "quinn",

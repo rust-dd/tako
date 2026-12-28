@@ -158,16 +158,16 @@ pub(crate) async fn serve_socket<M: ServeMode, L: Locality>(
       accept_loop::<L, _, _>(listener, http(protocol), config, stop).await
     }
     #[cfg(feature = "http3")]
-    (Serve::H3(connections), Socket::Udp(socket)) => {
+    (Serve::H3(connections), Socket::Quic(socket, seat)) => {
       let socket = crate::quic::TokioSocket::new(socket)?;
       let app = crate::h3::Http3::new(Arc::clone(&ctx.router), config);
-      crate::quic::serve::<_, _, L>(socket, connections, app, config, stop).await
+      crate::quic::serve::<_, _, L>(socket, seat, connections, app, config, stop).await
     }
     #[cfg(feature = "http3")]
-    (Serve::Quic(connections, handler), Socket::Udp(socket)) => {
+    (Serve::Quic(connections, handler), Socket::Quic(socket, seat)) => {
       let socket = crate::quic::TokioSocket::new(socket)?;
       let app = crate::quic::Raw::new(handler, config);
-      crate::quic::serve::<_, _, L>(socket, connections, app, config, stop).await
+      crate::quic::serve::<_, _, L>(socket, seat, connections, app, config, stop).await
     }
     (Serve::Tcp(handler), Socket::Tcp(listener)) => {
       let listener = tokio::net::TcpListener::from_std(without_nagle(listener))?;

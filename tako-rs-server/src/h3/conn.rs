@@ -29,13 +29,14 @@ use super::request::Exchange;
 use super::response::DateLine;
 use super::varint;
 use crate::quic::Io;
+use crate::quic::Quic;
 use crate::quic::Ready;
 use crate::quic::StreamMap;
 use crate::quic::Tasks;
 
 /// What a connection's streams share.
 pub(super) struct Core<M: Mode> {
-  pub(super) quic: quinn_proto::Connection,
+  pub(super) quic: Quic,
   pub(super) h3: Engine,
   #[allow(
     clippy::redundant_allocation,
@@ -130,7 +131,7 @@ pub(crate) struct Conn<M: Mode> {
 }
 
 impl<M: Mode> Conn<M> {
-  pub(super) fn new(quic: quinn_proto::Connection, app: &Http3<M>) -> Self {
+  pub(super) fn new(quic: Quic, app: &Http3<M>) -> Self {
     let peer = quic.remote_address();
     Self {
       core: Core {
@@ -206,9 +207,14 @@ impl<M: Mode> Conn<M> {
         }
       }
       QuicEvent::Stream(StreamEvent::Stopped { id, error_code }) => {
+        // QUIC leaves the answer to us, and keeps the stream until its end is acknowledged.
+        if Some(id) != self.control {
+          let _ = self.core.quic.send_stream(id).reset(error_code);
+        }
         match self.streams.get_mut(&id) {
           Some(Stream::Request(exchange)) => {
             exchange.stopped(&mut self.core, id);
+            exchange.note_behind(&mut self.core.quic);
             if exchange.is_done() {
               self.streams.remove(&id);
             }
@@ -217,8 +223,6 @@ impl<M: Mode> Conn<M> {
           Some(Stream::Wt(stream)) => stream.stopped(error_code),
           None => {}
         }
-        #[cfg(not(feature = "webtransport"))]
-        let _ = error_code;
       }
       QuicEvent::Stream(StreamEvent::Available { dir: Dir::Uni }) if self.control.is_none() => {
         self.open_control();
@@ -242,6 +246,7 @@ impl<M: Mode> Conn<M> {
       Ok(recv) => {
         let mut exchange = Exchange::new(recv);
         let result = exchange.read(&mut self.core, id, ctx);
+        exchange.note_behind(&mut self.core.quic);
         self.settle(id, exchange, ctx);
         result?;
       }
@@ -273,6 +278,7 @@ impl<M: Mode> Conn<M> {
       return Ok(());
     };
     let result = f(exchange, &mut self.core, ctx);
+    exchange.note_behind(&mut self.core.quic);
     if (exchange.is_done() || exchange.has_news())
       && let Some(Stream::Request(exchange)) = self.streams.remove(&id)
     {
@@ -299,12 +305,11 @@ impl<M: Mode> Conn<M> {
   /// A handler or a response is still in progress, or response bytes are not acknowledged
   /// yet: closing drops what QUIC has not delivered.
   fn is_busy(&mut self) -> bool {
-    let control = usize::from(self.control.is_some());
     self.streams.values().any(|stream| match stream {
       Stream::Request(exchange) => exchange.is_busy(),
       #[cfg(feature = "webtransport")]
       Stream::Wt(_) => true,
-    }) || self.core.quic.streams().send_streams() > control
+    }) || !self.core.quic.is_delivered()
   }
 
   /// Closes the connection with `code` and drops every stream.
@@ -334,7 +339,7 @@ impl<M: Mode> Conn<M> {
 }
 
 impl<M: Mode> crate::quic::Conn<Http3<M>> for Conn<M> {
-  fn quic(&mut self) -> &mut quinn_proto::Connection {
+  fn quic(&mut self) -> &mut Quic {
     &mut self.core.quic
   }
 

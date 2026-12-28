@@ -4,10 +4,14 @@
 mod app;
 mod config;
 mod driver;
+mod flow;
 #[cfg(feature = "http3-qlog")]
 mod qlog;
 mod raw;
+mod route;
 mod session;
+#[cfg(target_os = "linux")]
+mod steer;
 pub(crate) mod stream;
 mod udp;
 mod wake;
@@ -23,11 +27,13 @@ pub(crate) use app::App;
 pub(crate) use app::Conn;
 pub(crate) use app::Io;
 pub(crate) use config::ConnectionConfig;
+pub(crate) use flow::Quic;
 use futures_util::StreamExt;
 use futures_util::stream::FuturesUnordered;
 pub use raw::QuicError;
 pub(crate) use raw::Raw;
 pub use raw::RawQuicSession;
+pub(crate) use route::Seat;
 pub use session::DatagramError;
 pub(crate) use session::Session;
 pub use stream::BidiStream;
@@ -121,6 +127,7 @@ impl Hasher for IdHasher {
 /// drain timeout; the driver's tasks have locality `L`.
 pub(crate) async fn serve<A: App, S: Socket, L: Locality>(
   socket: S,
+  seat: Seat,
   listener: Arc<ConnectionConfig>,
   app: A,
   config: &ServerConfig,
@@ -135,9 +142,10 @@ pub(crate) async fn serve<A: App, S: Socket, L: Locality>(
     drain_timeout: config.drain_timeout,
     retry: config.h3_use_retry,
     max_connections: config.max_connections,
+    windows: flow::Windows::new(config),
   };
   let mut driver =
-    driver::Driver::<_, _, _, L>::new(socket, Arc::clone(&listener), settings, app, stop)?;
+    driver::Driver::<_, _, _, L>::new(socket, seat, Arc::clone(&listener), settings, app, stop)?;
   let served = std::future::poll_fn(|cx| driver.poll(cx)).await;
   let deadline = driver.drain_deadline();
   drop(driver);

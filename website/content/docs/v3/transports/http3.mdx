@@ -105,7 +105,8 @@ Linux, and one socket elsewhere; the thread that owns a socket serves its
 connections. See [Worker models](/docs/v3/server#worker-models). A
 `std::net::UdpSocket` from [socket activation](/docs/v3/server#socket-activation)
 gets one driver on either model, which serves all of the listener's connections,
-and so does every HTTP/3 listener on Windows.
+and so does every HTTP/3 listener on Windows. A client that changes its address
+[stays on its worker](#clients-that-change-address).
 
 At `max_connections`, a new QUIC connection is refused at once, and none is
 accepted once shutdown starts. `ConnInfo` carries the SNI the client sent.
@@ -126,8 +127,8 @@ apply on both runtimes:
 | `h3_max_concurrent_bidi_streams` | Cap on client-initiated bidirectional streams (default 100). |
 | `h3_max_concurrent_uni_streams` | Cap on client-initiated unidirectional streams (default 8, at least 3, which RFC 9114 needs). |
 | `h3_max_idle_timeout` | Idle timeout with no QUIC packets either direction (default 30 s). |
-| `h3_send_window` | Bytes a connection sends before the client acknowledges them (default 4 MiB). |
-| `h3_receive_window` | Bytes a connection receives before they are read (default 8 MiB). |
+| `h3_send_window` | Most bytes a connection sends before the client acknowledges them (default 4 MiB). |
+| `h3_receive_window` | Most bytes a connection receives before they are read (default 8 MiB). |
 | `h3_stream_receive_window` | The part of `h3_receive_window` one stream may use (default 1 MiB). |
 | `h3_congestion` | Congestion controller: `Cubic` (default), `NewReno`, or `Bbr`. |
 | `h3_enable_datagrams` | Enable QUIC datagrams (RFC 9221) on the connection; always on with `webtransport`. |
@@ -169,16 +170,45 @@ the total shutdown past the global drain budget.
 ceiling. Raise `drain_timeout` too if you need a longer overall drain window.
 </Callout>
 
+### Clients that change address
+
+A QUIC connection survives a change of the client's address: a phone that moves
+from Wi-Fi to mobile data, or a NAT that gives an idle client a new port. The
+kernel may then hand the client's packets to the socket of another worker. tako
+writes the worker's number into the connection IDs it issues, so the worker that
+gets such a packet passes it on. On Linux a socket filter does so in the kernel,
+before the packet reaches the wrong worker. Requests, uploads, WebTransport and raw
+QUIC sessions go on; the client only checks its new path, which takes a
+round-trip.
+
+The number is encrypted with a key that the process draws at start, so the IDs
+look random and do not tell which worker a client is on. A packet with a made-up
+ID is dropped or answered as any other packet without a connection.
+
+This works inside one server process. With several, see
+[HTTP/3 with several processes](/docs/v3/deployment#http3-with-several-processes).
+
 ### Flow-control windows
 
-The three windows bound the memory one client can make the server hold: response
-bytes it does not acknowledge, and request bytes no handler has read yet. They
-apply to every QUIC connection: HTTP/3 requests, WebTransport sessions and raw
-`Quic` listeners.
+The windows bound the memory one client can make the server hold: response bytes
+it does not acknowledge, and request bytes no handler has read yet. They apply to
+every QUIC connection: HTTP/3 requests, WebTransport sessions and raw `Quic`
+listeners.
+
+`h3_send_window` and `h3_receive_window` are the most a connection may get. It
+starts with 64 KiB each way, and a window that holds the connection back grows, in
+steps that keep ahead of the client. What it gets counts in the
+[memory budget](/docs/v3/deployment#memory-budget) of the process. The send window
+goes back once the client has everything or has stopped reading, the receive
+window when the connection ends. Without room in the budget a window stays as it
+is: the connection is slower, but no request fails.
+
+Responses that wait for room in the send window take turns, and one that just
+began goes first.
 
 A window also caps speed, at window ÷ round-trip time:
 
-| Window | Default | Limit at 100 ms | Limit at 20 ms |
+| Window | At most | Limit at 100 ms | Limit at 20 ms |
 |---|---|---|---|
 | `h3_send_window`, all responses of a connection | 4 MiB | 335 Mbit/s | 1.7 Gbit/s |
 | `h3_receive_window`, all uploads of a connection | 8 MiB | 670 Mbit/s | 3.4 Gbit/s |
@@ -191,9 +221,10 @@ few packets fit, the server waits for the client's delayed acknowledgement, up t
 
 Streams that nobody reads keep their part of `h3_receive_window`. With the
 defaults, eight unread uploads of 1 MiB each stop everything else the client
-sends on that connection, new requests included, until a handler reads. If your
-handlers wait for each other before they read, set `h3_receive_window` to at
-least `h3_max_concurrent_bidi_streams` × `h3_stream_receive_window`.
+sends on that connection, new requests included, until a handler reads. When the
+memory budget is short, one unread upload is enough. If your handlers wait for
+each other before they read, set `h3_receive_window` to at least
+`h3_max_concurrent_bidi_streams` × `h3_stream_receive_window`.
 
 ### UDP socket buffers
 

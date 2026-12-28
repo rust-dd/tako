@@ -3513,6 +3513,7 @@ dependencies = [
  "futures-util",
  "http",
  "http-body",
+ "libc",
  "pin-project-lite",
  "quinn-proto",
  "quinn-udp",
