@@ -26,12 +26,13 @@ use tako_rs_core::types::Response;
 
 use super::config::Config;
 use super::config::IdempotencyBuilder;
+use super::detached::Detached;
 use super::identity::IdentitySource;
 use super::response::cacheable_body;
 use super::response::conflict;
 use super::response::filter_headers;
 use super::response::replay;
-use super::store::InflightGuard;
+use super::store::Lease;
 use crate::stores::IdempotencyBegin;
 use crate::stores::IdempotencyEntry;
 use crate::stores::IdempotencyStore;
@@ -139,7 +140,7 @@ impl<M: Mode> Middleware<M> for IdempotencyLayer {
           |store| Box::pin(async move { store.sweep().await }),
         );
       }
-      handle(request, next, &cfg, store, &identity_source)
+      handle(request, next, cfg, store, &identity_source)
         .await
         .unwrap_or_else(runtime::unavailable)
     }
@@ -149,7 +150,7 @@ impl<M: Mode> Middleware<M> for IdempotencyLayer {
 async fn handle<M: Mode>(
   mut request: Request,
   next: Next<M>,
-  cfg: &Config,
+  cfg: Arc<Config>,
   store: Arc<dyn IdempotencyStore>,
   identity_source: &IdentitySource,
 ) -> StoreResult<Response> {
@@ -221,42 +222,50 @@ async fn handle<M: Mode>(
       };
     }
   };
-  let mut guard = InflightGuard {
-    store: store.clone(),
-    key: cache_key,
-    lease,
-    armed: true,
-  };
+  let lease = Lease::new(store, cache_key, lease);
   let request = http::Request::from_parts(parts, TakoBody::from(body));
-  let mut response = next.run(request).await;
+  let response = next.run(request).await;
+  // The handler has run, so a client that leaves now must not keep its response from being stored.
+  Ok(Detached::new(finish(lease, response, payload_sig, cfg)).await)
+}
+
+/// Stores the response for retries, or releases the lease when they may run the handler again.
+async fn finish(
+  mut lease: Lease,
+  mut response: Response,
+  payload_sig: [u8; 32],
+  cfg: Arc<Config>,
+) -> Response {
   let body = match cacheable_body(&mut response, cfg.max_cached_body_bytes).await {
     Ok(Some(bytes)) => bytes,
     Ok(None) => {
-      store.remove(&guard.key, &guard.lease).await?;
-      guard.armed = false;
-      return Ok(response);
+      lease.release().await;
+      return response;
     }
     Err(error) => {
       tracing::debug!(%error, "idempotent response body failed");
-      return Ok(StatusCode::BAD_GATEWAY.into_response());
+      return StatusCode::BAD_GATEWAY.into_response();
     }
   };
-  let failed = response.status().is_client_error() || response.status().is_server_error();
-  let ttl = Duration::from_secs(if failed && !cfg.cache_error_statuses {
-    1
-  } else {
-    cfg.ttl_secs
-  });
-  let entry = IdempotencyEntry {
-    status: response.status().as_u16(),
-    headers: filter_headers(response.headers()),
-    body,
+  let (status, headers) = (response.status(), response.headers());
+  let failed = status.is_client_error() || status.is_server_error();
+  lease.frees_key = failed && !cfg.cache_error_statuses;
+  let ttl = Duration::from_secs(if lease.frees_key { 1 } else { cfg.ttl_secs });
+  let entry = || IdempotencyEntry {
+    status: status.as_u16(),
+    headers: filter_headers(headers),
+    body: body.clone(),
     payload_sig,
     completed: true,
   };
-  if !store.complete(&guard.key, &guard.lease, entry, ttl).await? {
-    tracing::warn!("idempotency lease expired before response completion");
+  match lease.complete(entry(), ttl).await {
+    Ok(()) => lease.frees_key = false,
+    Err(error) => {
+      tracing::error!(%error, "an idempotent response could not be stored");
+      if !lease.frees_key {
+        runtime::spawn(lease.complete_later(entry(), ttl));
+      }
+    }
   }
-  guard.armed = false;
-  Ok(response)
+  response
 }
