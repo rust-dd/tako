@@ -462,6 +462,9 @@ where
         // The socket was full, so it has room only because the client took bytes.
         if std::mem::take(&mut held_back) {
           self.heard();
+          if let Some(idle) = &mut self.idle {
+            idle.touch();
+          }
         }
       }
       if self.is_unanswered(cx) {

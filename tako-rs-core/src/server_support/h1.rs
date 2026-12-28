@@ -529,6 +529,10 @@ where
       };
       if this.poll_file(cx) || wrote {
         this.half_close.restart();
+        // A client still taking a response is not idle.
+        if let Some(idle) = &mut this.idle {
+          idle.touch();
+        }
         progress = true;
       }
       if this.output.is_idle() && this.upgrade_ready() {

@@ -500,9 +500,9 @@ Unfinished bodies now share a [memory budget](/docs/v3/deployment#memory-budget)
   [rapid-reset budget](#http2). Delete the field from struct literals.
 - `ServerConfig::header_read_timeout` is the idle
   deadline of every HTTP/1.1 and HTTP/2 connection. A connection without a
-  request in flight closes after 1 to 1.5 times the timeout. On HTTP/1.1 that
-  includes a client still sending its request head; on HTTP/2, one that never
-  sends its preface. An HTTP/2 connection gets `GOAWAY(NO_ERROR)`, and a request
+  request in flight closes after 1 to 1.5 times the timeout, counted from the last
+  bytes of a response that the client took. On HTTP/1.1 that includes a client
+  still sending its request head; on HTTP/2, one that never sends its preface. An HTTP/2 connection gets `GOAWAY(NO_ERROR)`, and a request
   that crosses with it is still served. An open HTTP/2 stream keeps the
   connection up; keep-alive PINGs do not. Raise the timeout, or set it to
   `None`, for clients that hold idle HTTP/2 connections open.
