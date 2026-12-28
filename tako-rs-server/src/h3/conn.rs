@@ -1,5 +1,6 @@
 use std::net::SocketAddr;
 use std::sync::Arc;
+use std::sync::atomic::AtomicUsize;
 use std::task::Context;
 #[cfg(feature = "webtransport")]
 use std::time::Duration;
@@ -46,6 +47,8 @@ pub(super) struct Core<M: Mode> {
   pub(super) info: ConnInfo,
   /// When to look for answered requests that their clients did not end.
   pub(super) ending: Option<Instant>,
+  /// Request body bytes that handlers have not read yet.
+  pub(super) uploads: Option<Arc<AtomicUsize>>,
   /// A WebTransport session was offered to the router or runs.
   #[cfg(feature = "webtransport")]
   pub(super) offered: bool,
@@ -144,6 +147,7 @@ impl<M: Mode> Conn<M> {
         router: connection_router(&app.router),
         info: info(peer, None),
         ending: None,
+        uploads: None,
         #[cfg(feature = "webtransport")]
         offered: false,
       },
