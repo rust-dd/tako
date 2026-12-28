@@ -135,6 +135,12 @@ impl Connection {
     }
   }
 
+  /// This side announced that it goes away.
+  #[must_use]
+  pub fn is_going_away(&self) -> bool {
+    self.goaway.is_some()
+  }
+
   /// The peer's SETTINGS, once its control stream delivered them.
   #[must_use]
   pub fn peer_settings(&self) -> Option<&Settings> {

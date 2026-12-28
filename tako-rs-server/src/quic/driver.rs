@@ -40,6 +40,9 @@ const RECV_BATCHES: usize = 2;
 /// Datagrams after which the next connection may send; checked between sends, so one full GSO
 /// batch is a turn.
 const TRANSMIT_BUDGET: usize = 20;
+/// The longest closing period while shutting down: without a round-trip time it takes 3 s, and RFC
+/// 9000 10.2 lets it end early when the socket closes too.
+const CLOSING: Duration = Duration::from_secs(1);
 
 /// What shares the task's budget in a driver turn.
 #[derive(Clone, Copy)]
@@ -65,6 +68,8 @@ struct Slot<C> {
   dirty: bool,
   /// QUIC is done with it.
   drained: bool,
+  /// While shutting down, a closed connection answers late packets until then at most.
+  closing: Option<Instant>,
   /// Its share of `max_connections`.
   _place: Option<OwnedSemaphorePermit>,
 }
@@ -292,6 +297,7 @@ impl<A: App, S: Socket, St: Future<Output = ()>, L: Locality> Driver<A, S, St, L
           timer: None,
           dirty: false,
           drained: false,
+          closing: None,
           _place: place.and_then(Result::ok),
         };
         mark(&mut self.dirty, handle.0, &mut slot);
@@ -378,7 +384,11 @@ impl<A: App, S: Socket, St: Future<Output = ()>, L: Locality> Driver<A, S, St, L
       self.timers.pop_first();
       if let Some(slot) = self.conns.get_mut(key).and_then(Option::as_deref_mut) {
         slot.timer = None;
-        slot.conn.quic().handle_timeout(now);
+        let quic = slot.conn.quic();
+        let due = quic
+          .poll_timeout()
+          .filter(|_| slot.closing.is_some_and(|at| at <= now));
+        quic.handle_timeout(due.map_or(now, |due| due.max(now)));
         mark(&mut self.dirty, key, slot);
       }
     }
@@ -390,7 +400,7 @@ impl<A: App, S: Socket, St: Future<Output = ()>, L: Locality> Driver<A, S, St, L
     while let Some(&(at, key)) = self.timers.first() {
       let slot = self.conns.get_mut(key).and_then(Option::as_deref_mut);
       let due = slot.and_then(|slot| {
-        slot.timer = deadline(&mut slot.conn);
+        slot.timer = deadline(slot);
         slot.timer
       });
       if due == Some(at) {
@@ -420,6 +430,7 @@ impl<A: App, S: Socket, St: Future<Output = ()>, L: Locality> Driver<A, S, St, L
       udp,
       socket,
       timers,
+      shutdown,
       ..
     } = self;
     for (index, &key) in batch.iter().enumerate() {
@@ -484,7 +495,10 @@ impl<A: App, S: Socket, St: Future<Output = ()>, L: Locality> Driver<A, S, St, L
         continue;
       }
       // An entry before the deadline stays until it comes first: most packets move the deadline.
-      if let Some(at) = deadline(&mut slot.conn)
+      if shutdown.is_some() && slot.conn.quic().is_closed() {
+        slot.closing.get_or_insert(now + CLOSING);
+      }
+      if let Some(at) = deadline(slot)
         && slot.timer.is_none_or(|armed| at < armed)
       {
         if let Some(armed) = slot.timer.replace(at) {
@@ -573,10 +587,11 @@ impl<A: App, S: Socket, St: Future<Output = ()>, L: Locality> Driver<A, S, St, L
   }
 }
 
-/// When `conn` next has to act without a packet or a wake.
-fn deadline<A: App>(conn: &mut impl Conn<A>) -> Option<Instant> {
-  let quic = conn.quic().poll_timeout();
-  quic.into_iter().chain(conn.deadline()).min()
+/// When the connection of `slot` next has to act without a packet or a wake.
+fn deadline<A: App, C: Conn<A>>(slot: &mut Slot<C>) -> Option<Instant> {
+  let quic = slot.conn.quic().poll_timeout();
+  let quic = quic.map(|at| slot.closing.map_or(at, |closing| at.min(closing)));
+  quic.into_iter().chain(slot.conn.deadline()).min()
 }
 
 fn mark<C>(dirty: &mut Vec<usize>, key: usize, slot: &mut Slot<C>) {

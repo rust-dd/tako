@@ -192,6 +192,10 @@ impl Exchange {
       }
       room = upload.room();
       if room == 0 {
+        // The bytes wait in QUIC; that the client gave up does not.
+        if !matches!(core.quic.recv_stream(id).received_reset(), Ok(None)) {
+          self.cancel(core, id);
+        }
         return Ok(());
       }
     }
