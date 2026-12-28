@@ -14,6 +14,7 @@ use http::header;
 
 use super::GraphQLWebSocket;
 use crate::body::TakoBody;
+use crate::extractors::body::Terms;
 use crate::responder::Responder;
 use crate::types::Request;
 use crate::types::Response;
@@ -152,7 +153,8 @@ where
         None => None,
       };
 
-      ws::spawn_session(on_upgrade, lease, move |socket| {
+      let terms = Terms::of(request.extensions());
+      ws::spawn_session(on_upgrade, lease, terms, move |socket| {
         GraphQLWebSocket::new(socket, executor, protocol)
           .with_data(data)
           .on_connection_init(on_connection_init)

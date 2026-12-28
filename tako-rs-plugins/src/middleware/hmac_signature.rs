@@ -9,12 +9,13 @@ use hmac::KeyInit;
 use hmac::Mac;
 use http::HeaderName;
 use http::StatusCode;
-use http_body_util::BodyExt;
 use sha2::Sha256;
 use subtle::ConstantTimeEq;
 use tako_rs_core::body::TakoBody;
+use tako_rs_core::extractors::body::collect_up_to;
 use tako_rs_core::middleware::Middleware;
 use tako_rs_core::middleware::Next;
+use tako_rs_core::responder::Responder;
 use tako_rs_core::router::Mode;
 use tako_rs_core::types::Request;
 use tako_rs_core::types::Response;
@@ -136,7 +137,7 @@ fn base64_decode(s: &str) -> Option<Vec<u8>> {
 
 impl<M: Mode> Middleware<M> for HmacSignature {
   // The `expect`s below cannot fire: every builder sets only a status and a body.
-  fn call(&self, req: Request, next: Next<M>) -> impl Future<Output = Response> + 'static {
+  fn call(&self, mut req: Request, next: Next<M>) -> impl Future<Output = Response> + 'static {
     let header = self.header.clone();
     let secret = self.secret.clone();
     let canonical = self.canonical.clone();
@@ -194,17 +195,11 @@ impl<M: Mode> Middleware<M> for HmacSignature {
           .expect("valid response");
       };
 
-      let (parts, body) = req.into_parts();
-      let limited = http_body_util::Limited::new(body, max_body_bytes);
-      let collected = match limited.collect().await {
-        Ok(c) => c.to_bytes(),
-        Err(_) => {
-          return http::Response::builder()
-            .status(StatusCode::PAYLOAD_TOO_LARGE)
-            .body(TakoBody::empty())
-            .expect("valid response");
-        }
+      let collected = match collect_up_to(&mut req, Some(max_body_bytes)).await {
+        Ok(body) => body,
+        Err(error) => return error.into_response(),
       };
+      let (parts, _) = req.into_parts();
       let canonical_bytes = canonical.as_ref().map_or_else(
         || default_canonical(&parts, &collected, timestamp_header.as_ref()),
         |canonical| canonical(&parts, &collected),

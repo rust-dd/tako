@@ -60,7 +60,7 @@ impl Responder for ProtobufError {
       )
         .into_response(),
       ProtobufError::BodyReadError(err) => {
-        (err.status(), format!("Failed to read request body: {err}")).into_response()
+        err.respond(format!("Failed to read request body: {err}"))
       }
       ProtobufError::ProtobufDecodeError(err) => (
         StatusCode::BAD_REQUEST,

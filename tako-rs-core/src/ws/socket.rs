@@ -19,12 +19,16 @@ use super::CloseCode;
 use super::CloseFrame;
 use super::Error;
 use super::Message;
+use super::ProtocolError;
 use super::protocol::Protocol;
 use super::protocol::State;
 use super::receiver::Limits;
 use super::receiver::MAX_READ_AHEAD;
 use super::runtime::Owner;
 use super::wake::Fanout;
+use crate::extractors::body::BodyReadError;
+use crate::extractors::body::Intake;
+use crate::extractors::body::Terms;
 use crate::router::Locality;
 use crate::router::Shared;
 use crate::server_support::buffers;
@@ -61,12 +65,18 @@ impl Default for Config {
   }
 }
 
+/// Memory a message in progress takes before it counts toward the budget.
+const FREE: usize = buffers::BUFFER;
+
 pub(crate) struct Core {
   io: Option<Upgraded>,
   read_buf: BytesMut,
   write_buf: BytesMut,
   protocol: Protocol,
   config: Config,
+  terms: Terms,
+  /// Set while a message past [`FREE`] waits for its peer.
+  intake: Option<Intake>,
   read_done: bool,
   // Sticky, so a handler that only sends learns of a dead peer on its next send.
   write_failed: Option<io::ErrorKind>,
@@ -86,6 +96,8 @@ impl Core {
       write_buf: BytesMut::new(),
       protocol: Protocol::new(config.limits),
       config,
+      terms: Terms::default(),
+      intake: None,
       read_done: false,
       write_failed: None,
       read_wake: Fanout::new(),
@@ -97,6 +109,12 @@ impl Core {
     }
   }
 
+  /// Puts messages in progress under the budget and pace of the upgrade request.
+  pub(crate) fn under(mut self, terms: Terms) -> Self {
+    self.terms = terms;
+    self
+  }
+
   pub(crate) fn close_if_open(&mut self, code: CloseCode) {
     self.protocol.close_if_open(code);
   }
@@ -104,6 +122,7 @@ impl Core {
   pub(crate) fn terminate(&mut self) {
     self.finished = true;
     self.read_done = true;
+    self.intake = None;
     self.io = None;
     self.read_buf = BytesMut::new();
     self.write_buf = BytesMut::new();
@@ -122,6 +141,9 @@ impl Core {
     loop {
       match self.protocol.decode(&mut self.read_buf) {
         Ok(Some(message)) => {
+          if matches!(message, Message::Text(_) | Message::Binary(_)) {
+            self.intake = None;
+          }
           // Queued now, a pong keeps its place before later replies; a full buffer coalesces it.
           if message.is_ping()
             && (self.write_buf.is_empty() || self.write_buf.len() < self.config.write_buffer_size)
@@ -143,19 +165,53 @@ impl Core {
       if let Poll::Ready(Err(error)) = self.poll_write_out(cx) {
         return self.end(Some(Err(error)));
       }
-      match ready!(self.poll_read_more(cx)) {
+      let Poll::Ready(read) = self.poll_read_more(cx) else {
+        return self.wait(cx);
+      };
+      match read {
         Ok(0) => {
           let reset = self.protocol.eof().err();
           return self.end(reset.map(|error| Err(Error::Protocol(error))));
         }
-        Ok(_) => {}
+        Ok(read) => {
+          if let Some(intake) = &mut self.intake {
+            intake.receive(read);
+          }
+        }
         Err(error) => return self.end(Some(Err(Error::Io(error)))),
       }
     }
   }
 
+  /// Waits for the peer, unless the message in progress takes too much memory or time.
+  fn wait(&mut self, cx: &mut Context<'_>) -> Poll<Option<Result<Message, Error>>> {
+    let unread = match self.read_buf.len() {
+      0 => 0,
+      _ => self.read_buf.capacity(),
+    };
+    let held = self.protocol.held() + unread;
+    if held <= FREE {
+      self.intake = None;
+      return Poll::Pending;
+    }
+    let intake = (self.intake).get_or_insert_with(|| Intake::new(self.terms.clone()));
+    let mut proxy = Context::from_waker(self.read_wake.register(cx));
+    let error = match intake.wait(&mut proxy, held) {
+      Ok(()) => return Poll::Pending,
+      Err(BodyReadError::TooSlow) => ProtocolError::TooSlow,
+      Err(BodyReadError::TooLarge) => ProtocolError::MessageTooLarge {
+        size: held,
+        max: self.config.limits.max_message_size,
+      },
+      Err(_) => ProtocolError::Overloaded,
+    };
+    self.protocol.fail(error);
+    self.end(Some(Err(Error::Protocol(error))))
+  }
+
   fn end(&mut self, last: Option<Result<Message, Error>>) -> Poll<Option<Result<Message, Error>>> {
     self.read_done = true;
+    self.intake = None;
     buffers::give_back(&mut self.read_buf);
     Poll::Ready(last)
   }

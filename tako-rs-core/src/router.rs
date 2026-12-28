@@ -24,6 +24,7 @@
 //! });
 //! ```
 
+mod buffering;
 pub(crate) mod chain;
 mod definition;
 mod dispatch;
@@ -43,6 +44,7 @@ mod request_signals;
 mod state;
 mod timeout;
 
+pub(crate) use buffering::Buffering;
 pub(crate) use chain::Chain;
 pub use definition::Router;
 pub(crate) use dispatch::empty_status_response;

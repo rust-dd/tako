@@ -1,12 +1,11 @@
 use async_graphql::BatchRequest as GqlBatchRequest;
 use async_graphql::http::MultipartOptions;
 use http::StatusCode;
-use http_body_util::BodyExt;
 
 use crate::extractors::FromRequest;
 use crate::extractors::body::BodyLimit;
 use crate::extractors::body::BodyReadError;
-use crate::extractors::body::declared_length;
+use crate::extractors::body::collect_up_to;
 use crate::responder::Responder;
 use crate::types::Request;
 use crate::types::Response;
@@ -32,12 +31,14 @@ impl GraphQLBatchRequest {
 /// Protocol ceiling for POST bodies; the request's [`BodyLimit`] may impose a smaller cap.
 pub const MAX_GRAPHQL_BODY_SIZE: usize = 4 * 1024 * 1024;
 
-/// Rejection of a `GraphQL` HTTP request, answered with a 400, 413 or 415.
+/// Rejection of a `GraphQL` HTTP request, answered with a 400, 408, 413, 415 or 503.
 #[derive(Debug)]
 pub enum GraphQLError {
   BodyRead(String),
   /// The declared or streamed body exceeds [`BodyLimit`] or [`MAX_GRAPHQL_BODY_SIZE`].
   BodyTooLarge,
+  /// The body was over the memory budget or arrived too slowly.
+  Refused(BodyReadError),
   Parse(String),
   UnsupportedMediaType(String),
 }
@@ -59,6 +60,7 @@ impl Responder for GraphQLError {
         "GraphQL body exceeds the configured limit",
       )
         .into_response(),
+      GraphQLError::Refused(error) => error.into_response(),
       GraphQLError::Parse(e) => {
         (StatusCode::BAD_REQUEST, format!("Invalid request: {e}")).into_response()
       }
@@ -123,21 +125,13 @@ async fn read_body_bytes(req: &mut Request) -> Result<bytes::Bytes, GraphQLError
     .map_or(MAX_GRAPHQL_BODY_SIZE, |limit| {
       limit.min(MAX_GRAPHQL_BODY_SIZE)
     });
-  if declared_length(req.headers()).is_some_and(|declared| declared > limit as u64) {
-    return Err(GraphQLError::BodyTooLarge);
-  }
-
-  // `Limited` also caps a chunked body or one whose `Content-Length` lies.
-  let body = std::mem::take(req.body_mut());
-  let limited = http_body_util::Limited::new(body, limit);
-  match limited.collect().await {
-    Ok(c) => Ok(c.to_bytes()),
-    Err(e) => Err(match BodyReadError::from_boxed(e) {
+  collect_up_to(req, Some(limit))
+    .await
+    .map_err(|error| match error {
       BodyReadError::TooLarge => GraphQLError::BodyTooLarge,
       BodyReadError::Read(error) => GraphQLError::BodyRead(error),
-      error @ BodyReadError::InvalidUtf8 => GraphQLError::BodyRead(error.to_string()),
-    }),
-  }
+      error => GraphQLError::Refused(error),
+    })
 }
 
 impl<'a> FromRequest<'a> for GraphQLRequest {

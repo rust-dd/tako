@@ -142,6 +142,59 @@ reports each worker as `Starting`, `Running`, `Stopped` or `Failed`.
 - Under systemd, `Restart=on-failure` restarts a server whose worker failed, and
   `KillSignal=SIGTERM` (the default) triggers the drain.
 
+### Memory budget
+
+Unfinished request bodies and WebSocket messages share a memory budget, so many
+clients that each send a little and then stall cannot fill the server. It is on
+by default and holds 25% of the memory the process may use: the cgroup limit of
+the container, or the machine's memory without one. On systems other than Linux
+that memory is taken as 4 GiB.
+
+`TAKO_MEMORY_BUDGET` changes it without a rebuild:
+
+| Value | Budget |
+| --- | --- |
+| `25%` | That share of the memory the process may use |
+| `512MiB`, `2Gi`, `500MB` | That size |
+| `536870912` | That many bytes |
+| `off` | No budget |
+
+A value it cannot read fails the start of the server. Code comes before the
+variable: `MemoryPool::process().resize(bytes)` changes the size at run time, and
+`router.memory_budget(..)` gives a router another budget altogether.
+
+Each process has a budget of its own. When several share one machine or
+container, set the variable so that their budgets fit together.
+
+A refused body gets `503` with `Retry-After: 1` at once, so a load balancer that
+retries on 503 sends the request to another instance. An instance can also step
+out of rotation before it has to refuse:
+
+```rust
+use tako::StatusCode;
+use tako::budget::MemoryPool;
+use tako::router::Router;
+
+fn main() {
+  let mut router = Router::new();
+  router.get("/ready", || async {
+    let pool = MemoryPool::process();
+    if pool.held() < pool.limit() / 4 * 3 {
+      StatusCode::OK
+    } else {
+      StatusCode::SERVICE_UNAVAILABLE
+    }
+  });
+}
+```
+
+`held()`, `limit()` and `refused()` also make good gauges. For a policy of your
+own, such as a share for each tenant, implement `tako::budget::Budget`; its
+[documentation](https://docs.rs/tako-rs/latest/tako/budget/trait.Budget.html)
+shows one that draws on the process pool. The body limits and the pace that
+clients must keep are described under
+[Body extractors](/docs/v3/extractors/body#memory-budget).
+
 ### Socket activation
 
 With the `socket-activation` feature, `tako::socket_activation::ListenFds`

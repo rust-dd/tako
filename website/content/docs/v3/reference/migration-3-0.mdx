@@ -353,10 +353,20 @@ skipped so the connection stays open; a longer body closes it after the
 response. When the `Content-Length` shows that up front, none of the rest is
 read and the response says `Connection: close`. Buffered extractors answer a
 `Content-Length` over the body limit with `413` before reading any of the body,
-where 2.8 read up to the limit first. A request with a body and `Expect: 100-continue` gets `100 Continue`
-as soon as its head is read. On HTTP/2 an unread body is received and dropped;
+where 2.8 read up to the limit first. A request with a body and
+`Expect: 100-continue` gets `100 Continue` as soon as its head is read. On HTTP/2 an unread body is received and dropped;
 once the response is sent and the stream's flow-control window is used up, the
 stream is reset with `NO_ERROR`.
+
+Unfinished bodies now share a [memory budget](/docs/v3/deployment#memory-budget),
+25% of the memory the process may use, and must arrive at a minimum pace:
+
+- Buffered extractors can answer `503` and `408`, where 2.8 waited for the body
+  without a limit. `TAKO_MEMORY_BUDGET=off` and
+  `router.body_pace(BodyPace::UNLIMITED)` bring that back.
+- `BodyReadError` is `#[non_exhaustive]` and gains `Overloaded` and `TooSlow`.
+  `GrpcError`, `GraphQLError` and `TypedMultipartError` gain `Refused`, which
+  holds one of these.
 
 ## ServerConfig
 
@@ -576,6 +586,9 @@ async fn ticker(req: Request) -> impl Responder {
 - `WebSocket` takes the session's locality as a parameter, `WebSocket<Shared>`
   by default, so code that names the type keeps working.
 - GraphQL subscriptions over WebSocket build with the `compio` feature too.
+- A message in progress counts toward the
+  [memory budget](/docs/v3/deployment#memory-budget). Without room for it the
+  connection closes with 1013, and with 1008 when the message arrives too slowly.
 
 ## Compression
 

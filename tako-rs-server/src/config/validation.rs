@@ -39,7 +39,7 @@ impl From<ServerConfigError> for std::io::Error {
 }
 
 impl ServerConfig {
-  /// Validates limits and deadlines before startup.
+  /// Validates limits and deadlines before startup, and the size in `TAKO_MEMORY_BUDGET`.
   ///
   /// Zero shutdown and handshake deadlines expire immediately; zero disables HTTP/3 idle timeout.
   /// Protocol stream, header, and send-buffer limits may also be zero.
@@ -77,6 +77,9 @@ impl ServerConfig {
         "must fit in a QUIC variable-length integer of milliseconds",
       ));
     }
+
+    tako_rs_core::budget::check_env()
+      .map_err(|reason| ServerConfigError::new(tako_rs_core::budget::MEMORY_BUDGET_ENV, reason))?;
 
     let now = Instant::now();
     for (field, timeout) in [

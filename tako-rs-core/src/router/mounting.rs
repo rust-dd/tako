@@ -139,7 +139,7 @@ impl<M: Mode> Router<M> {
         if configured.scoped_timeout.is_none() && child.timeout.is_some() {
           configured.scoped_timeout = Some(child.clone());
         }
-        configured.body_limit = configured.body_limit.or(child.body_limit);
+        configured.buffering = configured.buffering.within(&child.buffering);
 
         let existing = new_route.middlewares.load_full();
         let mut merged = Vec::with_capacity(existing.len() + 1);

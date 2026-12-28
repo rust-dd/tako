@@ -287,6 +287,12 @@ aggregate `BodyLimit`, so a long-lived stream may carry many bounded messages.
 See [buffered body limits](/docs/v3/extractors/body#buffering-limits) for router,
 nested-router, and middleware precedence.
 
+A partial message counts toward the
+[memory budget](/docs/v3/deployment#memory-budget) while the server waits for the
+rest of it. When there is no room, the call fails with `Unavailable`. A unary
+request that arrives slower than the router's `BodyPace` fails with
+`DeadlineExceeded`; streams may pause for as long as they like.
+
 <Callout type="warn">
 Compressed messages are **not** supported. A request whose compressed-flag byte is
 set is rejected with `Unimplemented`, signalling the client to retry uncompressed.

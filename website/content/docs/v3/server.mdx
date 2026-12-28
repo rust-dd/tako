@@ -354,7 +354,9 @@ fn main() -> Result<(), ServerError> {
 
 An invalid value, such as `max_connections: Some(0)`, makes `start` fail with a
 `ServerError` that holds a `ServerConfigError`, whose `field()` and `reason()`
-name the problem. `ServerConfig::validate()` runs the same check up front.
+name the problem. `ServerConfig::validate()` runs the same check up front. It
+also covers the `TAKO_MEMORY_BUDGET` variable, which sizes the
+[memory budget](/docs/v3/deployment#memory-budget) of request bodies.
 
 With the `http3-qlog` feature, `.h3_qlog_dir(path)` writes one qlog file per
 HTTP/3 connection into an existing directory.

@@ -88,7 +88,7 @@ impl Entries {
   pub const PARAMS: Self = Self(1 << 2);
   /// The router or route state that `State<T>` reads.
   pub const STATE: Self = Self(1 << 3);
-  /// The body limit that body extractors enforce.
+  /// The limit, budget and pace that body extractors enforce.
   pub const BODY_LIMIT: Self = Self(1 << 4);
   /// The route's SIMD JSON mode.
   pub const SIMD_JSON: Self = Self(1 << 5);

@@ -98,7 +98,7 @@ impl Responder for SimdJsonError {
       )
         .into_response(),
       SimdJsonError::BodyReadError(err) => {
-        (err.status(), format!("Failed to read request body: {err}")).into_response()
+        err.respond(format!("Failed to read request body: {err}"))
       }
       SimdJsonError::DeserializationError(err) => (
         StatusCode::BAD_REQUEST,

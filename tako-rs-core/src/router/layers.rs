@@ -7,6 +7,10 @@ use std::time::Duration;
 use super::IntoBoxFuture;
 use super::Mode;
 use super::Router;
+use crate::budget::Budget;
+use crate::budget::MemoryBudget;
+use crate::extractors::body::BodyLimit;
+use crate::extractors::body::BodyPace;
 use crate::handler::BoxHandler;
 use crate::handler::RouteHandler;
 use crate::middleware::Hook;
@@ -38,13 +42,26 @@ impl<M: Mode> Router<M> {
   /// Sets the aggregate body cap for buffered extractors, including unary gRPC,
   /// GraphQL and typed multipart (default: 2 MiB). Protocol-specific caps still apply.
   pub fn body_limit(&mut self, bytes: usize) -> &mut Self {
-    self.body_limit = Some(crate::extractors::body::BodyLimit(Some(bytes)));
+    self.buffering.limit = Some(BodyLimit(Some(bytes)));
     self
   }
 
   /// Disables the shared buffering cap; extractor-specific and streaming limits remain.
   pub fn disable_body_limit(&mut self) -> &mut Self {
-    self.body_limit = Some(crate::extractors::body::BodyLimit(None));
+    self.buffering.limit = Some(BodyLimit(None));
+    self
+  }
+
+  /// Puts `budget` in place of [`MemoryPool::process`](crate::budget::MemoryPool::process) for
+  /// the bodies and WebSocket messages of this router's routes.
+  pub fn memory_budget(&mut self, budget: impl Budget) -> &mut Self {
+    self.buffering.set_budget(MemoryBudget::new(budget));
+    self
+  }
+
+  /// Sets how slowly clients may send the bodies that extractors buffer.
+  pub fn body_pace(&mut self, pace: BodyPace) -> &mut Self {
+    self.buffering.pace = Some(pace);
     self
   }
 
