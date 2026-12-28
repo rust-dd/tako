@@ -56,12 +56,7 @@ pub(crate) async fn worker_loop(inner: Arc<QueueInner>) {
 
     let Some(pending_job) = job else {
       if let Some(deadline) = deadline {
-        #[cfg(not(feature = "compio"))]
-        let sleep = tokio::time::sleep_until(tokio::time::Instant::from_std(deadline));
-        #[cfg(feature = "compio")]
-        let sleep = compio::time::sleep_until(deadline);
-        let sleep = std::pin::pin!(sleep);
-        let _ = futures_util::future::select(notified, sleep).await;
+        let _ = futures_util::future::select(notified, crate::rt::sleep_until(deadline)).await;
       } else {
         notified.await;
       }

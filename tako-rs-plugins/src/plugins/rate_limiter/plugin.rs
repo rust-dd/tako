@@ -192,29 +192,15 @@ impl TakoPlugin for RateLimiterPlugin {
       let purge_after = idle_retention(&self.cfg);
       let interval = (purge_after / 2).min(Duration::from_secs(300));
 
-      #[cfg(not(feature = "compio"))]
-      tokio::spawn(async move {
-        let mut tick = tokio::time::interval(interval);
+      tako_rs_core::rt::spawn(async move {
         loop {
-          tick.tick().await;
+          tako_rs_core::rt::sleep(interval).await;
           let Some(store) = store.upgrade() else {
             break;
           };
           evict_stale(&store, purge_after).await;
         }
       });
-
-      #[cfg(feature = "compio")]
-      compio::runtime::spawn(async move {
-        loop {
-          compio::time::sleep(interval).await;
-          let Some(store) = store.upgrade() else {
-            break;
-          };
-          evict_stale(&store, purge_after).await;
-        }
-      })
-      .detach();
     }
 
     Ok(())

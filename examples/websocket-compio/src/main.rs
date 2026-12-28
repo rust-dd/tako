@@ -39,7 +39,7 @@ pub async fn ws_count(req: Request) -> impl Responder {
       if ws.send(Message::text(format!("count: {count}"))).await.is_err() {
         break;
       }
-      compio::time::sleep(Duration::from_secs(1)).await;
+      tako::time::sleep(Duration::from_secs(1)).await;
     }
   })
 }

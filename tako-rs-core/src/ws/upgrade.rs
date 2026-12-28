@@ -295,6 +295,7 @@ where
   }
 }
 
+/// On compio the handler stays on the connection's thread and need not be `Send`.
 #[cfg(feature = "compio")]
 impl<H, Fut> Responder for WebSocketUpgrade<H, Fut>
 where

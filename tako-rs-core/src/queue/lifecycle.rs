@@ -95,10 +95,7 @@ impl QueueInner {
         };
         completion.finish(result);
       };
-      #[cfg(not(feature = "compio"))]
-      tokio::spawn(task);
-      #[cfg(feature = "compio")]
-      compio::runtime::spawn(task).detach();
+      crate::rt::spawn(task);
     }
   }
 
@@ -151,12 +148,7 @@ impl QueueInner {
   pub(crate) async fn shutdown_workers(&self, timeout: Duration) -> Result<(), QueueRunError> {
     self.trigger();
     let completed = std::pin::pin!(self.worker_result());
-    let deadline = std::pin::pin!(async {
-      #[cfg(not(feature = "compio"))]
-      tokio::time::sleep(timeout).await;
-      #[cfg(feature = "compio")]
-      compio::time::sleep(timeout).await;
-    });
+    let deadline = crate::rt::sleep(timeout);
     match futures_util::future::select(completed, deadline).await {
       Either::Left((result, _)) => result,
       Either::Right(_) => {
