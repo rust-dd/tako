@@ -1,7 +1,6 @@
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
-use std::time::Instant;
 
 use anyhow::Result;
 use http::StatusCode;
@@ -11,15 +10,17 @@ use tako_rs_core::router::Mode;
 use tako_rs_core::router::Router;
 use tako_rs_core::types::Request;
 
-use super::algorithm::Buckets;
 use super::algorithm::MemoryLimit;
 use super::algorithm::RateLimiterLayer;
 use super::config::Algorithm;
 use super::config::Config;
 use super::config::KeyFn;
 use super::config::UnkeyedBehavior;
+use super::key::BucketKey;
 use super::key::Peer;
 use crate::stores::RateLimitStore;
+use crate::stores::quota::Buckets;
+use crate::stores::quota::Quota;
 use crate::stores::runtime;
 
 #[cfg(test)]
@@ -140,11 +141,17 @@ impl RateLimiterBuilder {
       self.cfg.max_requests > 0,
       "RateLimiter::max_requests must be > 0 (zero cap silently denies every request)"
     );
+    let interval_secs = self.cfg.refill_interval_ms as f64 / 1_000.0;
+    let quota = Quota {
+      limit: self.cfg.max_requests,
+      per_sec: f64::from(self.cfg.refill_rate) / interval_secs,
+      resets_whole: self.cfg.algorithm == Algorithm::Gcra,
+    };
     RateLimiterPlugin {
       cfg: self.cfg,
       backend: self.backend,
       key_fn: self.key_fn,
-      store: Arc::default(),
+      store: Arc::new(Buckets::new(quota)),
       task_started: Arc::new(AtomicBool::new(false)),
     }
   }
@@ -156,7 +163,7 @@ impl RateLimiterBuilder {
 pub struct RateLimiterPlugin {
   cfg: Config,
   key_fn: Option<KeyFn>,
-  store: Arc<Buckets>,
+  store: Arc<Buckets<BucketKey>>,
   backend: Option<Arc<dyn RateLimitStore>>,
   task_started: Arc<AtomicBool>,
 }
@@ -188,33 +195,20 @@ where
   }
 }
 
-/// Starts the task that evicts idle buckets. Only requests call this: a router may be set up
+/// How often the keys that have their whole burst again are dropped.
+const EVICTION: Duration = Duration::from_secs(150);
+
+/// Starts the task that evicts such keys. Only requests call this: a router may be set up
 /// before there is a runtime.
-pub(super) fn start_janitor(buckets: &Arc<Buckets>, cfg: &Config) {
+pub(super) fn start_janitor(buckets: &Arc<Buckets<BucketKey>>) {
   let buckets = Arc::downgrade(buckets);
-  let purge_after = idle_retention(cfg);
-  let interval = (purge_after / 2).min(Duration::from_secs(300));
   runtime::spawn(async move {
     loop {
-      runtime::sleep(interval).await;
+      runtime::sleep(EVICTION).await;
       let Some(buckets) = buckets.upgrade() else {
         break;
       };
-      evict_stale(&buckets, purge_after).await;
+      buckets.evict().await;
     }
   });
-}
-
-fn idle_retention(cfg: &Config) -> Duration {
-  // Evicting before the full burst can refill would reset an exhausted quota too early.
-  Duration::from_millis(cfg.refill_interval_ms)
-    .saturating_mul(cfg.max_requests.div_ceil(cfg.refill_rate))
-    .max(Duration::from_secs(300))
-}
-
-async fn evict_stale(store: &Buckets, purge_after: Duration) {
-  let now = Instant::now();
-  store
-    .retain_async(|_, mutex| now.saturating_duration_since(mutex.lock().last_refill) < purge_after)
-    .await;
 }

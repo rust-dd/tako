@@ -4,52 +4,75 @@ use tako_rs_core::router::Router;
 use crate::plugins::metrics::MetricsPlugin;
 
 pub mod opentelemetry_backend {
+  use std::mem;
+  use std::sync::Arc;
+
   use opentelemetry::KeyValue;
   use opentelemetry::metrics::Counter;
   use opentelemetry::metrics::Meter;
   use tako_rs_core::router::Completed;
   use tako_rs_core::signals::Signal;
 
-  use super::super::recorder::method_label;
+  use super::super::counts::Counts;
   use super::super::recorder::route_label;
   use super::super::recorder::transport_label;
   use crate::plugins::metrics::MetricsBackend;
 
   /// Counters only: unlike the Prometheus backend it records no latency histogram.
   pub struct OtelMetricsBackend {
-    http_requests_total: Counter<u64>,
-    http_route_requests_total: Counter<u64>,
+    requests: Arc<Counts<u64>>,
     connections_opened_total: Counter<u64>,
     connections_closed_total: Counter<u64>,
   }
 
   impl OtelMetricsBackend {
     pub fn new(meter: Meter) -> Self {
-      let http_requests_total = meter.u64_counter("tako_http_requests_total").build();
-      let http_route_requests_total = meter.u64_counter("tako_route_requests_total").build();
+      let requests = Arc::new(Counts::default());
+      flush_on_export(&meter, Arc::clone(&requests));
       let connections_opened_total = meter.u64_counter("tako_connections_opened_total").build();
       let connections_closed_total = meter.u64_counter("tako_connections_closed_total").build();
 
       Self {
-        http_requests_total,
-        http_route_requests_total,
+        requests,
         connections_opened_total,
         connections_closed_total,
       }
     }
   }
 
+  /// Hands the SDK's counters what the threads counted, just before each export reads them.
+  fn flush_on_export(meter: &Meter, requests: Arc<Counts<u64>>) {
+    let total = meter.u64_counter("tako_http_requests_total").build();
+    let by_route = meter.u64_counter("tako_route_requests_total").build();
+    let flush = move || {
+      requests.for_each_thread(|thread| {
+        for (route, series) in thread.iter_mut() {
+          let count = mem::take(&mut series.value);
+          if count == 0 {
+            continue;
+          }
+          let labels = [
+            KeyValue::new("method", series.method.to_string()),
+            KeyValue::new("route", route_label(route).to_owned()),
+            KeyValue::new("status", series.status.as_str().to_owned()),
+          ];
+          total.add(count, &labels);
+          if route.is_some() {
+            by_route.add(count, &labels);
+          }
+        }
+      });
+    };
+    // It observes nothing, so it is never exported: only its callback is of use.
+    meter
+      .u64_observable_counter("tako_requests_flush")
+      .with_callback(move |_| flush())
+      .build();
+  }
+
   impl MetricsBackend for OtelMetricsBackend {
     fn on_request_completed(&self, request: &Completed<'_>) {
-      let labels = [
-        KeyValue::new("method", method_label(request).to_owned()),
-        KeyValue::new("route", route_label(request.route).to_owned()),
-        KeyValue::new("status", request.status.as_str().to_owned()),
-      ];
-      self.http_requests_total.add(1, &labels);
-      if request.route.is_some() {
-        self.http_route_requests_total.add(1, &labels);
-      }
+      self.requests.record(request, || 0, |count| *count += 1);
     }
 
     fn on_connection_opened(&self, signal: &Signal) {
