@@ -156,10 +156,14 @@ pub async fn collect_up_to(
       Ok(bytes)
     };
   }
-  if declared_length(req.headers()).is_some_and(|declared| declared > limit as u64) {
+  let declared = declared_length(req.headers()).unwrap_or(0);
+  if declared > limit as u64 {
     return Err(BodyReadError::TooLarge);
   }
-  let mut parts = Parts::default();
+  let mut parts = Parts {
+    declared: declared as usize,
+    ..Parts::default()
+  };
   // Boxed, as most bodies never wait and every handler's future would carry the room for it.
   let mut intake = None::<Box<Intake>>;
   loop {
@@ -193,20 +197,33 @@ pub async fn collect_up_to(
   }
 }
 
+/// Room for a whole body of declared length is taken once this fraction of it has arrived.
+const PROOF: usize = 2;
+
 /// A body's frames until it is whole. Small ones are copied into shared blocks: kept apart, a
 /// body in tiny chunks costs a handle per frame and pins the buffers they were cut from.
 #[derive(Default)]
 struct Parts {
+  /// The length the client declared, 0 if it did not. A body of several large frames is then
+  /// copied as it arrives, into one buffer, while the bytes are still in the CPU's cache.
+  declared: usize,
+  one: BytesMut,
   whole: Vec<Bytes>,
   small: BytesMut,
   len: usize,
-  /// Memory the parts take, which is more than `len` while a block has room left.
+  /// Memory the parts take, which is more than `len` while a small block has room left.
   held: usize,
 }
 
 impl Parts {
   fn push(&mut self, data: Bytes) {
     self.len += data.len();
+    let proven = self.len > SMALL_FRAME.max(data.len())
+      && (self.declared / PROOF..=self.declared).contains(&self.len);
+    if proven || self.one.capacity() > 0 {
+      self.append(&data);
+      return;
+    }
     if data.len() < SMALL_FRAME && self.small.capacity() - self.small.len() >= data.len() {
       self.small.extend_from_slice(&data);
       return;
@@ -225,7 +242,24 @@ impl Parts {
     }
   }
 
+  /// Adds `data` to the one buffer, after what came before it was made.
+  fn append(&mut self, data: &[u8]) {
+    if self.one.capacity() == 0 {
+      self.one = BytesMut::with_capacity(self.declared);
+      for part in self.whole.drain(..) {
+        self.one.extend_from_slice(&part);
+      }
+      self.one.extend_from_slice(&std::mem::take(&mut self.small));
+    }
+    self.one.extend_from_slice(data);
+    // What has not arrived is untouched memory, which costs nothing yet.
+    self.held = self.one.len();
+  }
+
   fn finish(mut self) -> Bytes {
+    if !self.one.is_empty() {
+      return self.one.freeze();
+    }
     if !self.small.is_empty() {
       self.whole.push(self.small.freeze());
     }

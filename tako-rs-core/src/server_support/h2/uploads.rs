@@ -50,11 +50,15 @@ impl Uploads {
       return;
     };
     let consumed = upload.sender.take_consumed(upload.wake.arm());
+    let abandoned = upload.sender.is_abandoned();
+    // Before the release, which would let the client send more of it.
+    if abandoned {
+      engine.stop_receiving(stream_id);
+    }
     if consumed > 0 {
       engine.release(stream_id, consumed);
     }
-    if upload.sender.is_abandoned() {
-      engine.stop_receiving(stream_id);
+    if abandoned {
       self.open.remove(&stream_id);
     }
   }
