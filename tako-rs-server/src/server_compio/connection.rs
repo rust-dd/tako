@@ -2,6 +2,7 @@
 
 use std::net::SocketAddr;
 use std::sync::Arc;
+#[cfg(feature = "proxy-protocol")]
 use std::time::Duration;
 
 use compio::io::AsyncRead;

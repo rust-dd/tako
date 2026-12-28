@@ -27,9 +27,12 @@ mod balance;
 mod config;
 #[cfg(not(feature = "compio"))]
 mod conn;
+#[cfg(feature = "compio")]
+mod conn_compio;
 mod error;
 mod handle;
 mod listener;
+mod options;
 mod protocol;
 mod readiness;
 mod shutdown;
@@ -56,9 +59,9 @@ pub use crate::readiness::PerThreadReadiness;
 pub use crate::readiness::PerThreadWorkerState;
 pub use crate::shutdown::PerThreadShutdown;
 #[cfg(not(feature = "compio"))]
-use crate::worker::worker_main;
+use crate::worker::worker_main as run_worker;
 #[cfg(feature = "compio")]
-use crate::worker_compio::worker_main_compio;
+use crate::worker_compio::worker_main_compio as run_worker;
 
 /// Runs until Ctrl+C, SIGTERM or worker failure, then drains and reports the terminal result.
 pub fn serve_per_thread(addr: &str, router: Router, cfg: PerThreadConfig) -> io::Result<()> {
@@ -72,14 +75,7 @@ pub fn spawn_per_thread(
   router: Router,
   cfg: PerThreadConfig,
 ) -> io::Result<(Vec<std::thread::JoinHandle<()>>, PerThreadShutdown)> {
-  #[cfg(not(feature = "compio"))]
-  {
-    spawn_workers(addr, router, cfg, worker_main, Protocol::Http1)
-  }
-  #[cfg(feature = "compio")]
-  {
-    spawn_workers(addr, router, cfg, worker_main_compio, Protocol::Http1)
-  }
+  spawn_workers(addr, router, cfg, run_worker, Protocol::Http1)
 }
 
 /// Starts supervised workers. Validation and thread creation errors return directly;
@@ -94,27 +90,27 @@ pub fn spawn_per_thread_supervised(
 }
 
 /// [`serve_per_thread`] speaking HTTP/2 with prior knowledge (h2c) on every connection.
-#[cfg(all(feature = "http2", not(feature = "compio")))]
+#[cfg(feature = "http2")]
 #[cfg_attr(docsrs, doc(cfg(feature = "http2")))]
 pub fn serve_per_thread_h2c(addr: &str, router: Router, cfg: PerThreadConfig) -> io::Result<()> {
   wait_for_shutdown(spawn_per_thread_h2c_supervised(addr, router, cfg)?)
 }
 
 /// [`spawn_per_thread_supervised`] speaking HTTP/2 with prior knowledge (h2c).
-#[cfg(all(feature = "http2", not(feature = "compio")))]
+#[cfg(feature = "http2")]
 #[cfg_attr(docsrs, doc(cfg(feature = "http2")))]
 pub fn spawn_per_thread_h2c_supervised(
   addr: &str,
   router: Router,
   cfg: PerThreadConfig,
 ) -> io::Result<PerThreadHandle> {
-  let (workers, shutdown) = spawn_workers(addr, router, cfg, worker_main, Protocol::H2c)?;
+  let (workers, shutdown) = spawn_workers(addr, router, cfg, run_worker, Protocol::H2c)?;
   Ok(PerThreadHandle::new(workers, shutdown))
 }
 
 /// [`serve_per_thread`] over TLS. ALPN `h2` gets HTTP/2, which needs the `http2` feature;
 /// any other protocol gets HTTP/1.1 with WebSocket upgrades.
-#[cfg(all(feature = "tls", not(feature = "compio")))]
+#[cfg(feature = "tls")]
 #[cfg_attr(docsrs, doc(cfg(feature = "tls")))]
 pub fn serve_per_thread_tls(
   addr: &str,
@@ -126,7 +122,7 @@ pub fn serve_per_thread_tls(
 }
 
 /// [`spawn_per_thread_supervised`] over TLS; see [`serve_per_thread_tls`].
-#[cfg(all(feature = "tls", not(feature = "compio")))]
+#[cfg(feature = "tls")]
 #[cfg_attr(docsrs, doc(cfg(feature = "tls")))]
 pub fn spawn_per_thread_tls_supervised(
   addr: &str,
@@ -140,7 +136,7 @@ pub fn spawn_per_thread_tls_supervised(
       "ALPN offers h2 but the `http2` feature is off",
     ));
   }
-  let (workers, shutdown) = spawn_workers(addr, router, cfg, worker_main, Protocol::Tls(tls))?;
+  let (workers, shutdown) = spawn_workers(addr, router, cfg, run_worker, Protocol::Tls(tls))?;
   Ok(PerThreadHandle::new(workers, shutdown))
 }
 
@@ -161,6 +157,7 @@ type WorkerFn = fn(
   std::sync::Arc<Router>,
   PerThreadConfig,
   PerThreadShutdown,
+  Protocol,
 ) -> Result<(), PerThreadError>;
 
 fn spawn_workers(
@@ -209,8 +206,7 @@ fn spawn_workers(
         }
         #[cfg(feature = "compio")]
         {
-          let _ = protocol;
-          worker(id, addr, router, cfg, worker_shutdown.clone())
+          worker(id, addr, router, cfg, worker_shutdown.clone(), protocol)
         }
       }));
 

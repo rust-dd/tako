@@ -4,13 +4,13 @@ use std::time::Duration;
 
 use tako_rs_core::conn_info::ConnInfo;
 use tako_rs_core::router::Router;
-use tako_rs_core::server_support::H1Options;
 use tako_rs_core::server_support::ShutdownSignal;
 use tako_rs_core::server_support::UpgradeRegistry;
 use tako_rs_core::server_support::serve_h1;
 use tokio::io::AsyncRead;
 use tokio::io::AsyncWrite;
 
+use crate::options::h1_options;
 use crate::protocol::WorkerProtocol;
 
 /// One accepted connection and the worker state it is served with.
@@ -69,15 +69,6 @@ where
   }
 }
 
-/// A worker's HTTP/1.1 settings; `idle_timeout` comes from the header read timeout.
-fn h1_options(idle_timeout: Option<Duration>, upgrades: UpgradeRegistry) -> H1Options {
-  H1Options {
-    idle_timeout: idle_timeout.filter(|timeout| !timeout.is_zero()),
-    upgrades: Some(upgrades),
-    ..H1Options::default()
-  }
-}
-
 /// Serves an HTTP/2 connection on tako's engine.
 #[cfg(feature = "http2")]
 async fn serve_h2<S>(
@@ -90,10 +81,7 @@ async fn serve_h2<S>(
 ) where
   S: AsyncRead + AsyncWrite + Unpin,
 {
-  let options = tako_rs_core::server_support::H2Options {
-    idle_timeout: idle_timeout.filter(|timeout| !timeout.is_zero()),
-    ..Default::default()
-  };
+  let options = crate::options::h2_options(idle_timeout);
   if let Err(err) =
     tako_rs_core::server_support::serve_h2(io, router, info, options, stopping).await
   {

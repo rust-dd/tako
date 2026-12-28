@@ -1,5 +1,4 @@
 use std::sync::Arc;
-use std::time::Duration;
 
 use bytes::Bytes;
 use tako_rs_core::conn_info::ConnInfo;
@@ -10,9 +9,8 @@ use tokio::io::AsyncWrite;
 use tokio_rustls::TlsAcceptor;
 
 use super::Conn;
-
-/// The multi-thread `Server`'s default handshake deadline.
-const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
+use crate::options::HANDSHAKE_TIMEOUT;
+use crate::options::h1_options;
 
 pub(super) async fn serve<S>(acceptor: TlsAcceptor, conn: Conn<S>)
 where
@@ -61,7 +59,7 @@ where
     return;
   }
 
-  let options = super::h1_options(header_read_timeout, upgrades);
+  let options = h1_options(header_read_timeout, upgrades);
   let info = ConnInfo::h1_tls(peer, tls);
   if let Err(err) = serve_h1(stream, &router, info, options, stopping).await {
     tracing::debug!("worker {worker_id}: TLS connection error: {err}");

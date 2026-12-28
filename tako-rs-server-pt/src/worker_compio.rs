@@ -3,13 +3,14 @@ use std::io;
 use std::net::SocketAddr;
 use std::time::Duration;
 
-use tako_rs_core::conn_info::ConnInfo;
 use tako_rs_core::router::Router;
 
 use crate::PerThreadError;
 use crate::PerThreadErrorKind;
 use crate::config::PerThreadConfig;
+use crate::conn_compio::Conn;
 use crate::listener::bind_reuseport_compio;
+use crate::protocol::Protocol;
 use crate::shutdown::PerThreadShutdown;
 
 fn compio_accept_backoff() -> Duration {
@@ -22,18 +23,17 @@ pub(crate) fn worker_main_compio(
   router: std::sync::Arc<Router>,
   cfg: PerThreadConfig,
   shutdown: PerThreadShutdown,
+  protocol: Protocol,
 ) -> Result<(), PerThreadError> {
+  use std::rc::Rc;
   use std::sync::Arc;
 
-  use cyper_core::HyperStream;
   use futures_util::FutureExt;
   use futures_util::StreamExt;
-  use tako_rs_core::server_support::H1Options;
-  use tako_rs_core::server_support::Leased;
   use tako_rs_core::server_support::ShutdownSignal;
   use tako_rs_core::server_support::UpgradeSupervisor;
-  use tako_rs_core::server_support::serve_h1_with;
-  use tokio_util::compat::FuturesAsyncReadCompatExt;
+
+  let protocol = Rc::new(protocol.for_worker());
 
   #[cfg(feature = "affinity")]
   if cfg.pin_to_core {
@@ -156,22 +156,19 @@ pub(crate) fn worker_main_compio(
       } else {
         None
       };
-      let io = Leased::new(HyperStream::new_plain(stream).compat(), permit);
-      let options = H1Options {
-        idle_timeout: cfg.header_read_timeout.filter(|timeout| !timeout.is_zero()),
-        upgrades: Some(upgrades.registry()),
-        ..H1Options::default()
+      let conn = Conn {
+        stream,
+        permit,
+        peer,
+        router: Arc::clone(&router),
+        upgrades: upgrades.registry(),
+        stopping: Arc::clone(&stopping),
+        header_read_timeout: cfg.header_read_timeout,
+        worker_id,
       };
-      let router = Arc::clone(&router);
-      let stopping = Arc::clone(&stopping);
-
+      let protocol = Rc::clone(&protocol);
       connections.push(compio::runtime::spawn(async move {
-        let info = ConnInfo::tcp(peer);
-        if let Err(err) =
-          serve_h1_with(io, &router, info, options, stopping, compio::time::sleep).await
-        {
-          tracing::debug!("worker {worker_id}: connection error: {err}");
-        }
+        protocol.serve(conn).await;
       }));
       while connections.next().now_or_never().flatten().is_some() {}
     }

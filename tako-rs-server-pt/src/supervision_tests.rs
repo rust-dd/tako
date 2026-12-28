@@ -55,7 +55,7 @@ async fn post_startup_panic_clears_readiness_and_reports_before_peers_finish() {
       Ok(())
     },
     #[cfg(feature = "compio")]
-    |id, _, router, _, shutdown| {
+    |id, _, router, _, shutdown, _| {
       post_startup_panic(id, router, shutdown);
       Ok(())
     },
@@ -105,7 +105,7 @@ async fn startup_and_io_failures_reach_every_result_observer() {
       #[cfg(not(feature = "compio"))]
       |id, _, router, _, _, _, _| injected_error(id, router),
       #[cfg(feature = "compio")]
-      |id, _, router, _, _| injected_error(id, router),
+      |id, _, router, _, _, _| injected_error(id, router),
       crate::protocol::Protocol::Http1,
     )
     .unwrap();
@@ -143,7 +143,7 @@ async fn unexpected_return_is_a_terminal_failure() {
     #[cfg(not(feature = "compio"))]
     |_, _, _, _, _, _, _| Ok(()),
     #[cfg(feature = "compio")]
-    |_, _, _, _, _| Ok(()),
+    |_, _, _, _, _, _| Ok(()),
     crate::protocol::Protocol::Http1,
   )
   .unwrap();
@@ -169,7 +169,7 @@ fn serving_returns_worker_failure_without_waiting_for_an_os_signal() {
     #[cfg(not(feature = "compio"))]
     |_, _, _, _, _, _, _| panic!("failed server worker"),
     #[cfg(feature = "compio")]
-    |_, _, _, _, _| panic!("failed server worker"),
+    |_, _, _, _, _, _| panic!("failed server worker"),
     crate::protocol::Protocol::Http1,
   )
   .unwrap();
@@ -203,7 +203,7 @@ async fn one_failed_bind_does_not_stop_a_listening_worker() {
     #[cfg(not(feature = "compio"))]
     |id, _, _, _, shutdown, _, _| bind_or_wait(id, shutdown),
     #[cfg(feature = "compio")]
-    |id, _, _, _, shutdown| bind_or_wait(id, shutdown),
+    |id, _, _, _, shutdown, _| bind_or_wait(id, shutdown),
     crate::protocol::Protocol::Http1,
   )
   .unwrap();
@@ -254,7 +254,7 @@ async fn worker_panic_cancels_its_peers() {
       Ok(())
     },
     #[cfg(feature = "compio")]
-    |id, _, _, _, shutdown| {
+    |id, _, _, _, shutdown, _| {
       panic_or_wait(id, shutdown);
       Ok(())
     },
@@ -293,7 +293,7 @@ async fn panic_before_bind_wakes_readiness_waiters() {
     #[cfg(not(feature = "compio"))]
     |_, _, _, _, _, _, _| panic!("startup panic"),
     #[cfg(feature = "compio")]
-    |_, _, _, _, _| panic!("startup panic"),
+    |_, _, _, _, _, _| panic!("startup panic"),
     crate::protocol::Protocol::Http1,
   )
   .unwrap();
