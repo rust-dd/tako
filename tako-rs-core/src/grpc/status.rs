@@ -109,7 +109,7 @@ impl GrpcStatus {
   }
 
   pub(crate) fn write_trailers(&self) -> HeaderMap {
-    let mut t = HeaderMap::new();
+    let mut t = crate::recycle::take_headers();
     t.insert(GRPC_STATUS, self.code.header_value());
     if let Some(msg) = self.message.as_deref()
       && let Ok(v) = http::HeaderValue::from_str(&percent_encode_grpc_message(msg))

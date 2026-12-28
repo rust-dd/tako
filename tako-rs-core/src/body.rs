@@ -120,6 +120,17 @@ impl TakoBody {
     }
   }
 
+  /// The frames of a `Full` or [`with_trailers`](Self::with_trailers) body, which a connection
+  /// sends at once; any other body comes back.
+  #[cfg(feature = "http2")]
+  pub(crate) fn into_in_memory(self) -> Result<InMemory, Self> {
+    match self.0 {
+      BodyInner::Full(_) => Ok(InMemory::Data(self.into_full_bytes().unwrap_or_default())),
+      BodyInner::Trailed(data, trailers) => Ok(InMemory::Trailed(data, trailers)),
+      inner => Err(Self(inner)),
+    }
+  }
+
   /// The trailers of a [`with_trailers`](Self::with_trailers) body not yet sent.
   pub(crate) fn trailers_mut(&mut self) -> Option<&mut http::HeaderMap> {
     match &mut self.0 {
@@ -207,6 +218,13 @@ impl TakoBody {
   pub fn empty() -> Self {
     Self(BodyInner::Empty(Empty::new()))
   }
+}
+
+/// The frames of a body already in memory.
+#[cfg(feature = "http2")]
+pub(crate) enum InMemory {
+  Data(Bytes),
+  Trailed(Option<Bytes>, Option<http::HeaderMap>),
 }
 
 impl Default for TakoBody {

@@ -251,7 +251,8 @@ impl Settings {
       proxy_read_timeout: config.proxy_read_timeout,
       #[cfg(feature = "tls")]
       tls_handshake_timeout: config.tls_handshake_timeout,
-      alt_svc,
+      // Every response clones the value; a copy per worker keeps its count off a shared line.
+      alt_svc: alt_svc.and_then(|value| http::HeaderValue::from_bytes(value.as_bytes()).ok()),
     }
   }
 }

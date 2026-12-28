@@ -29,9 +29,16 @@ use http::request::Parts;
 /// Whether `Content-Type` is `application/json` or an `application/*+json` type.
 #[doc(hidden)]
 pub fn is_json_content_type(headers: &http::HeaderMap) -> bool {
-  headers
-    .get(http::header::CONTENT_TYPE)
-    .and_then(|v| v.to_str().ok())
+  let Some(value) = headers.get(http::header::CONTENT_TYPE) else {
+    return false;
+  };
+  // The common exact value skips the MIME parse, which allocates a lowercased copy.
+  if value.as_bytes().eq_ignore_ascii_case(b"application/json") {
+    return true;
+  }
+  value
+    .to_str()
+    .ok()
     .and_then(|ct| ct.parse::<mime_guess::Mime>().ok())
     .is_some_and(|mime| {
       mime.type_() == "application"

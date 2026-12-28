@@ -1,6 +1,4 @@
 use bytes::BufMut;
-#[cfg(feature = "http2")]
-use bytes::Bytes;
 use bytes::BytesMut;
 use http::HeaderMap;
 use http::HeaderName;
@@ -42,21 +40,6 @@ pub fn build(head: &mut RequestHead, body: TakoBody, version: Version) -> Option
 /// Request trailers; fields that do not parse are dropped.
 pub fn trailers(fields: Vec<Field>) -> HeaderMap {
   headers(fields.into_iter()).unwrap_or_default()
-}
-
-/// Response trailers as the engine queues them.
-#[cfg(feature = "http2")]
-pub(super) fn trailer_fields(map: &HeaderMap) -> Vec<(Bytes, Bytes, bool)> {
-  map
-    .iter()
-    .map(|(name, value)| {
-      (
-        Bytes::copy_from_slice(name.as_str().as_bytes()),
-        Bytes::copy_from_slice(value.as_bytes()),
-        value.is_sensitive(),
-      )
-    })
-    .collect()
 }
 
 fn headers(fields: impl ExactSizeIterator<Item = Field>) -> Option<HeaderMap> {

@@ -12,14 +12,9 @@ use std::task::ready;
 use std::time::Duration;
 
 use bytes::Bytes;
-use futures_util::StreamExt;
-use futures_util::future::AbortHandle;
-use futures_util::future::Abortable;
-use futures_util::future::Aborted;
-use futures_util::stream::FuturesUnordered;
+use http::HeaderMap;
 use http::header::DATE;
 use http_body::Body;
-use pin_project_lite::pin_project;
 use tako_rs_proto::h2::Reason;
 use tako_rs_proto::h2::conn::Config;
 use tako_rs_proto::h2::conn::Connection;
@@ -32,7 +27,6 @@ use tokio::io::AsyncWrite;
 use super::Graceful;
 use super::ShutdownSignal;
 use super::guard;
-use super::guard::internal_error;
 use super::request;
 use super::wire::Idle;
 use super::wire::Linger;
@@ -43,9 +37,14 @@ use super::wire::WRITE_HIGH_WATER;
 use super::wire::Writer;
 use super::wire::poll_read;
 use crate::body::BodySender;
+use crate::body::InMemory;
 use crate::body::TakoBody;
 use crate::types::Request;
 use crate::types::Response;
+
+mod handlers;
+
+use handlers::Handlers;
 
 /// HTTP/2 limits of [`super::serve_connection`].
 #[derive(Debug, Clone, Copy)]
@@ -87,16 +86,9 @@ where
   Graceful::new(driver, Driver::graceful_shutdown, stopping).await
 }
 
-/// Where a stream's handler future lives; emptied, it serves a later stream.
-type Slot<F> = Pin<Box<Option<F>>>;
-
 /// Streams by ID, as `StreamMap` keys them.
 type StreamSet = HashSet<u32, BuildHasherDefault<IdHasher>>;
 
-/// Empty slots a connection keeps for its next streams.
-const SPARE_SLOTS: usize = 32;
-
-const HANDLER: &str = "HTTP/2 request handler";
 const BODY: &str = "HTTP/2 response body";
 
 /// Moves out of `events` each request body that came whole, in one DATA frame, in the same
@@ -129,51 +121,12 @@ fn take_whole_bodies(events: &mut [Event], open: &mut StreamSet, whole: &mut Str
   open.clear();
 }
 
-/// A handler still running after its first poll.
-struct Running<F>(Slot<F>);
-
-impl<F: Future<Output = Response>> Future for Running<F> {
-  type Output = Response;
-
-  fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Response> {
-    match self.0.as_mut().as_pin_mut() {
-      Some(future) => guard::poll(HANDLER, future, cx)
-        .map(|answer| answer.unwrap_or_else(|guard::Panicked| internal_error())),
-      None => Poll::Pending,
-    }
-  }
-}
-
-pin_project! {
-  /// A handler future that remembers its stream.
-  struct Tagged<F> {
-    id: u32,
-    #[pin]
-    future: Abortable<F>,
-  }
-}
-
-impl<F: Future> Future for Tagged<F> {
-  type Output = (u32, Result<F::Output, Aborted>);
-
-  fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-    let this = self.project();
-    let output = ready!(this.future.poll(cx));
-    Poll::Ready((*this.id, output))
-  }
-}
-
 struct Driver<S, M, F> {
   io: S,
   engine: Connection,
   start: M,
   events: Vec<Event>,
-  /// Handlers of this batch whose request bodies may still be in it, not yet polled.
-  fresh: Vec<(u32, Slot<F>)>,
-  /// Handlers that did not finish on their first poll.
-  handlers: FuturesUnordered<Tagged<Running<F>>>,
-  spare: Vec<Slot<F>>,
-  aborts: StreamMap<AbortHandle>,
+  handlers: Handlers<F>,
   uploads: StreamMap<BodySender>,
   /// Streams whose head the batch holds and whose body has not shown up in it yet.
   open: StreamSet,
@@ -204,10 +157,7 @@ where
       engine: Connection::new(options.engine),
       start,
       events: Vec::new(),
-      fresh: Vec::new(),
-      spare: Vec::new(),
-      handlers: FuturesUnordered::new(),
-      aborts: StreamMap::default(),
+      handlers: Handlers::new(options.engine.max_concurrent_streams as usize),
       uploads: StreamMap::default(),
       open: StreamSet::default(),
       whole: StreamMap::default(),
@@ -255,7 +205,7 @@ where
     Poll::Ready(Ok(()))
   }
 
-  fn dispatch(&mut self, cx: &mut Context<'_>) {
+  fn dispatch(&mut self) {
     let mut events = std::mem::take(&mut self.events);
     take_whole_bodies(&mut events, &mut self.open, &mut self.whole);
     for event in events.drain(..) {
@@ -269,7 +219,7 @@ where
             idle.touch();
           }
           let whole = self.whole.remove(&stream_id);
-          self.start_request(stream_id, head, end_stream, whole, cx);
+          self.start_request(stream_id, head, end_stream, whole);
         }
         Event::Data {
           stream_id,
@@ -290,10 +240,7 @@ where
           }
         }
         Event::Reset { stream_id, .. } => {
-          if let Some(handle) = self.aborts.remove(&stream_id) {
-            handle.abort();
-          }
-          self.fresh.retain(|(id, _)| *id != stream_id);
+          self.handlers.cancel(stream_id);
           self.uploads.remove(&stream_id);
           self.bodies.retain(|(id, _)| *id != stream_id);
         }
@@ -301,7 +248,7 @@ where
       }
     }
     self.events = events;
-    self.poll_fresh(cx);
+    self.respond_done();
   }
 
   /// A request whose body is complete is polled at once; one whose body is still streaming
@@ -312,7 +259,6 @@ where
     head: tako_rs_proto::fields::RequestHead,
     end_stream: bool,
     whole: Option<Bytes>,
-    cx: &mut Context<'_>,
   ) {
     let complete = end_stream || whole.is_some();
     let body = match whole {
@@ -335,52 +281,21 @@ where
       self.engine.reset(stream_id, Reason::PROTOCOL_ERROR);
       return;
     };
-    let mut slot = self.spare.pop().unwrap_or_else(|| Box::pin(None));
     let start = &mut self.start;
-    if guard::catch(HANDLER, || slot.set(Some(start(req)))).is_err() {
-      self.spare.push(slot);
-      self.respond(stream_id, internal_error());
-      return;
-    }
-    if complete {
-      self.first_poll(stream_id, slot, cx);
-    } else {
-      self.fresh.push((stream_id, slot));
+    if let Some(response) = self.handlers.start(stream_id, || start(req), complete) {
+      self.respond(stream_id, response);
     }
   }
 
-  /// Polls the handlers whose bodies were still on the way, now that the batch is dispatched.
-  fn poll_fresh(&mut self, cx: &mut Context<'_>) {
-    let mut fresh = std::mem::take(&mut self.fresh);
-    for (stream_id, slot) in fresh.drain(..) {
-      self.first_poll(stream_id, slot, cx);
+  /// Answers the due handlers that finish: woken ones, and those of the batch whose bodies were
+  /// still on the way; `true` when any did.
+  fn respond_done(&mut self) -> bool {
+    let mut any = false;
+    while let Some((stream_id, response)) = self.handlers.next_done() {
+      any = true;
+      self.respond(stream_id, response);
     }
-    self.fresh = fresh;
-  }
-
-  /// Most handlers finish on their first poll and leave their slot to the next stream; only
-  /// one that waits joins `handlers`.
-  fn first_poll(&mut self, stream_id: u32, mut slot: Slot<F>, cx: &mut Context<'_>) {
-    let Some(future) = slot.as_mut().as_pin_mut() else {
-      return;
-    };
-    if let Poll::Ready(answer) = guard::poll(HANDLER, future, cx) {
-      slot.set(None);
-      if self.spare.len() < SPARE_SLOTS {
-        self.spare.push(slot);
-      }
-      self.respond(
-        stream_id,
-        answer.unwrap_or_else(|guard::Panicked| internal_error()),
-      );
-      return;
-    }
-    let (handle, registration) = AbortHandle::new_pair();
-    self.aborts.insert(stream_id, handle);
-    self.handlers.push(Tagged {
-      id: stream_id,
-      future: Abortable::new(Running(slot), registration),
-    });
+    any
   }
 
   /// Returns consumed request bytes to flow control. A body nobody holds any more, neither
@@ -405,17 +320,10 @@ where
     let end_stream = body.is_end_stream();
     let date = (!parts.headers.contains_key(DATE))
       .then(|| (&b"date"[..], self.date.get().as_bytes(), false));
-    let fields = parts.headers.iter().map(|(name, value)| {
-      (
-        name.as_str().as_bytes(),
-        value.as_bytes(),
-        value.is_sensitive(),
-      )
-    });
     let sent = self.engine.send_headers(
       id,
       parts.status.as_u16(),
-      date.into_iter().chain(fields),
+      date.into_iter().chain(fields(&parts.headers)),
       end_stream,
     );
     // Once encoded, the map serves a later request or response on this thread.
@@ -423,9 +331,27 @@ where
     if sent.is_err() || end_stream {
       return;
     }
-    match body.into_owned() {
+    let body = match body.into_owned() {
       Ok(data) => {
         let _ = self.engine.send_data_owned(id, data, true);
+        return;
+      }
+      Err(body) => body,
+    };
+    match body.into_in_memory() {
+      Ok(InMemory::Data(data)) => {
+        let _ = self.engine.send_data(id, data, true);
+      }
+      Ok(InMemory::Trailed(data, trailers)) => {
+        let last = trailers.is_none();
+        if let Some(data) = data
+          && (self.engine.send_data(id, data, last).is_err() || last)
+        {
+          return;
+        }
+        if let Some(trailers) = trailers {
+          send_trailers(&mut self.engine, id, trailers);
+        }
       }
       Err(body) => self.bodies.push((id, body)),
     }
@@ -455,7 +381,7 @@ where
               }
               Err(frame) => {
                 if let Ok(trailers) = frame.into_trailers() {
-                  let _ = engine.send_trailers(*id, request::trailer_fields(&trailers));
+                  send_trailers(engine, *id, trailers);
                 }
                 return false;
               }
@@ -503,6 +429,22 @@ where
   }
 }
 
+/// A header map's fields as the engine encodes them.
+fn fields(map: &HeaderMap) -> impl Iterator<Item = (&[u8], &[u8], bool)> {
+  map.iter().map(|(name, value)| {
+    (
+      name.as_str().as_bytes(),
+      value.as_bytes(),
+      value.is_sensitive(),
+    )
+  })
+}
+
+fn send_trailers(engine: &mut Connection, id: u32, trailers: HeaderMap) {
+  let _ = engine.send_trailers(id, fields(&trailers));
+  crate::recycle::recycle_headers(trailers);
+}
+
 impl<S, M, F> Future for Driver<S, M, F>
 where
   S: AsyncRead + AsyncWrite + Unpin,
@@ -531,15 +473,11 @@ where
       if !this.closing && this.engine.process(&mut this.events).is_err() {
         this.closing = true;
       }
-      this.dispatch(cx);
+      this.dispatch();
       this.release_uploads(cx);
-      while let Poll::Ready(Some((id, result))) = this.handlers.poll_next_unpin(cx) {
-        progress = true;
-        this.aborts.remove(&id);
-        if let Ok(response) = result {
-          this.respond(id, response);
-        }
-      }
+      // A handler that woke itself while polled runs again in this poll's next turn.
+      progress |= this.handlers.take_woken(cx);
+      progress |= this.respond_done();
       progress |= this.poll_bodies(cx);
       if let Poll::Ready(result) = this.poll_write(cx) {
         progress |= result?;
