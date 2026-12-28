@@ -10,8 +10,7 @@ use hmac::Mac;
 use http::HeaderName;
 use http::StatusCode;
 use sha2::Sha256;
-use tako_rs_core::body::TakoBody;
-use tako_rs_core::extractors::body::collect_up_to;
+use tako_rs_core::extractors::body::buffer_body;
 use tako_rs_core::middleware::Middleware;
 use tako_rs_core::middleware::Next;
 use tako_rs_core::responder::Responder;
@@ -38,11 +37,14 @@ pub struct HmacSignature {
 }
 
 impl HmacSignature {
-  /// Expects a hex digest in `header`; bodies are capped at 1 MiB.
+  /// Expects a hex digest in `header`; bodies are capped at 1 MiB. Panics on an empty secret.
+  #[track_caller]
   pub fn new(header: HeaderName, secret: impl Into<Vec<u8>>) -> Self {
+    let secret = secret.into();
+    assert!(!secret.is_empty(), "the signature's secret is empty");
     Self {
       header,
-      key: HmacSha256::new_from_slice(&secret.into()).expect("HMAC takes a key of any length"),
+      key: HmacSha256::new_from_slice(&secret).expect("HMAC takes a key of any length"),
       max_body_bytes: 1024 * 1024,
       canonical: None,
       hex: true,
@@ -173,14 +175,14 @@ impl<M: Mode> Middleware<M> for HmacSignature {
         Ok(begun) => begun,
         Err(refusal) => return refusal.into_response(),
       };
-      let body = match collect_up_to(&mut req, Some(max_body_bytes)).await {
+      let body = match buffer_body(&mut req, Some(max_body_bytes)).await {
         Ok(body) => body,
         Err(error) => return error.into_response(),
       };
       if let Some(canonical) = canonical {
-        let (parts, _) = req.into_parts();
+        let (parts, rest) = req.into_parts();
         mac.update(&canonical(&parts, &body));
-        req = Request::from_parts(parts, TakoBody::empty());
+        req = Request::from_parts(parts, rest);
       } else {
         mac.update(&body);
       }
@@ -188,7 +190,7 @@ impl<M: Mode> Middleware<M> for HmacSignature {
       if mac.verify_slice(&provided).is_err() {
         return (StatusCode::UNAUTHORIZED, "signature mismatch").into_response();
       }
-      *req.body_mut() = TakoBody::from(body);
+      drop(body);
       next.run(req).await
     }
   }

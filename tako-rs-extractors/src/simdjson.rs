@@ -81,6 +81,9 @@ use tako_rs_core::types::Response;
 #[cfg(feature = "simd-json-impl")]
 pub struct SimdJson<T>(pub T);
 
+#[cfg(feature = "simd-json-impl")]
+tako_rs_core::validate_inner!(SimdJson<T>, 0);
+
 /// Rejection of the SIMD JSON extractors; a body read error keeps its own status, else 400.
 #[derive(Debug)]
 pub enum SimdJsonError {
@@ -205,6 +208,9 @@ where
 #[doc(alias = "sonicjson")]
 #[cfg(feature = "simd-sonic")]
 pub struct SonicJson<T>(pub T);
+
+#[cfg(feature = "simd-sonic")]
+tako_rs_core::validate_inner!(SonicJson<T>, 0);
 
 #[cfg(feature = "simd-sonic")]
 impl<'a, T> FromRequest<'a> for SonicJson<T>

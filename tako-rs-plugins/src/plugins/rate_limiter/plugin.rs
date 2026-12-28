@@ -94,6 +94,7 @@ impl RateLimiterBuilder {
 
   /// Groups IPv6 clients by prefix: 64 per subnet, 128 (the default) per address. Panics
   /// above 128.
+  #[track_caller]
   pub fn ipv6_prefix(mut self, prefix: u8) -> Self {
     assert!(prefix <= 128, "IPv6 prefix must be at most 128");
     self.cfg.ipv6_prefix = prefix;
@@ -128,6 +129,7 @@ impl RateLimiterBuilder {
 
   /// Panics on a zero `refill_rate`, `refill_interval_ms` or `max_requests`: a zero rate
   /// breaks GCRA's arithmetic and a zero cap silently denies every request.
+  #[track_caller]
   pub fn build(self) -> RateLimiterPlugin {
     assert!(
       self.cfg.refill_rate > 0,

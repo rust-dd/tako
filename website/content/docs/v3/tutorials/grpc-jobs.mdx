@@ -1,0 +1,171 @@
+---
+title: gRPC with background jobs
+description: Build a gRPC service that hands slow work to a queue, streams its progress, repeats calls safely and stops without losing jobs.
+category: tutorial
+since: 3.0.0
+status: stable
+crate: tako-rs
+runtime: tokio
+features: [grpc, http2]
+---
+
+# gRPC with background jobs
+
+Some work takes longer than a call should. This tutorial goes through a service that
+answers at once, does the work in the background and tells everyone who asks how far it
+is. The code is the crate
+[`examples/report-service`](https://github.com/rust-dd/tako/tree/v3/examples/report-service).
+
+If you have not served a handler before, read the
+[Quickstart](/docs/v3/getting-started/quickstart) first.
+
+## 1. The service
+
+```proto
+service Reports {
+  // Starts a report and returns at once. The client chooses the id, so it can repeat a call
+  // whose answer it did not get.
+  rpc Create(CreateReport) returns (Report);
+  rpc Get(ReportId) returns (Report);
+  // Sends the report now and after each change, until it is done or has failed.
+  rpc Watch(ReportId) returns (stream Report);
+}
+```
+
+The id from the client is what makes `Create` safe to repeat. A call can fail after the
+server did its work, and the client cannot know. With an id of the server's choice, the
+second attempt would start a second report.
+
+```toml
+[dependencies]
+futures-util = "0.3"
+prost = "0.14"
+tako-rs = { git = "https://github.com/rust-dd/tako", branch = "v3", features = ["grpc", "http2"] }
+tokio = { version = "1", features = ["macros", "rt", "sync", "time"] }
+```
+
+The example writes the messages by hand, so that it builds without `protoc`. A real
+project generates them; see [Defining messages](/docs/v3/transports/grpc#defining-messages).
+
+## 2. The reports
+
+<RustExample path="examples/report-service/src/reports.rs" />
+
+Each report sits in a `watch` channel. Whoever watches it always gets the newest state,
+and one that reads slowly skips the states in between.
+
+## 3. The queue
+
+<RustExample path="examples/report-service/src/jobs.rs" />
+
+- **A job holds an id, not the report.** The worker reads the report when it runs, so it
+  never works on an old copy.
+- **`write` goes on where an earlier run stopped.** A job runs again after an error, and
+  with a [store](/docs/v3/queue#a-store-of-your-own) also after a crash, so a handler has
+  to expect the work of an earlier run.
+- **The observer marks the report as failed.** A handler cannot do that for itself: it does
+  not know whether an error was its last chance, and it never sees its own panic or a job
+  that a shutdown left over. A [`DeadLetter`](/docs/v3/queue#metrics) event comes in each
+  of these cases and carries the job.
+- **The limits keep the memory bounded.** With 1,000 jobs outstanding, `push` fails instead
+  of growing.
+
+## 4. The calls
+
+<RustExample path="examples/report-service/src/api.rs" />
+
+`create` adds the report first and then its job, and takes the report back if the queue
+refuses it. A full queue answers `RESOURCE_EXHAUSTED`, which tells a client to come back
+later.
+
+`watch` sends the present state first, because `mark_changed` makes the first wait return at
+once. The stream ends with the report, at the client's deadline, or when the server stops:
+then the client gets `UNAVAILABLE` and watches the report again on the next server.
+
+## 5. The server
+
+<RustExample path="examples/report-service/src/main.rs" />
+
+The server runs one runtime per core on threads of its own. The queue lives on the runtime
+of `main`, so a heavy job cannot delay a call. `push` reaches it from any thread.
+
+The order at the end matters. The server stops first: calls in flight finish, and their
+jobs still go into the queue. The queue stops after them and gives the running jobs 30
+seconds. Jobs that wait in this queue's memory are given up; to keep them for the next
+process, give the queue a [store](/docs/v3/queue#a-store-of-your-own).
+
+## 6. Trying it
+
+```bash
+cargo run
+```
+
+[`grpcurl`](https://github.com/fullstorydev/grpcurl) reads the `.proto` file:
+
+```bash
+grpcurl -plaintext -proto proto/reports.proto \
+  -d '{"id":"march","pages":3}' 127.0.0.1:50051 reports.Reports/Create
+
+grpcurl -plaintext -proto proto/reports.proto \
+  -d '{"id":"march"}' 127.0.0.1:50051 reports.Reports/Watch
+# { "id": "march", "pages": 3, "pagesDone": 1, "state": "RUNNING" }
+# { "id": "march", "pages": 3, "pagesDone": 2, "state": "RUNNING" }
+# { "id": "march", "pages": 3, "pagesDone": 3, "state": "DONE" }
+```
+
+A report with the id `broken` fails at its third page. Watch it: the state stays at two
+pages for the retries and then becomes `FAILED`, with the error.
+
+## 7. Testing it
+
+A [`TestClient`](/docs/v3/testing) sends gRPC messages as well, and `start_paused` makes the
+waiting take no time:
+
+```rust
+use tako::grpc::{grpc_decode, grpc_encode};
+use tako::server::DrainSignal;
+use tako::testing::{TestClient, TestResponse};
+
+async fn call(client: &TestClient, method: &str, message: &impl prost::Message) -> TestResponse {
+  let request = client.post(&format!("/reports.Reports/{method}"));
+  let request = request.header("content-type", "application/grpc");
+  request.body(grpc_encode(message)).send().await
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_report_gets_written() {
+  let reports = Reports::default();
+  let queue = jobs::queue(reports.clone());
+  queue.start();
+  let client = TestClient::new(api::router(reports, queue, DrainSignal::new()));
+
+  let id = "march".to_owned();
+  call(&client, "Create", &CreateReport { id: id.clone(), pages: 2 }).await;
+
+  let mut watched = call(&client, "Watch", &ReportId { id }).await;
+  let mut last = Report::default();
+  while let Some(message) = watched.chunk().await {
+    last = grpc_decode(&message.expect("a message")).expect("a report");
+  }
+  assert_eq!((last.state(), last.pages_done), (State::Done, 2));
+  assert_eq!(watched.trailers().expect("trailers")["grpc-status"], "0");
+}
+```
+
+`start_paused` needs Tokio's `test-util` feature.
+
+## Before it goes live
+
+- Keep the reports in a database and the jobs in a [store](/docs/v3/queue#a-store-of-your-own),
+  or a restart forgets both.
+- Reports that are done stay in the map. Remove them after a while.
+- Serve `Http2` with [TLS](/docs/v3/transports/http), or keep the port inside a private
+  network: `H2c` is not encrypted.
+- Export the [metrics of the queue](/docs/v3/middleware/metrics#queues). A growing lag says
+  that more workers are needed.
+
+## Next steps
+
+- [gRPC](/docs/v3/transports/grpc) — error details, metadata, reflection and client streams.
+- [Queue](/docs/v3/queue) — priorities, delays, schedules and stores.
+- [Deployment](/docs/v3/deployment) — ship the binary.

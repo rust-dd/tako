@@ -1,5 +1,6 @@
 use std::net::SocketAddr;
 use std::sync::Arc;
+use std::sync::atomic::AtomicUsize;
 use std::task::Context;
 #[cfg(feature = "webtransport")]
 use std::time::Duration;
@@ -46,6 +47,8 @@ pub(super) struct Core<M: Mode> {
   pub(super) info: ConnInfo,
   /// When to look for answered requests that their clients did not end.
   pub(super) ending: Option<Instant>,
+  /// Request body bytes that handlers have not read yet.
+  pub(super) uploads: Option<Arc<AtomicUsize>>,
   /// A WebTransport session was offered to the router or runs.
   #[cfg(feature = "webtransport")]
   pub(super) offered: bool,
@@ -124,6 +127,8 @@ pub(crate) struct Conn<M: Mode> {
   pub(super) control_out: Vec<Bytes>,
   /// Closed by either side: its streams are gone and it only drains.
   pub(super) closed: bool,
+  /// Shutdown started, and requests may be on their way until then.
+  pub(super) leaving: Option<Instant>,
   #[cfg(feature = "webtransport")]
   pub(super) session: Option<super::wt::Session>,
   #[cfg(feature = "webtransport")]
@@ -134,7 +139,7 @@ pub(crate) struct Conn<M: Mode> {
 
 impl<M: Mode> Conn<M> {
   pub(super) fn new(quic: Quic, app: &Http3<M>) -> Self {
-    let peer = quic.remote_address();
+    let peer = quic.peer();
     Self {
       core: Core {
         quic,
@@ -142,6 +147,7 @@ impl<M: Mode> Conn<M> {
         router: connection_router(&app.router),
         info: info(peer, None),
         ending: None,
+        uploads: None,
         #[cfg(feature = "webtransport")]
         offered: false,
       },
@@ -150,6 +156,7 @@ impl<M: Mode> Conn<M> {
       control: None,
       control_out: Vec::new(),
       closed: false,
+      leaving: None,
       #[cfg(feature = "webtransport")]
       session: None,
       #[cfg(feature = "webtransport")]
@@ -173,7 +180,7 @@ impl<M: Mode> Conn<M> {
               .ok()
           })
           .and_then(|data| data.server_name);
-        self.core.info = info(self.core.quic.remote_address(), sni);
+        self.core.info = info(self.core.quic.peer(), sni);
       }
       QuicEvent::Connected => {
         self.open_control();
@@ -325,6 +332,7 @@ impl<M: Mode> Conn<M> {
 
   fn shut(&mut self) {
     self.closed = true;
+    self.leaving = None;
     #[cfg(feature = "webtransport")]
     self.lose_session();
     for exchange in self.streams.values_mut().filter_map(Stream::request) {
@@ -350,7 +358,7 @@ impl<M: Mode> Conn<M> {
 
   #[cfg(feature = "signals")]
   fn signal(&mut self, opened: bool, tasks: &mut dyn Tasks) {
-    let peer = self.core.quic.remote_address();
+    let peer = self.core.quic.peer();
     crate::quic::signal(tasks, &mut self.opened, peer, opened, "h3");
   }
 }
@@ -402,13 +410,17 @@ impl<M: Mode> crate::quic::Conn<Http3<M>> for Conn<M> {
     });
   }
 
-  /// That of a session's end or of a request's.
+  /// That of a session's end, of a request's or of the wait before a shutdown.
   fn deadline(&mut self) -> Option<Instant> {
     #[cfg(feature = "webtransport")]
     let session = self.session.as_ref().and_then(super::wt::Session::deadline);
     #[cfg(not(feature = "webtransport"))]
     let session = None;
-    session.into_iter().chain(self.core.ending).min()
+    session
+      .into_iter()
+      .chain(self.core.ending)
+      .chain(self.leaving)
+      .min()
   }
 
   fn is_running(&self) -> bool {
@@ -418,13 +430,20 @@ impl<M: Mode> crate::quic::Conn<Http3<M>> for Conn<M> {
     false
   }
 
-  fn go_away(&mut self) {
-    self.send_goaway();
+  fn go_away(&mut self, now: Instant) {
+    self.announce_goaway(now);
   }
 
   fn drain(&mut self, expired: bool, now: Instant) -> bool {
-    if self.closed || (!expired && self.is_busy()) {
+    if self.closed || (!expired && self.leaving.is_some_and(|until| now < until)) {
       return false;
+    }
+    if !expired && self.is_busy() {
+      let heard = self.leaving.take().is_some();
+      if heard {
+        self.finish_goaway();
+      }
+      return heard;
     }
     self.close(Code::H3_NO_ERROR, now);
     true

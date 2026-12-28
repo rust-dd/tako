@@ -24,6 +24,7 @@ use super::Graceful;
 use super::ShutdownSignal;
 use super::buffers;
 use super::request;
+use super::wire::ANSWER_QUIET;
 use super::wire::Idle;
 use super::wire::Linger;
 use super::wire::POLL_BUDGET;
@@ -112,9 +113,10 @@ struct Driver<S, M, F> {
   uploads: Uploads,
   bodies: Bodies,
   read_closed: bool,
-  closing: bool,
   /// The engine failed on a protocol error.
   failed: bool,
+  /// How long a client without streams may leave the GOAWAY of a shutdown unanswered.
+  answer: Option<rt::Sleep>,
   /// Set once every stream finished, while the connection closes without a reset.
   linger: Option<Linger>,
   date: PollDate,
@@ -140,8 +142,8 @@ where
       uploads: Uploads::default(),
       bodies: Bodies::default(),
       read_closed: false,
-      closing: false,
       failed: false,
+      answer: None,
       linger: None,
       date: PollDate::default(),
       stream_buffer: options.stream_buffer,
@@ -159,7 +161,6 @@ where
     if let Some(idle) = &mut self.idle {
       if idle.expired(cx, active) {
         self.engine.shutdown();
-        self.closing = true;
       } else if idle.is_quiet() && !active {
         self.handlers = Handlers::new();
         self.bodies = Bodies::default();
@@ -388,18 +389,29 @@ where
     self.bodies = Bodies::default();
   }
 
+  /// Whether every stream is over.
+  fn is_done(&self) -> bool {
+    self.engine.active_streams() == 0 && self.handlers.is_empty() && self.bodies.is_empty()
+  }
+
   fn finished(&self) -> bool {
     if self.engine.backlog() > 0 || !self.socket.is_flushed() {
       return false;
     }
     // A client that closed can neither finish a request body nor open a flow-control window,
     // so its streams end with it, as they do in h2.
-    self.closing
-      || self.read_closed
-      || (self.engine.is_going_away()
-        && self.engine.active_streams() == 0
-        && self.handlers.is_empty()
-        && self.bodies.is_empty())
+    self.failed || self.read_closed || (self.engine.is_going_away() && self.is_done())
+  }
+
+  /// Whether a client that has nothing else to do still did not answer a shutdown in time.
+  fn is_unanswered(&mut self, cx: &mut Context<'_>) -> bool {
+    self.engine.is_leaving()
+      && self.is_done()
+      && self
+        .answer
+        .get_or_insert_with(|| rt::sleep_until(rt::now() + ANSWER_QUIET))
+        .poll_deadline(cx)
+        .is_ready()
   }
 
   fn poll_connection(&mut self, batch: &mut Batch, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
@@ -418,7 +430,7 @@ where
     }
     for _ in 0..POLL_BUDGET {
       let mut again = false;
-      let reading = !self.read_closed && !self.closing;
+      let reading = !self.read_closed && !self.failed;
       let full = reading && self.engine.backlog() >= WRITE_HIGH_WATER;
       if reading
         && !full
@@ -427,8 +439,7 @@ where
         result?;
         again = true;
       }
-      if !self.closing && self.engine.process(&mut batch.events).is_err() {
-        self.closing = true;
+      if !self.failed && self.engine.process(&mut batch.events).is_err() {
         self.failed = true;
       }
       self.dispatch(batch);
@@ -451,7 +462,14 @@ where
         // The socket was full, so it has room only because the client took bytes.
         if std::mem::take(&mut held_back) {
           self.heard();
+          if let Some(idle) = &mut self.idle {
+            idle.touch();
+          }
         }
+      }
+      if self.is_unanswered(cx) {
+        self.engine.finish_shutdown();
+        continue;
       }
       if self.finished() {
         self.shed();

@@ -19,10 +19,9 @@ reindex, etc. — with retry, dead-lettering, deduplication, and
 delayed execution built in.
 
 The same queue API runs on Tokio and native Compio. Workers spawn and sleep on
-the runtime of the thread that calls `start()` or `spawn()`. A thread-per-core server's plain `main` has no runtime of its own, so
-the example below runs in `#[tokio::main]` and starts the server there with
-`multi_threaded(Backend::Tokio).on_current_runtime()`. See
-[Server](/docs/v3/server#inside-an-existing-tokio-runtime).
+the runtime of the thread that calls `start()` or `spawn()`. The example below runs
+them on the runtime of `main`, beside a thread-per-core server, and stops them after
+it. See [Work beside the server](/docs/v3/server#work-beside-the-server).
 
 <RustExample path="examples/job-queue/src/main.rs" />
 
@@ -53,8 +52,8 @@ long from the push on, whatever becomes of the job.
 
 Operational helpers for jobs in memory:
 
-- `queue.pending_count()`, `queue.inflight_count()` — gauge-style
-  metrics for dashboards.
+- `queue.pending_count()`, `queue.inflight_count()`, `queue.lag()` — the state of
+  the queue; [Metrics](#metrics) exports them.
 - `queue.dead_letters()` — read the dead-letter queue. Jobs that
   exhaust their retry budget land here for manual inspection.
 - `queue.spawn()` — start workers and retain a `QueueHandle` for shutdown and completion.
@@ -63,6 +62,33 @@ Operational helpers for jobs in memory:
   to a queue on a crontab schedule. Expressions start with seconds
   (`sec min hour day-of-month month day-of-week [year]`), day-of-week 1 is
   Sunday, and a restricted day-of-month and day-of-week must both match.
+
+### Headers and traces
+
+A job can carry headers besides its payload, such as the tenant it works for or the
+trace of the request that pushed it. They stay with the job through retries, in the
+dead letters and in a store:
+
+```rust
+use tako::middleware::traceparent::TraceContext;
+use tako::queue::{Job, PushOptions, Queue};
+
+async fn signup(trace: TraceContext, queue: Queue) -> Result<(), tako::queue::EnqueueError> {
+  queue.register("welcome", |job: Job| async move {
+    let trace = TraceContext::from_headers(&job.headers);
+    tracing::info!(trace_id = %trace.trace_id, "sending the welcome mail");
+    Ok(())
+  });
+  let options = PushOptions::default().headers(trace.headers());
+  queue.push_with("welcome", &42, options).await?;
+  Ok(())
+}
+```
+
+`TraceContext` is what the [`Traceparent`](/docs/v3/observability) middleware puts into
+the extensions of a request. The headers are an `http::HeaderMap`, so the propagators of
+OpenTelemetry write to them and read them with their `HeaderInjector` and
+`HeaderExtractor`.
 
 ## Worker lifecycle
 
@@ -97,8 +123,9 @@ worker runtime produces `QueueRunError::Aborted`.
 
 Dropping the last `QueueHandle` cancels its workers even if other queue clones
 remain. With `start()`, dropping the last queue clone also stops the workers.
-A registered handler that captures a queue clone retains that ownership; use an
-explicit handle or call `shutdown()` to break that cycle. A live explicit handle
+A registered handler that captures a queue clone retains that ownership. To push
+from a handler to its own queue, capture `queue.downgrade()` instead, whose
+`upgrade()` returns the queue while it exists. A live explicit handle
 keeps workers running when application queue clones are dropped.
 
 `queue.shutdown(timeout)` remains available and discards the result. It now waits
@@ -114,11 +141,17 @@ A `CronScheduler` pushes a job at each time of its schedule:
 use tako::queue::{PushOptions, cron::CronScheduler};
 
 let nightly = CronScheduler::new("0 0 3 * * *", "report", "{}", queue.clone())?
+  .time_zone("Europe/Berlin")?
   .options(PushOptions::default().wait(Duration::from_secs(60)))
-  .once_per_store();
+  .catch_up(Duration::from_secs(6 * 3600));
 tokio::spawn(nightly.run());
 ```
 
+- **Time zone.** Schedules are in UTC unless `time_zone` names another zone. A time
+  that the clocks skip in spring runs right after the change, and one that they
+  repeat in autumn runs once. A schedule with a `*` or a step in its seconds,
+  minutes or hours, such as `0 */15 * * * *`, follows the clock instead: it skips the
+  hour in spring and runs in both in autumn.
 - **Failures.** A push that fails is logged with the queue, the scheduled time and
   the error, and its occurrence is dropped. Later ones still run. With a `wait` in
   the options, the scheduler first waits for room or for the store. Occurrences
@@ -129,9 +162,28 @@ tokio::spawn(nightly.run());
   `once_per_store()`, the processes that share a store push each occurrence once.
   The store keeps a key for it for an hour, so that clocks may differ. This key
   replaces the one in the options.
+- **Restarts.** What was due while no process ran is missed. With `catch_up(time)`,
+  the scheduler also pushes the last occurrence of that much time before its start,
+  unless the store knows that it was pushed. It includes `once_per_store()` and needs
+  a store that outlives the process. Memory does not, so there each start pushes again.
 - **Suspended machines.** The scheduler looks at the clock at least every 30
-  seconds. After a suspension it pushes the first occurrence that it missed, late,
-  and skips the others.
+  seconds. After a suspension it pushes the last occurrence that it missed, late,
+  and skips the others. With `once_per_store()` it skips one that is over half an hour
+  late, or later than the time of `catch_up`, because the store may have forgotten its
+  key.
+
+`tako::queue::cron::scheduled_at(&job)` tells a handler when its job was due, which
+matters for a report about "yesterday" that runs late.
+
+Time zones come from the system's files, usually in `/usr/share/zoneinfo`. The images
+`scratch`, `alpine` and `ubuntu` lack them, and `time_zone` then returns an error.
+Install `tzdata`, or build the data into the program:
+
+```toml
+jiff = { version = "1", features = ["tzdb-bundle-always"] }
+```
+
+On Windows it is always built in.
 
 Signals are emitted for every job lifecycle event:
 
@@ -145,6 +197,57 @@ to job lifecycle events.
 See [`examples/job-queue`](https://github.com/rust-dd/tako/tree/v3/examples/job-queue)
 for a full end-to-end demo including retries, delayed jobs, and the
 dead-letter queue.
+
+## Metrics
+
+Give the queue a label and the registry or the meter of the
+[metrics plugin](/docs/v3/middleware/metrics#queues):
+
+```rust
+use tako::plugins::metrics::{PrometheusMetricsConfig, PrometheusQueueMetrics};
+
+let registry = PrometheusMetricsConfig::default().install(&mut router);
+PrometheusQueueMetrics::new(&registry).observe("emails", &queue);
+```
+
+`queue.observe(..)` calls a function of your own with every job that this process
+pushes or runs. It needs no signals:
+
+```rust
+use tako::queue::JobEvent;
+
+queue.observe(|job| match job.event {
+  JobEvent::Retried { elapsed } => println!("{} failed after {elapsed:?}", job.name),
+  JobEvent::DeadLetter { job, .. } => eprintln!("{} failed for good: {}", job.name, job.error),
+  _ => {}
+});
+```
+
+Each push reports `Queued`, `Duplicate` or `Refused`. Each run reports `Started`,
+with the time that the job waited, and then one of `Completed`, `Retried`, `Lost`
+and `DeadLetter`. A job is `Lost` when its store hands it out again, because its
+lease ran out, shutdown cancelled it or its end could not be stored. A job that
+never ran can become a `DeadLetter` too, without an elapsed time. The function
+runs in the producer or the worker, so it must not block. If it panics, the panic
+is logged and the job goes on.
+
+A `DeadLetter` comes with the whole job, so an application can mark its own record as
+failed, whatever ended the job: its last error, a panic, or a shutdown before it ran:
+
+```rust
+use tako::queue::JobEvent;
+
+queue.observe(move |report| {
+  if let JobEvent::DeadLetter { job, .. } = report.event
+    && let Ok(order) = job.deserialize::<u64>()
+  {
+    orders.mark_failed(order, &job.error);
+  }
+});
+```
+
+With a store, the process whose worker gave the job up reports it, and a shutdown reports
+nothing: the store keeps the jobs that wait.
 
 ## Capacity and retention
 
@@ -174,7 +277,7 @@ match queue.push("send_email", &"user@example.com").await {
 `max_jobs` counts ready, delayed, running, and retrying jobs together. A retry
 keeps its reservation; workers release it when the job completes, enters the
 dead-letter queue, or is cancelled. `max_payload_bytes` counts each outstanding
-job's serialized JSON payload once. It also stops serialization when one payload
+job's serialized JSON payload and its headers once. It also stops serialization when one payload
 would exceed the entire budget. It is not a bound on total process memory:
 handler-owned copies, job metadata, and caller-held snapshots are excluded.
 
@@ -254,14 +357,16 @@ A job on which more than five leases ran out becomes a dead letter.
 
 | Method | What the store does |
 | --- | --- |
-| `push` | Stores the job. For a waiting duplicate, or while the time of a `dedup_for` lasts, returns `Pushed::Duplicate` with its id. |
-| `reserve` | Leases one job that may run, of the names that have a handler here. |
+| `push` | Stores the job with its headers. For a waiting duplicate, or while the time of a `dedup_for` lasts, returns `Pushed::Duplicate` with its id. |
+| `reserve` | Leases one job that may run, of the names that have a handler here, with its payload and headers. |
 | `extend` | Lets the lease run out later. |
 | `complete` | Removes the job. |
 | `retry` | Puts the job back for after the delay and counts the attempt. |
 | `release` | Puts the job back untouched, when shutdown comes before its run. |
 | `dead_letter` | Sets the job aside with its last error. |
 | `ready` | Optional: resolves when there may be a job, so that idle workers need not poll. |
+
+`reserve` may also tell how long the job has waited, for the metrics.
 
 A `JobId` has 128 bits, enough for a number, a UUID or a Redis stream id. Times
 are durations from now, so the store measures them on its own clock. A payload
@@ -282,4 +387,35 @@ store has its own limits and dead letters: the builder's `limits` and the counts
 on `Queue`, except `inflight_count()`, are those of jobs in memory.
 
 `MemoryBackend` implements the trait in memory, with the same `QueueLimits`. Use
-it to test handlers against the contract, or as a model for a store.
+it to test handlers that run at least once.
+
+### Checking a store
+
+A store that hands a job to two workers, or loses one, seldom does so in the tests
+of an application. `tako::stores::contract::queue_backend` runs a store through its
+operations, several at the same time, and panics at the first promise that it
+breaks:
+
+```rust
+use tako::stores::contract;
+
+#[tokio::test]
+async fn jobs_in_postgres_keep_the_contract() {
+  let store = PostgresJobs::connect("postgres://localhost/test").await.unwrap();
+  contract::queue_backend(&store).await;
+}
+```
+
+It uses new random queue names, so the database may hold other jobs, and takes a few
+seconds. The order of the jobs, `ready` and the limits of the store are not checked.
+
+### Example: Postgres
+
+This store keeps the contract. Every operation is one statement: a worker takes a
+job with `FOR UPDATE SKIP LOCKED`, and later changes count only while its lease
+lasts.
+
+<RustExample path="examples/queue-postgres/src/store.rs" />
+
+[`examples/queue-postgres`](https://github.com/rust-dd/tako/tree/v3/examples/queue-postgres)
+has its tables and a server that uses it.

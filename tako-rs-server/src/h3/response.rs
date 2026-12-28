@@ -29,6 +29,11 @@ use crate::quic::Quic;
 const INLINE_BODY: usize = 4096;
 /// Body frames one stream writes before it lets the other streams run.
 const FRAME_BUDGET: usize = 32;
+/// Polls of the body per drive: more than frames, since short pieces share those.
+const POLL_BUDGET: usize = 256;
+/// Short pieces gather until they have this many bytes. QUIC looks through all the chunks it still
+/// holds for each packet, so thousands of tiny ones would take most of the time.
+const TOGETHER: usize = 4 << 10;
 
 /// A response on its way into the QUIC stream: at most two encoded chunks the stream has not
 /// taken yet, and the rest of the body.
@@ -135,7 +140,8 @@ impl Out {
   }
 
   /// Writes what the stream takes, polling the body with the stream's waker, made on the first
-  /// body that is not ready. A first frame that is ready joins the head in one chunk.
+  /// body that is not ready. Short pieces that are ready share a DATA frame and a chunk, the
+  /// first ones with the head.
   pub(super) fn drive(
     &mut self,
     quic: &mut Quic,
@@ -144,16 +150,22 @@ impl Out {
     waker: &mut Option<Waker>,
     make: impl Fn() -> Waker,
   ) -> Progress {
+    let mut polls = POLL_BUDGET;
     for _ in 0..FRAME_BUDGET {
       let mut waiting = false;
-      if self.queued == 0
+      let mut shared = None;
+      while self.queued == 0
+        && buf.len() < TOGETHER
+        && !waiting
+        && polls > 0
         && let Some(body) = &mut self.body
       {
+        polls -= 1;
         match poll_body(body, waker, &make) {
           Poll::Pending => waiting = true,
           Poll::Ready(None) => self.body = None,
           Poll::Ready(Some(Err(_))) => {
-            // Drops a head not sealed yet.
+            // Drops a head and pieces not sealed yet.
             buf.clear();
             let _ = quic
               .send_stream(id)
@@ -164,7 +176,15 @@ impl Out {
             let ended = body.is_end_stream();
             match frame.into_data() {
               Ok(data) => {
-                self.data(data, buf);
+                if data.len() > INLINE_BODY {
+                  self.data(data, buf);
+                } else if let Some(start) = shared {
+                  frame::extend_data(start, &data, buf);
+                } else if ended {
+                  self.data(data, buf);
+                } else if !data.is_empty() {
+                  shared = Some(frame::open_data(&data, buf));
+                }
                 if ended {
                   self.body = None;
                 }
@@ -196,6 +216,9 @@ impl Out {
       if self.body.is_none() {
         let _ = quic.send_stream(id).finish();
         return Progress::Done;
+      }
+      if polls == 0 {
+        break;
       }
     }
     waker.get_or_insert_with(make).wake_by_ref();

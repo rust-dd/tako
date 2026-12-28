@@ -26,7 +26,7 @@ async fn idle_raw_stream_emits_repeated_keep_alive_frames() {
 #[cfg_attr(feature = "compio", compio::test)]
 #[cfg_attr(not(feature = "compio"), tokio::test)]
 async fn idle_event_stream_emits_keep_alive_frames() {
-  let mut body = Sse::events(stream::pending::<SseEvent>())
+  let mut body = Sse::new(stream::pending::<SseEvent>())
     .keep_alive(Duration::from_millis(1))
     .into_response()
     .into_body();
@@ -38,7 +38,7 @@ async fn idle_event_stream_emits_keep_alive_frames() {
 #[cfg_attr(feature = "compio", compio::test)]
 #[cfg_attr(not(feature = "compio"), tokio::test)]
 async fn completed_event_stream_stops_keep_alive_frames() {
-  let mut body = Sse::events(stream::iter([SseEvent::data("finished")]))
+  let mut body = Sse::new(stream::iter([SseEvent::data("finished")]))
     .keep_alive(Duration::from_millis(1))
     .into_response()
     .into_body();

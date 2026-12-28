@@ -34,8 +34,9 @@ places where the two differ.
 | `axum::serve` | `Server::builder()...listen(Http, addr).serve(router)` |
 | `with_graceful_shutdown` | Built into `serve`; `ServerHandle` for manual control |
 | `WebSocketUpgrade` | `WebSocketUpgrade::new(req, handler)` |
-| `sse::Sse`, `Event` | `Sse::events`, `SseEvent` |
-| `ServiceExt::oneshot` | `router.dispatch(request)` |
+| `sse::Sse`, `Event` | `Sse::new`, `SseEvent` |
+| `#[debug_handler]` | `#[tako::handler]`; the route macros include it |
+| `ServiceExt::oneshot` | `TestClient::new(router).get("/").send()` |
 
 ## Dependencies
 
@@ -124,7 +125,7 @@ front of a responder, as in `([(SET_COOKIE, value)], Json(me))` with a runtime
 `HeaderValue`. A handler can return
 `Result<T, E>` when both `T` and `E` implement `Responder`, so a custom error type
 implements `Responder` the way it would implement `IntoResponse` in Axum. See
-[Building a REST API](/docs/v3/tutorials/rest-api) for a full error type.
+[An error type of your own](/docs/v3/routing#an-error-type-of-your-own).
 
 ## State
 
@@ -277,7 +278,7 @@ async fn echo(req: Request) -> impl Responder {
 }
 ```
 
-Axum's `Sse` takes a stream of `Result<Event, E>`; Tako's `Sse::events` takes a
+Axum's `Sse` takes a stream of `Result<Event, E>`; Tako's `Sse::new` takes a
 stream of `SseEvent`:
 
 ```rust
@@ -285,7 +286,7 @@ use futures_util::{stream, StreamExt};
 use tako::sse::{Sse, SseEvent};
 
 async fn ticks(_: Request) -> impl Responder {
-    Sse::events(stream::iter(0..3).map(|i| SseEvent::data(format!("tick {i}"))))
+    Sse::new(stream::iter(0..3).map(|i| SseEvent::data(format!("tick {i}"))))
 }
 ```
 
@@ -294,23 +295,22 @@ See [WebSocket](/docs/v3/transports/websocket) and
 
 ## Testing
 
-Axum tests drive the router through `tower::ServiceExt::oneshot`. A Tako router
-dispatches a request directly, with no server or socket:
+Axum tests drive the router through `tower::ServiceExt::oneshot`. Tako has a client
+for that, which also keeps cookies between requests:
 
 ```rust
-use tako::body::TakoBody;
+use tako::testing::TestClient;
 
-let mut request = Request::new(TakoBody::empty());
-*request.uri_mut() = "/api/users/7".parse()?;
-
-let response = app.dispatch(request).await;
+let client = TestClient::new(app());
+let response = client.get("/api/users/7").send().await;
 assert_eq!(response.status(), StatusCode::OK);
 ```
+
+See [Testing](/docs/v3/testing).
 
 ## No direct equivalent
 
 - **Tower compatibility.** Tako has its own middleware and plugin traits.
-- **`#[debug_handler]`.** Handler errors surface as ordinary trait-bound errors.
 - **Typed router state.** State lives in a per-router, type-keyed store instead
   of `Router<S>`.
 

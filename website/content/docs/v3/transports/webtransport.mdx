@@ -17,6 +17,10 @@ streams plus unreliable datagrams over one QUIC connection. It runs on the
 HTTP/3 server on either runtime, behind the `webtransport` feature, which also
 enables `http3`.
 
+It speaks draft 02 of WebTransport over HTTP/3, the version that Chrome asks for.
+Streams of both kinds and datagrams were checked with Chrome 159 on both runtimes.
+Other browsers were not checked.
+
 ```toml
 [dependencies]
 tako-rs = { git = "https://github.com/rust-dd/tako", branch = "v3", features = ["webtransport"] }
@@ -112,6 +116,9 @@ After that, `accept_bi`, `accept_uni`, and `read_datagram` return `Ok(None)`, so
 accept loops end on their own. `session.closed().await` resolves with a
 `WebTransportClose { code, reason }` from whichever side closed first, and the
 browser reads the server's code and reason from `transport.closed`.
+
+While the server shuts down, it answers a request for a new session with `503`, also
+when the route had accepted it.
 
 ## Runtimes
 

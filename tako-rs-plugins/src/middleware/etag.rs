@@ -1,5 +1,5 @@
 //! Weak SHA-256 `ETag`s for 200 responses to GET and HEAD, answering matching conditionals
-//! with 304. Bodies are buffered to hash them, so skip it on streaming routes.
+//! with 304. Bodies of a known size are buffered to hash them, and streams pass through.
 
 use bytes::Bytes;
 use http::HeaderMap;
@@ -10,7 +10,6 @@ use http::header::ETAG;
 use http::response::Parts;
 use http_body::Body;
 use http_body_util::BodyExt;
-use http_body_util::LengthLimitError;
 use http_body_util::Limited;
 use sha2::Digest;
 use sha2::Sha256;
@@ -44,8 +43,8 @@ impl ETag {
     }
   }
 
-  /// Caps hashing at `n` bytes. Larger bodies of known size pass through; over-cap
-  /// streams become a 500. Wildcard conditionals can still return 304.
+  /// Caps hashing at `n` bytes. Larger bodies get no `ETag`, but a condition of `*` still
+  /// matches them.
   pub fn max_bytes(mut self, n: usize) -> Self {
     self.max_bytes = n;
     self
@@ -72,15 +71,18 @@ fn make_etag(bytes: &[u8]) -> HeaderValue {
   HeaderValue::from_bytes(&etag).expect("an entity tag is ASCII")
 }
 
-fn tag(asked: &Validators, mut parts: Parts, body: Bytes) -> Response {
+fn tag(asked: &Validators, mut parts: Parts, body: Bytes, trailers: Option<HeaderMap>) -> Response {
   let etag = make_etag(&body);
   let matched = asked.matches(etag.as_bytes());
   parts.headers.insert(ETAG, etag);
   if matched {
-    build_304(parts.headers)
-  } else {
-    Response::from_parts(parts, TakoBody::from(body))
+    return build_304(parts.headers);
   }
+  let body = match trailers {
+    Some(trailers) => TakoBody::with_trailers(body, trailers),
+    None => TakoBody::from(body),
+  };
+  Response::from_parts(parts, body)
 }
 
 impl<M: Mode> Hook<M> for ETag {
@@ -108,31 +110,30 @@ impl<M: Mode> Hook<M> for ETag {
       });
     }
 
-    let any = asked.match_any();
-    let (parts, mut body) = resp.into_parts();
-    if (body.size_hint().exact()).is_some_and(|size| size as usize > self.max_bytes) {
-      return After::Ready(if any {
-        build_304(parts.headers)
+    let size = resp.body().size_hint().exact();
+    // A stream may never end, and its reader may be waiting for the first piece.
+    if size.is_none_or(|size| size > self.max_bytes as u64) {
+      return After::Ready(if asked.match_any() {
+        build_304(resp.into_parts().0.headers)
       } else {
-        Response::from_parts(parts, body)
+        resp
       });
     }
+    let (parts, mut body) = resp.into_parts();
     if let Some(body) = body.take_buffered() {
-      return After::Ready(tag(&asked, parts, body));
+      return After::Ready(tag(&asked, parts, body, None));
     }
     // `Limited` also caps bodies that under-report their size.
     let body = Limited::new(body, self.max_bytes);
     After::later(async move {
-      match body.collect().await {
-        Ok(body) => tag(&asked, parts, body.to_bytes()),
-        Err(error) if any && error.is::<LengthLimitError>() => build_304(parts.headers),
-        Err(_) => {
-          // Partially consumed, so the original body cannot be replayed.
-          let mut resp = Response::new(TakoBody::empty());
-          *resp.status_mut() = StatusCode::INTERNAL_SERVER_ERROR;
-          resp
-        }
-      }
+      let Ok(body) = body.collect().await else {
+        // Partially consumed, so the original body cannot be replayed.
+        let mut resp = Response::new(TakoBody::empty());
+        *resp.status_mut() = StatusCode::INTERNAL_SERVER_ERROR;
+        return resp;
+      };
+      let trailers = body.trailers().cloned();
+      tag(&asked, parts, body.to_bytes(), trailers)
     })
   }
 }

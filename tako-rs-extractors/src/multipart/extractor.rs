@@ -101,6 +101,8 @@ pub struct TakoTypedMultipart<T, F> {
   _marker: core::marker::PhantomData<fn() -> F>,
 }
 
+tako_rs_core::validate_inner!(TakoTypedMultipart<T, F>, data);
+
 impl<'a, T, F> FromRequest<'a> for TakoTypedMultipart<T, F>
 where
   T: DeserializeOwned + 'static,

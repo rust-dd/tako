@@ -57,6 +57,8 @@ use crate::urlencoded;
 #[doc(alias = "query")]
 pub struct Query<T>(pub T);
 
+tako_rs_core::validate_inner!(Query<T>, 0);
+
 /// Rejection of [`Query`]; every variant responds 400.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum QueryError {

@@ -6,10 +6,10 @@ use std::io;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use compio::driver::ToSharedFd;
 use compio::io::AsyncRead;
 use compio::io::AsyncWrite;
 use compio::io::util::Splittable;
+use compio_driver::ToSharedFd;
 use futures_util::FutureExt;
 use futures_util::StreamExt;
 use futures_util::future::Either;
@@ -80,7 +80,7 @@ impl Listener for compio::net::TcpListener {
     let (stream, addr) = compio::net::TcpListener::accept(self).await?;
     #[cfg(not(unix))]
     let _ = stream.set_nodelay(true);
-    Ok((stream, Peer::Tcp(addr), ()))
+    Ok((stream, Peer::tcp(addr), ()))
   }
 }
 
@@ -191,7 +191,7 @@ impl Serving<compio::net::TcpStream> for RawTcp {
       let _lease = lease;
       let Peer::Tcp(addr) = peer else { return };
       if let Err(err) = handler.call_local((stream, addr)).await {
-        tracing::error!("TCP connection error from {addr}: {err}");
+        super::report(addr, &err);
       }
     }
   }
@@ -214,7 +214,7 @@ impl Serving<compio::net::UnixStream> for RawUnix {
       let _lease = lease;
       let Peer::Unix(peer) = peer else { return };
       if let Err(err) = handler.call_local((stream, peer)).await {
-        tracing::error!("Unix socket connection error: {err}");
+        super::report("a Unix socket", &err);
       }
     }
   }
@@ -289,7 +289,11 @@ where
     serving.drained().await;
   });
   if drain.await.is_err() {
-    tracing::warn!("{label}: drain timeout exceeded, cancelling remaining connections");
+    tracing::warn!(
+      "{label}: drain timeout ({:?}) exceeded, dropping {} connections",
+      config.drain_timeout,
+      connections.len()
+    );
     serving.abort();
     for connection in connections {
       connection.cancel().await;

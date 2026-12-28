@@ -82,6 +82,15 @@ impl Receiver {
     }
   }
 
+  /// Kind of the frame in front of `buf`, once its header is there.
+  pub(crate) fn next(&self, buf: &BytesMut) -> Result<Option<OpCode>, ProtocolError> {
+    let header = match self.header {
+      Some(header) => Some(header),
+      None => parse_header(buf, self.limits.max_frame_size)?,
+    };
+    Ok(header.map(|header| header.opcode))
+  }
+
   /// Drops the message in progress, for a connection that reads nothing more.
   pub(crate) fn clear(&mut self) {
     self.header = None;

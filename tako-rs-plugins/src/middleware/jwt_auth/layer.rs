@@ -19,18 +19,20 @@ use tako_rs_core::router::Mode;
 use tako_rs_core::types::Request;
 use tako_rs_core::types::Response;
 
-use super::revocation::IntrospectionFn;
+use super::revocation::Introspection;
 use super::revocation::RevocationCheck;
 use super::revocation::RevocationList;
 use super::verifier::JwtVerifier;
 use super::verifier::VerifyConstraints;
+use crate::stores::StoreResult;
+use crate::stores::runtime::unavailable;
 
 /// Verified claims are inserted into request extensions as `V::Claims`.
 pub struct JwtAuth<V: JwtVerifier> {
   verifier: V,
   constraints: Option<VerifyConstraints>,
   revocation: Option<RevocationCheck<V::Claims>>,
-  introspect: Option<IntrospectionFn>,
+  introspect: Option<Introspection>,
   provider: Option<Arc<dyn crate::stores::JwksProvider>>,
 }
 
@@ -57,21 +59,26 @@ impl<V: JwtVerifier> JwtAuth<V> {
   }
 
   /// Checked after signature verification; `extractor` returns the revocation key, typically
-  /// the `jti` claim.
+  /// the `jti` claim. A list that fails answers `503`.
   pub fn revocation<R, F>(mut self, list: R, extractor: F) -> Self
   where
     R: RevocationList,
     F: Fn(&V::Claims) -> Option<String> + Send + Sync + 'static,
   {
-    self.revocation = Some((Arc::new(list), Arc::new(extractor)));
+    self.revocation = Some(RevocationCheck {
+      list: Box::new(list),
+      key: Box::new(extractor),
+    });
     self
   }
 
-  /// Called after every successful local verification, so caching belongs in the callback.
+  /// Called with the token after every successful local verification, so caching belongs in the
+  /// callback. `Ok(false)` answers `401`, and an error `503`, so that an issuer that cannot be
+  /// reached logs nobody out.
   pub fn introspect<F, Fut>(mut self, f: F) -> Self
   where
     F: Fn(&str) -> Fut + Send + Sync + 'static,
-    Fut: Future<Output = bool> + Send + 'static,
+    Fut: Future<Output = StoreResult<bool>> + Send + 'static,
   {
     self.introspect = Some(Arc::new(move |t: &str| Box::pin(f(t))));
     self
@@ -96,9 +103,9 @@ impl<V: JwtVerifier> Checks<V> {
       tracing::debug!(error = %e, "JWT constraints rejected");
       return Err(unauthorized("Invalid token"));
     }
-    if let Some((list, extractor)) = &self.revocation
-      && let Some(jti) = extractor(&claims)
-      && list.is_revoked(&jti)
+    if let Some(RevocationCheck { list, key }) = &self.revocation
+      && let Some(jti) = key(&claims)
+      && list.is_revoked(&jti).map_err(unavailable)?
     {
       return Err(unauthorized("token revoked"));
     }
@@ -141,7 +148,7 @@ impl<M: Mode, V: JwtVerifier> Hook<M> for Checks<V> {
 struct Waiting<V: JwtVerifier> {
   checks: Checks<V>,
   provider: Option<Arc<dyn crate::stores::JwksProvider>>,
-  introspect: Option<IntrospectionFn>,
+  introspect: Option<Introspection>,
 }
 
 pub struct JwtLayer<V: JwtVerifier>(Arc<Waiting<V>>);
@@ -201,15 +208,17 @@ impl<V: JwtVerifier, M: Mode> Middleware<M> for JwtLayer<V> {
       let provider = layer.provider.as_deref();
       let claims = match super::rotation::verify(&layer.checks.verifier, token, provider).await {
         Ok(claims) => claims,
-        Err(error) => return crate::stores::runtime::unavailable(error),
+        Err(error) => return unavailable(error),
       };
       if let Err(answer) = layer.checks.admit(claims, &mut req) {
         return answer;
       }
-      if let Some(introspect) = &layer.introspect
-        && !introspect(token).await
-      {
-        return unauthorized("token introspection failed");
+      if let Some(introspect) = &layer.introspect {
+        match introspect(token).await {
+          Ok(true) => {}
+          Ok(false) => return unauthorized("token introspection failed"),
+          Err(error) => return unavailable(error),
+        }
       }
       next.run(req).await
     }

@@ -59,19 +59,32 @@ pub struct BasicAuth {
 }
 
 impl BasicAuth {
+  /// Panics when both are empty, or on a user with a colon, which ends the name in a request.
+  #[track_caller]
   pub fn single(user: impl Into<String>, pass: impl Into<String>) -> Self {
-    Self::multiple(std::iter::once((user, pass)))
+    Self::multiple([(user, pass)])
   }
 
+  /// Panics like [`Self::single`].
+  #[track_caller]
   pub fn multiple<I, T, P>(pairs: I) -> Self
   where
     I: IntoIterator<Item = (T, P)>,
     T: Into<String>,
     P: Into<String>,
   {
-    let users = (pairs.into_iter()).map(|(user, pass)| (user.into(), pass.into()));
+    let mut users = HashMap::default();
+    for (user, pass) in pairs {
+      let (user, pass) = (user.into(), pass.into());
+      assert!(
+        !(user.is_empty() && pass.is_empty()),
+        "the credentials are empty"
+      );
+      assert!(!user.contains(':'), "the user {user:?} contains a colon");
+      users.insert(user, pass);
+    }
     Self {
-      users: users.collect(),
+      users,
       verify: None,
       challenge: challenge("Restricted"),
     }
@@ -88,6 +101,8 @@ impl BasicAuth {
     }
   }
 
+  /// Panics like [`Self::single`].
+  #[track_caller]
   pub fn users_with_verify<I, S, F>(pairs: I, cb: F) -> Self
   where
     I: IntoIterator<Item = (S, S)>,
@@ -100,7 +115,8 @@ impl BasicAuth {
     }
   }
 
-  /// Defaults to `Restricted`; a realm that is not a valid header value is omitted.
+  /// Defaults to `Restricted`. Panics on a control character.
+  #[track_caller]
   pub fn realm(mut self, r: &'static str) -> Self {
     self.challenge = challenge(r);
     self
@@ -123,10 +139,13 @@ impl BasicAuth {
   }
 }
 
-/// RFC 7617 §2.1 makes the realm optional, so an unencodable one falls back to `Basic`.
+#[track_caller]
 fn challenge(realm: &str) -> HeaderValue {
-  HeaderValue::from_str(&format!("Basic realm=\"{realm}\""))
-    .unwrap_or_else(|_| HeaderValue::from_static("Basic"))
+  let quoted = realm.replace('\\', "\\\\").replace('"', "\\\"");
+  let Ok(challenge) = HeaderValue::from_str(&format!("Basic realm=\"{quoted}\"")) else {
+    panic!("the realm {realm:?} contains a control character");
+  };
+  challenge
 }
 
 impl<M: Mode> Hook<M> for BasicAuth {

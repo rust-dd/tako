@@ -150,7 +150,7 @@ pub(crate) enum Where {
   UdpSocket(std::net::UdpSocket),
 }
 
-/// A listener address: `"host:port"`, a [`SocketAddr`], [`Unix`], [`Vsock`], or a bound
+/// A listener address: `"host:port"`, a [`SocketAddr`], [`Unix`], `Vsock`, or a bound
 /// [`std::net::TcpListener`], Unix listener or [`std::net::UdpSocket`].
 pub trait IntoAddress {
   fn into_address(self) -> Address;
@@ -165,12 +165,11 @@ impl IntoAddress for Address {
 impl IntoAddress for &str {
   fn into_address(self) -> Address {
     let resolved = self.parse::<SocketAddr>().or_else(|_| {
-      self.to_socket_addrs()?.next().ok_or_else(|| {
-        io::Error::new(
-          io::ErrorKind::InvalidInput,
-          format!("`{self}` resolves to no address"),
-        )
-      })
+      let resolved = self.to_socket_addrs().and_then(|mut all| {
+        let none = || io::Error::new(io::ErrorKind::InvalidInput, "it resolves to no address");
+        all.next().ok_or_else(none)
+      });
+      resolved.map_err(|error| super::socket::cannot_listen(format_args!("`{self}`"), &error))
     });
     Address(Where::Socket(resolved))
   }

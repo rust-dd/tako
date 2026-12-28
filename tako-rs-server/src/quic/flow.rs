@@ -12,11 +12,14 @@ use bytes::Bytes;
 use quinn_proto::Event;
 use quinn_proto::StreamEvent;
 use quinn_proto::StreamId;
+use quinn_proto::Transmit;
 use quinn_proto::VarInt;
 use quinn_proto::WriteError;
 use quinn_proto::Written;
 use tako_rs_core::budget::Budget;
 use tako_rs_core::budget::MemoryPool;
+
+use super::closing;
 
 /// What a connection buffers each way without a reservation: a first flight fits.
 const START: usize = 64 << 10;
@@ -100,6 +103,12 @@ struct Sending {
   waiting: VecDeque<StreamId>,
   /// The stream that wrote last, unless another one's turn has come since.
   writer: Option<StreamId>,
+  /// That write took less than it was given: there is no room for the next one.
+  short: bool,
+  /// The last stream whose turn ended for want of room.
+  spent: Option<StreamId>,
+  /// A stream whose turn had come found no room, so it is the connection that has none.
+  full: bool,
 }
 
 struct Trial {
@@ -144,6 +153,9 @@ impl Quic {
         trial: None,
         waiting: VecDeque::new(),
         writer: None,
+        short: false,
+        spent: None,
+        full: false,
       },
       held: 0,
       control: None,
@@ -151,33 +163,46 @@ impl Quic {
     }
   }
 
+  /// The client's address as the application sees it; sending needs the socket's own form.
+  pub(crate) fn peer(&self) -> std::net::SocketAddr {
+    tako_rs_core::conn_info::canonical(self.inner.remote_address())
+  }
+
   /// The next event. QUIC alone would give all room to the stream that asked last, until its body
   /// ends; here streams take turns, and one that just began to wait goes first.
   pub(crate) fn poll(&mut self) -> Option<Event> {
-    loop {
-      match self.inner.poll() {
-        Some(Event::Stream(StreamEvent::Writable { id })) if Some(id) != self.control => {
-          // The one that waits longest is reported last, and so ends up first.
-          self.wait(id, VecDeque::push_front);
-        }
-        None => break,
-        event => return event,
+    while let Some(event) = self.inner.poll() {
+      let Event::Stream(StreamEvent::Writable { id }) = event else {
+        return Some(event);
+      };
+      // QUIC only says so while the connection has room.
+      self.send.full = false;
+      if Some(id) == self.control {
+        return Some(event);
+      }
+      if self.send.spent.take_if(|spent| *spent == id).is_some() {
+        self.wait(id, VecDeque::push_back);
+      } else {
+        // The one that waits longest is reported last, and so ends up first.
+        self.wait(id, VecDeque::push_front);
       }
     }
     if self.send.waiting.is_empty() {
       return None;
     }
-    if self.has_room() == Some(false) {
+    if self.send.full && self.has_room() == Some(false) {
       self.send.blocked = true;
       return None;
     }
+    self.send.full = false;
     self.send.writer = None;
     let id = self.send.waiting.pop_front()?;
     Some(Event::Stream(StreamEvent::Writable { id }))
   }
 
   /// Whether QUIC takes more, if the control stream can tell. After a no, QUIC reports that stream
-  /// as writable once it does; without an answer, each stream has to try.
+  /// as writable once it does; without an answer, each stream has to try. A yes puts an empty
+  /// STREAM frame on the wire, and clients close a connection for many of them.
   fn has_room(&mut self) -> Option<bool> {
     let control = self.control.filter(|_| self.control_tells)?;
     let mut control = self.inner.send_stream(control);
@@ -193,13 +218,17 @@ impl Quic {
     id: StreamId,
     chunks: &mut [Bytes],
   ) -> Result<Written, WriteError> {
-    if self.send.writer == Some(id) && !self.send.waiting.is_empty() {
+    if self.send.writer == Some(id) && !self.send.short && !self.send.waiting.is_empty() {
       self.wait(id, VecDeque::push_back);
       return Err(WriteError::Blocked);
     }
     let mut stream = self.inner.send_stream(id);
     let part = (self.send.window / 4).clamp(1, PART);
     let whole = chunks.iter().take_while(|c| c.len() <= part).count();
+    let given = match whole {
+      0 => part,
+      _ => chunks[..whole].iter().map(Bytes::len).sum::<usize>(),
+    };
     let written = match chunks.first_mut() {
       Some(first) if whole == 0 => {
         let written = stream.write_chunks(&mut [first.slice(..part)]);
@@ -211,13 +240,21 @@ impl Quic {
       _ => stream.write_chunks(&mut chunks[..whole]),
     };
     match &written {
-      Ok(_) => {
+      Ok(written) => {
         self.send.writer = Some(id);
+        self.send.short = written.bytes < given;
         self.send.trial = None;
         // QUIC took it within the window, so no more than that is unacknowledged.
         self.release_send(self.send.window);
       }
-      Err(WriteError::Blocked) => self.send.blocked = true,
+      Err(WriteError::Blocked) => {
+        self.send.blocked = true;
+        if self.send.writer == Some(id) {
+          self.send.spent = Some(id);
+        } else {
+          self.send.full = true;
+        }
+      }
       Err(_) => {}
     }
     written
@@ -264,6 +301,19 @@ impl Quic {
   /// Every stream that ends has ended, with all its bytes acknowledged.
   pub(crate) fn is_delivered(&mut self) -> bool {
     self.inner.streams().send_streams() <= usize::from(self.control.is_some())
+  }
+
+  pub(super) fn poll_transmit(
+    &mut self,
+    now: Instant,
+    max_datagrams: usize,
+    out: &mut Vec<u8>,
+  ) -> Option<Transmit> {
+    if self.inner.is_closed() {
+      closing::with_room(|| self.inner.poll_transmit(now, max_datagrams, out))
+    } else {
+      self.inner.poll_transmit(now, max_datagrams, out)
+    }
   }
 
   /// Fits the windows to what the last events showed; `true` when streams that had no room to

@@ -21,6 +21,7 @@ use tako_rs_core::extractors::FromRequest;
 use tako_rs_core::extractors::FromRequestParts;
 use tako_rs_core::extractors::Ready;
 use tako_rs_core::responder::Responder;
+use tako_rs_core::router_state::StateType;
 use tako_rs_core::state::StateRef;
 use tako_rs_core::state::lookup;
 use tako_rs_core::types::Request;
@@ -85,6 +86,7 @@ where
 {
   type Error = MissingState;
   const ENTRIES: Entries = Entries::STATE;
+  const STATE: &'static [StateType] = &[StateType::of::<T>()];
   const READY: Ready = Ready::Always;
 
   fn from_request(
@@ -100,6 +102,7 @@ where
 {
   type Error = MissingState;
   const ENTRIES: Entries = Entries::STATE;
+  const STATE: &'static [StateType] = &[StateType::of::<T>()];
   const READY: Ready = Ready::Always;
 
   fn from_request_parts(

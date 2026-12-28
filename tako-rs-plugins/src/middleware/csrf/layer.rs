@@ -2,7 +2,6 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 
-use http::HeaderName;
 use http::StatusCode;
 use tako_rs_core::extractors::Entries;
 use tako_rs_core::middleware::After;
@@ -31,8 +30,6 @@ use crate::middleware::session::extract_cookie_value;
 /// The double-submit cookie scheme, which never waits.
 struct CookieCsrf {
   config: Csrf,
-  /// `None` for a name no request can send.
-  header: Option<HeaderName>,
 }
 
 /// What a request leaves for its response's cookie.
@@ -44,10 +41,8 @@ enum Passed {
 
 impl Csrf {
   fn cookie_scheme(self) -> CookieCsrf {
-    CookieCsrf {
-      header: self.header_name.parse::<HeaderName>().ok(),
-      config: self,
-    }
+    self.check();
+    CookieCsrf { config: self }
   }
 }
 
@@ -64,8 +59,8 @@ impl CookieCsrf {
       return Err("CSRF: session required for token binding");
     }
     let cookie = extract_cookie_value(req, &config.cookie_name);
-    let header = (self.header.as_ref())
-      .and_then(|name| req.headers().get(name))
+    let header = (req.headers())
+      .get(&config.header_name)
       .and_then(|value| value.to_str().ok());
     let in_session = session.and_then(|session| session.get::<String>(&config.session_key));
 

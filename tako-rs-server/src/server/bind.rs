@@ -2,7 +2,6 @@
 
 #[cfg(any(feature = "http3", feature = "udp"))]
 use std::io;
-use std::net::SocketAddr;
 #[cfg(unix)]
 use std::path::PathBuf;
 #[cfg(feature = "http3")]
@@ -22,6 +21,7 @@ use super::listen::Kind;
 use super::listen::Spec;
 use super::listen::Where;
 use super::socket;
+use crate::config::Spoken;
 use crate::serve::Protocol;
 
 /// What a bound listener serves.
@@ -38,6 +38,46 @@ pub(crate) enum Serve<B: Runtime> {
   Quic(Arc<crate::quic::ConnectionConfig>, QuicHandler),
 }
 
+impl<B: Runtime> Serve<B> {
+  pub(super) fn name(&self) -> &'static str {
+    match self {
+      Self::Http(protocol) => protocol.name(),
+      #[cfg(feature = "http3")]
+      Self::H3(_) => "HTTP/3",
+      Self::Tcp(_) => "raw TCP",
+      #[cfg(feature = "udp")]
+      Self::Udp(_) => "raw UDP",
+      #[cfg(unix)]
+      Self::RawUnix(_) => "raw Unix",
+      #[cfg(feature = "http3")]
+      Self::Quic(..) => "raw QUIC",
+    }
+  }
+
+  /// Adds what it speaks to `spoken`.
+  pub(super) fn tell(&self, spoken: &mut Spoken) {
+    match self {
+      Self::Http(protocol) => protocol.tell(spoken),
+      #[cfg(feature = "http3")]
+      Self::H3(_) => spoken.http3 = true,
+      #[cfg(feature = "http3")]
+      Self::Quic(..) => spoken.raw_quic = true,
+      _ => {}
+    }
+  }
+
+  /// Whether each of its connections has a socket of its own.
+  pub(super) fn accepts_sockets(&self) -> bool {
+    match self {
+      #[cfg(feature = "http3")]
+      Self::H3(_) | Self::Quic(..) => false,
+      #[cfg(feature = "udp")]
+      Self::Udp(_) => false,
+      _ => true,
+    }
+  }
+}
+
 /// One worker's socket for a listener.
 pub(crate) enum Socket {
   Tcp(std::net::TcpListener),
@@ -49,10 +89,7 @@ pub(crate) enum Socket {
     owner: bool,
   },
   #[cfg(all(target_os = "linux", feature = "vsock"))]
-  Vsock {
-    cid: u32,
-    port: u32,
-  },
+  Vsock(std::os::fd::OwnedFd),
   #[cfg(feature = "http3")]
   Quic(std::net::UdpSocket, crate::quic::Seat),
   #[cfg(feature = "udp")]
@@ -65,7 +102,7 @@ pub(crate) struct Bound<B: Runtime> {
   pub(crate) sockets: Vec<Socket>,
 }
 
-/// Binds every listener for `workers` workers and returns them with their bound addresses.
+/// Binds every listener for `workers` workers.
 pub(crate) fn bind<B: Runtime>(
   listeners: Vec<(Spec<B>, Address)>,
   workers: usize,
@@ -73,12 +110,11 @@ pub(crate) fn bind<B: Runtime>(
   backlog: i32,
   #[cfg_attr(not(feature = "http3"), allow(unused_variables))] config: &crate::ServerConfig,
   #[cfg(feature = "http3-qlog")] qlog_dir: Option<&std::path::Path>,
-) -> Result<(Vec<Bound<B>>, Vec<SocketAddr>), ServerError> {
+) -> Result<Vec<Bound<B>>, ServerError> {
   if listeners.is_empty() {
     return Err("a server needs at least one `listen` call".into());
   }
   let mut bound = Vec::with_capacity(listeners.len());
-  let mut addrs = Vec::new();
   for (spec, Address(place)) in listeners {
     let serve = serve(
       spec.0,
@@ -88,20 +124,20 @@ pub(crate) fn bind<B: Runtime>(
     )?;
     let sockets = match serve {
       #[cfg(feature = "http3")]
-      Serve::H3(_) | Serve::Quic(..) => quic_sockets(place, quic_drivers, config.h3_socket_buffer)?,
+      Serve::H3(_) | Serve::Quic(..) => quic_sockets(place, quic_drivers, workers == 1, config)?,
       #[cfg(feature = "udp")]
-      Serve::Udp(_) => datagram_sockets(place, workers, None, true)?
-        .into_iter()
-        .map(Socket::Udp)
-        .collect(),
+      Serve::Udp(_) => {
+        let readers = if B::SHARES_UDP { workers } else { 1 };
+        datagram_sockets(place, readers, None, true)?
+          .into_iter()
+          .map(Socket::Udp)
+          .collect()
+      }
       _ => stream_sockets(&serve, place, workers, backlog)?,
     };
-    if let Some(addr) = sockets.first().and_then(local_addr) {
-      addrs.push(addr);
-    }
     bound.push(Bound { serve, sockets });
   }
-  Ok((bound, addrs))
+  Ok(bound)
 }
 
 #[cfg_attr(not(feature = "tls"), allow(clippy::unnecessary_wraps))]
@@ -177,10 +213,17 @@ fn stream_sockets<B: Runtime>(
     return Err("raw Unix handlers need a Unix address".into());
   }
   Ok(match place {
-    Where::Socket(addr) => socket::bind_tcp_group(addr?, backlog, workers)?
-      .into_iter()
-      .map(Socket::Tcp)
-      .collect(),
+    Where::Socket(addr) => {
+      let addr = addr?;
+      // Only while developing, since a restart in production can overlap on purpose.
+      let shared = cfg!(debug_assertions) && addr.port() != 0 && socket::is_served(addr);
+      let sockets = socket::bind_tcp_group(addr, backlog, workers)
+        .map_err(|error| socket::cannot_listen(addr, &error))?;
+      if shared {
+        tracing::warn!("another server listens on {addr} too; a connection can reach either");
+      }
+      sockets.into_iter().map(Socket::Tcp).collect()
+    }
     Where::Listener(listener) => {
       listener.set_nonblocking(true)?;
       let mut sockets = Vec::with_capacity(workers);
@@ -195,7 +238,8 @@ fn stream_sockets<B: Runtime>(
       if let Some(what) = tcp_only {
         return Err(format!("{what} need a TCP address").into());
       }
-      let listener = crate::unix_path::bind_listener(&path)?;
+      let listener = crate::unix_path::bind_listener(&path)
+        .map_err(|error| socket::cannot_listen(path.display(), &error))?;
       listener.set_nonblocking(true)?;
       let mut sockets = Vec::with_capacity(workers);
       for _ in 1..workers {
@@ -256,20 +300,24 @@ fn stream_sockets<B: Runtime>(
       if workers != 1 {
         return Err("vsock listeners need the multi-threaded server".into());
       }
-      vec![Socket::Vsock { cid, port }]
+      let listener = socket::bind_vsock(cid, port, backlog)
+        .map_err(|error| socket::cannot_listen(format_args!("vsock {cid}:{port}"), &error))?;
+      vec![Socket::Vsock(listener)]
     }
   })
 }
 
-/// A socket for each QUIC driver, with the driver's place among them.
+/// A socket for each QUIC driver, with the driver's seat among them; `one_server` if they share
+/// its connection limit.
 #[cfg(feature = "http3")]
 fn quic_sockets(
   place: Where,
   drivers: usize,
-  buffer: Option<usize>,
+  one_server: bool,
+  config: &crate::ServerConfig,
 ) -> Result<Vec<Socket>, ServerError> {
-  let sockets = datagram_sockets(place, drivers, buffer, false)?;
-  let seats = crate::quic::Seat::for_sockets(&sockets);
+  let sockets = datagram_sockets(place, drivers, config.h3_socket_buffer, false)?;
+  let seats = crate::quic::Seat::for_sockets(&sockets, config.max_connections, one_server);
   let seated = sockets.into_iter().zip(seats);
   Ok(
     seated
@@ -287,11 +335,13 @@ fn datagram_sockets(
   buffer: Option<usize>,
   shareable: bool,
 ) -> Result<Vec<std::net::UdpSocket>, ServerError> {
+  let bind = |addr, workers| {
+    socket::bind_udp_group(addr, workers, buffer)
+      .map_err(|error| socket::cannot_listen(format_args!("{addr} (UDP)"), &error))
+  };
   let udp = match place {
-    Where::Socket(addr) if cfg!(unix) => {
-      return Ok(socket::bind_udp_group(addr?, workers, buffer)?);
-    }
-    Where::Socket(addr) => socket::bind_udp_group(addr?, 1, buffer)?.remove(0),
+    Where::Socket(addr) if cfg!(unix) => return Ok(bind(addr?, workers)?),
+    Where::Socket(addr) => bind(addr?, 1)?.remove(0),
     Where::UdpSocket(udp) => udp,
     _ => {
       return Err(ServerError::from(io::Error::new(
@@ -307,19 +357,4 @@ fn datagram_sockets(
   }
   sockets.insert(0, udp);
   Ok(sockets)
-}
-
-fn local_addr(socket: &Socket) -> Option<SocketAddr> {
-  match socket {
-    Socket::Tcp(listener) => listener.local_addr().ok(),
-    #[cfg(feature = "http3")]
-    Socket::Quic(socket, _) => socket.local_addr().ok(),
-    #[cfg(feature = "udp")]
-    Socket::Udp(socket) => socket.local_addr().ok(),
-    #[allow(
-      unreachable_patterns,
-      reason = "Unix and vsock exist only on some targets"
-    )]
-    _ => None,
-  }
 }

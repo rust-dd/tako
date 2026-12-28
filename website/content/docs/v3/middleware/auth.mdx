@@ -20,6 +20,13 @@ This page covers the **middleware** that *guards* a route. To read already-parse
 credentials inside a handler (for example `JwtClaimsVerified<T>` produced by
 `JwtAuth`), see the [auth extractors](/docs/v3/extractors/auth).
 
+<Callout type="warn">
+  A static secret must not be empty: the constructors panic on one, because a
+  request with an empty key, token or password would get in. That way a variable
+  missing from the environment stops the start, not the protection. A verify
+  closure of your own needs the same check.
+</Callout>
+
 ## Basic auth
 
 RFC 7617 HTTP Basic. Configure a single user, multiple users, or a custom
@@ -131,18 +138,80 @@ Capabilities:
   restart.
 - **Shared key provider** — `.store(provider)` on `JwtAuth` calls
   `JwksProvider::keys_for(kid)` before verification. Providers return
-  `VerificationKey { algorithm, bytes }`; the verifier checks its algorithm
+  `VerificationKey::new(algorithm, bytes)`; the verifier checks its algorithm
   allow-list before using raw MAC or DER key bytes. Provider failures return
   `503`; invalid candidates return `401`. An empty key set permits the static
-  verifier fallback. No built-in network JWKS fetcher is supplied.
+  verifier fallback. `JwksCache` is the provider for the
+  [keys an issuer publishes](#keys-of-an-issuer).
 - **Constraints** — `VerifyConstraints` enforces `iss`, `aud`, and a clock
   `leeway_secs` uniformly across algorithms. The default verifier **fails
   closed** if constraints are set but the verifier cannot enforce them.
 - **Revocation** — `.revocation(list, extractor)` checks a `RevocationList`
   (the bundled `InMemoryRevocationList` is keyed by `jti`) after signature
-  verification.
+  verification. `revoke_until(jti, expires)` keeps an id until its token has
+  expired, `revoke(jti)` for good.
 - **Introspection** — `.introspect(closure)` runs an async callback on every
   request, the correct hook for opaque tokens or tenant-scoped revocation.
+
+### Keys of an issuer
+
+Auth0, Keycloak, Entra ID, Google and other issuers publish their public keys as a
+JWK set, and change them from time to time. `JwksCache` fetches the set when it is
+needed and keeps it. The HTTP client is yours:
+
+```rust
+use std::collections::HashMap;
+
+use jwt_simple::prelude::NoCustomClaims;
+use tako::middleware::jwt_auth::{JwtAuth, MultiKeyVerifier, VerifyConstraints};
+use tako::stores::jwks::JwksCache;
+
+let client = reqwest::Client::new();
+let keys = JwksCache::new(move || {
+  let request = client.get("https://issuer.example/.well-known/jwks.json");
+  async move { Ok(request.send().await?.error_for_status()?.bytes().await?) }
+});
+
+let verifier = MultiKeyVerifier::<NoCustomClaims>::new(HashMap::default())
+  .allowed_algorithms(["RS256"]);
+let jwt = JwtAuth::new(verifier)
+  .store(keys)
+  .constraints(VerifyConstraints {
+    issuer: Some("https://issuer.example".into()),
+    audience: Some("my-api".into()),
+    leeway_secs: 30,
+  });
+```
+
+| Setting | Default | |
+|---|---|---|
+| `refresh_after` | 10 minutes | A set this old is fetched again. Requests go on with the old one meanwhile. |
+| `stale_for` | 24 hours | How much longer the old set is used while the issuer cannot be reached. After that, requests get `503`. |
+| `cooldown` | 30 seconds | The time between two fetches for a `kid` that is not in the set, or after an error. |
+| `timeout` | 10 seconds | The longest a fetch may take. |
+
+- However many requests need the set, one fetch runs at a time, and it goes on when
+  the request that started it is gone.
+- A token with an unknown `kid` causes a fetch, since the issuer may have a new key.
+  Within the `cooldown`, it gets `401` at once. While the issuer cannot be reached it
+  gets `503`, because nobody can tell whether its key is new.
+- A key that the issuer withdraws is accepted until the next fetch. The first request
+  after a quiet time waits for that fetch once the set is twice as old as
+  `refresh_after`, so the limit is 20 minutes with the defaults. It is higher only while
+  the issuer cannot be reached.
+- `keys.refresh().await` fetches at once: before the server starts, so that it does
+  not start without keys, or when the issuer announces new ones. Clones share the
+  set.
+- RSA, P-256, P-384, secp256k1 and Ed25519 keys are read. Encryption keys, symmetric
+  keys and keys without a `kid` are skipped. A document without a usable key counts
+  as an error, so it does not replace a good set.
+- An RSA key without an `alg` can be used with every RSA algorithm in the
+  `allowed_algorithms` of the verifier. Name only the ones your issuer signs with.
+
+### When a check cannot tell
+
+A list or an introspection that cannot tell returns an error, which answers `503`.
+A `401` would make clients throw away tokens that are still good.
 
 <Callout type="warn">
   A `VerifyConstraints` set on `JwtAuth` only takes effect if the verifier

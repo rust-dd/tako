@@ -23,6 +23,7 @@ use futures_util::future::Either;
 pub use graceful::Graceful;
 pub use h1::H1Options;
 pub use h1::SendFile;
+pub use h1::SocketCalls;
 #[cfg(feature = "http2")]
 pub use h2::H2Options;
 pub use headers::sanitize_response;
@@ -39,6 +40,8 @@ pub use upgrades::UpgradeRegistry;
 pub(crate) use upgrades::UpgradeSession;
 pub use upgrades::UpgradeSupervisor;
 #[cfg(feature = "ws")]
+pub(crate) use wire::Linger;
+#[cfg(feature = "ws")]
 pub(crate) use wire::Writer;
 
 #[cfg(target_os = "linux")]
@@ -47,6 +50,16 @@ pub use crate::recycle::annotate;
 pub use crate::recycle::recycle_headers;
 use crate::router::Mode;
 use crate::router::Router;
+pub use crate::router::is_bodiless;
+
+/// How many files the process may have open, sockets included; known on Linux only.
+pub fn open_file_limit() -> Option<u64> {
+  #[cfg(target_os = "linux")]
+  let limit = rustix::process::getrlimit(rustix::process::Resource::Nofile).current;
+  #[cfg(not(target_os = "linux"))]
+  let limit = None;
+  limit
+}
 
 /// What a connection speaks, with its settings.
 #[derive(Clone)]
@@ -57,20 +70,20 @@ pub enum Http {
 }
 
 /// Serves one connection until it closes, upgrades, or `stopping` drains it; `start` answers each
-/// request. Timers run on the calling thread's runtime, Tokio or compio. HTTP/1.1 sends large files
-/// through `send_file` if there is one, which is for a socket that takes bytes as they are.
+/// request. Timers run on the calling thread's runtime, Tokio or compio.
 ///
 /// ```no_run
 /// # use std::sync::Arc;
 /// # use tako_rs_core::conn_info::ConnInfo;
 /// # use tako_rs_core::router::Router;
-/// # use tako_rs_core::server_support::{Http, H1Options, ShutdownSignal};
+/// # use tako_rs_core::server_support::{Http, H1Options, ShutdownSignal, SocketCalls};
 /// # use tako_rs_core::server_support::{connection_router, respond, serve_connection};
 /// # async fn run(io: tokio::net::TcpStream, router: Arc<Router>, info: ConnInfo) -> std::io::Result<()> {
 /// let router = connection_router(&router);
 /// let start = move |req| respond(&router, req, &info);
 /// let stopping = Arc::new(ShutdownSignal::default());
-/// serve_connection(io, None, Http::Http1(H1Options::default()), stopping, start).await
+/// let http = Http::Http1(H1Options::default());
+/// serve_connection(io, SocketCalls::default(), http, stopping, start).await
 /// # }
 /// ```
 ///
@@ -79,7 +92,7 @@ pub enum Http {
 /// The socket's I/O error, if reading or writing failed.
 pub fn serve_connection<S, M, F>(
   io: S,
-  send_file: Option<SendFile<S>>,
+  calls: SocketCalls<S>,
   http: Http,
   stopping: Arc<ShutdownSignal>,
   start: M,
@@ -91,14 +104,14 @@ where
 {
   #[cfg(feature = "http2")]
   match http {
-    Http::Http1(options) => Either::Left(h1::serve(io, send_file, options, stopping, start)),
+    Http::Http1(options) => Either::Left(h1::serve(io, calls, options, stopping, start)),
     // Boxed, or every HTTP/1.1 connection's task would be the size of HTTP/2's state.
     Http::Http2(options) => Either::Right(Box::pin(h2::serve(io, options, stopping, start))),
   }
   #[cfg(not(feature = "http2"))]
   {
     let Http::Http1(options) = http;
-    h1::serve(io, send_file, options, stopping, start)
+    h1::serve(io, calls, options, stopping, start)
   }
 }
 

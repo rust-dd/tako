@@ -14,11 +14,11 @@ use crate::server::bind::Serve;
 use crate::server::bind::Socket;
 use crate::server::error::WorkerError;
 use crate::server::error::WorkerErrorKind;
-use crate::server::handle::Supervisor;
 use crate::server::per_core::WorkerListener;
 use crate::server::run::Context;
 use crate::server::socket::for_http;
 use crate::server::socket::without_nagle;
+use crate::server::supervisor::Supervisor;
 
 /// Compio: a completion-based runtime per core, on `io_uring`, IOCP or kqueue.
 #[derive(Debug, Clone, Copy, Default)]
@@ -36,8 +36,10 @@ impl super::sealed::Sealed for Compio {
   #[cfg(feature = "udp")]
   type UdpSocket = compio::net::UdpSocket;
 
-  // On Windows a socket stays on the completion port of the worker that accepted it.
-  const MOVES_CONNECTIONS: bool = cfg!(unix);
+  const NAME: &'static str = "Compio";
+  // Windows binds a socket, with all its copies, to one completion port for good.
+  #[cfg(feature = "udp")]
+  const SHARES_UDP: bool = cfg!(unix);
 
   #[cfg(all(target_os = "linux", feature = "vsock"))]
   const VSOCK: bool = false;
@@ -53,7 +55,10 @@ impl super::sealed::Sealed for Compio {
 
     let runtime = compio::runtime::RuntimeBuilder::new()
       .build()
-      .map_err(|error| WorkerError::new(id, WorkerErrorKind::Startup, error))?;
+      .map_err(|error| WorkerError::new(id, WorkerErrorKind::Startup, name_io_uring(error)))?;
+    if cfg!(target_os = "linux") && id == 0 && runtime.driver_type().is_polling() {
+      tracing::info!("io_uring is not available here; Compio runs on epoll");
+    }
     runtime.block_on(async move {
       tako_rs_core::rt::enter_worker();
       supervisor.running(id);
@@ -97,6 +102,29 @@ impl super::sealed::Sealed for Compio {
 
 impl super::Runtime for Compio {}
 
+/// The system's own errors, such as "Operation not permitted", do not name `io_uring`.
+fn name_io_uring(error: io::Error) -> io::Error {
+  use io::ErrorKind::OutOfMemory;
+  use io::ErrorKind::PermissionDenied;
+  use io::ErrorKind::Unsupported;
+
+  if !cfg!(target_os = "linux") {
+    return error;
+  }
+  let hint = match error.kind() {
+    PermissionDenied | Unsupported => {
+      "allow it, or enable the `polling` feature of `compio` to run on epoll"
+    }
+    // Since Linux 6.14 the ring of each worker counts as locked memory of the user.
+    OutOfMemory => "raise the user's limit of locked memory (`ulimit -l`), or start fewer workers",
+    _ => return error,
+  };
+  io::Error::new(
+    error.kind(),
+    format!("this system refuses io_uring ({error}); {hint}"),
+  )
+}
+
 /// Serves `socket` on compio until `stop` resolves.
 async fn serve_socket<M: ServeMode>(
   serve: Serve<Compio>,
@@ -112,19 +140,19 @@ async fn serve_socket<M: ServeMode>(
   #[cfg(unix)]
   use crate::serve::on_compio::UnixSocket;
   use crate::serve::on_compio::accept_loop;
+  use crate::server::balance::on_compio::Balanced;
 
   let config = &ctx.config;
   let http = |protocol| std::rc::Rc::new(HttpServing::new(ctx.service(protocol), config));
   match (serve, socket) {
     (Serve::Http(protocol), Socket::Tcp(listener)) => {
-      let listener = compio::net::TcpListener::from_std(for_http(listener))?;
-      match balance {
-        Some(balance) => {
-          let listener = crate::server::balance::on_compio::Balanced::new(listener, balance)?;
-          accept_loop(listener, http(protocol), config, stop).await
-        }
-        None => accept_loop(listener, http(protocol), config, stop).await,
+      let listener = for_http(listener);
+      if let Some(balance) = balance {
+        let listener = Balanced::new(listener, balance)?;
+        return accept_loop(listener, http(protocol), config, stop).await;
       }
+      let listener = compio::net::TcpListener::from_std(listener)?;
+      accept_loop(listener, http(protocol), config, stop).await
     }
     #[cfg(unix)]
     (
@@ -151,7 +179,12 @@ async fn serve_socket<M: ServeMode>(
       crate::quic::serve::<_, _, Local>(socket, seat, connections, app, config, stop).await
     }
     (Serve::Tcp(handler), Socket::Tcp(listener)) => {
-      let listener = compio::net::TcpListener::from_std(without_nagle(listener))?;
+      let listener = without_nagle(listener);
+      if let Some(balance) = balance {
+        let listener = Balanced::new(listener, balance)?;
+        return accept_loop(listener, RawTcp(handler), config, stop).await;
+      }
+      let listener = compio::net::TcpListener::from_std(listener)?;
       accept_loop(listener, RawTcp(handler), config, stop).await
     }
     #[cfg(unix)]

@@ -119,20 +119,27 @@ impl SecurityHeaders {
   }
 
   /// Replaces `{nonce}` in `template` with a fresh nonce per request, also exposed as
-  /// [`CspNonce`]; a result that is not a valid header value is not sent.
-  pub fn csp_with_nonce(mut self, template: impl Into<String>) -> Self {
-    self.csp = Some(CspMode::WithNonce {
-      template: template.into(),
-      report_only: false,
-    });
-    self
+  /// [`CspNonce`]. Panics on a control character such as a line break.
+  #[track_caller]
+  pub fn csp_with_nonce(self, template: impl Into<String>) -> Self {
+    self.nonce_policy(template.into(), false)
   }
 
   /// Same as [`Self::csp_with_nonce`], but emit `Content-Security-Policy-Report-Only`.
-  pub fn csp_report_only(mut self, template: impl Into<String>) -> Self {
+  #[track_caller]
+  pub fn csp_report_only(self, template: impl Into<String>) -> Self {
+    self.nonce_policy(template.into(), true)
+  }
+
+  #[track_caller]
+  fn nonce_policy(mut self, template: String, report_only: bool) -> Self {
+    assert!(
+      HeaderValue::from_str(&template).is_ok(),
+      "the policy {template:?} contains a control character"
+    );
     self.csp = Some(CspMode::WithNonce {
-      template: template.into(),
-      report_only: true,
+      template,
+      report_only,
     });
     self
   }

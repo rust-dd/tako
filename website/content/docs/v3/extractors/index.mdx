@@ -146,7 +146,8 @@ with its own reference page.
 The crate also bundles `QueryMulti<T>` (repeated keys), `RawPath` /
 `RawQuery`, `MatchedPath`, `OriginalUri`, `Host`, `Scheme`,
 `TypedHeader<H>`, `Extension<T>`, `ConnectInfo<T>`, `ContentLengthLimit<T, N>`,
-and `Validated<T>` (behind the `validator` / `garde` features). The
+and [`Validated<T>`](/docs/v3/extractors/body#validation) (behind the `validator` /
+`garde` features). The
 `zero-copy-extractors` feature enables borrowing variants of the body and
 header extractors for hot-path handlers. See the
 [crate rustdoc](https://docs.rs/tako-rs/latest/tako/extractors/) for the
@@ -203,6 +204,29 @@ body has arrived, as for the body extractors; or `Ready::Never`, the default.
 When every extractor of a handler is ready for the request at hand, the handler
 extracts its arguments at once and its future is not boxed. An extractor that
 claims to be ready and then returns `Pending` gets a 500.
+
+An extractor that reads router state lists the types in `STATE`, and then a server
+[does not start](/docs/v3/state#state-that-is-missing) while one of its routes has
+none:
+
+```rust
+use tako::extractors::state::State;
+use tako::router_state::StateType;
+
+struct User(String);
+
+impl<'a> FromRequestParts<'a> for User {
+  type Error = StatusCode;
+  const STATE: &'static [StateType] = &[StateType::of::<Sessions>()];
+
+  async fn from_request_parts(parts: &'a mut Parts) -> Result<Self, Self::Error> {
+    let State(sessions) = State::<Sessions>::from_request_parts(parts)
+      .await
+      .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    sessions.user(&parts.headers).map(User).ok_or(StatusCode::UNAUTHORIZED)
+  }
+}
+```
 
 The router can attach these entries to a request's extensions:
 

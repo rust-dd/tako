@@ -3,6 +3,7 @@ use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
+use http::HeaderName;
 use http::StatusCode;
 use http::header;
 use tako_rs_core::middleware::Next;
@@ -27,7 +28,7 @@ use crate::stores::runtime;
 pub(crate) struct StoredCsrf {
   backend: Arc<dyn CsrfTokenStore>,
   cookie_name: String,
-  header_name: String,
+  header_name: HeaderName,
   session_key: String,
   identity_key: String,
   exempt_paths: Vec<String>,
@@ -41,8 +42,10 @@ pub(crate) struct StoredCsrf {
 
 impl StoredCsrf {
   pub(crate) fn from_config(config: &Csrf) -> Option<Self> {
+    let backend = config.store.clone()?;
+    config.check();
     Some(Self {
-      backend: config.store.clone()?,
+      backend,
       cookie_name: config.cookie_name.clone(),
       header_name: config.header_name.clone(),
       session_key: config.session_key.clone(),
@@ -81,7 +84,7 @@ impl StoredCsrf {
     if is_unsafe_method(request.method()) && !exempt {
       let candidate = request
         .headers()
-        .get(self.header_name.as_str())
+        .get(&self.header_name)
         .and_then(|value| value.to_str().ok());
       let cookie = extract_cookie_value(&request, &self.cookie_name);
       let candidate =

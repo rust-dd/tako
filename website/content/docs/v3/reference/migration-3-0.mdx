@@ -42,11 +42,15 @@ guides first, up to [2.6](/docs/v2/reference/migration-2-6), then the
 | PROXY v2 CRC32C mismatch | logged; `crc32c_verified` is `Some(false)` | header rejected; `crc32c_verified` is a `bool` |
 | PROXY v2 TLV past the end of the header | skipped | header rejected |
 | `ProxyHeader` | a struct with public fields | derefs to `ProxyFields`; clones share it |
+| IPv4 client of a `[::]` listener | `::ffff:203.0.113.9`, which no IPv4 network of `IpFilter` and no trusted proxy matched | `203.0.113.9`; IPv6 networks such as `::/0` no longer match it |
 | `X-Forwarded-*` headers behind the PROXY protocol | `-For`, `-Host` and `-Proto` removed | all removed |
 | Thread-per-core on Compio | HTTP/1.1 | every listener kind but vsock |
 | The `compio` feature | replaces the Tokio server | adds Compio; `Backend::Tokio` and `multi_threaded` stay |
 | Thread-per-core server | `tako-rs-server-pt`, `per-thread` feature | always built into `tako-rs-server` |
 | SSE, file streaming, static files | `tako-rs-streams` | `tako-rs-core` |
+| `Sse::events(events)` | a constructor of its own, returns `SseEvents` | `Sse::new(events)`. An item that a stream makes with `.into()` needs its type written out |
+| `Sse::new` with line breaks in an item | sent as they are, so the rest of the item was lost or became fields | one `data:` field per line; `SseFrame::encoded` sends your own frames |
+| `SseEvent` data with a lone CR | the CR is dropped | the CR ends a line, as it does for the client |
 | `file_stream::FileByteStream` | an alias of a boxed stream | a type of its own that implements `Stream` |
 | Timers on either runtime | none | `tako::time` |
 | `!Send` handler futures | not possible | `Router::local()` on nightly, with the `local-router` feature |
@@ -55,27 +59,43 @@ guides first, up to [2.6](/docs/v2/reference/migration-2-6), then the
 | Middleware without a boxed future | none | `Hook<M>` and `router.hook(..)` |
 | CORS headers on responses other than preflights | methods, headers and max age included | only the origin and credentials |
 | `RequestIdValue`'s field | `String` | `Arc<str>` |
+| `RevocationList::is_revoked`, `JwtAuth::introspect` | return a `bool` | return a `StoreResult<bool>`; an error answers `503` |
+| `IntrospectionFn`, `JtiExtractorFn`, `RevocationCheck` | public type aliases | gone; `JwtAuth` takes closures |
+| `MemorySessionStore::remove` of an expired session | `true` | `false`, as for every other write |
 | `AccessLog::sink` | `Fn(AccessRecord)` with owned strings | `Fn(&AccessRecord<'_>)` with borrowed fields |
+| `AccessLog`'s line | written when the answer is ready; none for a request without an answer | written when the response body has ended; one for every request |
 | `TraceContext`'s ids and `to_header()` | `String` | `TraceId`, `SpanId` and `HeaderValue` |
+| `Traceparent` with a `tracestate` but no valid `traceparent` | the state joins the new trace | the state is left out |
 | `method` label of a request without a route | whatever the client sent | `_OTHER` unless it is a standard method |
 | `MetricsBackend` | `on_request_completed` and `on_route_request_completed` take a `Signal` | one `on_request_completed`, which takes a `Completed` |
 | `Signal::metadata` | `HashMap` | `Arc<HashMap>`, shared by the signal's clones; `Signal::meta` adds to it |
 | Timed-out requests in the metrics | missing | counted, with the status of the timeout answer |
+| Requests that panic or are dropped, in the metrics | missing | counted, with the status `500` or `aborted` |
 | Timeouts | counted from the start of the request | counted from its first wait |
 | Socket activation | `ListenFds` returns Tokio sockets | `ListenFds` returns std sockets for `listen` |
+| Input that arrives after the server closed a WebSocket | the connection is reset | dropped until the client closes, for up to 5 seconds |
+| Pings and close frames for a WebSocket handler that is not in `recv()` | wait until it calls `recv()` | answered at once; `recv()` does not report these pings |
 | WebSocket `max_frame_size` and `max_message_size` defaults | 16 MiB and 64 MiB | 1 MiB each |
 | Inherited UDP sockets | `ListenFds::udp_socket` returns one; HTTP/3 and QUIC bind their own address | `listen` takes it for `H3`, `Quic` and `Udp`; one QUIC driver serves it |
 | Certificate chains with `http3` or `certificate-compression` | sent as they are | compressed for clients that offer it |
 | gzip and DEFLATE | flate2 on miniz_oxide | flate2 on zlib-rs, and an encoder of tako's own at level 1 |
 | Compression with `enable_stream(true)` | ignores `min_size` for a body without `Content-Length`; sends after every frame | keeps to `min_size` where the length is known; sends when no more is ready |
+| `ETag` middleware and a body of unknown length | read to its end first; over `max_bytes` it answers `500` | passes as it is, without an `ETag` |
+| An idempotency store that fails after the handler has run | `503` and a free key, so a retry runs the handler again | the response goes out and is stored later; until then a retry gets a `409` |
 | Concurrent changes to one session | the last response replaces all of the data | changes to different keys are kept; a second change to one key gets a `409` |
 | A session nobody stored anything in | created on the first request | not created, no cookie |
 | `SessionStore` | an update keeps the version | every write changes the version; new `touch` |
 | `FormBorrowed` with a body that is not UTF-8 | wrong bytes are replaced | a `400`, as from `Form` |
+| `MemoryPersistedQueryStore` | 1,024 queries of any size, all dropped when it is full | up to 16 MiB too, and the queries not used lately go first |
+| Violations a `JsonSchema` answer lists | all | up to 32, or the first one for a body over 64 KiB |
 | Features of the `cookie` crate that tako turns on | `private` and `signed` | `signed`; turn on `private` yourself to call `CookieJar::private` |
 | `TakoMultipart`, `TakoTypedMultipart<T, F>` | a lifetime parameter; read with `from_request` | no lifetime; handler arguments |
 | A form's parts | `multer::Field` | `tako::extractors::multipart::Field` |
 | A form field over `per_part_size_limit` | `400` | `413` |
+| `Validated<Json<T>>` and the other extractors | does not compile; needs a type of your own around the extractor | compiles where `T` implements `Validate` |
+| The `422` of `Validated` and `Garded` | the errors as one text in `detail`, with the value that the client sent | a list, `errors`, with `field`, `code` and `message`; without the value |
+| The texts of a `Problem` | `Option<String>` | `Option<Box<str>>`; `with_detail` and the others take what they took |
+| `ValidatedError::Failed`, `validate::Validate` | a `String`; an associated `Error` | a `Vec<FieldError>` for both |
 | `setup` of a route's plugin | on the route's first request; an error answers `500` | when the server starts; an error stops it |
 | `ServerHandle::shutdown_on_signal` | `io::Result<()>`; waits for a signal | `Result<(), ServerError>`; a worker failure ends it too |
 | `SignalHandler`, `SignalExporter` | public type aliases | gone; `on` and `register_exporter` take closures and return a `Registration` |
@@ -83,10 +103,16 @@ guides first, up to [2.6](/docs/v2/reference/migration-2-6), then the
 | `Queue::push` | `QueueError`, with a full queue as `HandlerError` | `EnqueueError`, with a full queue as `Capacity`; `try_push` is gone |
 | `push_delayed`, `push_dedup` and their `try_` forms | A method for each option | `push_with(name, payload, PushOptions)`, with `delay`, `dedup_key` and `wait` |
 | A deduplication key | Counted for all job names | Counts for one name |
-| `QueueBackend` | Fed by cron only; `reserve(queue)`, `fail`, ids | Runs `Queue::builder().backend(..)`; leases, `extend`, `retry`, `release`, `ready` |
+| `QueueBackend` | Fed by cron only; `reserve(queue)`, `fail`, ids | Runs `Queue::builder().backend(..)`; leases, `extend`, `retry`, `release`, `ready`, and headers next to the payload |
 | `CronScheduler::new` | Took an `Arc<dyn QueueBackend>` | Takes a `Queue`; the payload is the job's JSON |
 | `MemoryBackend::with_max_pending`, `try_push`, `dedup_size`, `purge_dedup_key` | Available | Removed: use `with_limits` and `push`; a key ends when its job runs |
-| `State<T>` without a `T` in the router | reads the process-global `T` | `500`; the log names the type |
+| Settings that can never work, such as an empty API key or `*` as a CORS origin | taken, and fail on requests | [panic](#settings-that-can-never-work) where they are made |
+| A duration too long for the clock, such as `Duration::MAX` | a panic on the first request that uses it | a wait of decades |
+| A path without its leading slash, such as `router.get("users", h)` | never matches, except below a prefix | served as `/users` |
+| `mount_all_into` inside a `scope` | the prefix of the scope is left out | both prefixes count |
+| `openapi::utoipa::routes!` inside a `scope` | the document has the paths without the prefix | with it |
+| `generate_openapi_from_routes` | catch-alls as `{*name}`; undescribed path parameters and responses are missing | a valid document: `{name}`, a string parameter, a `default` response |
+| `State<T>` without a `T` in the router | reads the process-global `T` | [the server does not start](/docs/v3/state#state-that-is-missing); the error names the type and the routes |
 | `State<T>`'s field | `Arc<T>` | `StateRef<T>`, which derefs to `T` |
 
 ## One server builder
@@ -141,6 +167,7 @@ Server::builder()
 | `PerThreadConfig::{drain_timeout, header_read_timeout, max_connections}` | `ServerConfig` fields, through `.config(config)` |
 | `PerThreadHandle`, `PerThreadReadiness` | `ServerHandle`: `workers()`, `result()`, `wait()` |
 | `PerThreadError`, `PerThreadErrorKind` | `tako::server::WorkerError`, `WorkerErrorKind`, inside `ServerError` |
+| `ServerError::source()` for the error inside | `ServerError::downcast_ref`; `source()` is the cause of that error |
 | `serve_tls_with_rustls_config(listener, router, config, ..)`, custom ALPN | `.listen(Tls(TlsCert::rustls(config)), addr)`, which uses the config unchanged |
 | `bind_with_port_fallback(addr).await` returning a Tokio listener | `bind_with_port_fallback(addr)` returning a `std::net::TcpListener`, passed to `listen` |
 | `ListenFds::tcp_listener(i)`, `unix_listener(i)` returning Tokio listeners | the same methods returning `std::net::TcpListener` and `std::os::unix::net::UnixListener`, passed to `listen` |
@@ -160,6 +187,10 @@ With thread-per-core, `ServerConfig::max_connections` holds per worker and per
 listener. Readiness is gone: binding happens in `start`, and a worker that fails
 to start makes `start` return its error. The first worker failure stops the
 others and is what `ServerHandle::result` returns.
+
+A shutdown ends five seconds after its deadline even if a handler
+[blocks its thread](/docs/v3/server#blocking-code-at-shutdown), and `serve` then
+returns an error.
 
 With an `H3` listener, the server's TLS listeners add
 `Alt-Svc: h3=":<port>"; ma=86400` to their responses, so the
@@ -198,6 +229,39 @@ fn main() -> Result<(), ServerError> {
 
 To keep `#[tokio::main]`, use
 `.multi_threaded(Backend::Tokio).on_current_runtime()` and `.serve(router).await`.
+
+### A rustls configuration of your own
+
+`TlsCert::rustls` takes it unchanged, so set its ALPN protocols as before. In 2.8:
+
+```rust
+use std::sync::Arc;
+use tako::{ServerConfig, router::Router, server_tls::serve_tls_with_rustls_config};
+use tokio::net::TcpListener;
+
+async fn run(router: Router, mut tls: rustls::ServerConfig) -> std::io::Result<()> {
+    tls.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
+    let listener = TcpListener::bind("0.0.0.0:443").await?;
+    serve_tls_with_rustls_config(listener, router, Arc::new(tls), ServerConfig::default()).await;
+    Ok(())
+}
+```
+
+In 3.0:
+
+```rust
+use std::sync::Arc;
+use tako::server::Tls;
+use tako::{Backend, Server, ServerError, TlsCert, router::Router};
+
+fn run(router: Router, mut tls: rustls::ServerConfig) -> Result<(), ServerError> {
+    tls.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
+    Server::builder()
+        .thread_per_core(Backend::Tokio)
+        .listen(Tls(TlsCert::rustls(Arc::new(tls))), "0.0.0.0:443")
+        .serve(router)
+}
+```
 
 ## Local routers
 
@@ -287,14 +351,19 @@ Middleware that only works on the request before the handler and on the
 response after it can move to `Hook`. See
 [Hooks](/docs/v3/middleware#hooks).
 
-Four things changed with them:
+Five things changed with them:
 
 - `RequestIdValue` holds an `Arc<str>` instead of a `String`. Code that needs a
   `String` calls `id.0.to_string()`.
 - An `AccessLog` sink takes `&AccessRecord<'_>`, whose text fields are `&str`.
   `version` is an `http::Version` and `peer` a `&PeerAddr`, which now
   implements `Display`. A sink that hands records to another thread copies what
-  it needs. The lines of the default sink are the same.
+  it needs.
+- `AccessLog` writes its line when the response body has ended, so the line of a
+  long stream comes late. The record has the new fields `bytes`, `total_us` and
+  `body`, and the default sink writes them too. `status` is an `Option<u16>`: a
+  request that was dropped without an answer has `None`, and one whose handler
+  panicked has `Some(500)`. Neither had a line in 2.8.
 - `TraceContext` holds a `TraceId` and `SpanId`s, which display as lowercase hex
   and give their bytes as field `0`, and `tracestate` as a `HeaderValue`.
   `to_header()` returns the `HeaderValue` to forward. `Display` on the ids gives
@@ -332,10 +401,61 @@ tako::state::get_or_init_state(|| MultipartConfig::new().max_parts(20));
 router.with_state(MultipartConfig::new().max_parts(20));
 ```
 
+### State of nested routers
+
+A child router still finds its own state first, then its parent's. Only a value that
+was in the global store has to move, to the router that all its users are nested in.
+In 2.8:
+
+```rust
+use tako::extractors::state::State;
+use tako::{router::Router, state::get_or_init_state};
+
+async fn users(State(db): State<Db>) -> &'static str {
+    "users"
+}
+
+fn app() -> Router {
+    get_or_init_state(connect);
+    let mut api = Router::new();
+    api.get("/users", users);
+    let mut root = Router::new();
+    root.nest("/api", api);
+    root
+}
+```
+
+In 3.0:
+
+```rust
+use tako::extractors::state::State;
+use tako::router::Router;
+
+async fn users(State(db): State<Db>) -> &'static str {
+    "users"
+}
+
+fn app() -> Router {
+    let mut api = Router::new();
+    api.get("/users", users);
+    let mut root = Router::new();
+    root.with_state(connect());
+    root.nest("/api", api);
+    root
+}
+```
+
+A server does not start while a route asks for a state that none of its routers has.
+
 `get_state` and `get_or_init_state` still work where you call them yourself. The
 first router no longer stores its `SignalArbiter` there; for
 `State<SignalArbiter>`, add `router.with_state(router.signal_arbiter())`.
 `MissingState` names the type in its message and has no public constructor.
+
+A server does not start while a route lacks the state its handler takes. State
+that used to be added after the start needs a holder from the beginning, such as
+an `Arc<OnceLock<T>>`. Custom extractors that read state can list it in the new
+`const STATE`, which defaults to none.
 
 Forms are read by tako's own reader instead of `multer`:
 
@@ -456,6 +576,39 @@ Unfinished bodies now share a [memory budget](/docs/v3/deployment#memory-budget)
   `GrpcError`, `GraphQLError` and `TypedMultipartError` gain `Refused`, which
   holds one of these.
 
+### A response body that is a stream
+
+`TakoBody::from_stream` and `from_try_stream` are the same in 3.0. A body from hyper's
+client, as in a proxy, goes through `TakoBody::new`. In 2.8:
+
+```rust
+use tako::{body::TakoBody, types::Response};
+
+async fn pass_on(answer: Backend) -> Response {
+    let (head, body) = answer.into_parts();
+    Response::from_parts(head, TakoBody::incoming(body))
+}
+```
+
+In 3.0:
+
+```rust
+use tako::body::{BodyOutcome, TakoBody};
+use tako::types::Response;
+
+async fn pass_on(answer: Backend) -> Response {
+    let (head, body) = answer.into_parts();
+    let body = TakoBody::new(body).on_end(|end| {
+        if !matches!(end.outcome, BodyOutcome::Complete) {
+            tracing::warn!("the client did not get the whole answer");
+        }
+    });
+    Response::from_parts(head, body)
+}
+```
+
+`on_end` is new and optional: it tells how the body ended.
+
 ## ServerConfig
 
 - `h2_max_pending_accept_reset_streams` is removed. It tuned hyper's accept
@@ -463,11 +616,12 @@ Unfinished bodies now share a [memory budget](/docs/v3/deployment#memory-budget)
   [rapid-reset budget](#http2). Delete the field from struct literals.
 - `ServerConfig::header_read_timeout` is the idle
   deadline of every HTTP/1.1 and HTTP/2 connection. A connection without a
-  request in flight closes after 1 to 1.5 times the timeout. On HTTP/1.1 that
-  includes a client still sending its request head; on HTTP/2, one that never
-  sends its preface, and the connection gets `GOAWAY(NO_ERROR)`. An open HTTP/2
-  stream keeps the connection up; keep-alive PINGs do not. Raise the timeout, or
-  set it to `None`, for clients that hold idle HTTP/2 connections open.
+  request in flight closes after 1 to 1.5 times the timeout, counted from the last
+  bytes of a response that the client took. On HTTP/1.1 that includes a client
+  still sending its request head; on HTTP/2, one that never sends its preface. An HTTP/2 connection gets `GOAWAY(NO_ERROR)`, and a request
+  that crosses with it is still served. An open HTTP/2 stream keeps the
+  connection up; keep-alive PINGs do not. Raise the timeout, or set it to
+  `None`, for clients that hold idle HTTP/2 connections open.
 - A zero `header_read_timeout` or `h2_keep_alive_interval` turns that timer off,
   like `None`.
 - `half_close_timeout` is new: how long an HTTP/1.1 request goes on without a
@@ -480,8 +634,8 @@ Unfinished bodies now share a [memory budget](/docs/v3/deployment#memory-budget)
 
 ## HTTP/1.1
 
-Tako reads request heads with `httparse` and applies the framing rules of
-RFC 9112. A head it cannot serve gets one of these responses, and the connection
+Tako parses request heads itself, with the same verdicts as `httparse`, and
+applies the framing rules of RFC 9112. A head it cannot serve gets one of these responses, and the connection
 closes:
 
 | Status | Cause |
@@ -500,21 +654,24 @@ not change these limits.
 
 Requests are answered one at a time, in order. The responses to pipelined
 requests already in the read buffer, up to 64 at a time, are written together.
-No further pipelined request is read while 4 KiB of responses wait for the
-socket, and a streamed response body is not polled while 256 KiB do. The read
-buffer of a head grows with it up to the 64 KiB limit, never past it.
+No further pipelined request is read while 24 KiB of responses wait for the
+socket, or 4 KiB once clients that do not read hold 16 MiB in the whole process.
+A streamed response body is not polled while 256 KiB wait. The read buffer of a
+head grows with it up to the 64 KiB limit, never past it.
 
 Responses carry `Content-Length` when the handler set one or the body's length
 is known. Otherwise HTTP/1.1 sends the body chunked, which also carries
 trailers, and HTTP/1.0 delimits it by closing the connection. A
 `Transfer-Encoding` the handler set is replaced by this choice. HEAD responses
 carry the `Content-Length` the body would have had, when it is known; `1xx` and
-`204` responses carry none. An HTTP/1.1 connection stays open unless the client
-or the handler sends `Connection: close`, or `ServerConfig::keep_alive` is
-`false`; an HTTP/1.0 connection stays open only with `Connection: keep-alive`.
+`204` responses carry none. A `205` response has no content either, on any HTTP
+version, whatever the handler returned. An HTTP/1.1 connection stays open unless
+the client or the handler sends `Connection: close`, or
+`ServerConfig::keep_alive` is `false`; an HTTP/1.0 connection stays open only
+with `Connection: keep-alive`.
 Graceful shutdown finishes the request in flight, then closes the connection.
 When a streamed response body fails, the connection closes and the client sees
-the body cut short.
+the body cut short, [over HTTP/1.0 too](/docs/v3/transports/http#handler-panics).
 
 As in 2.8, a request whose client is gone is dropped with its handler, even when
 a streamed response has nothing to write. A reset does so at once. End of file
@@ -578,7 +735,8 @@ go on, and the panic is logged once at error level.
 
 Idle connections and keep-alive PINGs follow `header_read_timeout` and
 `h2_keep_alive_interval`, described under [ServerConfig](#serverconfig).
-Graceful shutdown sends `GOAWAY(NO_ERROR)` and lets open streams finish.
+Graceful shutdown sends `GOAWAY(NO_ERROR)`, serves the requests the client sent
+before it heard, and lets open streams finish.
 WebSocket over HTTP/2 (RFC 8441) is still not supported.
 
 ## HTTP/3
@@ -658,8 +816,7 @@ workers do except vsock: HTTP/1.1 with WebSocket upgrades, h2c, TLS where ALPN
 The TLS handshake deadline is `ServerConfig::tls_handshake_timeout` on both
 runtimes, and `ConnInfo` reports the TLS SNI and version on both.
 `balance_connections` moves connections between Compio workers as it does
-between Tokio workers, except on Windows, where a socket stays with the worker
-that accepted it. See [Thread-per-core](/docs/v3/concepts/runtimes#thread-per-core).
+between Tokio workers. See [Thread-per-core](/docs/v3/concepts/runtimes#thread-per-core).
 
 ## Timers on either runtime
 
@@ -705,9 +862,22 @@ async fn ticker(req: Request) -> impl Responder {
 - `WebSocket` takes the session's locality as a parameter, `WebSocket<Shared>`
   by default, so code that names the type keeps working.
 - GraphQL subscriptions over WebSocket build with the `compio` feature too.
+- One connection runs up to 100 GraphQL operations at a time, whose messages take
+  up to 1 MiB together. `GraphQLSubscription::operation_limits` sets both.
 - A message in progress counts toward the
   [memory budget](/docs/v3/deployment#memory-budget). Without room for it the
   connection closes with 1013, and with 1008 when the message arrives too slowly.
+
+## gRPC
+
+- `GrpcStatus` can hold error details and trailing metadata, so a struct literal no
+  longer builds one. Use `GrpcStatus::ok` or `GrpcStatus::error`; `code` and
+  `message` are still public.
+- `with_metadata` on a reply leaves out the names the protocol sets itself, such as
+  `content-type`. In 2.8 the metadata replaced them.
+- `grpc::web::encode_trailer_frame` sends `-bin` values as they are, so they must
+  already be base64, as on HTTP/2. 2.8 encoded them once more. Make them with
+  [`grpc::metadata::encode_bin`](/docs/v3/transports/grpc#metadata).
 
 ## Timeouts
 
@@ -719,11 +889,20 @@ much longer before it is cut off. A handler that never waits got no timeout in
 ## Metrics
 
 The bundled Prometheus and OpenTelemetry backends keep their metric names and
-labels, but timed-out requests now count. They were missing from every request
-metric in 2.8 and appear with the status of the timeout answer, 504 by default,
-so error rates and latencies on dashboards can rise without a change in traffic.
+labels, but three kinds of requests that were missing from every request metric
+in 2.8 now count:
 
-A custom `MetricsBackend` changes: one `on_request_completed` replaces the two
+- timed-out requests, with the status of the timeout answer, 504 by default;
+- requests whose handler or middleware panicked, with the status `500`;
+- requests dropped before their answer was ready, with the status `aborted`.
+
+Error rates and latencies on dashboards can therefore rise without a change in
+traffic. `tako_http_requests_in_progress` is new, and the OpenTelemetry backend
+now has `tako_http_request_duration_seconds` too. So are the bytes of response
+bodies and the metrics of [streamed responses](/docs/v3/middleware/metrics#metrics-export).
+
+A custom `MetricsBackend` can also implement `on_stream_ended`. Its requests change:
+one `on_request_completed` replaces the two
 request methods and takes a `Completed` instead of a `Signal`.
 
 ```rust
@@ -731,11 +910,13 @@ use tako::router::Completed;
 
 fn on_request_completed(&self, request: &Completed<'_>) {
   let route = request.route.unwrap_or("unmatched");
-  self.requests.add(1, request.method, route, request.status, request.elapsed);
+  let status = request.outcome.status();
+  self.requests.add(1, request.method, route, status, request.elapsed);
 }
 ```
 
-`route` is `None` where `on_route_request_completed` was not called. The path is
+`status` is `None` for a dropped request, and `route` is `None` where
+`on_route_request_completed` was not called. The path is
 not included; a listener of `request.completed` still gets it.
 
 ## Sessions
@@ -763,14 +944,174 @@ one. Stored sessions stay readable. While 2.8 and 3.0 replicas share a store, th
 old ones can still overwrite a change; roll them together where that matters. See
 [Custom session stores](/docs/v3/middleware/security#custom-session-stores).
 
+### A session store of your own
+
+The two methods on Postgres, in 2.8:
+
+```rust
+use std::time::Duration;
+use tako::stores::StoreResult;
+
+pub struct Sessions(tokio_postgres::Client);
+
+impl Sessions {
+    async fn update(&self, id: &str, version: &str, data: Vec<u8>, ttl: Duration) -> StoreResult<bool> {
+        let sql = "UPDATE sessions SET data = $3, expires = now() + $4 * interval '1 second'
+             WHERE id = $1 AND version = $2 AND expires > now()";
+        Ok(self.0.execute(sql, &[&id, &version, &data, &ttl.as_secs_f64()]).await? == 1)
+    }
+}
+```
+
+In 3.0:
+
+```rust
+use std::time::Duration;
+use tako::stores::StoreResult;
+
+pub struct Sessions(tokio_postgres::Client);
+
+impl Sessions {
+    async fn update(&self, id: &str, version: &str, data: Vec<u8>, ttl: Duration) -> StoreResult<bool> {
+        let sql = "UPDATE sessions SET data = $3, version = gen_random_uuid()::text,
+             expires = now() + $4 * interval '1 second'
+             WHERE id = $1 AND version = $2 AND expires > now()";
+        Ok(self.0.execute(sql, &[&id, &version, &data, &ttl.as_secs_f64()]).await? == 1)
+    }
+
+    async fn touch(&self, id: &str, version: &str, ttl: Duration) -> StoreResult<bool> {
+        let sql = "UPDATE sessions SET expires = now() + $3 * interval '1 second'
+             WHERE id = $1 AND version = $2 AND expires > now()";
+        Ok(self.0.execute(sql, &[&id, &version, &ttl.as_secs_f64()]).await? == 1)
+    }
+}
+```
+
+`tako::stores::contract::session_store(&store)` checks the whole store in a test.
+
+## Token keys
+
+- `VerificationKey` is made with `VerificationKey::new(algorithm, bytes)` and read with
+  `algorithm()` and `bytes()`; it had public fields. Clones share the key, and the
+  verifier decodes it once instead of for every request.
+- Its `Debug` output no longer has the bytes, which are the secret of an HMAC key.
+- [`JwksCache`](/docs/v3/middleware/auth#keys-of-an-issuer) replaces a hand-written
+  `JwksProvider` that fetches the keys of an issuer.
+
+## Queue
+
+`push` stays, and one method takes every option. In 2.8:
+
+```rust
+queue.push_delayed("reindex", &id, Duration::from_secs(5)).await?;
+queue.push_dedup("reindex", &id, "user-42").await?;
+queue.try_push("reindex", &id).await?;
+```
+
+In 3.0:
+
+```rust
+use tako::queue::PushOptions;
+
+queue.push_with("reindex", &id, PushOptions::default().delay(Duration::from_secs(5))).await?;
+queue.push_with("reindex", &id, PushOptions::default().dedup_key("user-42")).await?;
+queue.push("reindex", &id).await?;
+```
+
+- Neither waits for room unless the options have a `wait`.
+- They return an `EnqueueError`. A full queue is `EnqueueError::Capacity`, which 2.8
+  hid in the text of a `HandlerError`. `?` in a job handler still works.
+- A deduplication key counts for jobs of one name, no longer for all of them. As
+  before it ends when its job runs; `dedup_for` keeps it for longer.
+- `JobId` has 128 bits. Its `get()` returns the number.
+
+A `QueueBackend` now runs the whole queue: give it to `Queue::builder().backend(..)`,
+and handlers, retries, cron and shutdown work as they do in memory. In 2.8 only cron
+pushed to one, and the application had to take the jobs out. That loop is gone:
+
+```rust
+let queue = Queue::builder().backend(Arc::new(store)).build();
+queue.register("report", |job: Job| async move { write_report(job.deserialize()?).await });
+let workers = queue.spawn();
+let nightly = CronScheduler::new("0 0 3 * * *", "report", "{}", queue)?;
+tokio::spawn(nightly.run());
+```
+
+After a suspension of the machine, a `CronScheduler` pushes the last occurrence that it
+missed. It was the first one in 2.8. [Time zones and catching up after a
+restart](/docs/v3/queue#scheduled-jobs-and-signals) are new.
+
+The trait changes with it, so a store of your own needs more than new signatures:
+
+| 2.8 | 3.0 |
+| --- | --- |
+| `reserve(queue)` | `reserve(queues, lease)`, whose job goes to another worker when the lease ends |
+| `complete(id)`, `dead_letter(id)` | take the `Lease`, and return `BackendError::LeaseLost` once it is over |
+| `fail(id, retry_at)` | `retry(lease, delay, error)`; `release(lease)` for a job that did not run |
+| – | `extend(lease, time)` while a handler runs; `ready(queues)`, optional |
+
+Finish or drain the jobs that a 2.8 store holds before its tables change. See
+[A store of your own](/docs/v3/queue#a-store-of-your-own), which has a complete one on
+Postgres and [a check](/docs/v3/queue#checking-a-store) for yours.
+
+## Settings that can never work
+
+2.8 took any setting of the bundled middleware and plugins, so a mistake showed on
+requests or not at all. In 3.0 the call that makes the setting panics, and the
+message names it. Check these if they come from the environment or a file:
+
+- Secrets: `ApiKeyAuth`, `BearerAuth`, `HmacSignature` and `Healthcheck::drain_token`
+  refuse an empty one, and `BasicAuth` an empty user with an empty password. In
+  2.8 a request with an empty secret got in. White space around a key or token is
+  refused too, because no request can match it.
+- CORS origins: `*`, a URL with a path, and `allow_origin_suffix` with anything but
+  a host name. `CorsBuilder::try_build` returns a `CorsConfigError` for them. An
+  upper-case host, a default port or a slash at the end now match what browsers
+  send. `Csrf::trust_origin` refuses the same.
+- `SecurityHeaders::csp_with_nonce` and `csp_report_only`: a template with a line
+  break. 2.8 left the header out.
+- Names of cookies and headers, cookie paths and domains, and paths that do not
+  start with `/` in `Csrf::exempt` and `Healthcheck`.
+- Cookies that browsers drop: `SameSite::None` or a `__Secure-` name without
+  `Secure`, and a `__Host-` name with a domain or another path than `/`.
+- A lifetime of zero for sessions, CSRF tokens and idempotency keys, and
+  `Sse::keep_alive(Duration::ZERO)`.
+
 ## Compression
 
 gzip and DEFLATE responses use flate2 on the zlib-rs backend instead of
-miniz_oxide; both are pure Rust. At level 1, the default for gzip, bodies in
-memory go through an encoder of tako's own, which is faster, most of all for
-bodies of a few KiB, and gives output of about the same size. The compressed bytes
-can differ from 2.8 and decode to the same body. The compression API and its
-defaults do not change.
+miniz_oxide; both are pure Rust. Level 1, the default for gzip, is an encoder of
+tako's own, which takes less time than the one of 2.8 and gives output that was 4
+to 12% smaller for JSON of 1 to 144 KB. The compressed bytes can differ from 2.8
+and decode to the same body. The compression API and its
+defaults do not change. A strong `ETag` becomes a weak one when its response is
+compressed. A response with `Cache-Control: no-transform` is sent as it is.
+
+## Rolling out and going back
+
+Replicas on 2.8.1 and 3.0 can serve side by side, so you can replace them one by
+one and go back to 2.8.1 the same way. What replicas share has the same form in
+both versions:
+
+| What is shared | Between 2.8.1 and 3.0 |
+| --- | --- |
+| Signed and private cookies, also with a `KeyRing` | each version reads the other's |
+| Sessions in a `SessionStore` of your own | each version reads, changes and rotates the other's; [a slow request on 2.8](#sessions) can still undo a change |
+| CSRF tokens, with or without a store | each version accepts the other's |
+| Idempotency keys in a shared store | a retry gets the stored response, whichever version ran the handler |
+| Rate limits in a shared store | both versions take from one budget |
+| Jobs in a `QueueBackend` | not shared: the trait and its tables change. Finish the jobs before, also when you go back |
+
+What a replica keeps in memory ends with its process, as with every restart.
+
+1. Put your stores on the traits of 3.0 without changing the format of their records.
+   The `touch` of a `SessionStore` moves the expiry only.
+2. If you have a `QueueBackend`, stop its producers and let the workers finish.
+3. Replace one replica. Metrics [count more requests](#metrics) in 3.0, so compare its
+   error rate with its own past rather than with the other replicas.
+4. Replace the others, and keep the 2.8.1 build until you no longer want to go back.
+   Give clients time to [leave each replica](/docs/v3/deployment#leaving-a-load-balancer)
+   first.
 
 ## Custom servers on `tako-rs-core`
 
@@ -786,10 +1127,12 @@ it changes as follows:
 | `http_service`, `http_service_with_upgrades` | `serve_connection` with `Http::Http1` or `Http::Http2`; `respond` starts one request on a router |
 | `UpgradeRegistry::attach` | `H1Options::upgrades` |
 
-`serve_connection(io, send_file, http, stopping, start)` serves one connection:
+`serve_connection(io, calls, http, stopping, start)` serves one connection:
 `http` is `Http::Http1(options)` or, with the `http2` feature,
-`Http::Http2(options)`, and `start` answers each request. `send_file` sends part
-of a file to `io` without reading it; pass `None` to have files read. Timers run
+`Http::Http2(options)`, and `start` answers each request. `calls` is what tako may
+ask of `io` beyond reads and writes: to send part of a file without reading it, and
+to reset the connection when it is dropped. `SocketCalls::default()` does without
+both. Timers run
 on the calling thread's runtime, Tokio or Compio. To answer with a router, pass
 `move |req| respond(Arc::clone(&router), req, &info)`, with `router` from
 `connection_router`, which gives the connection its own reference count. A

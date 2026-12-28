@@ -4,22 +4,22 @@
 //!
 //! ```rust,ignore
 //! use tako::openapi::ui::{SwaggerUi, Scalar, RapiDoc};
-//! use tako::{router::Router, Method};
+//! use tako::router::Router;
 //!
 //! let mut router = Router::new();
 //!
 //! // Serve Swagger UI at /docs
-//! router.route(Method::GET, "/docs", |_| async {
+//! router.get("/docs", || async {
 //!     SwaggerUi::new("/openapi.json")
 //! });
 //!
 //! // Serve Scalar at /scalar
-//! router.route(Method::GET, "/scalar", |_| async {
+//! router.get("/scalar", || async {
 //!     Scalar::new("/openapi.json")
 //! });
 //!
 //! // Serve RapiDoc at /rapidoc
-//! router.route(Method::GET, "/rapidoc", |_| async {
+//! router.get("/rapidoc", || async {
 //!     RapiDoc::new("/openapi.json")
 //! });
 //! ```

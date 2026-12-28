@@ -9,10 +9,14 @@ use tako_rs_core::server_support::SendFile;
 use tokio::io::AsyncRead;
 use tokio::io::AsyncWrite;
 
+use crate::serve::ResetOnDrop;
+use crate::serve::close_with_reset;
 #[cfg(feature = "http2")]
 use crate::serve::sniff::Prefixed;
 
-pub(crate) trait Socket: AsyncRead + AsyncWrite + Unpin + Send + 'static {
+pub(crate) trait Socket:
+  AsyncRead + AsyncWrite + ResetOnDrop + Unpin + Send + 'static
+{
   /// See [`SendFile`].
   fn poll_send_file(
     &self,
@@ -62,6 +66,23 @@ macro_rules! send_file {
       }
     }
   };
+}
+
+impl ResetOnDrop for tokio::net::TcpStream {
+  fn reset_on_drop(&self) {
+    close_with_reset(socket2::SockRef::from(self));
+  }
+}
+
+// These have no resets.
+#[cfg(unix)]
+impl ResetOnDrop for tokio::net::UnixStream {
+  fn reset_on_drop(&self) {}
+}
+
+#[cfg(all(target_os = "linux", feature = "vsock"))]
+impl ResetOnDrop for tokio_vsock::VsockStream {
+  fn reset_on_drop(&self) {}
 }
 
 impl Socket for tokio::net::TcpStream {

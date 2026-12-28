@@ -12,7 +12,6 @@ use prost::Message;
 
 use super::status::GrpcStatus;
 use super::status::GrpcStatusCode;
-use super::status::build_grpc_error_response;
 use crate::body::SharedBuf;
 use crate::body::TakoBody;
 use crate::extractors::body::BodyReadError;
@@ -44,7 +43,7 @@ pub enum GrpcError {
   /// A unary request exceeds its configured aggregate [`BodyLimit`](crate::extractors::body::BodyLimit).
   BodyTooLarge,
   DecodeError(String),
-  /// A frame is compressed but no codec is configured; sent as `Unimplemented`.
+  /// A frame is compressed; sent as `Unimplemented`.
   CompressionUnsupported,
 }
 
@@ -80,7 +79,7 @@ impl GrpcError {
       ),
       GrpcError::CompressionUnsupported => (
         GrpcStatusCode::Unimplemented,
-        "frame is compressed but no codec is configured",
+        "compressed messages are not supported",
       ),
     }
   }
@@ -119,14 +118,17 @@ impl From<BodyReadError> for GrpcError {
 impl From<GrpcError> for GrpcStatus {
   fn from(error: GrpcError) -> Self {
     let (code, message) = error.status_parts();
-    GrpcStatus::error(code, message)
+    let status = GrpcStatus::error(code, message);
+    match error {
+      GrpcError::CompressionUnsupported => status.accepting_identity(),
+      _ => status,
+    }
   }
 }
 
 impl Responder for GrpcError {
   fn into_response(self) -> Response {
-    let (code, message) = self.status_parts();
-    crate::responder::FrameworkGenerated::mark(build_grpc_error_response(code, message))
+    crate::responder::FrameworkGenerated::mark(GrpcStatus::from(self).into_response())
   }
 }
 

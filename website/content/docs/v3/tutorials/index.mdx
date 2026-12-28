@@ -23,14 +23,20 @@ you can already register a route and serve it.
 
 ## Available tutorials
 
-- **[Building a REST API](/docs/v3/tutorials/rest-api)** — a small JSON API with
-  path, query, and JSON-body extractors, shared application state, a custom
-  error type that maps to HTTP status codes, and a middleware layer. Grounded in
-  [`examples/extractors-multi`](https://github.com/rust-dd/tako/tree/v3/examples/extractors-multi).
-- **[Realtime over WebSocket](/docs/v3/tutorials/realtime-chat)** — an echo and a
-  server-push feed over a full-duplex WebSocket connection, plus the SSE
-  alternative for one-way streams. Grounded in
-  [`examples/websocket`](https://github.com/rust-dd/tako/tree/v3/examples/websocket).
+- **[Building a REST API](/docs/v3/tutorials/rest-api)** — accounts with sessions, notes
+  that belong to their owner, validated bodies, requests that are safe to repeat, and one
+  form for all errors. From
+  [`examples/notes-api`](https://github.com/rust-dd/tako/tree/v3/examples/notes-api).
+- **[Realtime over WebSocket](/docs/v3/tutorials/realtime-chat)** — chat rooms that keep
+  their last messages and do not wait for slow readers, with a read-only feed over
+  Server-Sent Events. From
+  [`examples/live-chat`](https://github.com/rust-dd/tako/tree/v3/examples/live-chat).
+- **[gRPC with background jobs](/docs/v3/tutorials/grpc-jobs)** — a service that hands slow
+  work to a queue and streams its progress. From
+  [`examples/report-service`](https://github.com/rust-dd/tako/tree/v3/examples/report-service).
+
+Each of them keeps its routes in a function apart from the server, shows how to test
+them, and ends with what is left to do before it goes live.
 
 ## After the tutorials
 

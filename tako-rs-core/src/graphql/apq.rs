@@ -4,9 +4,11 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use scc::HashMap as SccHashMap;
 use sha2::Digest;
 use sha2::Sha256;
+
+use crate::cache::Cache;
+use crate::cache::Kept;
 
 /// Cache of persisted queries keyed by their hash.
 #[async_trait]
@@ -16,12 +18,14 @@ pub trait PersistedQueryStore: Send + Sync + 'static {
   async fn put(&self, hash: String, query: String);
 }
 
-/// In-memory store that drops every entry once full; concurrent `put`s can overshoot the
-/// cap by their number.
+/// Memory for queries unless [`with_limits`](MemoryPersistedQueryStore::with_limits) sets it.
+const MAX_BYTES: usize = 16 * 1024 * 1024;
+
+/// In-memory store; when it is full, queries that were not used lately make room.
 #[derive(Clone)]
 pub struct MemoryPersistedQueryStore {
-  inner: Arc<SccHashMap<String, String>>,
-  max_entries: usize,
+  /// Limited by bytes and by the number of queries.
+  queries: Arc<Cache<Box<str>>>,
 }
 
 impl Default for MemoryPersistedQueryStore {
@@ -31,16 +35,22 @@ impl Default for MemoryPersistedQueryStore {
 }
 
 impl MemoryPersistedQueryStore {
-  /// Creates a store capped at 1024 entries.
+  /// Creates a store of up to 1024 queries and 16 MiB.
   pub fn new() -> Self {
     Self::with_max_entries(1024)
   }
 
-  /// A `max_entries` of 0 is treated as 1.
+  /// A store of up to 16 MiB; a `max_entries` of 0 is treated as 1.
   pub fn with_max_entries(max_entries: usize) -> Self {
+    Self::with_limits(max_entries, MAX_BYTES)
+  }
+
+  /// Limits the queries by their number and by the memory they take. One that is larger than
+  /// `max_bytes` is not kept, so its clients send it each time.
+  pub fn with_limits(max_entries: usize, max_bytes: usize) -> Self {
+    let limits = [max_bytes as u64, max_entries.max(1) as u64];
     Self {
-      inner: Arc::new(SccHashMap::new()),
-      max_entries: max_entries.max(1),
+      queries: Arc::new(Cache::new(limits)),
     }
   }
 }
@@ -48,14 +58,15 @@ impl MemoryPersistedQueryStore {
 #[async_trait]
 impl PersistedQueryStore for MemoryPersistedQueryStore {
   async fn get(&self, hash: &str) -> Option<String> {
-    self.inner.get_async(hash).await.map(|e| e.get().clone())
+    self.queries.get(hash).map(|kept| kept.value().to_string())
   }
 
   async fn put(&self, hash: String, query: String) {
-    if self.inner.len() >= self.max_entries {
-      self.inner.clear_async().await;
+    if self.queries.get(&hash).is_none() {
+      let bytes = size_of::<Kept<Box<str>>>() + 2 * hash.len() + query.len();
+      let kept = Kept::new(&hash, query.into_boxed_str(), [bytes as u64, 1]);
+      self.queries.insert(Arc::new(kept));
     }
-    let _ = self.inner.insert_async(hash, query).await;
   }
 }
 

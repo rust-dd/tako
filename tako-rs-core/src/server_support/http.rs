@@ -15,7 +15,7 @@ use crate::router::Dispatch;
 use crate::router::Guarded;
 use crate::router::Mode;
 use crate::router::Router;
-use crate::router::drop_body;
+use crate::router::drop_forbidden;
 use crate::types::Request;
 use crate::types::Response;
 
@@ -23,8 +23,8 @@ use crate::types::Response;
   clippy::redundant_allocation,
   reason = "Each connection needs its own reference count instead of sharing the endpoint counter"
 )]
-/// Starts one request on a connection's router; multiplexed responses lose hop-by-hop fields and,
-/// to a HEAD, their body, which HTTP/1.1 leaves out itself.
+/// Starts one request on a connection's router; multiplexed responses lose hop-by-hop fields and
+/// a body that they must not have, which HTTP/1.1 leaves out itself.
 /// Pass the router by reference: only a request that needs it later clones it.
 pub fn respond<M: Mode, R: Borrow<Arc<Arc<Router<M>>>>>(
   router: R,
@@ -84,9 +84,7 @@ impl<M: Mode> Future for Answer<M> {
       PendingProj::Guarded { guarded } => guarded.poll(cx),
     });
     if *this.multiplexed {
-      if *this.head {
-        drop_body(&mut response);
-      }
+      drop_forbidden(&mut response, *this.head);
       response = sanitize_response(response);
     }
     Poll::Ready(response)
@@ -103,9 +101,7 @@ pub async fn dispatch_with_info<M: Mode>(
   let head = req.method() == Method::HEAD;
   let begun = router.begin_with_info(req, Some(info));
   let mut response = router.finish(begun).await;
-  if head {
-    drop_body(&mut response);
-  }
+  drop_forbidden(&mut response, head);
   response
 }
 

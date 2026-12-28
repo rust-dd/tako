@@ -1,192 +1,172 @@
 ---
 title: Realtime over WebSocket
-description: Build a full-duplex WebSocket feature with an echo handler and a server-push ticker, then compare it to the SSE alternative.
+description: Build chat rooms over WebSocket with history, slow readers and a clean stop, and a read-only feed over Server-Sent Events.
 category: tutorial
 since: 2.0.0
 status: stable
-crate: tako-rs-core
+crate: tako-rs
 runtime: tokio
+features: [sse, validator, ws]
 ---
 
 # Realtime over WebSocket
 
-This tutorial builds a realtime feature over a full-duplex WebSocket
-connection. It is grounded in the runnable
-[`examples/websocket`](https://github.com/rust-dd/tako/tree/v3/examples/websocket)
-crate, which serves two endpoints:
+This tutorial goes through a small chat: people talk in rooms over WebSocket, and anyone
+can follow a room over Server-Sent Events. The code is the crate
+[`examples/live-chat`](https://github.com/rust-dd/tako/tree/v3/examples/live-chat).
 
-- `GET /ws/echo` — reads each client message and echoes it back
-- `GET /ws/tick` — pushes a `tick #N` message to the client once per second
-
-These are the two halves of any chat-style feature: receiving messages from a
-client, and pushing messages to it on a schedule or from another source.
-WebSocket requires the `ws` feature.
+| Request | Does |
+|---|---|
+| `GET /` | a page to chat from |
+| `GET /rooms/{room}/chat?name=` | joins the room over WebSocket |
+| `GET /rooms/{room}/events` | follows it over Server-Sent Events |
 
 If you have not served a handler before, read the
 [Quickstart](/docs/v3/getting-started/quickstart) first.
 
-## 1. The full example
-
-A WebSocket endpoint in Tako is an ordinary HTTP handler that returns
-`WebSocketUpgrade::new(req, handler)`. The handler receives the upgraded
-`WebSocket` and drives the conversation. This is the whole file:
-
-<RustExample path="examples/websocket/src/main.rs" />
-
-`main` is a plain function: `Server::builder().thread_per_core(Backend::Tokio)`
-starts one Tokio runtime per core, and `serve` blocks until Ctrl+C or SIGTERM.
-`Http1` is enough here, since WebSocket upgrades ride on HTTP/1.1. See
-[Server](/docs/v3/server).
-
-## 2. How the upgrade works
-
-`WebSocketUpgrade::new(req, |ws| async move { … })` is a [`Responder`](/docs/v3/routing):
-when the handler returns it, Tako answers the WebSocket handshake on the incoming
-`Request` and then runs your closure on the upgraded connection. Inside the
-closure, `ws.recv()` returns the next inbound `Message` and `ws.send()` queues an
-outbound one. Queued messages go out together once the closure waits for the next
-message, so a burst of replies leaves in one write.
-
-The echo handler is a straight read-respond loop:
-
-```rust
-while let Some(Ok(message)) = ws.recv().await {
-  let reply = match message {
-    Message::Text(text) => Message::text(format!("Echo: {text}")),
-    Message::Binary(data) => Message::Binary(data),
-    _ => continue,
-  };
-  if ws.send(reply).await.is_err() {
-    break;
-  }
-}
-```
-
-Tako answers pings and the closing handshake itself, so the loop only handles
-text and binary messages. `recv()` returns `None` once the connection has closed.
-
-## 3. Server-initiated pushes
-
-A chat feed has to push messages the client did not ask for — a new message from
-another user, a periodic heartbeat. The `ws_tick` handler shows the pattern:
-`tokio::select!` races the next inbound message against a timer, so the task both
-reacts to the client (stopping when it disconnects) and pushes on its own
-schedule:
-
-```rust
-let mut ticker = tokio::time::interval(Duration::from_secs(1));
-let mut tick = 0u64;
-loop {
-  tokio::select! {
-    message = ws.recv() => match message {
-      Some(Ok(_)) => {}
-      _ => break,
-    },
-    _ = ticker.tick() => {
-      if ws.send(Message::text(format!("tick #{tick}"))).await.is_err() {
-        break;
-      }
-      tick += 1;
-    }
-  }
-}
-```
-
-`recv()` is cancel-safe: when the timer wins, no inbound data is lost. To turn
-this into a real chat fan-out, replace the `ticker` arm with a
-`tokio::sync::broadcast::Receiver`: every connected socket subscribes to a shared
-`broadcast::Sender`, and posting a message sends it to every subscriber. The
-`select!` skeleton stays identical — one arm reads the client, the other reads
-the broadcast channel.
-
-## 4. The Cargo.toml
+## 1. The dependencies
 
 ```toml
 [dependencies]
-tako-rs = { git = "https://github.com/rust-dd/tako", branch = "v3", features = ["ws"] }
-tokio = { version = "1", features = ["macros", "time"] }
+futures-util = "0.3"
+http = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tako-rs = { git = "https://github.com/rust-dd/tako", branch = "v3", features = ["sse", "validator", "ws"] }
+tokio = { version = "1", features = ["macros", "sync"] }
+validator = { version = "0.21", features = ["derive"] }
 ```
 
-The `ws` feature enables `tako::ws`, which also provides the `Message` type, so
-no other WebSocket crate is needed. Tokio is there only for `tokio::select!`
-and the interval timer; the server builds its own runtimes.
+`ws` brings `tako::ws` with its `Message` type, so no other WebSocket crate is needed.
 
-## 5. Running it
+## 2. A room
+
+The usual way to send one message to many clients is a channel for each of them. That
+leaves a question for each: what happens when a client reads more slowly than the others
+write? An unbounded channel fills the memory, a bounded one drops messages or makes
+everybody wait.
+
+This room keeps its last 200 messages once, and a reader only remembers how far it is:
+
+<RustExample path="examples/live-chat/src/room.rs" />
+
+- **The `watch` channel carries only the number of the last message.** It wakes the readers
+  and never fills up. A reader that was busy takes everything it missed at once.
+- **A client that is more than 200 messages behind misses the oldest ones.** The room pays
+  the same for it as for any other.
+- **Each message is encoded once**, for both protocols. A `Message` and an `SseFrame` share
+  their bytes with their clones, so another listener costs no copy.
+- **The rooms are fixed.** If a request could make a new one, anyone could fill the memory
+  with rooms.
+
+## 3. The two ways in
+
+<RustExample path="examples/live-chat/src/app.rs" />
+
+`join` is an ordinary handler: its extractors run before the upgrade, so an unknown room
+is a `404` and a missing name a `400`, which a client can read. Then `WebSocketUpgrade`
+answers the handshake and runs `chat` on the connection.
+
+`chat` waits for two things at once. `recv` and the reader's `next` can both be dropped
+while they wait without losing anything, which is what `tokio::select!` needs. Tako
+answers pings and the closing handshake itself. `send` queues a message, and the queue
+goes out when the loop waits again, so a burst leaves in one write.
+
+- `max_message_size(4096)` closes the connection of a client that sends more.
+- `keep_alive` pings a client that is silent for 30 seconds and lets go of one that does
+  not answer, such as a phone without network.
+
+`follow` turns the same reader into a stream of events. Each one has the number of its
+message as its id. A browser that lost the connection sends the last id it saw as
+`Last-Event-ID`, and the feed goes on from there.
+
+## 4. The server
+
+<RustExample path="examples/live-chat/src/main.rs" />
+
+At a shutdown tako closes each WebSocket with the code `1001`, and the page connects again,
+to the next process. An event stream has no such message, and one that never ends would
+keep the server waiting for the whole `drain_timeout`. `DrainSignal` tells `follow` to
+end its streams; see [Ending at shutdown](/docs/v3/transports/sse#ending-at-shutdown).
+
+## 5. Trying it
 
 ```bash
 cargo run
 ```
 
-Connect with any WebSocket client. With `websocat`:
+Open `http://127.0.0.1:8080` in two windows. From a terminal, follow the same room:
 
 ```bash
-# echo
-websocat ws://127.0.0.1:8080/ws/echo
-# type a line; the server replies "Echo: <line>"
-
-# server push
-websocat ws://127.0.0.1:8080/ws/tick
-# prints "tick #0", "tick #1", … once per second
+curl -N http://127.0.0.1:8080/rooms/lobby/events
+# id: 1
+# data: {"id":1,"name":"ada","text":"hello"}
 ```
 
-In the browser, the standard `WebSocket` API works unchanged:
+Add `-H 'last-event-id: 1'`, and it starts after the first message.
 
-```js
-const ws = new WebSocket("ws://127.0.0.1:8080/ws/echo");
-ws.onmessage = (e) => console.log(e.data);
-ws.onopen = () => ws.send("hello");
-```
+## 6. Testing it
 
-## Tuning the connection
-
-`WebSocketUpgrade` is a builder. Before returning it you can constrain the
-handshake and the frames — `protocols`, `allowed_origins`, `max_frame_size`,
-`max_message_size`, `read_buffer_size`, `write_buffer_size`, `upgrade_timeout`
-and `max_lifetime`. These guard against oversized frames and stalled upgrades on
-a public endpoint. See the [WebSocket transport reference](/docs/v3/transports/websocket)
-for the defaults.
-
-<Callout type="info">
-The echo handler runs on Compio unchanged when you enable `compio` next to `ws`
-and start the server with `Backend::Compio`. The ticker uses Tokio's interval
-timer, so on Compio wait on `tako::time::sleep` instead, which follows the
-worker's runtime. `WebSocketUpgrade::new_local` lets the session handler hold
-`!Send` values.
-HTTP/2 WebSocket (RFC 8441) and the deflate extension are not supported; see the
-[transport reference](/docs/v3/transports/websocket).
-</Callout>
-
-## When to use SSE instead
-
-If the data only flows **server → client** — a live ticker, a log tail, a
-progress feed — a WebSocket is more machinery than you need. [Server-Sent
-Events](/docs/v3/transports/sse) give you a one-way `text/event-stream` from an
-ordinary HTTP handler, with browser auto-reconnect built in, behind the `sse`
-feature:
+The room is plain Rust and needs no server:
 
 ```rust
-use futures_util::stream;
-use tako::responder::Responder;
-use tako::sse::{Sse, SseEvent};
-use tako::types::Request;
+#[tokio::test]
+async fn a_reader_gets_what_it_missed() {
+  let rooms = room::Rooms::new(["rust"]);
+  let room = rooms.get("rust").expect("the room");
+  room.say("ada", "one");
+  room.say("grace", "two");
 
-async fn feed(_: Request) -> impl Responder {
-  let events = stream::iter([
-    SseEvent::data("user joined").event("presence"),
-    SseEvent::data("hello").event("message"),
-  ]);
-  Sse::events(events)
+  let mut reader = room.reader(1);
+  assert_eq!(reader.next().await.len(), 1);
 }
 ```
 
-Reach for a WebSocket when the client also needs to **send** — chat input,
-collaborative editing, game state. Reach for SSE when it only needs to listen.
+The routes run in a [`TestClient`](/docs/v3/testing), the feed included:
+
+```rust
+use tako::StatusCode;
+use tako::server::DrainSignal;
+use tako::testing::TestClient;
+
+#[tokio::test]
+async fn only_known_rooms_have_a_feed() {
+  let client = TestClient::new(app::router(DrainSignal::new()));
+  let feed = client.get("/rooms/rust/events").send().await;
+  assert_eq!(feed.status(), StatusCode::OK);
+  let feed = client.get("/rooms/attic/events").send().await;
+  assert_eq!(feed.status(), StatusCode::NOT_FOUND);
+}
+```
+
+A WebSocket needs a connection, so test `chat` against
+[a server on port 0](/docs/v3/testing#with-a-server).
+
+## Before it goes live
+
+- Any website can open a WebSocket to your server from a visitor's browser. Name your own
+  with [`allowed_origins`](/docs/v3/transports/websocket#configuration).
+- The name in the query is only a claim. Sign people in first, as in
+  [Building a REST API](/docs/v3/tutorials/rest-api), and take the name from the session.
+- The rooms live in one process. With several, let each say its messages to the others,
+  for example over the publish and subscribe of Redis or `LISTEN` and `NOTIFY` of Postgres.
+
+## WebSocket or Server-Sent Events
+
+If the data only flows from the server to the client, as in a progress feed or a ticker,
+[Server-Sent Events](/docs/v3/transports/sse) are enough: an ordinary response that every
+proxy understands, and a browser that connects again by itself. Take a WebSocket when the
+client also talks.
+
+<Callout type="info">
+This example waits with Tokio's `select!` and `watch`. Both also work on
+`Backend::Compio`, because they need no Tokio runtime. A timer does: use
+`tako::time::sleep`, which follows the runtime of the worker.
+</Callout>
 
 ## Next steps
 
-- [WebSocket transport](/docs/v3/transports/websocket) — the full
-  `WebSocketUpgrade` builder and configuration.
-- [Server-Sent Events](/docs/v3/transports/sse) — the one-way streaming
-  alternative.
-- [Building a REST API](/docs/v3/tutorials/rest-api) — the companion tutorial.
+- [gRPC with background jobs](/docs/v3/tutorials/grpc-jobs) — the next tutorial.
+- [WebSocket transport](/docs/v3/transports/websocket) — every setting of the upgrade.
+- [Server-Sent Events](/docs/v3/transports/sse) — events, ids and keep-alive.
 - [Deployment](/docs/v3/deployment) — ship the binary.

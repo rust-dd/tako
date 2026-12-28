@@ -8,6 +8,7 @@ use quinn_proto::congestion::CubicConfig;
 use quinn_proto::congestion::NewRenoConfig;
 use tako_rs_core::types::BoxError;
 
+use super::closing::Openable;
 use super::flow::Windows;
 use crate::H3Congestion;
 
@@ -125,9 +126,13 @@ fn transport(config: &crate::ServerConfig, datagrams: bool) -> TransportConfig {
   }
   tc.datagram_receive_buffer_size(datagrams.then_some(64 * 1024));
   match config.h3_congestion {
-    H3Congestion::Cubic => tc.congestion_controller_factory(Arc::new(CubicConfig::default())),
-    H3Congestion::NewReno => tc.congestion_controller_factory(Arc::new(NewRenoConfig::default())),
-    H3Congestion::Bbr => tc.congestion_controller_factory(Arc::new(BbrConfig::default())),
+    H3Congestion::Cubic => {
+      tc.congestion_controller_factory(Arc::new(Openable(CubicConfig::default())))
+    }
+    H3Congestion::NewReno => {
+      tc.congestion_controller_factory(Arc::new(Openable(NewRenoConfig::default())))
+    }
+    H3Congestion::Bbr => tc.congestion_controller_factory(Arc::new(Openable(BbrConfig::default()))),
   };
   tc
 }

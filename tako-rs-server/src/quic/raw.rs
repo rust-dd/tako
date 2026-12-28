@@ -156,13 +156,7 @@ impl RawConn {
     }
     self.started = true;
     #[cfg(feature = "signals")]
-    super::signal(
-      io.tasks,
-      &mut self.opened,
-      self.quic.remote_address(),
-      true,
-      "quic",
-    );
+    super::signal(io.tasks, &mut self.opened, self.quic.peer(), true, "quic");
   }
 
   fn accept(&mut self, id: StreamId, io: &mut Io<'_, '_>) {
@@ -267,7 +261,7 @@ impl Conn<Raw> for RawConn {
     self.started && !self.shared.quic.is_handler_done()
   }
 
-  fn go_away(&mut self) {}
+  fn go_away(&mut self, _: Instant) {}
 
   fn drain(&mut self, expired: bool, now: Instant) -> bool {
     if self.closed || !expired {
@@ -280,13 +274,7 @@ impl Conn<Raw> for RawConn {
 
   fn finish(&mut self, io: &mut Io<'_, '_>) {
     #[cfg(feature = "signals")]
-    super::signal(
-      io.tasks,
-      &mut self.opened,
-      self.quic.remote_address(),
-      false,
-      "quic",
-    );
+    super::signal(io.tasks, &mut self.opened, self.quic.peer(), false, "quic");
     #[cfg(not(feature = "signals"))]
     let _ = io;
   }

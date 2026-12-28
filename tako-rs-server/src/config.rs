@@ -2,7 +2,9 @@
 
 use std::time::Duration;
 
+mod unused;
 mod validation;
+pub(crate) use unused::Spoken;
 pub use validation::ServerConfigError;
 
 /// QUIC congestion controller of HTTP/3 and raw QUIC connections.
@@ -22,8 +24,11 @@ pub enum H3Congestion {
 pub struct ServerConfig {
   /// How long shutdown waits for in-flight connections before aborting them, 30 s by default.
   pub drain_timeout: Duration,
-  /// Idle deadline of HTTP/1.1 and HTTP/2 connections with no request in flight, partial heads
-  /// included: they close after 1 to 1.5 times this (30 s; `None` or zero disables it).
+  /// How long the server still accepts connections after Ctrl+C or SIGTERM, so that load
+  /// balancers see it fail its health checks first. A second signal ends the wait.
+  pub shutdown_delay: Duration,
+  /// How long an HTTP/1.1 or HTTP/2 connection may have no request in flight and take no response
+  /// bytes; it closes after 1 to 1.5 times this (30 s; `None` or zero disables it).
   pub header_read_timeout: Option<Duration>,
   /// How long an HTTP/1.1 request goes on without a response byte once its client closed its
   /// side, 30 s by default; `None` waits forever, zero drops the request at once.
@@ -76,7 +81,7 @@ pub struct ServerConfig {
   pub h3_socket_buffer: Option<usize>,
   /// Cap on concurrent connections, `None` for none; an upgraded connection such as a WebSocket
   /// counts until its socket closes. Raw TCP, Unix and QUIC connections count until their
-  /// handler returns.
+  /// handler returns. Holds for each listener and, thread-per-core, for each worker.
   /// On raw UDP, caps active datagram handlers; excess datagrams are dropped without queuing.
   /// A configured limit must be positive and at most [`tokio::sync::Semaphore::MAX_PERMITS`].
   pub max_connections: Option<usize>,
@@ -94,6 +99,7 @@ impl Default for ServerConfig {
   fn default() -> Self {
     Self {
       drain_timeout: Duration::from_secs(30),
+      shutdown_delay: Duration::ZERO,
       header_read_timeout: Some(Duration::from_secs(30)),
       half_close_timeout: Some(Duration::from_secs(30)),
       keep_alive: true,

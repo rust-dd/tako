@@ -1,10 +1,16 @@
 //! Async backends that stateful middleware accept through `.store(...)`. Remote stores must make
 //! quota consumption and idempotency leases atomic in the shared backend itself.
 
+use std::any::Any;
+use std::fmt;
+use std::sync::Arc;
+use std::sync::OnceLock;
 use std::time::Duration;
 
 use async_trait::async_trait;
 
+pub mod contract;
+pub mod jwks;
 pub mod memory;
 pub(crate) mod quota;
 pub(crate) mod runtime;
@@ -136,12 +142,57 @@ pub struct IdempotencyEntry {
   pub completed: bool,
 }
 
-/// A verification key bound to one JWT algorithm, preventing cross-algorithm reuse.
-#[derive(Debug, Clone)]
-pub struct VerificationKey {
-  pub algorithm: String,
-  /// Raw MAC bytes or DER public-key bytes for the bundled verifier.
-  pub bytes: Vec<u8>,
+/// A verification key bound to one JWT algorithm, preventing cross-algorithm reuse. Clones share
+/// the key.
+#[derive(Clone)]
+pub struct VerificationKey(Arc<KeyParts>);
+
+struct KeyParts {
+  algorithm: String,
+  bytes: Vec<u8>,
+  decoded: OnceLock<Arc<dyn Any + Send + Sync>>,
+}
+
+impl VerificationKey {
+  /// The bundled verifier takes raw MAC bytes or a public key in DER.
+  pub fn new(algorithm: impl Into<String>, bytes: impl Into<Vec<u8>>) -> Self {
+    Self(Arc::new(KeyParts {
+      algorithm: algorithm.into(),
+      bytes: bytes.into(),
+      decoded: OnceLock::new(),
+    }))
+  }
+
+  pub fn algorithm(&self) -> &str {
+    &self.0.algorithm
+  }
+
+  pub fn bytes(&self) -> &[u8] {
+    &self.0.bytes
+  }
+
+  /// The key as the type of a verifier, which `decode` reads on the first call only.
+  pub fn decoded<T, E>(&self, decode: impl FnOnce(&[u8]) -> Result<T, E>) -> Result<Arc<T>, E>
+  where
+    T: Send + Sync + 'static,
+  {
+    let kept = self.0.decoded.get().cloned();
+    if let Some(key) = kept.and_then(|key| key.downcast::<T>().ok()) {
+      return Ok(key);
+    }
+    let key = Arc::new(decode(&self.0.bytes)?);
+    let _ = self.0.decoded.set(key.clone());
+    Ok(key)
+  }
+}
+
+/// Leaves out the bytes, which are a secret in the case of a MAC.
+impl fmt::Debug for VerificationKey {
+  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    f.debug_struct("VerificationKey")
+      .field("algorithm", &self.0.algorithm)
+      .finish_non_exhaustive()
+  }
 }
 
 /// Candidate keys for a JWT `kid`, encoded as the verifier expects. An empty list falls back to

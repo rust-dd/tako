@@ -126,6 +126,10 @@ middleware are hooks. The exceptions are those a request may have to wait for:
 `SessionMiddleware` with a store other than `MemorySessionStore`, `JwtAuth` with
 a key provider or an introspection, and `Healthcheck` with probes.
 
+A setting that can never work, such as an empty API key, a cookie name with a space
+or a CORS origin with a path, panics in the call that makes it, so the application
+does not start with it. The documentation of each method says what it refuses.
+
 ### `IntoMiddleware`
 
 The 2.x registration still compiles. Every bundled middleware and every
@@ -145,6 +149,29 @@ router.middleware(RequestId::new().into_middleware());
 shared `Router` only. Prefer `wrap`, which works on both modes and registers
 the middleware without the extra closure, and a hook without a future.
 
+## Reading the request body
+
+A body can be read once. `buffer_body` reads it whole and leaves it in the request, with
+its trailers, for the layers and the handler that come next:
+
+```rust
+use tako::extractors::body::buffer_body;
+use tako::responder::Responder;
+
+router.middleware(|mut req, next| async move {
+  let body = match buffer_body(&mut req, Some(64 * 1024)).await {
+    Ok(body) => body,
+    Err(rejection) => return rejection.into_response(),
+  };
+  tracing::debug!(bytes = body.len(), "request body");
+  next.run(req).await
+});
+```
+
+The second argument is the most it reads. A larger body gets `413`, and one that breaks off
+`400`. A handler that streams its uploads gets nothing from such a middleware until the
+whole body has arrived, so register it only on the routes that need it.
+
 ## Hooks
 
 A middleware owns the request and the rest of the chain, so the router boxes
@@ -159,6 +186,7 @@ pub trait Hook<M: Mode = Shared>: Send + Sync + 'static {
 
   fn before(&self, req: &mut Request) -> Result<Self::Carry, Response>;
   fn after(&self, carry: Self::Carry, response: Response) -> After<M>;
+  fn abandoned(&self, carry: Self::Carry) {}
 }
 ```
 
@@ -169,6 +197,9 @@ pub trait Hook<M: Mode = Shared>: Send + Sync + 'static {
 - `after` returns `After::Ready(response)`, or `After::later(future)` when it
   still has work to do, such as compressing the body. Only that future is
   boxed.
+- `abandoned` runs instead of `after` when no response comes: the request was
+  dropped, for example because its client left, or its handler panicked, which
+  `std::thread::panicking()` tells. The default drops the carry.
 - `ENTRIES` lists the request entries ([`Entries`](/docs/v3/extractors#writing-an-extractor))
   `before` reads beyond the request itself. A route whose middleware are all
   hooks listing `Entries::NONE` attaches only the entries its handler's
@@ -232,6 +263,33 @@ CSRF — keep their persistence behind the `tako_rs_plugins::stores` traits. The
 in-process default is backed by `scc::HashMap`; companion crates can implement
 the same traits to swap in Redis or Postgres without touching handler code.
 
+A store that answers wrongly under load lets two requests share a session or a
+quota, which the tests of an application rarely show. `tako::stores::contract` has
+the checks for it: each function runs a store through its operations, several at the
+same time, and panics at the first promise it breaks.
+
+```rust
+use tako::stores::contract;
+
+#[tokio::test]
+async fn sessions_in_redis_keep_the_contract() {
+  let store = RedisSessions::connect("redis://127.0.0.1").await.unwrap();
+  contract::session_store(&store).await;
+}
+```
+
+| Function | Checks |
+|---|---|
+| `session_store` | that a write applies only to the current version, in one step, and that versions never repeat |
+| `idempotency_store` | that a key has one owner at a time, and that a stored response comes back unchanged |
+| `rate_limit_store` | that requests at the same time get the whole quota and no more, and that a refusal is free |
+| `csrf_token_store` | that a token belongs to one session, and that a single use is a single one |
+| `queue_backend` | that a [job](/docs/v3/queue#a-store-of-your-own) is with one worker at a time and keeps its contents, and that a deduplication key counts for as long as it should |
+
+All of them also check that expired entries are gone and that keys are compared
+exactly: a database column that ignores case or trailing spaces fails. They use new
+random keys, so the database may hold other data, and take a few seconds.
+
 ## Catalog
 
 All of the following ship in `tako-rs-plugins` and are re-exported under
@@ -280,4 +338,6 @@ Beyond the grouped catalog, `tako-rs-plugins` ships several more middleware:
 `timeout::Timeout`, `tenant::TenantMiddleware`, `circuit_breaker::CircuitBreaker`,
 `problem_json::ProblemJson`, `healthcheck::Healthcheck`, plus the feature-gated
 `ip_filter::IpFilter` (`ip-filter`), `hmac_signature::HmacSignature`
-(`hmac-signature`), and `json_schema::JsonSchema` (`json-schema`).
+(`hmac-signature`), and `json_schema::JsonSchema` (`json-schema`), whose answer
+to a wrong body lists up to 32 violations, or the first one if the body is over
+64 KiB.

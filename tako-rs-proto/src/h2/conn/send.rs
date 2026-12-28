@@ -92,9 +92,11 @@ impl Connection {
       .get_mut(&stream_id)
       .filter(|stream| stream.send_open)
       .ok_or(StreamGone)?;
-    let fits = len <= max_frame
-      && (len == 0 || (len as i64 <= self.send_window && len as i64 <= stream.send_window));
-    if !self.ready.is_empty() || !stream.pending.is_empty() || !fits {
+    let fits = len == 0
+      || (len <= max_frame
+        && self.ready.is_empty()
+        && len as i64 <= self.send_window.min(stream.send_window));
+    if !stream.pending.is_empty() || !fits {
       return Ok(false);
     }
     if end_stream {
@@ -132,7 +134,7 @@ impl Connection {
       .get_mut(&stream_id)
       .filter(|stream| stream.send_open)
       .ok_or(StreamGone)?;
-    if !self.ready.is_empty() || !stream.pending.is_empty() {
+    if !stream.pending.is_empty() {
       let fields = fields
         .into_iter()
         .map(|(name, value, sensitive)| {
@@ -266,7 +268,10 @@ impl Connection {
           if last {
             stream.pending.pop_front();
           }
-          self.ready.rotate_left(1);
+          // An end or trailers need no window, so they follow even if this used it up.
+          if matches!(stream.pending.front(), Some(Pending::Data(data, _)) if !data.is_empty()) {
+            self.ready.rotate_left(1);
+          }
         }
         Some(Pending::Trailers(_)) => {
           let Some(Pending::Trailers(fields)) = stream.pending.pop_front() else {

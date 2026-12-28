@@ -1,3 +1,5 @@
+mod budget;
+mod jobs;
 mod requests;
 
 use std::sync::Arc;
@@ -10,6 +12,7 @@ use tako_rs_core::responder::Responder;
 use tako_rs_core::router::Router;
 use tako_rs_extractors::state::State;
 
+pub use self::jobs::PrometheusQueueMetrics;
 use crate::plugins::metrics::DEFAULT_LATENCY_BUCKETS_SEC;
 use crate::plugins::metrics::MetricsPlugin;
 
@@ -20,17 +23,20 @@ pub mod prometheus_backend {
   use prometheus::Opts;
   use prometheus::Registry;
   use prometheus::core::Collector;
+  use tako_rs_core::Method;
   use tako_rs_core::router::Completed;
+  use tako_rs_core::router::EndedStream;
   use tako_rs_core::signals::Signal;
 
   use super::super::recorder::transport_label;
+  use super::budget::Budget;
   use super::requests::Requests;
   use crate::plugins::metrics::DEFAULT_LATENCY_BUCKETS_SEC;
   use crate::plugins::metrics::MetricsBackend;
 
   /// `AlreadyReg` only warns, so a second install keeps the first metrics; other errors are
   /// misconfiguration and panic.
-  fn register_metric<C: Collector + Clone + 'static>(
+  pub(super) fn register_metric<C: Collector + Clone + 'static>(
     registry: &Registry,
     collector: &C,
     name: &str,
@@ -79,6 +85,7 @@ pub mod prometheus_backend {
       .expect("failed to create connections_closed_total metric");
 
       register_metric(&registry, &requests, "http_requests");
+      register_metric(&registry, &Budget::new(), "memory_budget");
       register_metric(
         &registry,
         &connections_opened_total,
@@ -104,8 +111,16 @@ pub mod prometheus_backend {
   }
 
   impl MetricsBackend for Arc<PrometheusMetricsBackend> {
+    fn on_request_started(&self, _method: &Method, _route: Option<&str>) {
+      self.requests.start();
+    }
+
     fn on_request_completed(&self, request: &Completed<'_>) {
       self.requests.record(request);
+    }
+
+    fn on_stream_ended(&self, stream: &EndedStream<'_>) {
+      self.requests.record_stream(stream);
     }
 
     fn on_connection_opened(&self, signal: &Signal) {

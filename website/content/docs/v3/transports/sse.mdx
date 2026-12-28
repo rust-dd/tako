@@ -19,22 +19,21 @@ rest of your app. `tako::sse::Sse` lives in `tako-rs-core`, sits behind the
 `sse` feature, and works on every HTTP listener, HTTP/3 included, on both the
 **tokio** and **compio** runtimes.
 
-There are two construction paths:
+`Sse::new(stream)` takes any `Send + 'static` stream whose items convert into an
+`SseFrame`:
 
-- `Sse::new(stream)` — the legacy raw-bytes path. Each `Bytes` item is wrapped as
-  `data: …\n\n`.
-- `Sse::events(stream)` — the structured path. Each item is an `SseEvent` carrying
-  any of `event:`, `id:`, `retry:`, comment, and `data:` fields, or an `SseFrame`
-  encoded from one.
+| Item | Event |
+|---|---|
+| `String`, `&'static str`, `Bytes` | the item is the data of one event |
+| `SseEvent` | any of the `event:`, `id:`, `retry:`, comment, and `data:` fields |
+| `SseFrame` | an event encoded before |
 
 ## A minimal event stream
 
-`Sse::new` accepts any `Stream<Item = Bytes>` that is `Send + 'static`. Each yielded
-chunk becomes a single `data:` event:
+Each `String` of the stream becomes the data of one event:
 
 ```rust
 use std::time::Duration;
-use bytes::Bytes;
 use futures_util::stream;
 use tako::Method;
 use tako::responder::Responder;
@@ -47,7 +46,7 @@ use tako::{Backend, Server, ServerError};
 async fn ticker(_: Request) -> impl Responder {
   let s = stream::unfold(0u64, |i| async move {
     tako::time::sleep(Duration::from_secs(1)).await;
-    Some((Bytes::from(format!("tick: {i}")), i + 1))
+    Some((format!("tick: {i}"), i + 1))
   });
   Sse::new(s)
 }
@@ -72,7 +71,7 @@ es.onmessage = (e) => console.log(e.data);
 
 ## Response headers
 
-Both constructors emit a `200 OK` response with headers tuned for streaming
+The response is a `200 OK` with headers tuned for streaming
 through reverse proxies:
 
 - `Content-Type: text/event-stream`
@@ -85,7 +84,7 @@ You do not set these yourself; the `Responder` impl builds the response.
 ## Structured events
 
 For named events, reconnection ids, or retry hints, build a `Stream<Item = SseEvent>`
-and hand it to `Sse::events`. `SseEvent` is a builder:
+and hand it to `Sse::new`. `SseEvent` is a builder:
 
 - `SseEvent::data(d)` — a `data:` payload (multi-line strings are split into one
   `data:` field per line).
@@ -108,23 +107,23 @@ async fn feed(_: Request) -> impl Responder {
     SseEvent::data("again").event("greeting").id("1"),
     SseEvent::retry(Duration::from_secs(5)),
   ]);
-  Sse::events(events)
+  Sse::new(events)
 }
 ```
 
+Text from users is safe in all of them. A line of the protocol ends at `\n`, `\r\n`
+or `\r`, so each line of the data gets a `data:` field of its own, and the client
+puts them together again with `\n` between them. In `event:` and `id:`, which hold
+one line, a line break becomes a space.
+
 <Callout type="warn">
-`Sse::new` does **not** sanitize embedded `\n` / `\r` in the raw bytes. A message
-containing `\n\nevent:click\n\n` is parsed by the browser as a second, synthetic
-event — a field-injection bug if the payload comes from untrusted input. The
-`Sse::events` path rebuilds every line with strict prefixes and strips CR, so it
-is safe for caller-controlled data. Reserve `Sse::new` for bytes you have already
-encoded yourself.
+`SseFrame::encoded(bytes)` sends a frame that you encoded yourself as it is.
+Untrusted text in such a frame can start fields and events of its own.
 </Callout>
 
 ### One event for many clients
 
-`Sse::events` also takes a stream of `SseFrame`, an event that is already
-encoded. Its clones share the bytes, so a broadcast encodes each event once and
+An `SseFrame` is an event that is already encoded. Its clones share the bytes, so a broadcast encodes each event once and
 not once per client:
 
 ```rust
@@ -140,14 +139,14 @@ fn publish(feed: &broadcast::Sender<SseFrame>, price: &str) {
 
 fn subscribe(feed: &broadcast::Sender<SseFrame>) -> impl Responder + use<> {
   let frames = BroadcastStream::new(feed.subscribe());
-  Sse::events(frames.filter_map(|frame| async { frame.ok() }))
+  Sse::new(frames.filter_map(|frame| async { frame.ok() }))
 }
 ```
 
 ## Keep-alive
 
 Idle SSE connections can be closed by intermediaries that enforce read timeouts.
-Call `.keep_alive(period)` on either responder to interleave a `:keepalive\n\n`
+Call `.keep_alive(period)` to interleave a `:keepalive\n\n`
 comment frame whenever the inner stream has been silent for `period`. The timer
 resets every time a real event is emitted, so active streams pay nothing.
 
@@ -157,19 +156,55 @@ use futures_util::stream;
 use tako::sse::{Sse, SseEvent};
 
 let events = stream::iter([SseEvent::data("hi")]);
-let response = Sse::events(events).keep_alive(Duration::from_secs(15));
+let response = Sse::new(events).keep_alive(Duration::from_secs(15));
 ```
 
 <Callout type="info">
 Keep-alive runs on the timer of the runtime that serves the response, Tokio or
-Compio. It is available on the structured and raw paths through the same
-`.keep_alive` method.
+Compio. The stream has to be `Send`; `tako::time` timers are on both runtimes, so
+they can drive one.
 </Callout>
 
-<Callout type="info">
-Both responders need a `Send` stream. `tako::time` timers are `Send` on both
-runtimes, so they can drive one on Tokio and on Compio.
-</Callout>
+## Ending at shutdown
+
+An open stream counts as a request in flight, so one client that listens holds
+the shutdown for the whole `drain_timeout`. A feed without an end should stop by
+itself. Give the server a `DrainSignal` and the handler a clone of it:
+
+```rust
+use futures_util::{Stream, StreamExt};
+use tako::extractors::state::State;
+use tako::responder::Responder;
+use tako::router::Router;
+use tako::server::{DrainSignal, Http};
+use tako::sse::{Sse, SseEvent};
+use tako::{Backend, Server, ServerError};
+
+fn prices() -> impl Stream<Item = SseEvent> + Send + 'static {
+  futures_util::stream::pending()
+}
+
+async fn feed(State(drain): State<DrainSignal>) -> impl Responder {
+  Sse::new(prices().take_until(drain.begun()))
+}
+
+fn main() -> Result<(), ServerError> {
+  let drain = DrainSignal::new();
+  let mut router = Router::new();
+  router.with_state(drain.clone());
+  router.get("/prices", feed);
+
+  Server::builder()
+    .thread_per_core(Backend::Tokio)
+    .drain_signal(drain)
+    .listen(Http, "127.0.0.1:8080")
+    .serve(router)
+}
+```
+
+The response ends properly, and an `EventSource` connects again, by then to
+another instance. Leave the signal out of a stream that ends by itself, such as
+the answer of a language model: it has the `drain_timeout` to finish.
 
 ## Honoring reconnection
 
@@ -192,7 +227,7 @@ async fn resume(req: Request) -> impl Responder {
   let events = stream::iter([
     SseEvent::data(format!("resuming after {cursor}")).id("42"),
   ]);
-  Sse::events(events)
+  Sse::new(events)
 }
 ```
 

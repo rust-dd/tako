@@ -54,6 +54,12 @@ impl<S> Prefixed<S> {
   }
 }
 
+impl<S: super::ResetOnDrop> super::ResetOnDrop for Prefixed<S> {
+  fn reset_on_drop(&self) {
+    self.io.reset_on_drop();
+  }
+}
+
 impl<S: AsyncRead> AsyncRead for Prefixed<S> {
   fn poll_read(
     self: Pin<&mut Self>,

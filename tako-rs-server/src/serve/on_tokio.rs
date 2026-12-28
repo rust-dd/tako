@@ -64,7 +64,7 @@ impl Listener for TcpListener {
     let (stream, addr) = TcpListener::accept(self).await?;
     #[cfg(not(unix))]
     let _ = stream.set_nodelay(true);
-    Ok((stream, Peer::Tcp(addr), ()))
+    Ok((stream, Peer::tcp(addr), ()))
   }
 }
 
@@ -208,7 +208,7 @@ impl Serving<TcpStream> for RawTcp {
     self.0.spawn(connections, (stream, addr), move |served| {
       drop(lease);
       if let Err(err) = served {
-        tracing::error!("TCP connection error from {addr}: {err}");
+        super::report(addr, &err);
       }
     });
   }
@@ -229,7 +229,7 @@ impl Serving<tokio::net::UnixStream> for RawUnix {
     self.0.spawn(connections, (stream, peer), move |served| {
       drop(lease);
       if let Err(err) = served {
-        tracing::error!("Unix socket connection error: {err}");
+        super::report("a Unix socket", &err);
       }
     });
   }
@@ -307,7 +307,7 @@ where
   });
   if drain.await.is_err() {
     tracing::warn!(
-      "{label}: drain timeout ({:?}) exceeded, aborting {} connections",
+      "{label}: drain timeout ({:?}) exceeded, dropping {} connections",
       config.drain_timeout,
       connections.len()
     );

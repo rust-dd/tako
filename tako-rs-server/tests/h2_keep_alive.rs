@@ -22,7 +22,7 @@ async fn h2c_keep_alive_has_a_timer_and_serves_requests() {
     let mut router = Router::new();
     router.get("/ping", || async { "ok" });
     let config = ServerConfig {
-      h2_keep_alive_interval: Some(Duration::from_millis(10)),
+      h2_keep_alive_interval: Some(Duration::from_millis(100)),
       drain_timeout: Duration::from_millis(100),
       ..ServerConfig::default()
     };
@@ -51,7 +51,7 @@ async fn h2c_keep_alive_has_a_timer_and_serves_requests() {
         response.into_body().collect().await.unwrap().to_bytes(),
         "ok"
       );
-      tokio::time::sleep(Duration::from_millis(30)).await;
+      tokio::time::sleep(Duration::from_millis(250)).await;
     }
     drop(client);
     connection.await.unwrap().unwrap();

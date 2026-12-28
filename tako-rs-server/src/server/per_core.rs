@@ -10,14 +10,16 @@ use tako_rs_core::router::Router;
 use super::ServerBuilder;
 use super::backend::Runtime;
 use super::balance::Balancer;
+use super::balance::FIRST_ACCEPTS;
 use super::balance::WorkerBalance;
 use super::bind::Bound;
 use super::error::WorkerError;
+use super::error::WorkerErrorKind;
 use super::handle::ServerError;
 use super::handle::ServerHandle;
-use super::handle::Supervisor;
 use super::listen::Address;
 use super::listen::Spec;
+use super::supervisor::Supervisor;
 use crate::serve::mode::ServeMode;
 
 /// Thread-per-core settings and listeners on runtime `B`.
@@ -43,15 +45,15 @@ impl<B: Runtime> ThreadPerCore<B> {
     }
   }
 
-  /// Whether connections move between workers; compio on Windows cannot move one.
   fn balances(&self) -> bool {
-    self.balance_connections && B::MOVES_CONNECTIONS
+    self.balance_connections || FIRST_ACCEPTS
   }
 
   /// One balancer handle per worker when this server balances `bound`'s connections.
   fn balancers(&self, bound: &Bound<B>) -> Vec<Option<WorkerBalance>> {
-    let balanced = self.balances()
-      && matches!(bound.serve, super::bind::Serve::Http(_))
+    let http = matches!(bound.serve, super::bind::Serve::Http(_));
+    let raw_tcp = matches!(bound.serve, super::bind::Serve::Tcp(_));
+    let balanced = ((http && self.balances()) || (raw_tcp && FIRST_ACCEPTS))
       && matches!(bound.sockets.first(), Some(super::bind::Socket::Tcp(_)));
     if balanced {
       Balancer::for_workers(self.workers)
@@ -97,7 +99,7 @@ impl<B: Runtime> ServerBuilder<ThreadPerCore<B>> {
 
   /// Hands a connection to the least busy worker when its own has more than an eighth more live
   /// connections, evening out kernels that put all `SO_REUSEPORT` connections on one socket. On
-  /// by default; compio on Windows ignores it.
+  /// by default, and always on in Windows, where one worker accepts for all.
   pub fn balance_connections(mut self, balance: bool) -> Self {
     self.mode.balance_connections = balance;
     self
@@ -146,29 +148,37 @@ impl<B: Runtime> ServerBuilder<ThreadPerCore<B>> {
   }
 
   fn start_with<M: ServeMode>(self, router: Router<M>) -> Result<ServerHandle, ServerError> {
-    let (mode, super::Prepared { ctx, bound, addrs }) = self.into_parts(router)?;
+    let (
+      mode,
+      super::Prepared {
+        ctx,
+        bound,
+        listeners,
+        notices,
+      },
+    ) = self.into_parts(router)?;
     if !mode.balances() {
       super::socket::warn_reuseport_platform_once();
     }
     let mut workers = split(bound, mode.workers, |bound| mode.balancers(bound));
-    let supervisor = Supervisor::new(mode.workers);
-    let drain = ctx.config.drain_timeout;
+    let supervisor = Supervisor::new(mode.workers, notices, ctx.config.drain_timeout);
+    let config = Arc::clone(&ctx.config);
     let mut threads = Vec::with_capacity(mode.workers);
-    for (id, listeners) in workers.drain(..).enumerate() {
+    for (id, sockets) in workers.drain(..).enumerate() {
       let (ctx, worker_supervisor) = (ctx.clone(), Arc::clone(&supervisor));
       let pin = mode.pin_to_core;
       let run = move || {
         if pin {
           super::affinity::pin_to_core(id);
         }
-        B::run_worker(id, listeners, ctx, &worker_supervisor)
+        B::run_worker(id, sockets, ctx, &worker_supervisor)
       };
-      threads.push(spawn_worker(id, run, &supervisor)?);
+      threads.extend(spawn_worker(id, run, &supervisor));
     }
-    let started = supervisor.wait_started();
-    tracing::info!("tako listening on {addrs:?} with {} workers", mode.workers);
-    let handle = ServerHandle::new(supervisor, addrs, drain, threads);
-    started.map(|()| handle)
+    let handle = ServerHandle::new(supervisor, listeners, &config, threads).started()?;
+    let on = format_args!("{} {} workers, thread-per-core", mode.workers, B::NAME);
+    super::listener::announce(handle.listeners(), on);
+    Ok(handle)
   }
 }
 
@@ -191,12 +201,13 @@ fn split<B: Runtime, X>(
   per_worker
 }
 
-/// Starts worker `id`'s thread; a panic is reported as that worker's failure.
+/// Starts worker `id`'s thread; a panic is reported as that worker's failure, and so is a thread
+/// the system refused.
 fn spawn_worker(
   id: usize,
   run: impl FnOnce() -> Result<(), WorkerError> + Send + 'static,
   supervisor: &Arc<Supervisor>,
-) -> Result<std::thread::JoinHandle<()>, ServerError> {
+) -> Option<std::thread::JoinHandle<()>> {
   let reporter = Arc::clone(supervisor);
   let body = move || {
     let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(run))
@@ -207,7 +218,10 @@ fn spawn_worker(
     .name(format!("tako-worker-{id}"))
     .spawn(body)
     .map_err(|error| {
-      supervisor.stop_all();
-      ServerError::from(error)
+      supervisor.finished(
+        id,
+        Err(WorkerError::new(id, WorkerErrorKind::Startup, error)),
+      );
     })
+    .ok()
 }

@@ -55,13 +55,7 @@ async fn status(router: &Router, token: &str) -> http::StatusCode {
 fn provider_rotation_is_shared_and_algorithm_bound() {
   run(async {
     let provider = StaticJwksProvider::new();
-    provider.insert(
-      "current",
-      VerificationKey {
-        algorithm: "HS256".into(),
-        bytes: vec![2; 32],
-      },
-    );
+    provider.insert("current", VerificationKey::new("HS256", vec![2; 32]));
     let first = router(provider.clone());
     let second = router(provider.clone());
     let sign = |bytes: &[u8]| {
@@ -78,21 +72,9 @@ fn provider_rotation_is_shared_and_algorithm_bound() {
       status(&first, &rotated).await,
       http::StatusCode::UNAUTHORIZED
     );
-    provider.insert(
-      "current",
-      VerificationKey {
-        algorithm: "HS256".into(),
-        bytes: vec![3; 32],
-      },
-    );
+    provider.insert("current", VerificationKey::new("HS256", vec![3; 32]));
     assert_eq!(status(&second, &rotated).await, http::StatusCode::OK);
-    provider.insert(
-      "asymmetric",
-      VerificationKey {
-        algorithm: "RS256".into(),
-        bytes: vec![4; 32],
-      },
-    );
+    provider.insert("asymmetric", VerificationKey::new("RS256", vec![4; 32]));
     let confusion = HS256Key::from_bytes(&[4; 32])
       .with_key_id("asymmetric")
       .authenticate(Claims::create(Duration::from_secs(60)))

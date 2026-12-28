@@ -8,6 +8,7 @@
 use std::fmt;
 use std::future::Future;
 
+use http::HeaderMap;
 use http::HeaderName;
 use http::HeaderValue;
 use tako_rs_core::extractors::Entries;
@@ -83,13 +84,43 @@ pub struct TraceContext {
   /// Fresh for this hop.
   pub span_id: SpanId,
   pub parent_id: Option<SpanId>,
-  /// Only the `sampled` bit is specified.
+  /// `sampled` is 1 and `random` is 2. Inbound bits without a meaning are cleared.
   pub flags: u8,
-  /// The inbound `tracestate` as it came, when it is visible ASCII.
+  /// The inbound `tracestate`, unless its `traceparent` was missing or not valid.
   pub tracestate: Option<HeaderValue>,
 }
 
 impl TraceContext {
+  /// The next hop of the trace in `headers`, or a new trace if there is no valid one.
+  pub fn from_headers(headers: &HeaderMap) -> Self {
+    let random = uuid::Uuid::new_v4().into_bytes();
+    let inbound = headers.get(TRACEPARENT).and_then(parse_traceparent);
+    let tracestate = inbound.and_then(|_| tracestate(headers));
+    let (trace_id, parent_id, flags) = match inbound {
+      Some((trace, parent, flags)) => (trace, Some(parent), flags),
+      None => (Id(random), None, 0),
+    };
+    Self {
+      trace_id,
+      // A new trace's first span may share the trace's bytes, as with B3.
+      span_id: half(random),
+      parent_id,
+      flags,
+      tracestate,
+    }
+  }
+
+  /// `traceparent` and `tracestate` for an outbound request or a
+  /// [`Queue`](tako_rs_core::queue::Queue) job.
+  pub fn headers(&self) -> HeaderMap {
+    let mut headers = HeaderMap::with_capacity(2);
+    headers.insert(TRACEPARENT, self.to_header());
+    if let Some(state) = &self.tracestate {
+      headers.insert(TRACESTATE, state.clone());
+    }
+    headers
+  }
+
   /// Renders the W3C `traceparent` wire format.
   pub fn to_header(&self) -> HeaderValue {
     let mut header = *b"00-00000000000000000000000000000000-0000000000000000-00";
@@ -125,17 +156,34 @@ impl Traceparent {
   }
 }
 
-/// `00-<32 hex>-<16 hex>-<2 hex>`
+/// `<2 hex>-<32 hex>-<16 hex>-<2 hex>`, which a version after 00 may continue with `-`.
 fn parse_traceparent(value: &HeaderValue) -> Option<(TraceId, SpanId, u8)> {
-  let value = value.as_bytes();
-  if value.len() != 55 || value[..3] != *b"00-" || value[35] != b'-' || value[52] != b'-' {
+  let (known, more) = value.as_bytes().split_first_chunk::<55>()?;
+  let version = parse_byte([known[0], known[1]])?;
+  let ended = more.is_empty() || (version > 0 && more[0] == b'-');
+  if version == 0xff || !ended || [known[2], known[35], known[52]] != *b"---" {
     return None;
   }
   Some((
-    Id::parse(&value[3..35])?,
-    Id::parse(&value[36..52])?,
-    parse_byte([value[53], value[54]])?,
+    Id::parse(&known[3..35])?,
+    Id::parse(&known[36..52])?,
+    parse_byte([known[53], known[54]])? & 3,
   ))
+}
+
+/// All `tracestate` fields as one, if they are visible ASCII.
+fn tracestate(headers: &HeaderMap) -> Option<HeaderValue> {
+  let mut fields = headers.get_all(TRACESTATE).iter();
+  let first = fields.next()?;
+  let state = match fields.next() {
+    None => first.clone(),
+    Some(second) => {
+      let all = [first, second].into_iter().chain(fields);
+      let all = all.map(HeaderValue::as_bytes).collect::<Vec<_>>();
+      HeaderValue::from_bytes(&all.join(&b',')).ok()?
+    }
+  };
+  state.to_str().is_ok().then_some(state)
 }
 
 /// The first eight of 16 bytes from the system.
@@ -152,21 +200,7 @@ impl<M: Mode> Hook<M> for Traceparent {
   const ENTRIES: Entries = Entries::NONE;
 
   fn before(&self, req: &mut Request) -> Result<Self::Carry, Response> {
-    let random = uuid::Uuid::new_v4().into_bytes();
-    let inbound = req.headers().get(TRACEPARENT).and_then(parse_traceparent);
-    let (trace_id, parent_id, flags) = match inbound {
-      Some((trace, parent, flags)) => (trace, Some(parent), flags),
-      None => (Id(random), None, 0),
-    };
-    let tracestate = (req.headers().get(TRACESTATE)).filter(|state| state.to_str().is_ok());
-    let context = TraceContext {
-      trace_id,
-      // A new trace's first span may share the trace's bytes, as with B3.
-      span_id: half(random),
-      parent_id,
-      flags,
-      tracestate: tracestate.cloned(),
-    };
+    let context = TraceContext::from_headers(req.headers());
     let echo = context.tracestate.clone().filter(|_| self.emit_tracestate);
     let header = context.to_header();
     req.extensions_mut().insert(context);

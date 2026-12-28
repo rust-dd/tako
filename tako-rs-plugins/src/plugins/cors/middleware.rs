@@ -67,8 +67,7 @@ impl CorsLayer {
     };
     Self {
       origins: (cfg.origins.iter())
-        .filter_map(|origin| HeaderValue::from_str(origin).ok())
-        .filter(|origin| origin.to_str().is_ok())
+        .map(|origin| origin.parse().expect("a prepared origin is ASCII"))
         .map(PerThreadValue::new)
         .collect(),
       methods: (!cfg.methods.is_empty())

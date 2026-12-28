@@ -98,6 +98,7 @@ impl ServerConfig {
     let now = Instant::now();
     for (field, timeout) in [
       ("drain_timeout", Some(self.drain_timeout)),
+      ("shutdown_delay", Some(self.shutdown_delay)),
       ("header_read_timeout", self.header_read_timeout),
       ("half_close_timeout", self.half_close_timeout),
       ("h2_keep_alive_interval", self.h2_keep_alive_interval),

@@ -21,6 +21,9 @@ pub use uni::UniEvent;
 pub use uni::UniKind;
 pub use uni::UniStream;
 
+/// Above the ID of every request stream: a GOAWAY with it refuses none.
+const NO_LIMIT: u64 = (1 << 62) - 4;
+
 /// What this side advertises in its SETTINGS and enforces.
 #[derive(Debug, Clone, Copy)]
 pub struct Config {
@@ -115,17 +118,24 @@ impl Connection {
     Ok(RequestStream::new())
   }
 
-  /// Appends a GOAWAY frame for our control stream: accepted requests finish, later ones are
-  /// rejected. Returns `false`, writing nothing, once one was sent.
-  pub fn goaway(&mut self, out: &mut BytesMut) -> bool {
-    if self.goaway.is_some() {
-      return false;
+  /// Appends the GOAWAY frame that starts a shutdown to our control stream: it asks the client
+  /// for no new requests, and refuses none that are on their way (RFC 9114, section 5.2).
+  pub fn announce_goaway(&mut self, out: &mut BytesMut) {
+    if self.goaway.is_none() {
+      self.goaway = Some(NO_LIMIT);
+      frame::goaway(NO_LIMIT, out);
     }
-    self.goaway = Some(self.next_request);
-    frame::goaway(self.next_request, out);
-    true
   }
 
+  /// Appends the GOAWAY frame that ends it: accepted requests finish, later ones are rejected.
+  pub fn goaway(&mut self, out: &mut BytesMut) {
+    if self.goaway.is_none_or(|limit| limit > self.next_request) {
+      self.goaway = Some(self.next_request);
+      frame::goaway(self.next_request, out);
+    }
+  }
+
+  /// This side announced that it goes away.
   #[must_use]
   pub fn is_going_away(&self) -> bool {
     self.goaway.is_some()

@@ -47,8 +47,9 @@ blocks until Ctrl+C or SIGTERM, then drains open connections.
 
 **Thread-per-core.** Each worker thread runs its own runtime and gets its own
 `SO_REUSEPORT` socket for every listener, so a connection stays on the core that
-accepted it. Windows has no such option, so there the workers share one socket
-per listener, and one worker serves all of an `H3` or `Quic` listener. Settings:
+accepted it. Windows has no such option. There the first worker accepts every TCP
+connection and hands it to the least busy worker, and it serves all of an `H3` or
+`Quic` listener. Settings:
 
 - `.workers(n)`: the number of workers, the number of logical CPUs by default.
 - `.pin_to_core(true)`: pins worker N to the Nth CPU the process may use. Off by
@@ -56,7 +57,8 @@ per listener, and one worker serves all of an `H3` or `Quic` listener. Settings:
 - `.backlog(n)`: the listen backlog of every TCP socket, 1024 by default.
 - `.balance_connections(bool)`: hands a new connection to the least busy worker
   when its own is ahead, which evens out `SO_REUSEPORT` on kernels that send
-  every connection to one socket. On by default; Compio on Windows ignores it.
+  every connection to one socket. On by default, and always on in Windows, where
+  one worker accepts for all.
 
 **Multi-threaded.** All listeners share one work-stealing runtime.
 `.worker_threads(n)` sizes it (Tokio's default is one thread per CPU), and
@@ -171,6 +173,17 @@ TCP address, and `RawUnix` needs a Unix one; a mismatch is an error from `start`
 HTTP requests that arrive on a Unix socket carry a `tako::server::UnixPeerAddr`
 extension with the peer's path.
 
+An address that cannot be used is an error from `start` that names it, such as
+`cannot listen on 0.0.0.0:80: Permission denied (os error 13)`.
+
+A thread-per-core server with several workers can take a TCP or UDP port that another
+such server already serves, since its workers share the port in the same way. The
+kernel then sends connections to either server. A restart
+[can use that](/docs/v3/deployment#http3-with-several-processes), but it also happens
+when you forget that the server already runs in another terminal. A debug build
+therefore tries to connect to the port before it starts, and warns when somebody
+answers. A release build does not try.
+
 ### Socket activation
 
 With the `socket-activation` feature, `tako::socket_activation::ListenFds` takes
@@ -224,21 +237,44 @@ development, not in services.
 | `start(router)` | `Result<ServerHandle, ServerError>` | Validates the configuration, sets up plugins, binds every socket, loads certificates, starts the workers, and returns once they all run |
 | `serve(router)` | `Result<(), ServerError>` | `start`, then blocks until Ctrl+C, SIGTERM or a worker failure, then drains |
 
+`.on_shutdown(hook)` on the builder runs a closure once when shutdown begins,
+whatever begins it: a signal, `trigger` or a worker failure. The server still
+accepts connections at that moment, so this is the place to
+[fail the health checks](/docs/v3/deployment#leaving-a-load-balancer). The closure
+must not block. Several hooks run in the order they were added.
+
+`.drain_signal(signal)` begins a `DrainSignal` later, when the server stops
+accepting. Handlers and background tasks that hold a clone await
+`signal.begun()`, for instance to
+[end an event stream](/docs/v3/transports/sse#ending-at-shutdown) that would
+otherwise hold the drain. WebSocket sessions need no signal: they are closed with
+code 1001.
+
 Binding happens inside `start`, so a port in use, a certificate that does not
 load, an invalid `ServerConfig` or a missing qlog directory is an error there,
 before any request is served. A server without any `listen` call is an error
-too.
+too. If a worker cannot start, `start` stops the others and returns its
+`WorkerError` once their addresses are free again.
+
+Once everything runs, the server logs at the `INFO` level what it serves:
+
+```text
+tako serves HTTP/1.1 and HTTP/2 over TLS on 0.0.0.0:443, HTTP/3 on 0.0.0.0:443; 8 Tokio workers, thread-per-core
+```
+
+The `ServerConfig` it runs with is logged at the `DEBUG` level.
 
 `ServerHandle` controls a running server. Dropping it leaves the server running.
 
 | Method | Kind | Does |
 | --- | --- | --- |
-| `trigger()` | sync | Stops accepting and starts draining, without waiting |
+| `trigger()` | sync | Stops accepting and starts draining, without waiting for the drain or `shutdown_delay` |
 | `wait()` | blocking | Blocks until the server stopped; returns the first worker failure |
 | `join()` | async | Waits until every worker stopped, without starting a shutdown |
 | `result()` | async | Like `join`, and returns the first worker failure |
-| `shutdown(timeout)` | async | `trigger`, then waits at most `timeout` or `drain_timeout`, whichever is shorter, before dropping what still runs |
-| `shutdown_on_signal()` | async | Waits for Ctrl+C, SIGTERM or a worker failure, then drains; returns the first worker failure |
+| `shutdown(timeout)` | async | `trigger`, then waits at most `timeout` or `drain_timeout`, whichever is shorter, before dropping what still runs. See [Blocking code at shutdown](#blocking-code-at-shutdown) |
+| `shutdown_on_signal()` | async | Waits for Ctrl+C, SIGTERM or a worker failure, after a signal also for `shutdown_delay`, then drains; returns the first worker failure |
+| `listeners()` | sync | Each listener in `listen` order, with its `protocol()` and `local_addr()`; one prints as it does in the log |
 | `local_addr()`, `local_addrs()` | sync | The bound TCP and UDP addresses, in `listen` order; Unix and vsock listeners have none |
 | `workers()` | sync | Each worker's `WorkerState`: `Starting`, `Running`, `Stopped` or `Failed` |
 | `drain_timeout()` | sync | `ServerConfig::drain_timeout` |
@@ -246,6 +282,20 @@ too.
 From a plain `main`, stop the server with `trigger` and `wait`. The async
 methods need a Tokio or Compio runtime on the calling thread; do not call
 `wait` on a thread the server runs on.
+
+### Blocking code at shutdown
+
+A connection is dropped at an `.await` of its handler. A handler that blocks its
+thread, with a synchronous database call or a loop that never awaits, cannot be
+dropped, and a thread cannot be stopped from outside. Five seconds after the
+deadline the shutdown therefore ends without the workers that still run such
+code: `serve`, `wait` and `result` return an error of kind `TimedOut`, an error is
+logged, and the threads end with the process.
+
+Work that a handler gave to `tokio::task::spawn_blocking` gets until the deadline
+to finish; what still runs then goes on in the background until the process ends.
+Compio does not wait for its own `spawn_blocking` tasks, so await the ones that
+matter.
 
 ```rust
 use std::time::Duration;
@@ -275,6 +325,65 @@ returns a `ServerError` that holds a `tako::server::WorkerError`. Get it with
 `error.downcast_ref::<WorkerError>()`; its `worker()` is the index and its
 `kind()` one of `Startup`, `Io`, `Panic` and `UnexpectedExit`. The
 multi-threaded server is worker 0.
+
+### Work beside the server
+
+A [queue](/docs/v3/queue), a cron schedule or a task that refreshes a cache runs beside
+the requests, and often has to end after them. The workers of a thread-per-core server
+end with the server, so give such work the runtime of `main`. `start` returns once the
+server runs, and `shutdown_on_signal` waits without blocking that runtime:
+
+```rust
+use std::time::Duration;
+use tako::extractors::params::Params;
+use tako::extractors::state::State;
+use tako::queue::{Job, Queue};
+use tako::router::Router;
+use tako::server::Http;
+use tako::{Backend, Server, StatusCode};
+
+async fn push_mail(State(queue): State<Queue>, Params(to): Params<String>) -> StatusCode {
+    match queue.push("mail", &to).await {
+        Ok(_) => StatusCode::ACCEPTED,
+        Err(_) => StatusCode::SERVICE_UNAVAILABLE,
+    }
+}
+
+#[tokio::main(flavor = "current_thread")]
+async fn main() -> anyhow::Result<()> {
+    let queue = Queue::builder().workers(4).build();
+    queue.register("mail", |job: Job| async move {
+        println!("mail to {}", job.deserialize::<String>()?);
+        Ok(())
+    });
+    let jobs = queue.spawn();
+
+    let mut router = Router::new();
+    router.with_state(queue);
+    router.post("/mail/{to}", push_mail);
+    let server = Server::builder()
+        .thread_per_core(Backend::Tokio)
+        .listen(Http, "0.0.0.0:8080")
+        .start(router)?;
+
+    let served = server.shutdown_on_signal().await;
+    jobs.shutdown(Duration::from_secs(30)).await?;
+    served?;
+    Ok(())
+}
+```
+
+- The queue stops last, because requests that finish during the drain can still push
+  jobs. It stops after a worker failure too, which is why the error waits in `served`.
+- One thread is enough for work that mostly waits. For more, use a plain
+  `#[tokio::main]` and set its `worker_threads`. They share the cores with the server's
+  workers, so lower `.workers(n)` if both are busy.
+- `serve` blocks its thread until the server stopped. In an async `main` with one
+  thread, nothing else would run meanwhile.
+- On Compio, do the same in `#[compio::main]` with `Backend::Compio`.
+
+A stop can now take `drain_timeout` and then the time you give the queue. Allow for both
+in the [grace period](/docs/v3/deployment#leaving-a-load-balancer) of the process.
 
 ### Inside an existing Tokio runtime
 
@@ -307,7 +416,7 @@ or `shutdown(timeout).await`, to stop it from async code.
 
 `.config(ServerConfig { .. })` sets limits and timeouts for every listener.
 Limits such as `max_connections` hold per listener and, thread-per-core, per
-worker.
+worker. The threads of a `multi_threaded` server share one limit.
 
 ```rust
 use std::time::Duration;
@@ -333,7 +442,8 @@ fn main() -> Result<(), ServerError> {
 | Field | Default | Meaning |
 | --- | --- | --- |
 | `drain_timeout` | 30 s | How long shutdown waits for open connections before dropping them |
-| `header_read_timeout` | 30 s | Idle deadline of HTTP/1.1 and HTTP/2 connections without a request in flight, partial request heads included; `None` or zero turns it off |
+| `shutdown_delay` | 0 | How long `serve` and `shutdown_on_signal` still accept connections after Ctrl+C or SIGTERM. A second signal ends the wait. See [Leaving a load balancer](/docs/v3/deployment#leaving-a-load-balancer) |
+| `header_read_timeout` | 30 s | Idle deadline of HTTP/1.1 and HTTP/2 connections without a request in flight, partial request heads included; it starts over while the client takes what is left of a response; `None` or zero turns it off |
 | `half_close_timeout` | 30 s | How long an HTTP/1.1 request goes on without a response byte once its client closed its side; `None` waits forever, zero drops the request at once. See [Clients that leave](/docs/v3/transports/http#clients-that-leave) |
 | `keep_alive` | `true` | HTTP/1.1 keep-alive |
 | `h2_max_concurrent_streams` | 100 | HTTP/2 `SETTINGS_MAX_CONCURRENT_STREAMS` |
@@ -356,6 +466,10 @@ fn main() -> Result<(), ServerError> {
 | `proxy_read_timeout` | 10 s | Deadline for the PROXY protocol header |
 | `tls_handshake_timeout` | 10 s | Deadline for a client's TLS handshake |
 | `accept_backoff` | 5 ms doubling to 1 s | Backoff after `accept` errors such as `EMFILE` and UDP receive errors such as `ENOBUFS`; the listener keeps serving |
+
+A setting for a protocol that no listener of the server speaks has no effect, such as
+`h3_use_retry` without an `H3` or `Quic` listener. `start` logs one warning that names
+the settings you changed in vain.
 
 An invalid value, such as `max_connections: Some(0)`, makes `start` fail with a
 `ServerError` that holds a `ServerConfigError`, whose `field()` and `reason()`

@@ -52,6 +52,8 @@ use crate::urlencoded;
 #[doc(alias = "form")]
 pub struct Form<T>(pub T);
 
+tako_rs_core::validate_inner!(Form<T>, 0);
+
 /// Rejection of [`Form`]; a body read error keeps its own status, everything else is 400.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FormError {

@@ -74,7 +74,12 @@ pub(super) async fn save<S: SessionStore>(
     let max_age = max_age(ttl, loaded.created_at)?;
     let kept = store
       .touch(&loaded.id, &loaded.version, Duration::from_secs(max_age))
-      .await?;
+      .await
+      .unwrap_or_else(|error| {
+        // The request read what it needed; the session only ends earlier than its cookie says.
+        tracing::warn!(%error, "a session's lifetime could not be extended");
+        true
+      });
     return Ok(if kept {
       Saved::As {
         id: loaded.id,

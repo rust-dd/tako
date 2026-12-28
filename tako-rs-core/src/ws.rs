@@ -4,6 +4,8 @@ mod driver;
 mod error;
 mod frame;
 mod handshake;
+mod heartbeat;
+mod listen;
 mod mask;
 mod message;
 mod protocol;

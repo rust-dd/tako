@@ -42,7 +42,7 @@ Key knobs:
   `same_site = None`).
 - `same_site(...)` — `Strict` (default), `Lax`, or `None`.
 - `exempt(prefix)` — skip CSRF entirely for a path prefix (e.g. webhook
-  endpoints that authenticate by signature instead).
+  endpoints that authenticate by signature instead). It starts with `/`.
 - `trust_origin(origin)` — strict `Origin` / `Referer` allow-list used as a
   fallback for legacy clients that send neither cookie nor header.
 - `bind_to_session(bool)` — defaults to `true`; bind the token to the session.
@@ -104,7 +104,11 @@ write:
   expired meanwhile gets the same `409`. It cannot restore the session, and it
   sends no session cookie. If it changed nothing, its response goes out without a
   session cookie.
-- `Session::destroy` removes the session whatever other requests write to it.
+- `Session::destroy` removes the session whatever other requests write to it. Only
+  a request that rotates the id at the same moment keeps it, under the new id.
+- A store that fails after the handler has run turns the response into a `503`, or
+  the client would not know that its changes are lost. A request that changed
+  nothing gets its response.
 
 A request sees the session as it was when the request started, so a value
 computed from a key another request changes meanwhile is not noticed unless
@@ -159,6 +163,9 @@ longer match. Such writes are repeated and in the end refused, never lost. Bulk
 revocation must be atomic with rotation too. A backend error answers a generic
 `503`.
 
+`tako::stores::contract::session_store(&store)` checks all of this in a test. See
+[State and stores](/docs/v3/middleware#state-and-stores).
+
 <Callout type="info">
   The default store is in-process and not shared across instances. For a
   clustered deployment, back sessions with a shared store via the
@@ -195,7 +202,8 @@ let headers = SecurityHeaders::new()
 For inline scripts, `csp_with_nonce(template)` generates a per-request nonce,
 exposes it as a `CspNonce` extension for handlers to interpolate, and
 substitutes it into the emitted header. `csp_report_only(template)` emits a
-report-only policy instead.
+report-only policy instead. Header values are one line, so a template with a
+line break is refused when it is set.
 
 <Callout type="info">
   `X-XSS-Protection` is intentionally **not** emitted — modern browsers ignore

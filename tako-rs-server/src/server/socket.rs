@@ -1,12 +1,20 @@
 //! Binds listener sockets before any worker starts, so `start` reports bind errors.
 
 use std::io;
+use std::net::IpAddr;
+use std::net::Ipv4Addr;
+use std::net::Ipv6Addr;
 use std::net::SocketAddr;
+use std::net::TcpStream;
+use std::time::Duration;
 
 use socket2::Domain;
 use socket2::Protocol;
 use socket2::Socket;
 use socket2::Type;
+
+/// How long [`is_served`] waits for an answer, which comes at once on the same machine.
+const PROBE: Duration = Duration::from_millis(100);
 
 /// Warns once on macOS and the BSDs, where `SO_REUSEPORT` sends every connection to the last
 /// binder. Linux balances, and on Windows the workers accept from one shared socket.
@@ -24,6 +32,24 @@ pub(crate) fn warn_reuseport_platform_once() {
       );
     }
   });
+}
+
+/// Names the address, which the system's own errors leave out.
+pub(crate) fn cannot_listen(at: impl std::fmt::Display, error: &io::Error) -> io::Error {
+  io::Error::new(error.kind(), format!("cannot listen on {at}: {error}"))
+}
+
+/// Whether a server answers at `addr`. `SO_REUSEPORT` lets a second one listen there without an
+/// error, and whoever started it twice by mistake then reaches either of them.
+pub(crate) fn is_served(addr: SocketAddr) -> bool {
+  let ip = match addr.ip() {
+    IpAddr::V4(ip) if ip.is_unspecified() => Ipv4Addr::LOCALHOST.into(),
+    IpAddr::V6(ip) if ip.is_unspecified() => Ipv6Addr::LOCALHOST.into(),
+    ip => ip,
+  };
+  let probe = TcpStream::connect_timeout(&SocketAddr::new(ip, addr.port()), PROBE);
+  // A probe that got the port itself as its own is connected to itself.
+  probe.is_ok_and(|probe| probe.local_addr().ok() != probe.peer_addr().ok())
 }
 
 /// A listening TCP socket; with `reuse_port`, other workers can bind the same address.
@@ -45,6 +71,16 @@ pub(crate) fn bind_tcp(
   let _ = reuse_port;
   socket.set_nonblocking(true)?;
   socket.bind(&addr.into())?;
+  socket.listen(backlog)?;
+  Ok(socket.into())
+}
+
+/// A listening vsock socket.
+#[cfg(all(target_os = "linux", feature = "vsock"))]
+pub(crate) fn bind_vsock(cid: u32, port: u32, backlog: i32) -> io::Result<std::os::fd::OwnedFd> {
+  let socket = Socket::new(Domain::VSOCK, Type::STREAM, None)?;
+  socket.set_nonblocking(true)?;
+  socket.bind(&socket2::SockAddr::vsock(cid, port))?;
   socket.listen(backlog)?;
   Ok(socket.into())
 }

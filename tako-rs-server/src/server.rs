@@ -28,14 +28,17 @@ mod affinity;
 pub(crate) mod backend;
 mod balance;
 mod bind;
+mod drain;
 mod error;
 mod handle;
 pub(crate) mod handler;
 mod listen;
+mod listener;
 mod multi;
 mod per_core;
 mod run;
 mod socket;
+mod supervisor;
 
 pub use backend::Backend;
 #[cfg(feature = "compio")]
@@ -43,11 +46,11 @@ pub use backend::Compio;
 pub use backend::Runtime;
 pub use backend::Tokio;
 pub use backend::WorkStealing;
+pub use drain::DrainSignal;
 pub use error::WorkerError;
 pub use error::WorkerErrorKind;
 pub use handle::ServerError;
 pub use handle::ServerHandle;
-pub use handle::WorkerState;
 pub use listen::Address;
 #[cfg(feature = "http2")]
 pub use listen::H2c;
@@ -72,9 +75,11 @@ pub use listen::Udp;
 pub use listen::Unix;
 #[cfg(all(target_os = "linux", feature = "vsock"))]
 pub use listen::Vsock;
+pub use listener::Listener;
 pub use multi::CurrentRuntime;
 pub use multi::MultiThreaded;
 pub use per_core::ThreadPerCore;
+pub use supervisor::WorkerState;
 #[cfg(unix)]
 pub use tako_rs_core::conn_info::UnixPeerAddr;
 
@@ -105,6 +110,7 @@ pub struct ServerBuilder<M> {
 #[derive(Default)]
 struct Common {
   config: ServerConfig,
+  notices: supervisor::Notices,
   #[cfg(feature = "http3-qlog")]
   qlog_dir: Option<PathBuf>,
 }
@@ -156,6 +162,21 @@ impl<M> ServerBuilder<M> {
     self
   }
 
+  /// Runs `hook` once when shutdown begins, before the server stops accepting: after a signal,
+  /// [`ServerHandle::trigger`] or a worker failure. It must not block.
+  pub fn on_shutdown(mut self, hook: impl FnOnce() + Send + 'static) -> Self {
+    self.common.notices.hooks.push(Box::new(hook));
+    self
+  }
+
+  /// Begins `signal` when the server stops accepting, which is after
+  /// [`ServerConfig::shutdown_delay`]. A signal may belong to several servers, and begins with
+  /// the first.
+  pub fn drain_signal(mut self, signal: DrainSignal) -> Self {
+    self.common.notices.drains.push(signal);
+    self
+  }
+
   /// Writes a qlog file per HTTP/3 connection into an existing directory.
   #[cfg(feature = "http3-qlog")]
   pub fn h3_qlog_dir(mut self, directory: impl Into<PathBuf>) -> Self {
@@ -192,7 +213,8 @@ fn prepare<B: Runtime, M: ServeMode>(
   tako_rs_core::tracing::init_tracing();
   #[cfg(feature = "plugins")]
   router.setup_plugins_once()?;
-  let (bound, addrs) = bind::bind(
+  router.check_state()?;
+  let bound = bind::bind(
     listeners,
     workers,
     quic_drivers,
@@ -207,7 +229,22 @@ fn prepare<B: Runtime, M: ServeMode>(
     upgrades: UpgradeRegistry::default(),
     alt_svc: alt_svc(&bound),
   };
-  Ok(Prepared { ctx, bound, addrs })
+  tracing::debug!(config = ?ctx.config, "server configuration");
+  #[cfg(feature = "http3-qlog")]
+  let qlog = common.qlog_dir.is_some();
+  #[cfg(not(feature = "http3-qlog"))]
+  let qlog = false;
+  listener::check_settings(&bound, &ctx.config, qlog);
+  listener::check_file_limit(&bound, ctx.config.max_connections);
+  let listeners = (bound.iter())
+    .map(|bound| Listener::new(&bound.serve, bound.sockets.first()))
+    .collect();
+  Ok(Prepared {
+    ctx,
+    bound,
+    listeners,
+    notices: common.notices,
+  })
 }
 
 /// The `Alt-Svc` value that points clients at the first HTTP/3 listener, if there is one.
@@ -225,11 +262,12 @@ fn alt_svc<B: Runtime>(bound: &[Bound<B>]) -> Option<http::HeaderValue> {
   None
 }
 
-/// A server ready to start: its shared context, bound listeners, and their addresses.
+/// A server ready to start: its shared context and bound listeners, and what they are.
 struct Prepared<B: Runtime, M: tako_rs_core::router::Mode> {
   ctx: Context<M>,
   bound: Vec<Bound<B>>,
-  addrs: Vec<std::net::SocketAddr>,
+  listeners: Vec<Listener>,
+  notices: supervisor::Notices,
 }
 
 /// Blocks until Ctrl+C, SIGTERM or the server's end, then drains it and returns its result.

@@ -117,6 +117,7 @@ impl<M: Mode> Router<M> {
       for weak in weak_vec {
         if let Some(route) = weak.upgrade()
           && let Some(openapi) = route.openapi_metadata()
+          && !openapi.hidden
         {
           result.push((method.clone(), route.path.to_string(), openapi));
         }

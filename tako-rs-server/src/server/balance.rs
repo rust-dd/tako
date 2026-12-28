@@ -13,6 +13,10 @@ use crate::serve::Peer;
 pub(crate) mod on_compio;
 pub(crate) mod on_tokio;
 
+/// Windows has no `SO_REUSEPORT`, and accepting on one socket from several threads can block one of
+/// them there. So the first worker accepts for all.
+pub(crate) const FIRST_ACCEPTS: bool = cfg!(windows);
+
 /// An accepted connection on its way to another worker, already counted there.
 type Handoff = (std::net::TcpStream, SocketAddr, LiveConnection);
 
@@ -110,6 +114,11 @@ impl Balancer {
 }
 
 impl WorkerBalance {
+  /// Whether this worker accepts connections, or only takes those of the first one.
+  fn accepts(&self) -> bool {
+    !FIRST_ACCEPTS || self.worker == 0
+  }
+
   /// Keeps a connection this worker accepted, or hands it to a less busy worker and returns
   /// `None`.
   fn keep_or_hand_off<S: Movable>(
@@ -120,7 +129,7 @@ impl WorkerBalance {
     let (balancer, worker) = (&self.balancer, self.worker);
     let (target, live) = balancer.assign(worker, &self.cursor);
     if target == worker {
-      return Some((stream, Peer::Tcp(peer), live));
+      return Some((stream, Peer::tcp(peer), live));
     }
     let stream = match stream.detach() {
       Ok(stream) => stream,
@@ -129,16 +138,33 @@ impl WorkerBalance {
         return None;
       }
     };
-    let Err((stream, peer, _)) = balancer.hand_off(target, (stream, peer, live)) else {
-      return None;
-    };
-    self.adopt((stream, peer, balancer.count(worker)))
+    self.adopt(self.send(target, (stream, peer, live))?)
+  }
+
+  /// [`Self::keep_or_hand_off`] for a stream that no runtime has registered yet.
+  #[cfg(all(windows, feature = "compio"))]
+  fn place<S: Movable>(
+    &self,
+    stream: std::net::TcpStream,
+    peer: SocketAddr,
+  ) -> Option<(S, Peer, LiveConnection)> {
+    let (target, live) = self.balancer.assign(self.worker, &self.cursor);
+    if target == self.worker {
+      return self.adopt((stream, peer, live));
+    }
+    self.adopt(self.send(target, (stream, peer, live))?)
+  }
+
+  /// Hands a connection to `target`, or returns it to be served here if that worker has stopped.
+  fn send(&self, target: usize, handoff: Handoff) -> Option<Handoff> {
+    let (stream, peer, _) = self.balancer.hand_off(target, handoff).err()?;
+    Some((stream, peer, self.balancer.count(self.worker)))
   }
 
   /// Serves a connection another worker handed to this one, on this worker's runtime.
   fn adopt<S: Movable>(&self, (stream, peer, live): Handoff) -> Option<(S, Peer, LiveConnection)> {
     match S::attach(stream) {
-      Ok(stream) => Some((stream, Peer::Tcp(peer), live)),
+      Ok(stream) => Some((stream, Peer::tcp(peer), live)),
       Err(error) => {
         tracing::debug!("worker {}: could not adopt {peer}: {error}", self.worker);
         None

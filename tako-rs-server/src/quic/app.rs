@@ -51,10 +51,10 @@ pub(crate) trait Conn<A: App> {
   fn is_running(&self) -> bool;
 
   /// Shutdown started.
-  fn go_away(&mut self);
+  fn go_away(&mut self, now: Instant);
 
   /// While shutting down, closes the connection once its work is done, or at once when the
-  /// grace period `expired`; `true` when it closed.
+  /// grace period `expired`; `true` when it has something to send.
   fn drain(&mut self, expired: bool, now: Instant) -> bool;
 
   /// The driver drops the connection.

@@ -10,14 +10,11 @@ use std::time::Instant;
 use bytes::Bytes;
 
 use super::DeadJob;
+use super::JobHeaders;
 use super::backend::JobId;
 
-/// `delay` from now, or decades if the clock cannot tell.
 pub(crate) fn after(delay: Duration) -> Instant {
-  let now = Instant::now();
-  now
-    .checked_add(delay)
-    .unwrap_or(now + Duration::from_secs(30 * 365 * 86_400))
+  crate::rt::later(Instant::now(), delay)
 }
 
 pub(crate) struct PendingJob {
@@ -25,20 +22,28 @@ pub(crate) struct PendingJob {
   pub(crate) id: JobId,
   pub(crate) name: String,
   pub(crate) payload: Bytes,
+  pub(crate) headers: JobHeaders,
   pub(crate) attempt: u32,
   /// Leases that ran out; none do on jobs that never leave the process.
   pub(crate) lost: u32,
+  /// When it may run, or since when it can, if that is known.
   pub(crate) run_after: Option<Instant>,
   pub(crate) dedup_key: Option<Arc<str>>,
 }
 
 impl PendingJob {
+  /// What it counts for the limits on payloads.
+  pub(crate) fn bytes(&self) -> usize {
+    self.payload.len() + self.headers.bytes()
+  }
+
   /// Gives the job's capacity back.
   pub(crate) fn into_dead(self, attempts: u32, error: String) -> DeadJob {
     DeadJob {
       id: self.id,
       name: self.name,
       payload: self.payload.into(),
+      headers: self.headers,
       attempts,
       error,
       failed_at: Instant::now(),
@@ -128,14 +133,24 @@ impl PendingQueue {
     self.is_empty() && self.held.keys.is_empty()
   }
 
+  /// Adds a job that waits for its time, if it has one.
   pub(crate) fn push(&mut self, job: PendingJob) {
+    let Some(deadline) = job.run_after else {
+      return self.push_ready(job);
+    };
+    self.note_key(&job);
+    self.delayed.push(ScheduledJob { deadline, job });
+  }
+
+  /// Adds a job that can run already.
+  pub(crate) fn push_ready(&mut self, job: PendingJob) {
+    self.note_key(&job);
+    self.ready.push_back(job);
+  }
+
+  fn note_key(&mut self, job: &PendingJob) {
     if let Some(key) = &job.dedup_key {
       self.dedup.entry(key.clone()).or_default().push(job.id);
-    }
-    if let Some(deadline) = job.run_after {
-      self.delayed.push(ScheduledJob { deadline, job });
-    } else {
-      self.ready.push_back(job);
     }
   }
 
@@ -165,6 +180,12 @@ impl PendingQueue {
 
   pub(crate) fn next_deadline(&self) -> Option<Instant> {
     self.delayed.peek().map(|job| job.deadline)
+  }
+
+  /// Since when the next job can run, or from when on.
+  pub(crate) fn ready_since(&self) -> Option<Instant> {
+    let ready = self.ready.front().and_then(|job| job.run_after);
+    ready.into_iter().chain(self.next_deadline()).min()
   }
 
   /// When the next job may run: now, if one is ready.
@@ -198,6 +219,7 @@ mod tests {
       _permit: None,
       name: "test".into(),
       payload: Bytes::new(),
+      headers: JobHeaders::default(),
       attempt: 0,
       lost: 0,
       run_after: deadline,

@@ -1,9 +1,13 @@
+use std::sync::Arc;
+use std::sync::atomic::AtomicUsize;
+use std::sync::atomic::Ordering::Relaxed;
 use std::task::Waker;
 use std::time::Duration;
 use std::time::Instant;
 
 use bytes::Bytes;
 use futures_util::future::AbortHandle;
+use http::HeaderMap;
 use http::Version;
 use quinn_proto::ReadError;
 use quinn_proto::StreamId;
@@ -33,6 +37,10 @@ mod connect;
 /// Request body bytes handed to a handler and not read yet, before the stream stops reading
 /// and QUIC flow control holds the client back.
 const UPLOAD_WINDOW: usize = 64 << 10;
+/// What the requests of a connection get of that together. Past it, each one still gets its
+/// first `UPLOAD_SHARE` bytes, so none waits for the handler of another.
+const UPLOADS: usize = 1 << 20;
+const UPLOAD_SHARE: usize = 16 << 10;
 
 /// How long a client may take to end a request that already has its response.
 pub(super) const ENDING: Duration = Duration::from_secs(1);
@@ -65,6 +73,43 @@ struct Ending {
 struct Upload {
   sender: BodySender,
   unread: usize,
+  /// What the connection's uploads have unread together.
+  all: Arc<AtomicUsize>,
+  /// The client sent all of it.
+  ended: bool,
+}
+
+impl Upload {
+  fn send(&mut self, data: &[u8]) {
+    self.unread += data.len();
+    self.all.fetch_add(data.len(), Relaxed);
+    self.sender.send_copy(data);
+  }
+
+  fn finish(&mut self, trailers: Option<HeaderMap>) {
+    self.ended = true;
+    self.sender.finish(trailers);
+  }
+
+  /// Takes note of what the handler read; `waker` is woken when it reads on.
+  fn settle(&mut self, waker: &Waker) {
+    let read = self.sender.take_consumed(waker).min(self.unread);
+    self.unread -= read;
+    self.all.fetch_sub(read, Relaxed);
+  }
+
+  /// What the handler gets before it reads on.
+  fn room(&self) -> usize {
+    let left = UPLOADS.saturating_sub(self.all.load(Relaxed));
+    let most = (self.unread + left).clamp(UPLOAD_SHARE, UPLOAD_WINDOW);
+    most.saturating_sub(self.unread)
+  }
+}
+
+impl Drop for Upload {
+  fn drop(&mut self) {
+    self.all.fetch_sub(self.unread, Relaxed);
+  }
 }
 
 /// How a read of the QUIC stream ended.
@@ -104,7 +149,7 @@ impl Exchange {
   /// Tells the connection whether the handler leaves request bytes in QUIC.
   pub(super) fn note_behind(&mut self, quic: &mut Quic) {
     let behind = self.upload.as_ref();
-    let behind = behind.is_some_and(|upload| upload.unread >= UPLOAD_WINDOW);
+    let behind = behind.is_some_and(|upload| !upload.ended && upload.room() == 0);
     quic.note_behind(&mut self.behind, behind);
   }
 
@@ -124,6 +169,12 @@ impl Exchange {
     id: StreamId,
     ctx: &mut Ctx<'_, '_, M>,
   ) -> Result<(), Code> {
+    if let Some(upload) = &mut self.upload {
+      upload.settle(self.waker.as_ref().expect("an upload has a waker"));
+      if upload.ended && upload.unread == 0 {
+        self.upload = None;
+      }
+    }
     if !self.reading {
       return Ok(());
     }
@@ -133,18 +184,18 @@ impl Exchange {
     }
     let mut room = usize::MAX;
     if let Some(upload) = &mut self.upload {
-      let waker = self.waker.as_ref().expect("an upload has a waker");
-      upload.unread = upload
-        .unread
-        .saturating_sub(upload.sender.take_consumed(waker));
       // An upload nobody reads is drained until the response is complete, so clients that fail
       // a request on STOP_SENDING before its response get the response first.
       if upload.sender.is_abandoned() && self.responded {
         self.await_end(core, id, ctx.now);
         return Ok(());
       }
-      room = UPLOAD_WINDOW.saturating_sub(upload.unread);
+      room = upload.room();
       if room == 0 {
+        // The bytes wait in QUIC; that the client gave up does not.
+        if !matches!(core.quic.recv_stream(id).received_reset(), Ok(None)) {
+          self.cancel(core, id);
+        }
         return Ok(());
       }
     }
@@ -248,7 +299,7 @@ impl Exchange {
               _ => unreachable!("matched one Data event"),
             },
             _ => {
-              deferred = Some((head, self.upload(id, ctx)));
+              deferred = Some((head, self.upload(core, id, ctx)));
               continue;
             }
           };
@@ -262,34 +313,46 @@ impl Exchange {
         }
         Event::Data(data) => {
           if let Some(upload) = &mut self.upload {
-            upload.unread += data.len();
-            upload.sender.send_copy(&data);
+            upload.send(&data);
           }
         }
         Event::Trailers(fields) => {
-          if let Some(upload) = self.upload.take() {
-            upload.sender.finish(Some(fields));
+          if let Some(upload) = &mut self.upload {
+            upload.finish(Some(fields));
           }
         }
         Event::WebTransport { .. } => {}
       }
     }
     drop(events);
-    if fin && let Some(upload) = self.upload.take() {
-      upload.sender.finish(None);
+    if fin
+      && let Some(upload) = &mut self.upload
+      && !upload.ended
+    {
+      upload.finish(None);
     }
     if let Some((head, body)) = deferred {
       self.start(core, id, head, body, ctx);
     }
   }
 
-  fn upload<M: Mode>(&mut self, id: StreamId, ctx: &mut Ctx<'_, '_, M>) -> TakoBody {
+  fn upload<M: Mode>(
+    &mut self,
+    core: &mut Core<M>,
+    id: StreamId,
+    ctx: &mut Ctx<'_, '_, M>,
+  ) -> TakoBody {
     let (sender, body) = TakoBody::channel();
     let waker = self
       .waker
       .get_or_insert_with(|| ctx.ready.waker(ctx.key, id));
     let _ = sender.take_consumed(waker);
-    self.upload = Some(Upload { sender, unread: 0 });
+    self.upload = Some(Upload {
+      sender,
+      unread: 0,
+      all: Arc::clone(core.uploads.get_or_insert_default()),
+      ended: false,
+    });
     body
   }
 

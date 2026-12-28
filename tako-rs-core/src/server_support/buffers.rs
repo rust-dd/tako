@@ -10,7 +10,7 @@ pub(crate) const BUFFER: usize = 8 << 10;
 /// Buffers kept per thread; enough for the connections a worker serves at once.
 const DEPTH: usize = 64;
 /// A buffer that grew past this is freed rather than kept.
-const LARGEST: usize = 2 * BUFFER;
+const LARGEST: usize = 4 * BUFFER;
 
 thread_local! {
   static POOL: RefCell<Vec<BytesMut>> = const { RefCell::new(Vec::new()) };

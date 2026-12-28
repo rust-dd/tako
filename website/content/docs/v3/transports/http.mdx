@@ -60,7 +60,7 @@ blocks until Ctrl+C or SIGTERM and then drains. See
 <RustExample path="examples/hello-world/src/main.rs" />
 
 Tako parses HTTP/1.1 itself. Pipelined requests are answered in order, and their
-responses go out in one write. A request head is answered with `400` and the
+responses go out together, about 24 KiB at a time. A request head is answered with `400` and the
 connection closes when it carries both `Content-Length` and `Transfer-Encoding`,
 two different lengths, `chunked` anywhere but as the last coding, or more than
 one `Host`; a transfer coding other than `chunked` gets `501`. The
@@ -105,6 +105,13 @@ limits. On HTTP/2 the connection's other streams go on.
 A response body that panics is treated as one that fails. HTTP/1.1 closes the
 connection, so the client sees the body cut short, and HTTP/2 resets the stream
 with `INTERNAL_ERROR`. [HTTP/3](/docs/v3/transports/http3) does the same.
+
+To a client of HTTP/1.0, the end of the connection is the end of a body without a
+known length. So that a body cut short does not pass for a whole one, tako then
+resets a TCP connection and ends a TLS one without `close_notify`. That also
+covers a body that `drain_timeout` cuts off. The exceptions are cleartext TCP on
+macOS, whose kernel can lose the reset, and Unix and vsock sockets: they close as
+usual.
 
 ## Handlers that are always busy
 

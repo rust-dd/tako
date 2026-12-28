@@ -35,6 +35,7 @@ use tako_rs_core::types::Response;
 
 use super::api_key_auth::constant_time_contains;
 use super::api_key_auth::unauthorized;
+use crate::check;
 
 /// Custom verification closure for [`BearerAuth`].
 pub type BearerAuthVerifyFn = Box<dyn Fn(&str) -> bool + Send + Sync + 'static>;
@@ -51,18 +52,25 @@ pub struct BearerAuth {
 }
 
 impl BearerAuth {
+  /// Panics on an empty token, or one with white space around it.
+  #[track_caller]
   pub fn static_token(token: impl Into<String>) -> Self {
     Self::static_tokens([token])
   }
 
+  /// Panics on an empty token, or one with white space around it.
+  #[track_caller]
   pub fn static_tokens<I>(tokens: I) -> Self
   where
     I: IntoIterator,
     I::Item: Into<String>,
   {
-    let tokens = tokens.into_iter().map(|token| token.into().into_bytes());
+    let mut known = Vec::new();
+    for token in tokens {
+      known.push(check::secret("bearer token", token.into()).into_bytes());
+    }
     Self {
-      tokens: tokens.collect(),
+      tokens: known,
       verify: None,
     }
   }
@@ -77,6 +85,8 @@ impl BearerAuth {
     }
   }
 
+  /// Panics on an empty token, or one with white space around it.
+  #[track_caller]
   pub fn static_tokens_with_verify<I, F>(tokens: I, f: F) -> Self
   where
     I: IntoIterator,

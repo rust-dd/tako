@@ -1,5 +1,3 @@
-#![cfg(all(unix, not(feature = "compio")))]
-
 use std::collections::HashMap;
 use std::time::Duration;
 
@@ -48,8 +46,12 @@ async fn keep_alive_connections_are_spread_evenly_across_workers() {
       .unwrap_or_default()
       .to_string()
   });
+  #[cfg(not(feature = "compio"))]
+  let backend = Backend::Tokio;
+  #[cfg(feature = "compio")]
+  let backend = Backend::Compio;
   let handle = Server::builder()
-    .thread_per_core(Backend::Tokio)
+    .thread_per_core(backend)
     .workers(4)
     .pin_to_core(false)
     .listen(Http1, "127.0.0.1:0")

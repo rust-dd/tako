@@ -9,6 +9,7 @@ pub use tako_rs_core::StatusCode;
 pub use tako_rs_core::header;
 pub use tako_rs_macros::delete;
 pub use tako_rs_macros::get;
+pub use tako_rs_macros::handler;
 pub use tako_rs_macros::head;
 pub use tako_rs_macros::options;
 pub use tako_rs_macros::patch;
@@ -20,6 +21,22 @@ pub use tako_rs_macros::route;
 #[doc(hidden)]
 pub mod __private {
   pub use linkme;
+
+  /// The bounds of a handler, one function each, so that an error names the one that fails.
+  pub mod check {
+    use std::future::Future;
+
+    use tako_rs_core::extractors::FromRequest;
+    use tako_rs_core::extractors::FromRequestParts;
+    use tako_rs_core::responder::Responder;
+
+    pub fn argument<T: for<'a> FromRequestParts<'a>>() {}
+    pub fn last_argument<T: for<'a> FromRequest<'a>>() {}
+    pub fn result<T: Responder>() {}
+    pub fn future<T: Future<Output: Responder>>() {}
+    pub fn sendable_future<T: Future<Output: Responder> + Send>() {}
+    pub fn sendable(_: impl Future + Send) {}
+  }
 }
 
 pub use tako_rs_core::body;
@@ -49,6 +66,7 @@ pub use tako_rs_core::router_state;
 #[cfg_attr(docsrs, doc(cfg(feature = "signals")))]
 pub use tako_rs_core::signals;
 pub use tako_rs_core::state;
+pub use tako_rs_core::testing;
 pub use tako_rs_core::time;
 #[cfg(feature = "tls")]
 #[cfg_attr(docsrs, doc(cfg(feature = "tls")))]
@@ -94,6 +112,7 @@ pub mod server {
   pub use tako_rs_server::CurrentRuntime;
   #[cfg(feature = "http3")]
   pub use tako_rs_server::DatagramError;
+  pub use tako_rs_server::DrainSignal;
   #[cfg(feature = "http2")]
   pub use tako_rs_server::H2c;
   #[cfg(feature = "http3")]

@@ -6,6 +6,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
+use std::time::Duration;
 
 use http::HeaderValue;
 use http::Method;
@@ -26,6 +27,8 @@ use tako_rs_core::responder::Responder;
 use tako_rs_core::router::Mode;
 use tako_rs_core::types::Request;
 use tako_rs_core::types::Response;
+
+use crate::check;
 
 type ProbeFn =
   Arc<dyn Fn() -> Pin<Box<dyn Future<Output = Result<(), String>> + Send>> + Send + Sync>;
@@ -57,6 +60,7 @@ pub struct Healthcheck {
   drain_token: Option<String>,
   retry_after_secs: u32,
   probes: Vec<Probe>,
+  probe_timeout: Duration,
   drained: Arc<AtomicBool>,
 }
 
@@ -76,29 +80,37 @@ impl Healthcheck {
       drain_token: None,
       retry_after_secs: 30,
       probes: Vec::new(),
+      probe_timeout: Duration::from_secs(5),
       drained: Arc::new(AtomicBool::new(false)),
     }
   }
 
+  /// Panics on a path that does not start with `/`.
+  #[track_caller]
   pub fn live_path(mut self, p: impl Into<String>) -> Self {
-    self.live_path = p.into();
+    self.live_path = endpoint(p.into());
     self
   }
 
+  /// Panics on a path that does not start with `/`.
+  #[track_caller]
   pub fn ready_path(mut self, p: impl Into<String>) -> Self {
-    self.ready_path = p.into();
+    self.ready_path = endpoint(p.into());
     self
   }
 
+  /// Panics on a path that does not start with `/`.
+  #[track_caller]
   pub fn drain_path(mut self, p: impl Into<String>) -> Self {
-    self.drain_path = p.into();
+    self.drain_path = endpoint(p.into());
     self
   }
 
   /// Expected `X-Drain-Token` for POST and DELETE on the drain path; without a token both
-  /// always get 401.
+  /// always get 401. Panics on an empty token, or one with white space around it.
+  #[track_caller]
   pub fn drain_token(mut self, t: impl Into<String>) -> Self {
-    self.drain_token = Some(t.into());
+    self.drain_token = Some(check::secret("drain token", t.into()));
     self
   }
 
@@ -108,18 +120,35 @@ impl Healthcheck {
     self
   }
 
-  /// Adds a readiness probe; called sequentially on every `/ready` hit.
+  /// Adds a readiness probe. Every `/ready` request runs all of them side by side.
   pub fn probe(mut self, p: Probe) -> Self {
     self.probes.push(p);
     self
   }
 
-  /// Flips the drain gate from outside the request pipeline, e.g. a `SIGTERM` handler.
+  /// How long a probe may take before it counts as failed, 5 s by default.
+  pub fn probe_timeout(mut self, timeout: Duration) -> Self {
+    self.probe_timeout = timeout;
+    self
+  }
+
+  /// Flips the drain gate from outside the request pipeline, such as in the server builder's
+  /// `on_shutdown`.
   pub fn handle(&self) -> HealthcheckHandle {
     HealthcheckHandle {
       drained: self.drained.clone(),
     }
   }
+}
+
+#[track_caller]
+fn endpoint(path: String) -> String {
+  without_slash(&check::path(path)).to_owned()
+}
+
+/// `path` without one trailing slash, which some orchestrators append.
+fn without_slash(path: &str) -> &str {
+  path.strip_suffix('/').unwrap_or(path)
 }
 
 #[derive(Clone)]
@@ -163,8 +192,7 @@ impl Healthcheck {
   /// `None` for a request that is not for one of the endpoints.
   fn reply(&self, req: &Request) -> Option<Reply> {
     let path = req.uri().path();
-    // Ignore one trailing slash, which some orchestrators append.
-    let path = path.strip_suffix('/').unwrap_or(path);
+    let path = without_slash(path);
     let get = req.method() == Method::GET;
     if get && path == self.live_path {
       let alive = r#"{"status":"alive"}"#;
@@ -222,12 +250,15 @@ impl Healthcheck {
   }
 
   async fn probe_all(&self) -> Response {
-    let mut failures = Vec::new();
-    for probe in &self.probes {
-      if let Err(error) = (probe.check)().await {
-        failures.push(serde_json::json!({ "probe": probe.name, "error": error }));
-      }
-    }
+    let checks = self.probes.iter().map(async |probe| {
+      let checked = tako_rs_core::time::timeout(self.probe_timeout, (probe.check)()).await;
+      let error = checked
+        .unwrap_or_else(|_| Err("timed out".to_owned()))
+        .err()?;
+      Some(serde_json::json!({ "probe": probe.name, "error": error }))
+    });
+    let failures = futures_util::future::join_all(checks).await;
+    let failures = failures.into_iter().flatten().collect::<Vec<_>>();
     if failures.is_empty() {
       return ready();
     }

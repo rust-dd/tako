@@ -76,7 +76,7 @@ The thread-per-core server is always built; there is no feature for it. See
 | `simd-json-impl` | `simd-json`-backed JSON path. | `tako-rs-extractors/simd-json-impl`, `tako-rs-core/simd-json-impl` |
 | `typed-header` | `TypedHeader<H>` extractor (via `headers`). | `tako-rs-extractors/typed-header` |
 | `zero-copy-extractors` | Borrowed variants of `Json`, `Form`, `Query`, `HeaderMap`. | `tako-rs-extractors/zero-copy-extractors`, `tako-rs-core/zero-copy-extractors` |
-| `validator` | `Validated<T>` adapter for the [`validator`](https://crates.io/crates/validator) crate. | `tako-rs-extractors/validator` |
+| `validator` | [`Validated<T>`](/docs/v3/extractors/body#validation) adapter for the [`validator`](https://crates.io/crates/validator) crate. | `tako-rs-extractors/validator` |
 | `garde` | `Validated<T>` adapter for the [`garde`](https://crates.io/crates/garde) crate. | `tako-rs-extractors/garde` |
 | `jwt-simple` | JWT decode / verify backed by [`jwt-simple`](https://crates.io/crates/jwt-simple). | `tako-rs-plugins/jwt-simple`, `tako-rs-core/jwt-simple` |
 | `ahash` | Swap the default request hasher for `ahash` across the workspace. | `tako-rs-core/ahash`, `tako-rs-extractors/ahash`, `tako-rs-plugins/ahash` |
@@ -102,7 +102,7 @@ The thread-per-core server is always built; there is no feature for it. See
 
 ## Queue
 
-`queue-cron` enables cron schedules in `tako-rs-core`, computed in UTC with `croner` and `jiff`.
+`queue-cron` enables cron schedules in `tako-rs-core`, computed with `croner` and `jiff`. [Time zones](/docs/v3/queue#scheduled-jobs-and-signals) other than UTC need the data of the system.
 
 ## Allocator
 

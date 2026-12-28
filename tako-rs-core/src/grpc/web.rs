@@ -31,19 +31,13 @@ pub fn decode_request_body(content_type: &str, body: &[u8]) -> Result<Bytes, Str
   }
 }
 
-/// Encodes trailers as the final `0x80`-flagged frame; `-bin` values are base64-encoded,
-/// and other values that are not ASCII are dropped.
+/// Encodes trailers as the final `0x80`-flagged frame. Values go as they are, a `-bin` one in
+/// its base64 form, and those that are not ASCII are dropped.
 pub fn encode_trailer_frame(trailers: &HeaderMap) -> Bytes {
   let mut payload = String::new();
   for (k, v) in trailers {
-    let key_str = k.as_str();
-    if key_str.ends_with("-bin") {
-      payload.push_str(key_str);
-      payload.push_str(": ");
-      payload.push_str(&STANDARD.encode(v.as_bytes()));
-      payload.push_str("\r\n");
-    } else if let Ok(s) = v.to_str() {
-      payload.push_str(key_str);
+    if let Ok(s) = v.to_str() {
+      payload.push_str(k.as_str());
       payload.push_str(": ");
       payload.push_str(s);
       payload.push_str("\r\n");

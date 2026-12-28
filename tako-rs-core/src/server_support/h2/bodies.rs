@@ -23,6 +23,10 @@ const BODY: &str = "HTTP/2 response body";
 /// Frames taken from the bodies per turn, so bodies that are always ready leave room for reads,
 /// handlers and writes.
 const TURN_FRAMES: usize = 64;
+/// Polls of the bodies per turn: more than frames, since short pieces share those.
+const TURN_POLLS: usize = 256;
+/// Response bytes that short pieces of one body may share a DATA frame up to.
+const SHARED: usize = 2 << 10;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum State {
@@ -111,8 +115,8 @@ impl Bodies {
     self.slots.release(index);
   }
 
-  /// Takes one frame from each due body in turn, up to `TURN_FRAMES`, until `backlog` bytes wait
-  /// for the socket or the task's budget is spent.
+  /// Takes a frame, or some short ones, from each due body in turn, up to `TURN_FRAMES`, until
+  /// `backlog` bytes wait for the socket or the task's budget is spent.
   pub(super) fn poll(&mut self, engine: &mut Connection, stream_buffer: usize, backlog: usize) {
     if self.credited != engine.credited() {
       self.credited = engine.credited();
@@ -124,8 +128,9 @@ impl Bodies {
       }
     }
     let mut spent = rt::is_spent();
+    let mut polls = TURN_POLLS;
     for _ in 0..TURN_FRAMES {
-      if spent || engine.backlog() >= backlog {
+      if spent || polls == 0 || engine.backlog() >= backlog {
         return;
       }
       let Some(index) = self.due.pop_front() else {
@@ -134,7 +139,7 @@ impl Bodies {
       let Some(slot) = self.slots.get(index) else {
         continue;
       };
-      slot.state = slot.step(engine, stream_buffer);
+      slot.state = slot.step(engine, stream_buffer, &mut polls);
       match slot.state {
         State::Due => self.due.push_back(index),
         State::Blocked => self.blocked.push(index),
@@ -152,44 +157,103 @@ impl Bodies {
 }
 
 impl Slot {
-  /// Takes at most one frame; `Idle` once the response is over.
-  fn step(&mut self, engine: &mut Connection, stream_buffer: usize) -> State {
+  /// Takes one frame, or short ones as long as they are ready, which share a DATA frame: clients
+  /// close a connection for many small ones. `Idle` once the response is over.
+  fn step(&mut self, engine: &mut Connection, stream_buffer: usize, polls: &mut usize) -> State {
     let id = self.stream_id;
     let Some(body) = &mut self.body else {
       return State::Idle;
     };
-    match engine.queued(id) {
+    let room = match engine.queued(id) {
       None => return State::Idle,
       Some(queued) if queued >= stream_buffer => return State::Blocked,
-      Some(_) => {}
-    }
+      Some(queued) => (stream_buffer - queued).min(SHARED),
+    };
     let mut cx = Context::from_waker(self.wake.arm());
-    match guard::catch(BODY, || Pin::new(&mut *body).poll_frame(&mut cx)) {
-      Ok(Poll::Pending) => State::Waiting,
-      Ok(Poll::Ready(Some(Ok(frame)))) => match frame.into_data() {
-        Ok(data) => {
-          let end_stream = body.is_end_stream();
-          if engine.send_data(id, data, end_stream).is_err() || end_stream {
-            State::Idle
-          } else {
-            State::Due
+    let mut short = Short::default();
+    let open = loop {
+      *polls = polls.saturating_sub(1);
+      match guard::catch(BODY, || Pin::new(&mut *body).poll_frame(&mut cx)) {
+        Ok(Poll::Pending) => {
+          if short.send(engine, id, false) {
+            return State::Waiting;
           }
+          break false;
         }
-        Err(frame) => {
-          if let Ok(trailers) = frame.into_trailers() {
-            super::send_trailers(engine, id, trailers);
+        Ok(Poll::Ready(Some(Ok(frame)))) => match frame.into_data() {
+          Ok(data) => {
+            let end_stream = body.is_end_stream();
+            let total = short.len() + data.len();
+            if total < room && *polls > 0 && !end_stream {
+              short.push(data);
+              continue;
+            }
+            if total <= SHARED {
+              short.push(data);
+              break short.send(engine, id, end_stream);
+            }
+            break short.send(engine, id, false)
+              && engine.send_data(id, data, end_stream).is_ok()
+              && !end_stream;
           }
-          State::Idle
+          Err(frame) => {
+            if short.send(engine, id, false)
+              && let Ok(trailers) = frame.into_trailers()
+            {
+              super::send_trailers(engine, id, trailers);
+            }
+            break false;
+          }
+        },
+        Ok(Poll::Ready(None)) => break short.send(engine, id, true),
+        Ok(Poll::Ready(Some(Err(_)))) | Err(guard::Panicked) => {
+          short.send(engine, id, false);
+          engine.reset(id, Reason::INTERNAL_ERROR);
+          break false;
         }
-      },
-      Ok(Poll::Ready(None)) => {
-        let _ = engine.send_data(id, Bytes::new(), true);
-        State::Idle
       }
-      Ok(Poll::Ready(Some(Err(_)))) | Err(guard::Panicked) => {
-        engine.reset(id, Reason::INTERNAL_ERROR);
-        State::Idle
-      }
+    };
+    if open { State::Due } else { State::Idle }
+  }
+}
+
+/// Short pieces of one body on their way into a shared DATA frame.
+#[derive(Default)]
+struct Short {
+  /// The only piece so far, which goes out as it is.
+  first: Bytes,
+  rest: Vec<u8>,
+}
+
+impl Short {
+  fn len(&self) -> usize {
+    self.first.len() + self.rest.len()
+  }
+
+  fn push(&mut self, data: Bytes) {
+    if self.len() == 0 {
+      self.first = data;
+      return;
     }
+    if self.rest.is_empty() {
+      self.rest.reserve(SHARED);
+      self
+        .rest
+        .extend_from_slice(&std::mem::take(&mut self.first));
+    }
+    self.rest.extend_from_slice(&data);
+  }
+
+  /// Sends the pieces, if any; `false` once the response is over or its stream gone.
+  fn send(self, engine: &mut Connection, id: u32, end_stream: bool) -> bool {
+    if self.len() == 0 && !end_stream {
+      return true;
+    }
+    let sent = if self.rest.is_empty() {
+      engine.send_data(id, self.first, end_stream)
+    } else {
+      engine.send_data_owned(id, self.rest, end_stream)
+    };
+    sent.is_ok() && !end_stream
   }
 }

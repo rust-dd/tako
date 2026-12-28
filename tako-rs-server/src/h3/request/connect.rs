@@ -68,8 +68,8 @@ impl Exchange {
   }
 
   /// A 2xx answer to an offer whose handler called `on_session` accepts the session: its head
-  /// gets the draft header Chrome needs, and the stream stays open. A driver that is not `local`
-  /// answers a session from `on_session_local` with 500.
+  /// gets the draft header Chrome needs, and the stream stays open. During a shutdown the answer is
+  /// 503. A driver that is not `local` answers a session from `on_session_local` with 500.
   pub(super) fn accept<M: Mode>(
     &mut self,
     core: &mut Core<M>,
@@ -85,6 +85,10 @@ impl Exchange {
         tracing::error!("WebTransport::on_session_local needs a thread-per-core worker");
         core.offered = false;
         return (StatusCode::INTERNAL_SERVER_ERROR.into_response(), false);
+      }
+      if handler.is_some() && core.h3.is_going_away() {
+        core.offered = false;
+        return (StatusCode::SERVICE_UNAVAILABLE.into_response(), false);
       }
       if let Some(handler) = handler {
         response.headers_mut().insert(

@@ -2,7 +2,6 @@
 
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
-use std::time::Instant;
 
 use http::Method;
 use http::StatusCode;
@@ -31,22 +30,39 @@ pub(crate) fn empty_status_response(status: StatusCode) -> Response {
   crate::responder::FrameworkGenerated::mark(resp)
 }
 
-/// Turns a GET's response into the one to its HEAD: the same fields, with the length the body
-/// had if it is known, and no body.
-pub(crate) fn drop_body(response: &mut Response) {
-  let status = response.status();
-  if !status.is_informational()
-    && status != StatusCode::NO_CONTENT
-    && status != StatusCode::NOT_MODIFIED
-    && !response
-      .headers()
-      .contains_key(http::header::TRANSFER_ENCODING)
-    && let Some(length) = response.body().size_hint().exact()
-  {
-    response
-      .headers_mut()
-      .entry(http::header::CONTENT_LENGTH)
-      .or_insert(http::HeaderValue::from(length));
+/// Whether HTTP lets no body follow a response with `status` to `method`.
+pub fn is_bodiless(method: &Method, status: StatusCode) -> bool {
+  *method == Method::HEAD
+    || status.is_informational()
+    || matches!(
+      status,
+      StatusCode::NO_CONTENT | StatusCode::RESET_CONTENT | StatusCode::NOT_MODIFIED
+    )
+}
+
+/// Drops the body that no response to a HEAD and no 204, 205 or 304 may have, and the length that
+/// a 204 or 205 names. A HEAD gets the length that the body had, if it is known.
+#[inline]
+pub(crate) fn drop_forbidden(response: &mut Response, head: bool) {
+  match response.status() {
+    StatusCode::NO_CONTENT | StatusCode::RESET_CONTENT => {
+      response.headers_mut().remove(http::header::CONTENT_LENGTH);
+    }
+    StatusCode::NOT_MODIFIED => {}
+    _ if !head => return,
+    status => {
+      if !status.is_informational()
+        && !response
+          .headers()
+          .contains_key(http::header::TRANSFER_ENCODING)
+        && let Some(length) = response.body().size_hint().exact()
+      {
+        response
+          .headers_mut()
+          .entry(http::header::CONTENT_LENGTH)
+          .or_insert(http::HeaderValue::from(length));
+      }
+    }
   }
   *response.body_mut() = TakoBody::empty();
 }
@@ -122,9 +138,7 @@ impl<M: Mode> Router<M> {
     let head = req.method() == Method::HEAD;
     let begun = self.begin(req, None);
     let mut response = self.finish(begun).await;
-    if head {
-      drop_body(&mut response);
-    }
+    drop_forbidden(&mut response, head);
     response
   }
 
@@ -178,7 +192,9 @@ impl<M: Mode> Router<M> {
 
     #[cfg(feature = "signals")]
     let signals = super::request_signals::RequestSignals::new(&self.signals, route, &req);
-    let observed = (self.observers.any()).then(|| (req.method().clone(), Instant::now()));
+    let method = (self.observers.any()).then(|| req.method().clone());
+    let path = route.map(|route| &*route.path);
+    let observed = (method.as_ref()).map(|method| self.start_observed(method, path));
     let (timeout_router, effective_timeout) = self.timeout_of(route);
     let fallback_request =
       effective_timeout.and_then(|_| timeout_router.snapshot_for_timeout(&req));
@@ -196,16 +212,15 @@ impl<M: Mode> Router<M> {
       response
     };
     let outcome = super::timeout::run_with_timeout(lifecycle, effective_timeout).await;
-    let response = if let Ok(response) = outcome {
+    let mut response = if let Ok(response) = outcome {
       response
     } else {
       let response = timeout_router.handle_timeout(fallback_request).await;
       self.handle_errors(response, request_parts.as_ref())
     };
     // Completion signal hooks can still time out, so only here is the client's answer known.
-    if let Some((method, started)) = observed {
-      let path = route.map(|route| &*route.path);
-      self.report(&method, path, response.status(), started);
+    if let Some(observed) = observed {
+      observed.answered(&mut response);
     }
     response
   }

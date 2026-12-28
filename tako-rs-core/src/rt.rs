@@ -38,6 +38,14 @@ pub fn now() -> Instant {
   tokio::time::Instant::now().into_std()
 }
 
+/// `delay` after `from`, or decades after it when the clock cannot count that far.
+#[must_use]
+pub fn later(from: Instant, delay: Duration) -> Instant {
+  from
+    .checked_add(delay)
+    .unwrap_or(from + Duration::from_secs(30 * 365 * 86_400))
+}
+
 /// Runs `future` to completion in the background.
 pub fn spawn(future: impl Future<Output = ()> + Send + 'static) {
   #[cfg(feature = "compio")]
@@ -46,6 +54,18 @@ pub fn spawn(future: impl Future<Output = ()> + Send + 'static) {
     return;
   }
   tokio::spawn(future);
+}
+
+/// Like [`spawn`], from a `Drop` that may come after the runtime, which drops `future` too.
+pub fn spawn_from_drop(future: impl Future<Output = ()> + Send + 'static) {
+  #[cfg(feature = "compio")]
+  if on_compio() {
+    compio::runtime::spawn(future).detach();
+    return;
+  }
+  if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+    runtime.spawn(future);
+  }
 }
 
 thread_local! {
@@ -98,8 +118,7 @@ enum Inner {
 pub fn sleep(duration: Duration) -> Sleep {
   #[cfg(feature = "compio")]
   if on_compio() {
-    let sleep: Pin<Box<dyn Future<Output = ()>>> = Box::pin(compio::time::sleep(duration));
-    return Sleep(Inner::Compio(send_wrapper::SendWrapper::new(sleep)));
+    return sleep_until(later(Instant::now(), duration));
   }
   Sleep(Inner::Tokio(Box::pin(tokio::time::sleep(duration))))
 }

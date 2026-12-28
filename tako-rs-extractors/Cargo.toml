@@ -10,6 +10,7 @@ authors.workspace = true
 documentation = "https://docs.rs/tako-rs-extractors"
 homepage.workspace = true
 readme = "../README.md"
+exclude = ["tests/"]
 
 [lib]
 name = "tako_rs_extractors"
@@ -64,11 +65,15 @@ simd-sonic = ["tako-rs/simd-sonic", "dep:sonic-rs", "tako-rs-core/simd-sonic"]
 simd-json-impl = ["tako-rs/simd-json-impl", "dep:simd-json", "tako-rs-core/simd-json-impl"]
 zero-copy-extractors = ["tako-rs/zero-copy-extractors"]
 typed-header = ["tako-rs/typed-header", "dep:headers"]
-validator = ["tako-rs/validator", "dep:validator"]
-garde = ["tako-rs/garde", "dep:garde"]
+validator = ["tako-rs/validator", "dep:validator", "tako-rs-core/validator"]
+garde = ["tako-rs/garde", "dep:garde", "tako-rs-core/garde"]
 
 [lints]
 workspace = true
+
+[package.metadata.docs.rs]
+all-features = true
+rustdoc-args = ["--cfg", "docsrs"]
 
 [dev-dependencies]
 tako-rs = { workspace = true }

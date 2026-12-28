@@ -359,6 +359,13 @@ JSON is deserialized directly from the collected bytes; multipart options
 come from `attach_graphql_options`, else from router state. Empty bodies, invalid JSON, or non-UTF-8 raw queries return 400;
 size-limit failures return 413.
 
+With Apollo Persisted Queries a client sends the hash of a query in its place.
+`tako::graphql::apq::process(request, &store)` looks such a query up, and keeps
+the ones that clients send in full. `MemoryPersistedQueryStore` holds up to 1,024
+queries and 16 MiB, or what `with_limits(max_entries, max_bytes)` allows. When it
+is full, queries that were not used lately make room; a client whose query is gone
+is told to send it again.
+
 ## `GraphQLBatchRequest`
 
 `tako::graphql::GraphQLBatchRequest`, also behind `async-graphql`, accepts a
@@ -367,6 +374,59 @@ produce a single request. It uses the same body limits and multipart options
 as `GraphQLRequest`, which rejects every JSON array, including a one-element
 batch. Execute `request.into_inner()` with `schema.execute_batch(...)` and
 return `GraphQLBatchResponse`.
+
+## Validation
+
+<Callout type="info">Requires the `validator` or the `garde` feature, and the crate of
+the same name with its `derive`.</Callout>
+
+`Validated` around an extractor checks the value before the handler gets it:
+
+```rust
+use serde::Deserialize;
+use tako::StatusCode;
+use tako::extractors::json::Json;
+use tako::extractors::validate::Validated;
+use validator::Validate;
+
+#[derive(Deserialize, Validate)]
+struct SignUp {
+  #[validate(email)]
+  email: String,
+  #[validate(length(min = 12))]
+  password: String,
+}
+
+async fn sign_up(Validated(Json(user)): Validated<Json<SignUp>>) -> StatusCode {
+  println!("a new account for {}", user.email);
+  StatusCode::CREATED
+}
+```
+
+It works around `Json`, `SimdJson`, `SonicJson`, `Form`, `Query`, `QueryMulti`, `Path`,
+`Params`, `TypedParams`, `Protobuf` and `TakoTypedMultipart`. A value that breaks a rule
+answers `422` with a problem document that names each field:
+
+```json
+{
+  "title": "Unprocessable Entity",
+  "status": 422,
+  "detail": "password: does not meet `length` (min: 12)",
+  "errors": [
+    { "field": "password", "code": "length", "message": "does not meet `length` (min: 12)" }
+  ]
+}
+```
+
+- `field` is a path, such as `address.street` or `items[2].name`, and empty for a rule
+  about the whole value.
+- A `message` on the rule replaces the one above. The value that the client sent is in
+  neither, because it can be a password.
+- A body that does not parse is still answered by the extractor inside, with a `400`.
+- With the `garde` feature alone, `Validated` checks with `garde`, whose errors have no
+  `code`. With both features it checks with `validator`, and `Garded` with `garde`.
+- A type that uses neither crate can implement `tako::extractors::validate::Validate`
+  itself.
 
 ## Related
 

@@ -219,10 +219,11 @@ where
       let metadata =
         ::jwt_simple::token::Token::decode_metadata(token).map_err(|error| error.to_string())?;
       let algorithm = metadata.algorithm();
-      if algorithm != key.algorithm || !self.allowed_algorithms.contains(algorithm) {
+      if algorithm != key.algorithm() || !self.allowed_algorithms.contains(algorithm) {
         return Err("algorithm not allowed".into());
       }
-      self.check(token, &super::provider_key::decode(algorithm, &key.bytes)?)
+      let key = key.decoded(|bytes| super::provider_key::decode(algorithm, bytes))?;
+      self.check(token, &key)
     })())
   }
 

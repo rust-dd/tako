@@ -17,14 +17,14 @@ in `tako-rs-server`; all four are re-exported under `tako::*`.
 
 ## Server-Sent Events
 
-`Sse::new(stream)` accepts any `Send` `Stream<Item = Bytes>` and frames
-it as `text/event-stream`. Default headers include `Cache-Control:
+`Sse::new(stream)` sends each item of a `Send` stream as one event of a
+`text/event-stream` response: text and bytes, `SseEvent`s, or `SseFrame`s encoded
+before. Default headers include `Cache-Control:
 no-cache` plus `X-Accel-Buffering: no` so reverse proxies do not
 buffer the response.
 
 ```rust
 use std::time::Duration;
-use bytes::Bytes;
 use futures_util::stream;
 use tako::Method;
 use tako::responder::Responder;
@@ -36,7 +36,7 @@ use tako::{Backend, Server, ServerError};
 async fn ticker() -> impl Responder {
   let s = stream::unfold(0u64, |i| async move {
     tako::time::sleep(Duration::from_secs(1)).await;
-    Some((Bytes::from(format!("tick: {i}")), i + 1))
+    Some((format!("tick: {i}"), i + 1))
   });
   Sse::new(s)
 }
@@ -56,9 +56,8 @@ fn main() -> Result<(), ServerError> {
 and its timers are `Send`, so they drive an `Sse` stream on both runtimes. See
 [Runtimes](/docs/v3/concepts/runtimes#timers-on-either-runtime).
 
-For structured SSE with `event:`, `id:`, and `retry:` fields, use
-`Sse::events(stream)` plus the `SseEvent` builder, and call
-`.keep_alive(Duration::from_secs(15))` to emit `:keep-alive` comments
+The `SseEvent` builder adds `event:`, `id:`, and `retry:` fields, and
+`.keep_alive(Duration::from_secs(15))` sends `:keepalive` comments
 during idle periods. `tako::sse::last_event_id(headers)` reads the
 `Last-Event-ID` header sent by EventSource clients on reconnect.
 
@@ -102,17 +101,22 @@ and provides conditional and single-range response helpers. Metadata validators
 are weak ETags. `tako::r#static::ServeDirBuilder` and `ServeFile` stream assets,
 handle HEAD and conditional/range requests, and optionally select `.br` / `.gz`
 sidecars. `ServeDir` keeps files up to 1 MiB in memory, 64 MiB per directory by
-default (`cache_capacity` changes or disables it), and checks each cached file
-with one `stat` per request, so a replaced file is served on the next request.
-Each worker thread answers from its own copy of an entry, sharing the file's
-bytes, so a cached response takes no lock and no count other workers touch.
+default. `cache_capacity` changes that, and 0 keeps no contents. Once the memory
+is used up, files that were not asked for lately make room. One `stat` per
+request checks the file by its path, so the next request gets the new contents
+after a file was replaced, and also after a link on the way was changed, such as
+a `current` link that a deployment moves to the next release. Each worker thread
+answers from its own copy of an entry, sharing the file's bytes, so a cached
+response waits for no lock and writes to no count that other workers use.
 Larger files stream in chunks of up to 96 KiB, the next one read while the last
 is sent; a download whose client stalls holds less than 512 KiB over HTTP/1.1.
 A file cut short while it is sent ends the body with an error. Dotfiles are
 denied by default. Use an explicit fallback file path and keep served roots
 read-only to untrusted processes.
 
-On Linux with Tokio, files that are in the page cache take shorter ways:
+On Linux, a path that leads nowhere mostly gets its 404 or the fallback at once,
+without a blocking thread. With Tokio, files that are in the page cache take
+shorter ways as well:
 
 - They are opened and read on the worker itself, if the file system can tell what
   is cached: ext4 and XFS can, overlayfs and tmpfs cannot. In a container, serve
@@ -126,6 +130,30 @@ Replace a file by renaming a new one over it. A download of a file that is
 rewritten in place can carry parts of both versions.
 
 <RustExample path="examples/file-stream/src/main.rs" />
+
+## When a body ends
+
+A handler is done before its streamed response is sent. `TakoBody::on_end` calls a
+function when a body ends, with the bytes taken from it and how it ended:
+
+```rust
+use tako::body::{BodyOutcome, TakoBody};
+use tako::types::Response;
+
+fn export(rows: impl Stream<Item = Result<Bytes, io::Error>> + Send + 'static) -> Response {
+  Response::new(TakoBody::from_stream(rows).on_end(|end| match end.outcome {
+    BodyOutcome::Complete => tracing::info!(end.bytes, "export sent"),
+    BodyOutcome::Failed => tracing::error!(end.bytes, "the source failed"),
+    BodyOutcome::Dropped => tracing::info!(end.bytes, "the client left"),
+  }))
+}
+```
+
+The function runs once, on the request's worker, and must not block. A complete body
+was handed to the connection as a whole; its last bytes may still be on their way.
+The answer to a `HEAD` request drops its body unsent. A file keeps being sent by the
+kernel where the platform supports it. The [metrics](/docs/v3/middleware/metrics)
+and the [access log](/docs/v3/observability) report ends without code of your own.
 
 ## WebTransport
 

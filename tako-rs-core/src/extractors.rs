@@ -26,6 +26,38 @@
 
 use http::request::Parts;
 
+use crate::router_state::StateType;
+
+/// Lets the validation crates look through an extractor at the value it holds.
+#[doc(hidden)]
+#[macro_export]
+macro_rules! validate_inner {
+  ($extractor:ident<$value:ident $(, $other:ident)*>, $field:tt) => {
+    #[cfg(feature = "validator")]
+    impl<$value: validator::Validate $(, $other)*> validator::Validate
+      for $extractor<$value $(, $other)*>
+    {
+      fn validate(&self) -> Result<(), validator::ValidationErrors> {
+        self.$field.validate()
+      }
+    }
+
+    #[cfg(feature = "garde")]
+    impl<$value: garde::Validate $(, $other)*> garde::Validate for $extractor<$value $(, $other)*> {
+      type Context = $value::Context;
+
+      fn validate_into(
+        &self,
+        context: &Self::Context,
+        parent: &mut dyn FnMut() -> garde::Path,
+        report: &mut garde::Report,
+      ) {
+        self.$field.validate_into(context, parent, report);
+      }
+    }
+  };
+}
+
 /// Whether `Content-Type` is `application/json` or an `application/*+json` type.
 #[doc(hidden)]
 pub fn is_json_content_type(headers: &http::HeaderMap) -> bool {
@@ -136,6 +168,13 @@ impl Entries {
 ///     }
 /// }
 /// ```
+#[diagnostic::on_unimplemented(
+  message = "`{Self}` is not an extractor",
+  label = "not an extractor",
+  note = "the last argument of a handler implements `FromRequest`",
+  note = "a type with `FromRequestParts` also needs `impl FromRequestViaParts` to be the last one",
+  note = "a value of the path, such as an id, comes from `Path`"
+)]
 pub trait FromRequest<'a>: Sized {
   /// Sent as the response, instead of calling the handler, when extraction fails.
   type Error: crate::responder::Responder;
@@ -143,6 +182,10 @@ pub trait FromRequest<'a>: Sized {
   /// Entries this extractor reads; the default, [`Entries::ALL`], is always correct, while
   /// an entry left out is missing on routes without middleware.
   const ENTRIES: Entries = Entries::ALL;
+
+  /// State this extractor fails without. A server does not start while a route lacks a type
+  /// listed here; one that is not listed is missed by the first request.
+  const STATE: &'static [StateType] = &[];
 
   /// When the future of `from_request` completes on its first poll; an extractor that claims it
   /// and then waits answers 500.
@@ -177,6 +220,13 @@ pub trait FromRequest<'a>: Sized {
 ///     format!("Request method: {}", method.0)
 /// }
 /// ```
+#[diagnostic::on_unimplemented(
+  message = "`{Self}` does not extract from the head of a request",
+  label = "not a `FromRequestParts` extractor",
+  note = "every argument of a handler but the last implements `FromRequestParts`",
+  note = "an extractor that reads the body, such as `Json`, must be the last argument",
+  note = "a value of the path, such as an id, comes from `Path`"
+)]
 pub trait FromRequestParts<'a>: Sized {
   /// Sent as the response, instead of calling the handler, when extraction fails.
   type Error: crate::responder::Responder;
@@ -184,6 +234,10 @@ pub trait FromRequestParts<'a>: Sized {
   /// Entries this extractor reads; the default, [`Entries::ALL`], is always correct, while
   /// an entry left out is missing on routes without middleware.
   const ENTRIES: Entries = Entries::ALL;
+
+  /// State this extractor fails without. A server does not start while a route lacks a type
+  /// listed here; one that is not listed is missed by the first request.
+  const STATE: &'static [StateType] = &[];
 
   /// When the future of `from_request_parts` completes on its first poll, as for
   /// [`FromRequest::READY`].
@@ -228,6 +282,7 @@ where
 {
   type Error = E;
   const ENTRIES: Entries = <T as FromRequestParts<'static>>::ENTRIES;
+  const STATE: &'static [StateType] = <T as FromRequestParts<'static>>::STATE;
   const READY: Ready = <T as FromRequestParts<'static>>::READY;
 
   fn from_request(

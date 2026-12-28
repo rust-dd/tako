@@ -3,8 +3,9 @@ use http::header::InvalidHeaderValue;
 use tako_rs_core::types::Request;
 
 use super::layer::Config;
+use crate::check;
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SameSite {
   Strict,
   Lax,
@@ -54,8 +55,16 @@ pub(super) struct Cookie {
 
 impl Cookie {
   pub(super) fn new(config: Config) -> Self {
+    let domain = config.domain.as_deref();
+    check::cookie(
+      &config.cookie_name,
+      config.secure,
+      config.same_site,
+      &config.path,
+      domain,
+    );
     let mut scope = format!("; Path={}", config.path);
-    if let Some(domain) = &config.domain {
+    if let Some(domain) = domain {
       scope.push_str("; Domain=");
       scope.push_str(domain);
     }

@@ -28,9 +28,9 @@ pub(crate) mod sealed {
   use crate::serve::mode::ServeMode;
   use crate::server::balance::WorkerBalance;
   use crate::server::error::WorkerError;
-  use crate::server::handle::Supervisor;
   use crate::server::per_core::WorkerListener;
   use crate::server::run::Context;
+  use crate::server::supervisor::Supervisor;
 
   #[allow(
     private_interfaces,
@@ -47,8 +47,11 @@ pub(crate) mod sealed {
     #[cfg(feature = "udp")]
     type UdpSocket: 'static;
 
-    /// Whether a worker can hand an accepted connection to another one.
-    const MOVES_CONNECTIONS: bool;
+    const NAME: &'static str;
+
+    /// Whether several workers can read one UDP socket; if not, the first one reads for all.
+    #[cfg(feature = "udp")]
+    const SHARES_UDP: bool;
 
     /// Whether it has vsock sockets, which compio lacks.
     #[cfg(all(target_os = "linux", feature = "vsock"))]

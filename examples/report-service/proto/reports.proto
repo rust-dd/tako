@@ -1,0 +1,36 @@
+syntax = "proto3";
+
+package reports;
+
+service Reports {
+  // Starts a report and returns at once. The client chooses the id, so it can repeat a call
+  // whose answer it did not get.
+  rpc Create(CreateReport) returns (Report);
+  rpc Get(ReportId) returns (Report);
+  // Sends the report now and after each change, until it is done or has failed.
+  rpc Watch(ReportId) returns (stream Report);
+}
+
+message CreateReport {
+  string id = 1;
+  uint32 pages = 2;
+}
+
+message ReportId {
+  string id = 1;
+}
+
+message Report {
+  string id = 1;
+  uint32 pages = 2;
+  uint32 pages_done = 3;
+  State state = 4;
+  string error = 5;
+}
+
+enum State {
+  QUEUED = 0;
+  RUNNING = 1;
+  DONE = 2;
+  FAILED = 3;
+}

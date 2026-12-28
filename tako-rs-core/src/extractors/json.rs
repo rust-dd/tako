@@ -90,6 +90,8 @@ impl Default for SimdJsonMode {
 #[doc(alias = "json")]
 pub struct Json<T>(pub T);
 
+crate::validate_inner!(Json<T>, 0);
+
 /// Why [`Json`] extraction failed; answered with 400, or 413 for an oversized body.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum JsonError {

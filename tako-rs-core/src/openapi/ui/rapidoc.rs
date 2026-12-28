@@ -8,7 +8,7 @@ use crate::types::Response;
 /// # Examples
 ///
 /// ```rust,ignore
-/// use tako::openapi::ui::RapiDoc;
+/// use tako::openapi::ui::{RapiDoc, RapiDocTheme};
 ///
 /// async fn rapidoc_handler(_: tako::types::Request) -> RapiDoc {
 ///     RapiDoc::new("/openapi.json")

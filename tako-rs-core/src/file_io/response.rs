@@ -10,6 +10,7 @@ use http::StatusCode;
 use http::header;
 
 use super::OpenFile;
+use super::Stamp;
 use super::conditional::evaluate_conditional;
 use super::date::format_http_date;
 use super::etag::weak_etag_from_metadata;
@@ -24,18 +25,14 @@ use crate::types::Response;
 pub(crate) struct FileMeta {
   pub(crate) size: u64,
   pub(crate) modified: Option<SystemTime>,
-  etag: Option<(String, HeaderValue)>,
+  etag: Option<HeaderValue>,
   last_modified: Option<HeaderValue>,
   content_type: HeaderValue,
 }
 
 impl FileMeta {
-  pub(crate) fn new(
-    size: u64,
-    modified: Option<SystemTime>,
-    original: &Path,
-    encoding: Option<&str>,
-  ) -> Self {
+  pub(crate) fn new(stamp: Stamp, original: &Path, encoding: Option<&str>) -> Self {
+    let (size, modified) = (stamp.len, stamp.modified);
     let etag = modified.map(|modified| {
       let mut etag = weak_etag_from_metadata(size, modified);
       if let Some(encoding) = encoding {
@@ -44,8 +41,7 @@ impl FileMeta {
         etag.push_str(encoding);
         etag.push('"');
       }
-      let value = HeaderValue::from_str(&etag).expect("ETag is visible ASCII");
-      (etag, value)
+      HeaderValue::try_from(etag).expect("ETag is visible ASCII")
     });
     let last_modified = modified
       .and_then(|ts| ts.duration_since(UNIX_EPOCH).ok())
@@ -74,7 +70,7 @@ impl FileMeta {
     Self {
       size: self.size,
       modified: self.modified,
-      etag: (self.etag.as_ref()).map(|(etag, value)| (etag.clone(), copy(value))),
+      etag: self.etag.as_ref().map(copy),
       last_modified: self.last_modified.as_ref().map(copy),
       content_type: self.content_type.clone(),
     }
@@ -87,7 +83,7 @@ pub(crate) enum Contents {
   Memory(Bytes),
 }
 
-pub(crate) async fn serve(
+pub(crate) fn serve(
   file: OpenFile,
   original: &Path,
   encoding: Option<&'static str>,
@@ -95,7 +91,7 @@ pub(crate) async fn serve(
   cache_control: Option<&HeaderValue>,
   request: &http::request::Parts,
 ) -> io::Result<Response> {
-  let meta = FileMeta::new(file.size, file.modified, original, encoding);
+  let meta = FileMeta::new(file.stamp, original, encoding);
   respond(
     &meta,
     Contents::File(file),
@@ -104,10 +100,9 @@ pub(crate) async fn serve(
     cache_control,
     request,
   )
-  .await
 }
 
-pub(crate) async fn respond(
+pub(crate) fn respond(
   meta: &FileMeta,
   contents: Contents,
   encoding: Option<&'static str>,
@@ -115,7 +110,7 @@ pub(crate) async fn respond(
   cache_control: Option<&HeaderValue>,
   request: &http::request::Parts,
 ) -> io::Result<Response> {
-  let etag = meta.etag.as_ref().map(|(etag, _)| etag.as_str());
+  let etag = meta.etag.as_ref().and_then(|etag| etag.to_str().ok());
   let mut response =
     if let Some(response) = evaluate_conditional(&request.headers, etag, meta.modified) {
       response
@@ -161,7 +156,7 @@ pub(crate) async fn respond(
     };
   let headers = response.headers_mut();
   headers.insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
-  if let Some((_, etag)) = &meta.etag {
+  if let Some(etag) = &meta.etag {
     headers.insert(header::ETAG, etag.clone());
   }
   if let Some(modified) = &meta.last_modified {

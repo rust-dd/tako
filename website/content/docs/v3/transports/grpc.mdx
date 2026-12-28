@@ -120,8 +120,7 @@ async fn count(req: GrpcRequest<Number>) -> impl Responder {
 ```
 
 The first `Err(status)` ends the call with that status, and later items are not
-polled. Use `with_metadata(headers)` to send initial metadata with the response
-headers.
+polled.
 
 ## Client streaming
 
@@ -191,6 +190,88 @@ code with an optional message:
 
 Status messages are percent-encoded as the spec requires, so non-ASCII text
 survives the trip.
+
+### Error details
+
+A code and a text are often too little for a client to act on. `with_detail` adds
+a Protobuf message to the status, such as those of
+[`google/rpc/error_details.proto`](https://github.com/googleapis/googleapis/blob/master/google/rpc/error_details.proto).
+It takes the full name of the message type and the message:
+
+```rust
+use prost::Message;
+use tako::grpc::{GrpcStatus, GrpcStatusCode};
+
+#[derive(Clone, PartialEq, Message)]
+pub struct BadRequest {
+  #[prost(message, repeated, tag = "1")]
+  pub field_violations: Vec<FieldViolation>,
+}
+
+#[derive(Clone, PartialEq, Message)]
+pub struct FieldViolation {
+  #[prost(string, tag = "1")]
+  pub field: String,
+  #[prost(string, tag = "2")]
+  pub description: String,
+}
+
+fn empty_name() -> GrpcStatus {
+  let violation = FieldViolation {
+    field: "name".into(),
+    description: "must not be empty".into(),
+  };
+  let detail = BadRequest {
+    field_violations: vec![violation],
+  };
+  GrpcStatus::error(GrpcStatusCode::InvalidArgument, "invalid request")
+    .with_detail("google.rpc.BadRequest", &detail)
+}
+```
+
+The details travel in `grpc-status-details-bin` as a `google.rpc.Status`, which
+the client libraries can read, for example `status.Details()` in Go and
+`grpc_status.rpc_status.from_call` in Python. Keep them short: many clients
+refuse more than 8 to 16 KiB of trailers, and then the caller sees
+`ResourceExhausted` in place of your status.
+
+## Metadata
+
+Request metadata are the headers of the request. The
+[`HeaderMap` extractor](/docs/v3/extractors/request-meta) reads them. A reply has
+two places for its own:
+
+| Where | Unary | Streaming |
+|---|---|---|
+| Before the first message | `GrpcResponse::with_metadata` | `GrpcServerStream::with_metadata` |
+| With the status | `GrpcResponse::with_trailers` | `GrpcStatus::with_trailers` |
+
+A stream that ends well sends its trailers with
+`Err(GrpcStatus::ok().with_trailers(..))` as its last item.
+
+A field whose name ends in `-bin` holds bytes in base64. `decode_bin` reads such a
+field, and `encode_bin` makes the value for one:
+
+```rust
+use tako::extractors::header_map::HeaderMap;
+use tako::grpc::metadata::{decode_bin, encode_bin};
+use tako::grpc::{GrpcRequest, GrpcResponse, GrpcStatus};
+
+async fn signed(
+  HeaderMap(metadata): HeaderMap,
+  req: GrpcRequest<Number>,
+) -> Result<GrpcResponse<Number>, GrpcStatus> {
+  let mut trailers = http::HeaderMap::new();
+  for key in decode_bin(&metadata, "x-key-bin") {
+    trailers.append("x-seen-bin", encode_bin(key?));
+  }
+  Ok(GrpcResponse::ok(req.message).with_trailers(trailers))
+}
+```
+
+Values that are not base64 end the call with `InvalidArgument`. Metadata you pass
+on from another call may hold names the protocol sets itself, such as
+`grpc-status` or `content-type`; these are left out.
 
 ## Attaching the service to the router
 
@@ -295,7 +376,8 @@ request that arrives slower than the router's `BodyPace` fails with
 
 <Callout type="warn">
 Compressed messages are **not** supported. A request whose compressed-flag byte is
-set is rejected with `Unimplemented`, signalling the client to retry uncompressed.
+set is rejected with `Unimplemented` and `grpc-accept-encoding: identity`, so the
+client can send it again uncompressed.
 </Callout>
 
 ## Health checks
@@ -325,6 +407,16 @@ updates. Repeating a status does not emit another message. Slow readers receive
 the latest status without an unbounded backlog. Dropping the call releases its
 subscription, and the client's `grpc-timeout` ends a watch with `DeadlineExceeded`.
 List returns a snapshot of the registered services.
+
+An open watch would hold its connection until the server's `drain_timeout`. Call
+`shutdown` when the server begins to stop:
+
+```rust
+let server = Server::builder().on_shutdown(move || health.shutdown());
+```
+
+Every service then counts as `NotServing`, whatever `set_status` says, and each
+watch reports that and ends with `Unavailable`.
 
 ## Server reflection
 
@@ -385,7 +477,9 @@ grpcurl -plaintext -import-path proto -proto numbers.proto \
 ```
 
 Generated `tonic` clients work too: the streaming calls are tested against a tonic
-client on both runtimes.
+client on both runtimes. Unary calls, all kinds of streams, metadata, error details,
+deadlines and cancelled calls have also been checked with the Python library of
+gRPC, and health checks and reflection with grpcurl.
 
 ## Other helpers
 
