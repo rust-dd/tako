@@ -23,9 +23,6 @@ compio = { workspace = true, optional = true }
 core_affinity = { workspace = true, optional = true }
 cyper-core = { workspace = true, optional = true }
 futures-util = { workspace = true }
-h3 = { workspace = true, optional = true }
-h3-datagram = { workspace = true, optional = true }
-h3-quinn = { workspace = true, optional = true }
 http = { workspace = true }
 http-body = { workspace = true }
 listenfd = { workspace = true, optional = true }
@@ -34,7 +31,6 @@ quinn = { workspace = true, optional = true }
 quinn-proto = { workspace = true, optional = true }
 quinn-udp = { workspace = true, optional = true }
 rustls = { workspace = true, optional = true }
-send_wrapper = { workspace = true, optional = true }
 socket2 = { workspace = true, features = ["all"] }
 tako-rs-core = { workspace = true }
 tako-rs-proto = { workspace = true, optional = true }
@@ -54,12 +50,12 @@ tls = ["tako-rs/tls", "dep:tokio-rustls", "dep:rustls", "tako-rs-core/tls"]
 http2 = ["tako-rs/http2", "tako-rs-core/http2"]
 # http3 requires the same rustls assembly as `tls` (cert resolver, mTLS,
 # ReloadableResolver) so it pulls the `tls` feature in to share the helpers.
-# On compio it also turns on `compio-quic` with its ring-backed rustls glue.
-http3 = ["tako-rs/http3", "tls", "dep:h3", "dep:h3-quinn", "dep:quinn", "dep:quinn-proto", "dep:quinn-udp", "tako-rs-core/http3", "compio?/h3", "compio?/ring"]
-http3-qlog = ["tako-rs/http3-qlog", "http3", "quinn/qlog", "compio?/qlog"]
+# On compio it also turns on `compio-quic`, with its ring-backed rustls glue, for raw QUIC.
+http3 = ["tako-rs/http3", "tls", "dep:quinn", "dep:quinn-proto", "dep:quinn-udp", "dep:tako-rs-proto", "tako-rs-core/http3", "compio?/quic", "compio?/ring"]
+http3-qlog = ["tako-rs/http3-qlog", "http3", "quinn-proto/qlog"]
 # W3C WebTransport sessions on the HTTP/3 server, on either runtime.
-webtransport = ["tako-rs/webtransport", "http3", "dep:h3-datagram", "h3/i-implement-a-third-party-backend-and-opt-into-breaking-changes", "h3-quinn/datagram"]
-compio = ["tako-rs/compio", "dep:compio", "dep:cyper-core", "dep:send_wrapper", "tako-rs-core/compio"]
+webtransport = ["tako-rs/webtransport", "http3", "futures-util/io"]
+compio = ["tako-rs/compio", "dep:compio", "dep:cyper-core", "tako-rs-core/compio"]
 # Thread-per-core workers run `Router<Local>`; nightly only.
 local-router = ["tako-rs/local-router", "tako-rs-core/local-router"]
 # Forwarded so cfg-gated PROXY-protocol code can compile when plugins is enabled.
@@ -81,6 +77,8 @@ rustdoc-args = ["--cfg", "docsrs"]
 
 [dev-dependencies]
 crc32c = { workspace = true }
+h3 = { workspace = true }
+h3-quinn = { workspace = true }
 http-body-util = { workspace = true }
 hyper = { workspace = true, features = ["client", "http1", "http2"] }
 hyper-util = { workspace = true }

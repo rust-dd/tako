@@ -111,8 +111,9 @@ impl TakoBody {
     std::mem::take(self).into_full_bytes()
   }
 
-  /// The bytes of a body built from a `Vec` or `String`.
-  pub(crate) fn into_owned(self) -> Result<Vec<u8>, Self> {
+  /// The bytes of a body built from a `Vec` or `String`, for a connection to copy out.
+  #[doc(hidden)]
+  pub fn into_owned(self) -> Result<Vec<u8>, Self> {
     match self.0 {
       BodyInner::Owned(data) => Ok(data),
       inner => Err(Self(inner)),

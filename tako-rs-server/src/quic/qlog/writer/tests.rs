@@ -5,8 +5,8 @@ use std::sync::atomic::AtomicBool;
 use tokio::sync::mpsc;
 
 use super::Writer;
-use crate::h3_common::qlog::MAX_RECORD_BYTES;
-use crate::h3_common::qlog::Message;
+use crate::quic::qlog::MAX_RECORD_BYTES;
+use crate::quic::qlog::Message;
 
 #[test]
 fn fragmented_records_are_queued_only_when_complete() {

@@ -31,6 +31,7 @@ use tokio::io::AsyncWrite;
 
 use super::Graceful;
 use super::ShutdownSignal;
+use super::request;
 use super::wire::Idle;
 use super::wire::Linger;
 use super::wire::POLL_BUDGET;
@@ -43,8 +44,6 @@ use crate::body::BodySender;
 use crate::body::TakoBody;
 use crate::types::Request;
 use crate::types::Response;
-
-mod request;
 
 /// HTTP/2 limits of [`super::serve_connection`].
 #[derive(Debug, Clone, Copy)]
@@ -323,7 +322,7 @@ where
       }
     };
     let mut head = head;
-    let req = request::build(&mut head, body);
+    let req = request::build(&mut head, body, http::Version::HTTP_2);
     self.engine.recycle_fields(head.fields);
     let Some(req) = req else {
       self.uploads.remove(&stream_id);

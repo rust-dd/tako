@@ -1,12 +1,12 @@
 //! What a worker does differently for a shared or a local router: each mode spawns its own
 //! connections, so the compiler checks `Send` only where a shared router needs it.
 
+#[cfg(not(feature = "compio"))]
 use std::sync::Arc;
 
 #[cfg(local_router)]
 use tako_rs_core::router::Local;
 use tako_rs_core::router::Mode;
-use tako_rs_core::router::Router;
 use tako_rs_core::router::Shared;
 #[cfg(not(feature = "compio"))]
 use tokio::io::AsyncRead;
@@ -25,14 +25,6 @@ use super::on_tokio::HttpServing;
 use super::on_tokio::Spawn;
 
 pub(crate) trait ServeMode: Mode {
-  /// Whether the router's futures may move between threads, as HTTP/3 listeners need.
-  #[cfg_attr(not(feature = "http3"), allow(dead_code))]
-  const SHARED: bool;
-
-  /// This router as a shared one, if it is.
-  #[cfg_attr(not(feature = "http3"), allow(dead_code))]
-  fn shared(router: &Arc<Router<Self>>) -> Option<Arc<Router<Shared>>>;
-
   /// Marks the calling thread as a worker of this router.
   fn enter_worker() {}
 
@@ -50,12 +42,6 @@ pub(crate) trait ServeMode: Mode {
 }
 
 impl ServeMode for Shared {
-  const SHARED: bool = true;
-
-  fn shared(router: &Arc<Router<Self>>) -> Option<Arc<Router<Shared>>> {
-    Some(Arc::clone(router))
-  }
-
   #[cfg(not(feature = "compio"))]
   fn spawn_http<S, G>(
     serving: &Arc<HttpServing<Self>>,
@@ -74,12 +60,6 @@ impl ServeMode for Shared {
 
 #[cfg(local_router)]
 impl ServeMode for Local {
-  const SHARED: bool = false;
-
-  fn shared(_: &Arc<Router<Self>>) -> Option<Arc<Router<Shared>>> {
-    None
-  }
-
   fn enter_worker() {
     tako_rs_core::rt::enter_local_worker();
   }

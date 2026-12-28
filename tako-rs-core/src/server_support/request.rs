@@ -1,4 +1,5 @@
 use bytes::BufMut;
+#[cfg(feature = "http2")]
 use bytes::Bytes;
 use bytes::BytesMut;
 use http::HeaderMap;
@@ -19,7 +20,7 @@ use crate::types::Request;
 
 /// Builds the request the router sees; `None` when a value does not parse as HTTP. The fields
 /// are moved out, leaving `head.fields` empty for the engine to reuse.
-pub(super) fn build(head: &mut RequestHead, body: TakoBody) -> Option<Request> {
+pub fn build(head: &mut RequestHead, body: TakoBody, version: Version) -> Option<Request> {
   let mut parts = http::uri::Parts::default();
   if let Some(scheme) = &head.scheme {
     parts.scheme = Some(Scheme::try_from(&scheme[..]).ok()?);
@@ -33,17 +34,18 @@ pub(super) fn build(head: &mut RequestHead, body: TakoBody) -> Option<Request> {
   let mut request = Request::new(body);
   *request.method_mut() = Method::from_bytes(&head.method).ok()?;
   *request.uri_mut() = Uri::from_parts(parts).ok()?;
-  *request.version_mut() = Version::HTTP_2;
+  *request.version_mut() = version;
   *request.headers_mut() = headers(head.fields.drain(..))?;
   Some(request)
 }
 
 /// Request trailers; fields that do not parse are dropped.
-pub(super) fn trailers(fields: Vec<Field>) -> HeaderMap {
+pub fn trailers(fields: Vec<Field>) -> HeaderMap {
   headers(fields.into_iter()).unwrap_or_default()
 }
 
 /// Response trailers as the engine queues them.
+#[cfg(feature = "http2")]
 pub(super) fn trailer_fields(map: &HeaderMap) -> Vec<(Bytes, Bytes, bool)> {
   map
     .iter()

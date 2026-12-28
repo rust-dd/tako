@@ -348,11 +348,7 @@ pub(crate) enum Where {
   Socket(io::Result<SocketAddr>),
   #[cfg(unix)]
   Unix(PathBuf),
-  #[cfg(all(target_os = "linux", feature = "vsock"))]
-  #[cfg_attr(
-    feature = "compio",
-    allow(dead_code, reason = "`Vsock` is not an address on compio")
-  )]
+  #[cfg(all(target_os = "linux", feature = "vsock", not(feature = "compio")))]
   Vsock {
     cid: u32,
     port: u32,

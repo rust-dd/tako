@@ -8,6 +8,7 @@ mod h2;
 mod headers;
 mod http;
 mod lease;
+mod request;
 mod shutdown;
 mod upgrades;
 mod wire;
@@ -20,15 +21,19 @@ pub use h1::H1Options;
 #[cfg(feature = "http2")]
 pub use h2::H2Options;
 pub use headers::sanitize_response;
+pub use http::Answer;
 pub use http::dispatch_with_info;
 pub use http::respond;
 pub use lease::Leased;
+pub use request::build as build_request;
+pub use request::trailers as request_trailers;
 pub use shutdown::ShutdownSignal;
 pub use upgrades::UpgradeRegistry;
 #[cfg(feature = "ws")]
 pub(crate) use upgrades::UpgradeSession;
 pub use upgrades::UpgradeSupervisor;
 
+pub use crate::recycle::recycle_headers;
 use crate::router::Mode;
 use crate::router::Router;
 

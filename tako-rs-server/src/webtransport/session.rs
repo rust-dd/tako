@@ -1,14 +1,20 @@
+use std::collections::VecDeque;
 use std::future::Future;
+use std::future::poll_fn;
 use std::net::SocketAddr;
 use std::sync::Arc;
+use std::sync::Mutex;
+use std::sync::MutexGuard;
 use std::sync::OnceLock;
-use std::time::Duration;
+use std::sync::PoisonError;
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::Ordering;
+use std::task::Poll;
+use std::task::Waker;
 
 use bytes::Bytes;
-use futures_util::FutureExt;
+use bytes::BytesMut;
 use futures_util::future::Either;
-use futures_util::future::FusedFuture;
-use tako_rs_core::router::Router;
 use tako_rs_core::types::BoxError;
 use tokio_util::sync::CancellationToken;
 
@@ -18,240 +24,277 @@ use super::SendStream;
 use super::SessionId;
 use super::WebTransportClose;
 use super::capsule;
-use super::driver::ConnectSend;
-use super::driver::Driver;
-use super::requests::RequestFuture;
-use super::requests::Requests;
-use crate::h3_common::connection::QuicConnection;
-use crate::h3_common::request::handle_request;
+use super::stream;
 
-/// An established session, shared by its clones (on compio within one thread). Once it closes,
-/// accept and read return `Ok(None)`; the handler returning closes it and its connection.
+/// Datagrams a session keeps for its reader; the oldest goes when one more arrives.
+const DATAGRAM_QUEUE: usize = 64;
+
+/// An established session, shared by its clones. Once it closes, accept and read return
+/// `Ok(None)`; the handler returning closes it and its connection.
 #[derive(Clone)]
 pub struct WebTransportSession {
-  inner: Shared<Inner>,
+  inner: Arc<Shared>,
 }
 
-/// Compio sessions never leave their thread, so they skip atomic counting.
-#[cfg(not(feature = "compio"))]
-type Shared<T> = Arc<T>;
-#[cfg(feature = "compio")]
-type Shared<T> = std::rc::Rc<T>;
-
-struct Inner {
-  driver: Driver,
-  /// `None` once the session has been closed from this side.
-  connect: tokio::sync::Mutex<Option<ConnectSend>>,
+/// What a session's handles and the driver share.
+pub(crate) struct Shared {
+  id: SessionId,
+  remote: SocketAddr,
+  state: Mutex<State>,
+  /// Wakes the driver for this session.
+  driver: Waker,
   closed: CancellationToken,
   close: OnceLock<WebTransportClose>,
-  router: Arc<Router>,
-  remote_addr: SocketAddr,
-  requests: tokio::sync::mpsc::UnboundedSender<RequestFuture>,
+  handler_done: AtomicBool,
+}
+
+#[derive(Default)]
+pub(crate) struct State {
+  bidi: VecDeque<BidiStream>,
+  uni: VecDeque<RecvStream>,
+  datagrams: VecDeque<Bytes>,
+  waiters: Vec<Waker>,
+  /// Prefixed datagrams for the driver to send.
+  pub(crate) outgoing: VecDeque<Bytes>,
+  pub(crate) opens: VecDeque<Arc<Open>>,
+  /// The close capsule for the driver to send before it finishes the CONNECT stream.
+  pub(crate) capsule: Option<Bytes>,
+  pub(crate) max_datagram: Option<usize>,
+}
+
+/// A stream the session asked the driver to open.
+pub(crate) struct Open {
+  pub(crate) bidirectional: bool,
+  result: Mutex<Opened>,
+}
+
+#[derive(Default)]
+struct Opened {
+  stream: Option<Result<Arc<stream::Shared>, ()>>,
+  waker: Option<Waker>,
+}
+
+impl Open {
+  /// Hands the opened stream, or `Err` when the connection went first, to the waiting opener.
+  pub(crate) fn complete(&self, stream: Result<Arc<stream::Shared>, ()>) {
+    let mut result = self.result.lock().unwrap_or_else(PoisonError::into_inner);
+    result.stream = Some(stream);
+    if let Some(waker) = result.waker.take() {
+      waker.wake();
+    }
+  }
+
+  /// Whether the opener gave up waiting.
+  pub(crate) fn is_abandoned(self: &Arc<Self>) -> bool {
+    Arc::strong_count(self) == 1
+  }
+}
+
+impl Shared {
+  pub(crate) fn new(id: u64, remote: SocketAddr, driver: Waker) -> Arc<Self> {
+    Arc::new(Self {
+      id: SessionId(id),
+      remote,
+      state: Mutex::new(State::default()),
+      driver,
+      closed: CancellationToken::new(),
+      close: OnceLock::new(),
+      handler_done: AtomicBool::new(false),
+    })
+  }
+
+  pub(crate) fn lock(&self) -> MutexGuard<'_, State> {
+    self.state.lock().unwrap_or_else(PoisonError::into_inner)
+  }
+
+  pub(crate) fn push_bidi(&self, stream: BidiStream) {
+    let mut state = self.lock();
+    state.bidi.push_back(stream);
+    wake_all(&mut state.waiters);
+  }
+
+  pub(crate) fn push_uni(&self, stream: RecvStream) {
+    let mut state = self.lock();
+    state.uni.push_back(stream);
+    wake_all(&mut state.waiters);
+  }
+
+  pub(crate) fn push_datagram(&self, payload: Bytes) {
+    let mut state = self.lock();
+    if state.datagrams.len() == DATAGRAM_QUEUE {
+      state.datagrams.pop_front();
+    }
+    state.datagrams.push_back(payload);
+    wake_all(&mut state.waiters);
+  }
+
+  /// Ends the session with `close` unless it already ended; true the first time.
+  pub(crate) fn end(&self, close: WebTransportClose) -> bool {
+    let first = self.close.set(close).is_ok();
+    self.closed.cancel();
+    wake_all(&mut self.lock().waiters);
+    first
+  }
+
+  pub(crate) fn handler_finished(&self) {
+    self.handler_done.store(true, Ordering::Release);
+    self.driver.wake_by_ref();
+  }
+
+  pub(crate) fn is_handler_done(&self) -> bool {
+    self.handler_done.load(Ordering::Acquire)
+  }
+
+  pub(crate) fn is_ended(&self) -> bool {
+    self.closed.is_cancelled()
+  }
+
+  /// Fails every pending open once the connection is gone.
+  pub(crate) fn fail_opens(&self) {
+    let opens = std::mem::take(&mut self.lock().opens);
+    for open in opens {
+      open.complete(Err(()));
+    }
+  }
+}
+
+fn wake_all(waiters: &mut Vec<Waker>) {
+  for waker in waiters.drain(..) {
+    waker.wake();
+  }
 }
 
 impl WebTransportSession {
-  /// Runs `handler` until it returns, or until `grace` after the client closed the session or
-  /// the server began to shut down.
-  pub(crate) async fn run<F: Future<Output = ()>>(
-    stream: crate::h3_common::sessions::ServerStream,
-    conn: h3::server::Connection<QuicConnection, Bytes>,
-    handler: impl FnOnce(Self) -> F,
-    router: Arc<Router>,
-    remote_addr: SocketAddr,
-    shutdown: &CancellationToken,
-    grace: Duration,
-  ) {
-    let (driver, send, recv) = match Driver::accept(stream, conn).await {
-      Ok(accepted) => accepted,
-      Err(e) => {
-        tracing::debug!("WebTransport session failed to start: {e}");
-        return;
-      }
-    };
-    let (sender, mut requests) = Requests::new();
-    let inner = Shared::new(Inner {
-      driver,
-      connect: tokio::sync::Mutex::new(Some(send)),
-      closed: CancellationToken::new(),
-      close: OnceLock::new(),
-      router,
-      remote_addr,
-      requests: sender,
-    });
-
-    let session = async {
-      let mut watch = std::pin::pin!(capsule::watch(recv).fuse());
-      {
-        let handler = std::pin::pin!(handler(Self {
-          inner: inner.clone()
-        }));
-        let ended = std::pin::pin!(async {
-          let shutdown = std::pin::pin!(shutdown.cancelled());
-          if let Either::Left((close, _)) =
-            futures_util::future::select(watch.as_mut(), shutdown).await
-          {
-            let _ = inner.close.set(close);
-          }
-          inner.closed.cancel();
-          sleep(grace).await;
-        });
-        futures_util::future::select(handler, ended).await;
-      }
-
-      // Finishing the CONNECT stream closes cleanly with code 0; wait for the client's side so a
-      // close capsule still in flight is not dropped with the connection.
-      let close = async {
-        if let Some(mut connect) = inner.connect.lock().await.take() {
-          let _ = connect.finish().await;
-        }
-        if !watch.is_terminated() {
-          watch.as_mut().await;
-        }
-      };
-      let _ =
-        futures_util::future::select(std::pin::pin!(close), std::pin::pin!(sleep(grace))).await;
-    };
-    futures_util::future::select(std::pin::pin!(session), std::pin::pin!(requests.drive())).await;
-    inner.closed.cancel();
-    let _ = futures_util::future::select(
-      std::pin::pin!(requests.drain()),
-      std::pin::pin!(sleep(grace)),
-    )
-    .await;
+  pub(crate) fn new(inner: Arc<Shared>) -> Self {
+    Self { inner }
   }
 
   /// The id of the session, which is the stream id of its CONNECT request.
   pub fn session_id(&self) -> SessionId {
-    self.inner.driver.id()
+    self.inner.id
   }
 
   /// The client's address.
   pub fn remote_address(&self) -> SocketAddr {
-    self.inner.remote_addr
+    self.inner.remote
   }
 
   /// Waits for the next bidirectional stream the client opens; HTTP/3 requests on the same
   /// connection reach the router meanwhile.
   pub async fn accept_bi(&self) -> Result<Option<BidiStream>, BoxError> {
-    self
-      .until_closed(async {
-        loop {
-          let accepted = self
-            .inner
-            .driver
-            .accept_bi(|req, stream| self.serve_request(req, stream))
-            .await?;
-          match accepted {
-            None => return Ok(None),
-            Some((id, stream)) if id == self.session_id() => return Ok(Some(stream)),
-            Some(_) => {}
-          }
-        }
-      })
-      .await
+    Ok(self.next(|state| state.bidi.pop_front()).await)
   }
 
   /// Waits for the next unidirectional stream the client opens.
   pub async fn accept_uni(&self) -> Result<Option<RecvStream>, BoxError> {
-    self
-      .until_closed(async {
-        loop {
-          let (id, stream) = self.inner.driver.accept_uni().await?;
-          if id == self.session_id() {
-            return Ok(Some(stream));
-          }
-        }
-      })
-      .await
-  }
-
-  /// Opens a bidirectional stream to the client.
-  pub async fn open_bi(&self) -> Result<BidiStream, BoxError> {
-    Ok(self.inner.driver.open_bi().await?)
-  }
-
-  /// Opens a unidirectional stream to the client.
-  pub async fn open_uni(&self) -> Result<SendStream, BoxError> {
-    Ok(self.inner.driver.open_uni().await?)
+    Ok(self.next(|state| state.uni.pop_front()).await)
   }
 
   /// Waits for the next datagram of this session.
   pub async fn read_datagram(&self) -> Result<Option<Bytes>, BoxError> {
-    self
-      .until_closed(async {
-        let mut reader = self.inner.driver.datagram_reader();
-        loop {
-          let datagram = reader.read_datagram().await?;
-          if SessionId::from(datagram.stream_id()) == self.session_id() {
-            return Ok(Some(datagram.into_payload()));
-          }
-        }
-      })
-      .await
+    Ok(self.next(|state| state.datagrams.pop_front()).await)
+  }
+
+  /// Opens a bidirectional stream to the client.
+  pub async fn open_bi(&self) -> Result<BidiStream, BoxError> {
+    let shared = self.open(true).await?;
+    Ok(BidiStream::new(&shared))
+  }
+
+  /// Opens a unidirectional stream to the client.
+  pub async fn open_uni(&self) -> Result<SendStream, BoxError> {
+    let shared = self.open(false).await?;
+    Ok(SendStream::new(&shared))
   }
 
   /// Sends an unreliable datagram; it may be dropped or arrive out of order.
   pub fn send_datagram(&self, payload: Bytes) -> Result<(), BoxError> {
-    self.inner.driver.datagram_sender().send_datagram(payload)?;
+    if self.inner.is_ended() {
+      return Err("WebTransport session closed".into());
+    }
+    let mut datagram = BytesMut::with_capacity(8 + payload.len());
+    // RFC 9297: the quarter stream ID of the CONNECT stream comes first.
+    tako_rs_proto::h3::varint::encode(self.inner.id.0 / 4, &mut datagram);
+    datagram.extend_from_slice(&payload);
+    let mut state = self.inner.lock();
+    match state.max_datagram {
+      Some(max) if datagram.len() <= max => {}
+      Some(_) => return Err("datagram too large for the connection".into()),
+      None => return Err("the client does not take datagrams".into()),
+    }
+    let idle = state.outgoing.is_empty();
+    state.outgoing.push_back(datagram.freeze());
+    drop(state);
+    if idle {
+      self.inner.driver.wake_by_ref();
+    }
     Ok(())
   }
 
   /// Closes the session with a code and a reason, trimmed to 1024 bytes, that the browser
   /// reports from `WebTransport.closed`.
-  pub async fn close(&self, code: u32, reason: &str) -> Result<(), BoxError> {
+  pub fn close(&self, code: u32, reason: &str) -> impl Future<Output = Result<(), BoxError>> {
     let (capsule, reason) = capsule::encode_close(code, reason);
-    let connect = self.inner.connect.lock().await.take();
-    let _ = self.inner.close.set(WebTransportClose { code, reason });
-    self.inner.closed.cancel();
-    if let Some(mut connect) = connect {
-      connect.send_data(capsule).await?;
-      connect.finish().await?;
+    if self.inner.end(WebTransportClose { code, reason }) {
+      self.inner.lock().capsule = Some(capsule);
+      self.inner.driver.wake_by_ref();
     }
-    Ok(())
+    std::future::ready(Ok(()))
   }
 
-  /// Resolves once the session is closed, with the code and reason of
-  /// whichever side closed it first.
+  /// Resolves once the session is closed, with the code and reason of whichever side closed it
+  /// first.
   pub async fn closed(&self) -> WebTransportClose {
     self.inner.closed.cancelled().await;
     self.inner.close.get().cloned().unwrap_or_default()
   }
 
-  async fn until_closed<T>(
+  /// Takes what `take` finds in the session's queues, or `None` once the session ended.
+  fn next<T>(
     &self,
-    operation: impl Future<Output = Result<Option<T>, BoxError>>,
-  ) -> Result<Option<T>, BoxError> {
-    let operation = std::pin::pin!(operation);
+    mut take: impl FnMut(&mut State) -> Option<T>,
+  ) -> impl Future<Output = Option<T>> {
+    poll_fn(move |cx| {
+      let mut state = self.inner.lock();
+      if let Some(item) = take(&mut state) {
+        return Poll::Ready(Some(item));
+      }
+      if self.inner.is_ended() {
+        return Poll::Ready(None);
+      }
+      if !state
+        .waiters
+        .iter()
+        .any(|waker| waker.will_wake(cx.waker()))
+      {
+        state.waiters.push(cx.waker().clone());
+      }
+      Poll::Pending
+    })
+  }
+
+  async fn open(&self, bidirectional: bool) -> Result<Arc<stream::Shared>, BoxError> {
+    if self.inner.is_ended() {
+      return Err("WebTransport session closed".into());
+    }
+    let open = Arc::new(Open {
+      bidirectional,
+      result: Mutex::default(),
+    });
+    self.inner.lock().opens.push_back(Arc::clone(&open));
+    self.inner.driver.wake_by_ref();
+    let opened = poll_fn(|cx| {
+      let mut result = open.result.lock().unwrap_or_else(PoisonError::into_inner);
+      if let Some(stream) = result.stream.take() {
+        return Poll::Ready(stream);
+      }
+      result.waker = Some(cx.waker().clone());
+      Poll::Pending
+    });
     let closed = std::pin::pin!(self.inner.closed.cancelled());
-    match futures_util::future::select(operation, closed).await {
-      Either::Left((result, _)) => result,
-      Either::Right(_) => Ok(None),
+    match futures_util::future::select(std::pin::pin!(opened), closed).await {
+      Either::Left((Ok(stream), _)) => Ok(stream),
+      _ => Err("WebTransport session closed".into()),
     }
   }
-
-  fn serve_request(
-    &self,
-    req: http::Request<()>,
-    stream: crate::h3_common::sessions::ServerStream,
-  ) {
-    let request = handle_request(
-      req,
-      stream,
-      self.inner.router.clone(),
-      self.inner.remote_addr,
-    );
-    let request = async move {
-      if let Err(e) = request.await {
-        tracing::error!("HTTP/3 request error: {e}");
-      }
-    };
-    let _ = self.inner.requests.send(Box::pin(request));
-  }
-}
-
-async fn sleep(duration: Duration) {
-  #[cfg(not(feature = "compio"))]
-  tokio::time::sleep(duration).await;
-  #[cfg(feature = "compio")]
-  compio::time::sleep(duration).await;
 }

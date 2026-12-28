@@ -31,6 +31,7 @@ guides first, up to [2.6](/docs/v2/reference/migration-2-6), then the
 | --- | --- | --- |
 | Starting a server | `Server`, `CompioServer`, `serve_per_thread*` | `Server::builder()` |
 | HTTP/1.1 and HTTP/2 | hyper | tako's engines in `tako-rs-proto` |
+| HTTP/3 and WebTransport | quinn and the h3 crate | tako's HTTP/3 engine and driver over quinn-proto |
 | Upgrades | `hyper::upgrade` | `tako::upgrade` |
 | Wrapping another body | `TakoBody::incoming` for hyper bodies | `TakoBody::new` |
 | Request body errors | `hyper::Error` | `tako::body::BodyAborted` |
@@ -160,8 +161,6 @@ the shared router only, with a cargo warning.
   `thread_per_core(..).serve(router)` takes a router of either mode, while
   `multi_threaded(..)` takes `Router` only, so a local router there is a compile
   error.
-- HTTP/3 and WebTransport serve shared routers only; a local router on a server
-  with an `H3` listener fails at `start`.
 - A handler closure still cannot capture an `Rc`: the router is built once and
   shared by the workers. Keep per-worker state in a thread local or inside the
   future.
@@ -398,6 +397,23 @@ Idle connections and keep-alive PINGs follow `header_read_timeout` and
 `h2_keep_alive_interval`, described under [ServerConfig](#serverconfig).
 Graceful shutdown sends `GOAWAY(NO_ERROR)` and lets open streams finish.
 WebSocket over HTTP/2 (RFC 8441) is still not supported.
+
+## HTTP/3
+
+`H3` listeners and WebTransport run on tako's HTTP/3 engine in `tako-rs-proto`,
+driven over quinn-proto by one driver per UDP socket that polls handlers in
+place. The public API keeps its names; what changes:
+
+- `tako::webtransport::SessionId` is tako's own type, with `TryFrom<u64>` and
+  `Into<u64>`, instead of the h3 crate's.
+- A local router can serve HTTP/3 and WebTransport on a thread-per-core server.
+- A `multi_threaded` server binds one `SO_REUSEPORT` socket per worker thread on
+  Linux.
+- At `max_connections`, a new connection is refused at once instead of waiting
+  for a slot, and no new connection is accepted once shutdown starts.
+- An `H3` listener allows at least 3 client unidirectional streams.
+- `ConnInfo` carries the SNI on HTTP/3 too.
+- WebTransport sessions and streams are `Send` on Compio as well.
 
 ## Thread-per-core on Compio
 

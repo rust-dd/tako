@@ -932,8 +932,6 @@ dependencies = [
  "compio-runtime",
  "flume",
  "futures-util",
- "h3",
- "h3-datagram",
  "libc",
  "quinn-proto",
  "rustc-hash",
@@ -2068,17 +2066,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "h3-datagram"
-version = "0.0.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9d2c9f77921668673721ae40f17c729fc48b9e38a663858097cea547484fdf0f"
-dependencies = [
- "bytes",
- "h3",
- "pin-project-lite",
-]
-
-[[package]]
 name = "h3-quinn"
 version = "0.0.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2087,7 +2074,6 @@ dependencies = [
  "bytes",
  "futures",
  "h3",
- "h3-datagram",
  "quinn",
  "tokio",
  "tokio-util",
@@ -5069,7 +5055,6 @@ dependencies = [
  "cyper-core",
  "futures-util",
  "h3",
- "h3-datagram",
  "h3-quinn",
  "http",
  "http-body",
@@ -5083,7 +5068,6 @@ dependencies = [
  "quinn-udp",
  "rcgen",
  "rustls",
- "send_wrapper",
  "serde_json",
  "socket2",
  "tako-rs",

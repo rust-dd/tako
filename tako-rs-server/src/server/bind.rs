@@ -20,17 +20,14 @@ use crate::serve::Protocol;
 pub(crate) enum Serve<B: Runtime> {
   Http(Protocol),
   #[cfg(feature = "http3")]
-  H3(Arc<crate::h3_common::endpoint::ConnectionConfig>),
+  H3(Arc<crate::quic::ConnectionConfig>),
   Tcp(B::TcpHandler),
   #[cfg(feature = "udp")]
   Udp(B::UdpHandler),
   #[cfg(unix)]
   RawUnix(B::UnixHandler),
   #[cfg(feature = "http3")]
-  Quic(
-    Arc<crate::h3_common::endpoint::ConnectionConfig>,
-    B::QuicHandler,
-  ),
+  Quic(Arc<crate::quic::ConnectionConfig>, B::QuicHandler),
 }
 
 /// One worker's socket for a listener.
@@ -43,7 +40,7 @@ pub(crate) enum Socket {
     /// Removes the socket file after shutdown; only one worker's copy does.
     owner: bool,
   },
-  #[cfg(all(target_os = "linux", feature = "vsock"))]
+  #[cfg(all(target_os = "linux", feature = "vsock", not(feature = "compio")))]
   Vsock {
     cid: u32,
     port: u32,
@@ -62,6 +59,7 @@ pub(crate) struct Bound<B: Runtime> {
 pub(crate) fn bind<B: Runtime>(
   listeners: Vec<(Spec<B>, Address)>,
   workers: usize,
+  #[cfg_attr(not(feature = "http3"), allow(unused_variables))] h3_drivers: usize,
   backlog: i32,
   #[cfg_attr(not(feature = "http3"), allow(unused_variables))] config: &crate::ServerConfig,
   #[cfg(feature = "http3-qlog")] qlog_dir: Option<&std::path::Path>,
@@ -80,7 +78,12 @@ pub(crate) fn bind<B: Runtime>(
       qlog_dir,
     )?;
     let sockets = if datagram {
-      datagram_sockets(place, workers)?
+      let count = match serve {
+        #[cfg(feature = "http3")]
+        Serve::H3(_) => h3_drivers,
+        _ => workers,
+      };
+      datagram_sockets(place, count)?
     } else {
       stream_sockets(&serve, place, workers, backlog)?
     };
@@ -108,7 +111,7 @@ fn serve<B: Runtime>(
     #[cfg(feature = "http3")]
     Kind::H3(cert) => {
       let tls = crate::build_rustls_server_config(&cert, vec![b"h3".to_vec()])?;
-      let connections = crate::h3_common::endpoint::ConnectionConfig::for_listener(
+      let connections = crate::quic::ConnectionConfig::for_listener(
         &tls,
         config,
         #[cfg(feature = "http3-qlog")]
@@ -124,7 +127,7 @@ fn serve<B: Runtime>(
     #[cfg(feature = "http3")]
     Kind::Quic(cert, handler) => {
       let tls = crate::build_rustls_server_config(&cert, vec![b"h3".to_vec()])?;
-      let connections = crate::h3_common::endpoint::ConnectionConfig::for_raw(
+      let connections = crate::quic::ConnectionConfig::for_raw(
         &tls,
         config,
         #[cfg(feature = "http3-qlog")]
@@ -230,7 +233,7 @@ fn stream_sockets<B: Runtime>(
       );
       sockets
     }
-    #[cfg(all(target_os = "linux", feature = "vsock"))]
+    #[cfg(all(target_os = "linux", feature = "vsock", not(feature = "compio")))]
     Where::Vsock { cid, port } => {
       if let Some(what) = tcp_only {
         return Err(format!("{what} need a TCP address").into());
