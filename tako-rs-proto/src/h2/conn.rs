@@ -323,12 +323,6 @@ impl Connection {
     true
   }
 
-  /// Our last PING has not been acknowledged yet.
-  #[must_use]
-  pub fn ping_outstanding(&self) -> bool {
-    self.ping.is_some()
-  }
-
   /// A GOAWAY went out, by [`Self::shutdown`] or after a connection error.
   #[must_use]
   pub fn is_going_away(&self) -> bool {

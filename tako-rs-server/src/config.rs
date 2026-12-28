@@ -37,7 +37,8 @@ pub struct ServerConfig {
   pub h2_max_header_list_size: u32,
   /// HTTP/2 send-buffer cap per stream (bytes).
   pub h2_max_send_buf_size: usize,
-  /// HTTP/2 keep-alive ping interval. `None` or zero disables.
+  /// HTTP/2 keep-alive PING interval; a client silent from one PING to the next loses its
+  /// connection. `None` or zero disables.
   pub h2_keep_alive_interval: Option<Duration>,
   /// HTTP/2 response bytes waiting for a window or a socket, process-wide, past which a stalled
   /// connection's new streams get `REFUSED_STREAM` before their handler (64 MiB; `None` disables).

@@ -180,6 +180,7 @@ enum Annotation {
 }
 
 impl Annotation {
+  #[cfg_attr(not(any(unix, feature = "proxy-protocol")), allow(unused_variables))]
   fn apply(&self, req: &mut Request) {
     match *self {
       #[cfg(unix)]

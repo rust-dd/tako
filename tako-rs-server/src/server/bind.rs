@@ -162,6 +162,7 @@ fn stream_sockets<B: Runtime>(
   workers: usize,
   backlog: i32,
 ) -> Result<Vec<Socket>, ServerError> {
+  #[cfg_attr(not(unix), allow(unused_variables))]
   let tcp_only = match serve {
     Serve::Tcp(_) => Some("raw TCP handlers"),
     #[cfg(feature = "proxy-protocol")]
@@ -258,8 +259,8 @@ fn stream_sockets<B: Runtime>(
   })
 }
 
-/// `workers` sockets on one UDP address. An inherited socket goes to every worker only when
-/// `shareable`: a QUIC driver must see every datagram of its connections, so one reads it.
+/// `workers` sockets on one UDP address. A single socket, inherited or on Windows, goes to every
+/// worker only when `shareable`: a QUIC driver must see every datagram of its connections.
 #[cfg_attr(
   not(any(feature = "http3", feature = "udp")),
   allow(unused_variables, clippy::needless_pass_by_value)
@@ -271,16 +272,21 @@ fn datagram_sockets(
   shareable: bool,
 ) -> Result<Vec<Socket>, ServerError> {
   #[cfg(any(feature = "http3", feature = "udp"))]
-  match place {
-    Where::Socket(addr) => {
-      return Ok(
-        socket::bind_udp_group(addr?, workers, buffer)?
-          .into_iter()
-          .map(Socket::Udp)
-          .collect(),
-      );
-    }
-    Where::UdpSocket(udp) => {
+  {
+    let udp = match place {
+      Where::Socket(addr) if cfg!(unix) => {
+        return Ok(
+          socket::bind_udp_group(addr?, workers, buffer)?
+            .into_iter()
+            .map(Socket::Udp)
+            .collect(),
+        );
+      }
+      Where::Socket(addr) => Some(socket::bind_udp_group(addr?, 1, buffer)?.remove(0)),
+      Where::UdpSocket(udp) => Some(udp),
+      _ => None,
+    };
+    if let Some(udp) = udp {
       udp.set_nonblocking(true)?;
       let mut sockets = Vec::with_capacity(workers);
       for _ in 1..if shareable { workers } else { 1 } {
@@ -289,7 +295,6 @@ fn datagram_sockets(
       sockets.insert(0, Socket::Udp(udp));
       return Ok(sockets);
     }
-    _ => {}
   }
   Err(ServerError::from(io::Error::new(
     io::ErrorKind::InvalidInput,
