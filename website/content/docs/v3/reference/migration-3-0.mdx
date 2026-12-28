@@ -64,6 +64,7 @@ guides first, up to [2.6](/docs/v2/reference/migration-2-6), then the
 | `AccessLog::sink` | `Fn(AccessRecord)` with owned strings | `Fn(&AccessRecord<'_>)` with borrowed fields |
 | `AccessLog`'s line | written when the answer is ready; none for a request without an answer | written when the response body has ended; one for every request |
 | `TraceContext`'s ids and `to_header()` | `String` | `TraceId`, `SpanId` and `HeaderValue` |
+| `Traceparent` with a `tracestate` but no valid `traceparent` | the state joins the new trace | the state is left out |
 | `method` label of a request without a route | whatever the client sent | `_OTHER` unless it is a standard method |
 | `MetricsBackend` | `on_request_completed` and `on_route_request_completed` take a `Signal` | one `on_request_completed`, which takes a `Completed` |
 | `Signal::metadata` | `HashMap` | `Arc<HashMap>`, shared by the signal's clones; `Signal::meta` adds to it |
@@ -94,7 +95,7 @@ guides first, up to [2.6](/docs/v2/reference/migration-2-6), then the
 | `Queue::push` | `QueueError`, with a full queue as `HandlerError` | `EnqueueError`, with a full queue as `Capacity`; `try_push` is gone |
 | `push_delayed`, `push_dedup` and their `try_` forms | A method for each option | `push_with(name, payload, PushOptions)`, with `delay`, `dedup_key` and `wait` |
 | A deduplication key | Counted for all job names | Counts for one name |
-| `QueueBackend` | Fed by cron only; `reserve(queue)`, `fail`, ids | Runs `Queue::builder().backend(..)`; leases, `extend`, `retry`, `release`, `ready` |
+| `QueueBackend` | Fed by cron only; `reserve(queue)`, `fail`, ids | Runs `Queue::builder().backend(..)`; leases, `extend`, `retry`, `release`, `ready`, and headers next to the payload |
 | `CronScheduler::new` | Took an `Arc<dyn QueueBackend>` | Takes a `Queue`; the payload is the job's JSON |
 | `MemoryBackend::with_max_pending`, `try_push`, `dedup_size`, `purge_dedup_key` | Available | Removed: use `with_limits` and `push`; a key ends when its job runs |
 | Settings that can never work, such as an empty API key or `*` as a CORS origin | taken, and fail on requests | [panic](#settings-that-can-never-work) where they are made |

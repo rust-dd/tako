@@ -213,7 +213,8 @@ impl QueueBackend for MemoryBackend {
       {
         return Ok(Pushed::Duplicate(id));
       }
-      let permit = self.budget.reserve(payload.len(), &self.limits, false)?;
+      let permit =
+        (self.budget).reserve(payload.len() + options.headers.bytes(), &self.limits, false)?;
       inner.last_id += 1;
       let id = JobId::new(inner.last_id);
       let job = PendingJob {
@@ -221,6 +222,7 @@ impl QueueBackend for MemoryBackend {
         id,
         name: queue.to_owned(),
         payload,
+        headers: options.headers,
         attempt: 0,
         lost: 0,
         run_after: None,
@@ -261,6 +263,7 @@ impl QueueBackend for MemoryBackend {
       },
       queue: job.name.clone(),
       payload: job.payload.clone(),
+      headers: job.headers.clone(),
       attempt: job.attempt,
       lost: job.lost,
       waited: (job.run_after).map(|since| now.saturating_duration_since(since)),
@@ -310,7 +313,7 @@ impl QueueBackend for MemoryBackend {
   async fn dead_letter(&self, held: &Lease, error: &str) -> Result<(), BackendError> {
     let mut inner = self.inner.lock();
     let job = inner.settle(held)?;
-    let bytes = job.payload.len();
+    let bytes = job.bytes();
     let attempts = job.attempt.saturating_add(1);
     let dead = job.into_dead(attempts, error.to_owned());
     inner.dead_letters.push(Arc::new(dead), bytes);

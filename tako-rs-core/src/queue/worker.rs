@@ -229,6 +229,7 @@ impl Inflight<'_> {
       name: std::mem::take(&mut job.name),
       attempt: job.attempt,
       id: job.id,
+      headers: job.headers.clone(),
     }
   }
 

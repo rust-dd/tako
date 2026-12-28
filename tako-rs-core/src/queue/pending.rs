@@ -10,6 +10,7 @@ use std::time::Instant;
 use bytes::Bytes;
 
 use super::DeadJob;
+use super::JobHeaders;
 use super::backend::JobId;
 
 pub(crate) fn after(delay: Duration) -> Instant {
@@ -21,6 +22,7 @@ pub(crate) struct PendingJob {
   pub(crate) id: JobId,
   pub(crate) name: String,
   pub(crate) payload: Bytes,
+  pub(crate) headers: JobHeaders,
   pub(crate) attempt: u32,
   /// Leases that ran out; none do on jobs that never leave the process.
   pub(crate) lost: u32,
@@ -30,12 +32,18 @@ pub(crate) struct PendingJob {
 }
 
 impl PendingJob {
+  /// What it counts for the limits on payloads.
+  pub(crate) fn bytes(&self) -> usize {
+    self.payload.len() + self.headers.bytes()
+  }
+
   /// Gives the job's capacity back.
   pub(crate) fn into_dead(self, attempts: u32, error: String) -> DeadJob {
     DeadJob {
       id: self.id,
       name: self.name,
       payload: self.payload.into(),
+      headers: self.headers,
       attempts,
       error,
       failed_at: Instant::now(),
@@ -211,6 +219,7 @@ mod tests {
       _permit: None,
       name: "test".into(),
       payload: Bytes::new(),
+      headers: JobHeaders::default(),
       attempt: 0,
       lost: 0,
       run_after: deadline,

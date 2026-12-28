@@ -23,7 +23,7 @@ impl QueueLimits {
     self
   }
 
-  /// Caps serialized payload bytes, counted once per outstanding job.
+  /// Caps the bytes of payloads and headers, counted once per outstanding job.
   pub fn max_payload_bytes(mut self, max: usize) -> Self {
     self.payload_bytes = Some(max);
     self
@@ -35,7 +35,7 @@ impl QueueLimits {
     self
   }
 
-  /// Caps retained dead-letter payload bytes, evicting oldest entries first.
+  /// Caps the payload and header bytes of dead letters, evicting oldest entries first.
   pub fn max_dead_letter_bytes(mut self, max: usize) -> Self {
     self.dead_letter_bytes = Some(max);
     self
