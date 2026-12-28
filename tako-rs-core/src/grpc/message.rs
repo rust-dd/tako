@@ -1,13 +1,15 @@
 use bytes::Bytes;
 use futures_util::StreamExt;
+use http::HeaderMap;
 use prost::Message;
 
 use super::GrpcError;
 use super::framing::FrameDecoder;
 use super::framing::grpc_encode;
+use super::metadata;
+use super::status::GRPC_CONTENT_TYPE;
 use super::status::GrpcStatus;
 use super::status::GrpcStatusCode;
-use super::status::build_grpc_error_response;
 use crate::body::TakoBody;
 use crate::extractors::Entries;
 use crate::extractors::FromRequest;
@@ -82,45 +84,54 @@ pub(crate) fn is_grpc_content_type(req: &Request) -> bool {
 /// Unary reply: one message with `grpc-status` in trailers, or a trailers-only error.
 pub struct GrpcResponse<T: Message> {
   message: Option<T>,
-  status: GrpcStatusCode,
-  error_message: Option<String>,
+  metadata: HeaderMap,
+  status: GrpcStatus,
 }
 
 impl<T: Message> GrpcResponse<T> {
   pub fn ok(message: T) -> Self {
     Self {
       message: Some(message),
-      status: GrpcStatusCode::Ok,
-      error_message: None,
+      metadata: HeaderMap::new(),
+      status: GrpcStatus::ok(),
     }
   }
 
   pub fn error(status: GrpcStatusCode, message: impl Into<String>) -> Self {
     Self {
       message: None,
-      status,
-      error_message: Some(message.into()),
+      metadata: HeaderMap::new(),
+      status: GrpcStatus::error(status, message),
     }
+  }
+
+  /// Initial metadata, sent as response headers. Names the protocol sets itself are left out.
+  pub fn with_metadata(mut self, headers: HeaderMap) -> Self {
+    self.metadata = metadata::custom(headers);
+    self
+  }
+
+  /// Trailing metadata, see [`GrpcStatus::with_trailers`].
+  pub fn with_trailers(mut self, trailers: HeaderMap) -> Self {
+    self.status = self.status.with_trailers(trailers);
+    self
   }
 }
 
 impl<T: Message> Responder for GrpcResponse<T> {
   fn into_response(self) -> Response {
-    let Some(message) = self.message.filter(|_| self.status == GrpcStatusCode::Ok) else {
-      return build_grpc_error_response(self.status, self.error_message.as_deref().unwrap_or(""));
+    let mut resp = match self.message {
+      // `grpc-status` travels in trailers after the message; clients such as
+      // grpc-go reject a stream that ends on DATA without them.
+      Some(message) => crate::responder::new_response(TakoBody::with_trailers(
+        Bytes::from(grpc_encode(&message)),
+        self.status.into_trailers(),
+      )),
+      None => self.status.into_response(),
     };
-
-    // `grpc-status` travels in trailers after the message; clients such as
-    // grpc-go reject a stream that ends on DATA without them.
-    let body = TakoBody::with_trailers(
-      Bytes::from(grpc_encode(&message)),
-      GrpcStatus::ok().write_trailers(),
-    );
-    let mut resp = crate::responder::new_response(body);
-    resp.headers_mut().insert(
-      http::header::CONTENT_TYPE,
-      http::HeaderValue::from_static("application/grpc"),
-    );
+    let headers = resp.headers_mut();
+    headers.insert(http::header::CONTENT_TYPE, GRPC_CONTENT_TYPE);
+    metadata::append(headers, self.metadata);
     resp
   }
 }
