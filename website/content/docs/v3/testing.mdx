@@ -137,6 +137,26 @@ async fn the_first_price_arrives(client: TestClient) {
 }
 ```
 
+## The OpenAPI document
+
+A document can fall behind the routes it describes. `differences`, in
+`tako::openapi::utoipa` and `tako::openapi::vespera`, compares the two, and a test keeps
+them the same:
+
+```rust
+use tako::openapi::utoipa::{OpenApi, differences};
+use tako::router::Router;
+
+fn the_document_is_up_to_date<Api: OpenApi>(router: &Router) {
+  assert_eq!(differences(router, &Api::openapi()), []);
+}
+```
+
+It reports a route that the document leaves out, an operation without a route, and a
+path parameter that only one of the two has. Mark routes that are not part of the API,
+such as the document itself, with `hidden()`. It does not look into the handlers: query
+parameters, bodies and responses are not compared.
+
 ## Time
 
 With `#[tokio::test(start_paused = true)]` Tokio's clock jumps ahead when every task

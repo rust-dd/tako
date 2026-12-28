@@ -163,6 +163,22 @@ impl<M: crate::router::Mode> Route<M> {
     self
   }
 
+  /// Leaves this route out of `OpenAPI` documents, and out of the
+  /// [`differences`](crate::openapi::Difference) between them and the router.
+  ///
+  /// # Examples
+  ///
+  /// ```rust,ignore
+  /// router.get("/openapi.json", openapi).hidden();
+  /// ```
+  #[cfg_attr(docsrs, doc(cfg(any(feature = "utoipa", feature = "vespera"))))]
+  pub fn hidden(&self) -> &Self {
+    let mut guard = self.openapi.write();
+    let openapi = guard.get_or_insert_with(RouteOpenApi::default);
+    openapi.hidden = true;
+    self
+  }
+
   /// Returns a clone of the `OpenAPI` metadata for this route, if any.
   #[cfg_attr(docsrs, doc(cfg(any(feature = "utoipa", feature = "vespera"))))]
   pub fn openapi_metadata(&self) -> Option<RouteOpenApi> {
