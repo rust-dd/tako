@@ -338,6 +338,7 @@ fn main() -> Result<(), ServerError> {
 | `h2_max_header_list_size` | 16 KiB | HTTP/2 `SETTINGS_MAX_HEADER_LIST_SIZE` |
 | `h2_max_send_buf_size` | 1 MiB | HTTP/2 send buffer per stream |
 | `h2_keep_alive_interval` | `None` | HTTP/2 PING interval; an unanswered PING closes the connection |
+| `h2_max_stalled_bytes` | 64 MiB | HTTP/2 response bytes held for flow control, process-wide. Over it, a connection that holds some and whose client opened no window in the last second gets new streams refused with `REFUSED_STREAM`; `None` turns it off. See [Peers that stop reading](/docs/v3/transports/http#peers-that-stop-reading) |
 | `h3_max_concurrent_bidi_streams` | 100 | Concurrent client bidirectional QUIC streams |
 | `h3_max_concurrent_uni_streams` | 8 | Concurrent client unidirectional QUIC streams |
 | `h3_max_idle_timeout` | 30 s | QUIC idle timeout |

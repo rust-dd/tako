@@ -126,6 +126,10 @@ pub struct Connection {
   recv_window: i64,
   unreleased: u32,
   send_window: i64,
+  /// DATA bytes of every stream that flow control holds back.
+  held: usize,
+  /// Bumped, wrapping, each time window credit from the peer let held bytes out.
+  credited: u32,
   block: Option<Block>,
   calm: Calm,
   /// Highest stream ID still served after our GOAWAY.
@@ -160,6 +164,8 @@ impl Connection {
       recv_window: 65_535,
       unreleased: 0,
       send_window: 65_535,
+      held: 0,
+      credited: 0,
       block: None,
       calm: Calm::default(),
       going_away: None,
@@ -220,6 +226,11 @@ impl Connection {
   #[must_use]
   pub fn active_streams(&self) -> usize {
     self.streams.len()
+  }
+
+  /// Gives back the room in the stream table that streams no longer open still take.
+  pub fn shrink_to_fit(&mut self) {
+    self.streams.shrink_to_fit();
   }
 
   /// Decodes everything buffered in [`Self::input`] and appends what happened to `events`.

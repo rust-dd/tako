@@ -42,8 +42,10 @@ use crate::body::TakoBody;
 use crate::types::Request;
 use crate::types::Response;
 
+mod budget;
 mod handlers;
 
+use budget::Budget;
 use handlers::Handlers;
 
 /// HTTP/2 limits of [`super::serve_connection`].
@@ -57,6 +59,9 @@ pub struct H2Options {
   /// A connection without a stream for 1 to 1.5 times this long gets a GOAWAY and closes;
   /// that includes one that never sends its preface.
   pub idle_timeout: Option<Duration>,
+  /// Response bytes held for flow control, process-wide, past which a connection holding some whose
+  /// peer opened no window in the last second gets `REFUSED_STREAM` for new streams.
+  pub max_stalled_bytes: Option<usize>,
 }
 
 impl Default for H2Options {
@@ -66,6 +71,7 @@ impl Default for H2Options {
       stream_buffer: 64 << 10,
       keep_alive: None,
       idle_timeout: None,
+      max_stalled_bytes: Some(64 << 20),
     }
   }
 }
@@ -143,6 +149,7 @@ struct Driver<S, M, F> {
   stream_buffer: usize,
   keep_alive: Option<Tick>,
   idle: Option<Idle>,
+  budget: Budget,
 }
 
 impl<S, M, F> Driver<S, M, F>
@@ -171,6 +178,7 @@ where
       stream_buffer: options.stream_buffer,
       keep_alive: options.keep_alive.map(Tick::new),
       idle: options.idle_timeout.map(Idle::new),
+      budget: Budget::new(options.max_stalled_bytes),
     }
   }
 
@@ -219,6 +227,7 @@ where
   fn dispatch(&mut self) {
     let mut events = std::mem::take(&mut self.events);
     take_whole_bodies(&mut events, &mut self.open, &mut self.whole);
+    let mut refused = false;
     for event in events.drain(..) {
       match event {
         Event::Request {
@@ -230,6 +239,11 @@ where
             idle.touch();
           }
           let whole = self.whole.remove(&stream_id);
+          if self.budget.refuses(&self.engine) {
+            refused = true;
+            self.refuse(stream_id, whole);
+            continue;
+          }
           self.start_request(stream_id, head, end_stream, whole);
         }
         Event::Data {
@@ -261,8 +275,21 @@ where
         Event::GoAway { .. } => {}
       }
     }
+    // A refused burst keeps none of the room it took, so stalled peers stay cheap.
+    if refused {
+      events.shrink_to_fit();
+      self.engine.shrink_to_fit();
+    }
     self.events = events;
     self.respond_done();
+  }
+
+  /// Turns a stream away before its handler runs; its field list is dropped, not kept for reuse.
+  fn refuse(&mut self, stream_id: u32, whole: Option<Bytes>) {
+    if let Some(data) = whole {
+      self.engine.release(stream_id, data.len());
+    }
+    self.engine.reset(stream_id, Reason::REFUSED_STREAM);
   }
 
   /// A request whose body is complete is polled at once; one whose body is still streaming
@@ -441,6 +468,43 @@ where
         && self.handlers.is_empty()
         && self.bodies.is_empty())
   }
+
+  fn poll_connection(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+    self.date.reset();
+    self.poll_timers(cx);
+    for _ in 0..POLL_BUDGET {
+      let mut progress = false;
+      if !self.read_closed
+        && !self.closing
+        && self.writer.backlog() < WRITE_HIGH_WATER
+        && let Poll::Ready(result) = self.poll_read(cx)
+      {
+        result?;
+        progress = true;
+      }
+      if !self.closing && self.engine.process(&mut self.events).is_err() {
+        self.closing = true;
+      }
+      self.dispatch();
+      self.release_uploads(cx);
+      // A handler that woke itself while polled runs again in this poll's next turn.
+      progress |= self.handlers.take_woken(cx);
+      progress |= self.respond_done();
+      progress |= self.poll_bodies(cx);
+      if let Poll::Ready(result) = self.poll_write(cx) {
+        progress |= result?;
+      }
+      if self.finished() {
+        return self.linger.insert(Linger::default()).poll(&mut self.io, cx);
+      }
+      if !progress {
+        self.release_input();
+        return Poll::Pending;
+      }
+    }
+    cx.waker().wake_by_ref();
+    Poll::Pending
+  }
 }
 
 /// A header map's fields as the engine encodes them.
@@ -472,39 +536,8 @@ where
     if let Some(linger) = &mut this.linger {
       return linger.poll(&mut this.io, cx);
     }
-    this.date.reset();
-    this.poll_timers(cx);
-    for _ in 0..POLL_BUDGET {
-      let mut progress = false;
-      if !this.read_closed
-        && !this.closing
-        && this.writer.backlog() < WRITE_HIGH_WATER
-        && let Poll::Ready(result) = this.poll_read(cx)
-      {
-        result?;
-        progress = true;
-      }
-      if !this.closing && this.engine.process(&mut this.events).is_err() {
-        this.closing = true;
-      }
-      this.dispatch();
-      this.release_uploads(cx);
-      // A handler that woke itself while polled runs again in this poll's next turn.
-      progress |= this.handlers.take_woken(cx);
-      progress |= this.respond_done();
-      progress |= this.poll_bodies(cx);
-      if let Poll::Ready(result) = this.poll_write(cx) {
-        progress |= result?;
-      }
-      if this.finished() {
-        return this.linger.insert(Linger::default()).poll(&mut this.io, cx);
-      }
-      if !progress {
-        this.release_input();
-        return Poll::Pending;
-      }
-    }
-    cx.waker().wake_by_ref();
-    Poll::Pending
+    let poll = this.poll_connection(cx);
+    this.budget.charge(this.engine.held());
+    poll
   }
 }
