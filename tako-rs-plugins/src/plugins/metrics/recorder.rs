@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
 use anyhow::Result;
+use http::Method;
 use tako_rs_core::plugins::TakoPlugin;
 use tako_rs_core::router::Completed;
 use tako_rs_core::router::Mode;
@@ -95,6 +96,28 @@ pub(super) fn transport_label(signal: &Signal) -> &'static str {
 }
 
 /// The route template, or `unmatched`: raw paths would let scanners create unbounded series.
-pub(super) fn route_label<'a>(request: &Completed<'a>) -> &'a str {
-  request.route.unwrap_or("unmatched")
+pub(super) fn route_label(route: Option<&str>) -> &str {
+  route.unwrap_or("unmatched")
+}
+
+/// The method, or `_OTHER` for one that is neither standard nor a route's: clients can make up
+/// as many as they like.
+pub(super) fn method_label<'a>(request: &Completed<'a>) -> &'a str {
+  let standard = matches!(
+    *request.method,
+    Method::GET
+      | Method::HEAD
+      | Method::POST
+      | Method::PUT
+      | Method::DELETE
+      | Method::CONNECT
+      | Method::OPTIONS
+      | Method::TRACE
+      | Method::PATCH
+  );
+  if standard || request.route.is_some() {
+    request.method.as_str()
+  } else {
+    "_OTHER"
+  }
 }

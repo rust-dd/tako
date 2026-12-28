@@ -1,5 +1,8 @@
 use std::future::Future;
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::Ordering;
+use std::time::Duration;
 use std::time::Instant;
 
 use http::HeaderMap;
@@ -26,8 +29,10 @@ use super::config::UnkeyedBehavior;
 use super::key::BucketKey;
 use super::key::Keyed;
 use super::key::Peer;
+use super::plugin::start_janitor;
 use crate::per_thread::PerThreadValue;
 use crate::stores::RateLimitStore;
+use crate::stores::runtime;
 
 pub(crate) struct Bucket {
   available: f64,
@@ -133,15 +138,18 @@ pub(crate) struct MemoryLimit<K> {
   limit: PerThreadValue,
   key: K,
   buckets: Arc<Buckets>,
+  /// Whether the buckets' janitor runs.
+  started: Arc<AtomicBool>,
 }
 
 impl<K: Keyed> MemoryLimit<K> {
-  pub(crate) fn new(cfg: Config, key: K, buckets: Arc<Buckets>) -> Self {
+  pub(crate) fn new(cfg: Config, key: K, buckets: Arc<Buckets>, started: Arc<AtomicBool>) -> Self {
     Self {
       limit: PerThreadValue::new(cfg.max_requests.into()),
       cfg,
       key,
       buckets,
+      started,
     }
   }
 
@@ -150,6 +158,9 @@ impl<K: Keyed> MemoryLimit<K> {
     let consume = |bucket: &Mutex<Bucket>| evaluate(&self.cfg, &mut bucket.lock(), now);
     if let Some(outcome) = (self.buckets).read_sync(&key, |_, bucket| consume(bucket)) {
       return outcome;
+    }
+    if !self.started.swap(true, Ordering::Relaxed) {
+      start_janitor(&self.buckets, &self.cfg);
     }
     let bucket = (self.buckets.entry_sync(key)).or_insert_with(|| {
       Mutex::new(Bucket {
@@ -199,10 +210,17 @@ pub struct RateLimiterLayer {
   pub(crate) cfg: Config,
   pub(crate) key_fn: Option<KeyFn>,
   pub(crate) backend: Arc<dyn RateLimitStore>,
+  /// Whether the backend's sweep runs.
+  pub(crate) started: Arc<AtomicBool>,
 }
 
 impl<M: Mode> Middleware<M> for RateLimiterLayer {
   fn call(&self, req: Request, next: Next<M>) -> impl Future<Output = Response> + 'static {
+    if !self.started.load(Ordering::Relaxed) && !self.started.swap(true, Ordering::Relaxed) {
+      runtime::sweep(&self.backend, Duration::from_secs(150), |backend| {
+        Box::pin(async move { backend.sweep().await })
+      });
+    }
     let key = match &self.key_fn {
       Some(key_fn) => key_fn.of(&req, &self.cfg),
       None => Peer.of(&req, &self.cfg),
@@ -220,7 +238,7 @@ impl<M: Mode> Middleware<M> for RateLimiterLayer {
       let (allowed, snapshot) = match backend.consume(&key.storage_key(), 1).await {
         Ok(Ok(snapshot)) => (true, snapshot),
         Ok(Err(snapshot)) => (false, snapshot),
-        Err(error) => return crate::stores::runtime::unavailable(error),
+        Err(error) => return runtime::unavailable(error),
       };
       let outcome = Outcome {
         limit: snapshot.limit,

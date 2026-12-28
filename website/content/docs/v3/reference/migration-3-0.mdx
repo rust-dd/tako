@@ -52,6 +52,9 @@ guides first, up to [2.6](/docs/v2/reference/migration-2-6), then the
 | Middleware without a boxed future | none | `Hook<M>` and `router.hook(..)` |
 | CORS headers on responses other than preflights | methods, headers and max age included | only the origin and credentials |
 | `RequestIdValue`'s field | `String` | `Arc<str>` |
+| `AccessLog::sink` | `Fn(AccessRecord)` with owned strings | `Fn(&AccessRecord<'_>)` with borrowed fields |
+| `TraceContext`'s ids and `to_header()` | `String` | `TraceId`, `SpanId` and `HeaderValue` |
+| `method` label of a request without a route | whatever the client sent | `_OTHER` unless it is a standard method |
 | `MetricsBackend` | `on_request_completed` and `on_route_request_completed` take a `Signal` | one `on_request_completed`, which takes a `Completed` |
 | Timed-out requests in the metrics | missing | counted, with the status of the timeout answer |
 | Timeouts | counted from the start of the request | counted from its first wait |
@@ -234,8 +237,7 @@ breaks:
   `router.middleware(AccessLog::new().into_middleware())` compiles as before.
 - Custom `IntoMiddleware` impls and closure middleware keep working.
 - `Csrf`, `JwtAuth`, `SessionMiddleware` and `IdempotencyPlugin` stay
-  configuration types; registering one builds its `CsrfLayer`, `JwtLayer`,
-  `SessionLayer` or `IdempotencyLayer`.
+  configuration types; registering one builds the layer that runs.
 - The CORS, compression, rate-limiter and idempotency plugins implement
   `TakoPlugin<M>` for both modes.
 
@@ -252,17 +254,26 @@ See [Middleware](/docs/v3/middleware#named-middleware).
 `after` that finishes the response, registered with `router.hook(..)` or
 `route.hook(..)`. The router runs hooks inside its own future, so a hook does
 not box a future per request the way a `Middleware` does. `RequestId`,
-`SecurityHeaders`, the CORS and compression plugins and the in-memory rate
-limiter are now hooks; they are registered as before, with `.wrap(..)`,
-`.middleware(x.into_middleware())` or `.plugin(..)`.
+`SecurityHeaders`, `AccessLog`, `Traceparent`, `CircuitBreaker`, the CORS and
+compression plugins and the in-memory rate limiter are now hooks, and so is
+`JwtAuth` without a key provider or introspection; they are registered as before,
+with `.wrap(..)`, `.middleware(x.into_middleware())` or `.plugin(..)`.
 Middleware that only works on the request before the handler and on the
 response after it can move to `Hook`. See
 [Hooks](/docs/v3/middleware#hooks).
 
-Two things changed with them:
+Four things changed with them:
 
 - `RequestIdValue` holds an `Arc<str>` instead of a `String`. Code that needs a
   `String` calls `id.0.to_string()`.
+- An `AccessLog` sink takes `&AccessRecord<'_>`, whose text fields are `&str`.
+  `version` is an `http::Version` and `peer` a `&PeerAddr`, which now
+  implements `Display`. A sink that hands records to another thread copies what
+  it needs. The lines of the default sink are the same.
+- `TraceContext` holds a `TraceId` and `SpanId`s, which display as lowercase hex
+  and give their bytes as field `0`, and `tracestate` as a `HeaderValue`.
+  `to_header()` returns the `HeaderValue` to forward. `Display` on the ids gives
+  the former strings.
 - The CORS plugin sends `Access-Control-Allow-Methods`,
   `Access-Control-Allow-Headers` and `Access-Control-Max-Age`, and with
   reflected headers `Vary: Access-Control-Request-Headers`, only in answer to a

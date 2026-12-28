@@ -39,11 +39,13 @@ pub(crate) async fn verify<V: JwtVerifier>(
       }
     }
   }
-  match verifier.verify(token) {
-    Ok(claims) => Ok(Some(claims)),
-    Err(error) => {
-      tracing::debug!(%error, "JWT signature verification failed");
-      Ok(None)
-    }
-  }
+  Ok(verify_static(verifier, token))
+}
+
+/// Checks `token` with the verifier's own keys.
+pub(crate) fn verify_static<V: JwtVerifier>(verifier: &V, token: &str) -> Option<V::Claims> {
+  verifier
+    .verify(token)
+    .inspect_err(|error| tracing::debug!(%error, "JWT signature verification failed"))
+    .ok()
 }

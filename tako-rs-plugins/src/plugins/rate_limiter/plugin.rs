@@ -1,6 +1,5 @@
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
-use std::sync::atomic::Ordering;
 use std::time::Duration;
 use std::time::Instant;
 
@@ -172,41 +171,38 @@ where
 
   fn setup(&self, router: &Router<M>) -> Result<()> {
     let (cfg, buckets) = (self.cfg.clone(), Arc::clone(&self.store));
+    let started = Arc::clone(&self.task_started);
     match (&self.backend, &self.key_fn) {
       (Some(backend), key_fn) => router.wrap(RateLimiterLayer {
         cfg,
         key_fn: key_fn.clone(),
         backend: Arc::clone(backend),
+        started,
       }),
-      (None, Some(key_fn)) => router.hook(MemoryLimit::new(cfg, Arc::clone(key_fn), buckets)),
-      (None, None) => router.hook(MemoryLimit::new(cfg, Peer, buckets)),
-    };
-
-    if !self.task_started.swap(true, Ordering::SeqCst) {
-      if let Some(backend) = &self.backend {
-        runtime::sweep(backend, Duration::from_secs(150), |backend| {
-          Box::pin(async move { backend.sweep().await })
-        });
-        return Ok(());
+      (None, Some(key_fn)) => {
+        router.hook(MemoryLimit::new(cfg, Arc::clone(key_fn), buckets, started))
       }
-      let store = Arc::downgrade(&self.store);
-
-      let purge_after = idle_retention(&self.cfg);
-      let interval = (purge_after / 2).min(Duration::from_secs(300));
-
-      tako_rs_core::rt::spawn(async move {
-        loop {
-          tako_rs_core::rt::sleep(interval).await;
-          let Some(store) = store.upgrade() else {
-            break;
-          };
-          evict_stale(&store, purge_after).await;
-        }
-      });
-    }
-
+      (None, None) => router.hook(MemoryLimit::new(cfg, Peer, buckets, started)),
+    };
     Ok(())
   }
+}
+
+/// Starts the task that evicts idle buckets. Only requests call this: a router may be set up
+/// before there is a runtime.
+pub(super) fn start_janitor(buckets: &Arc<Buckets>, cfg: &Config) {
+  let buckets = Arc::downgrade(buckets);
+  let purge_after = idle_retention(cfg);
+  let interval = (purge_after / 2).min(Duration::from_secs(300));
+  runtime::spawn(async move {
+    loop {
+      runtime::sleep(interval).await;
+      let Some(buckets) = buckets.upgrade() else {
+        break;
+      };
+      evict_stale(&buckets, purge_after).await;
+    }
+  });
 }
 
 fn idle_retention(cfg: &Config) -> Duration {

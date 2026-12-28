@@ -1,7 +1,10 @@
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::Ordering;
 
 use ::jwt_simple::prelude::*;
+use scc::HashIndex;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use tako_rs_core::types::BuildHasher;
@@ -72,12 +75,19 @@ impl AnyVerifyKey {
   }
 }
 
+#[derive(Default)]
+struct KeysByKid {
+  keys: HashIndex<String, AnyVerifyKey, BuildHasher>,
+  /// A key was ever added.
+  used: AtomicBool,
+}
+
 /// Selects the key by a known header `kid`, else by algorithm; [`Self::rotate_key`] swaps kid
 /// keys at runtime without a restart.
 pub struct MultiKeyVerifier<C> {
   allowed_algorithms: Arc<std::collections::HashSet<&'static str>>,
   keys_by_alg: HashMap<&'static str, AnyVerifyKey, BuildHasher>,
-  keys_by_kid: Arc<parking_lot::RwLock<HashMap<String, AnyVerifyKey>>>,
+  keys_by_kid: Arc<KeysByKid>,
   constraints: Arc<super::VerifyConstraints>,
   _phantom: std::marker::PhantomData<C>,
 }
@@ -99,7 +109,7 @@ impl<C> MultiKeyVerifier<C> {
     Self {
       allowed_algorithms: Arc::new(keys.keys().copied().collect()),
       keys_by_alg: keys,
-      keys_by_kid: Arc::new(parking_lot::RwLock::new(HashMap::new())),
+      keys_by_kid: Arc::default(),
       constraints: Arc::new(super::VerifyConstraints::default()),
       _phantom: std::marker::PhantomData,
     }
@@ -113,37 +123,64 @@ impl<C> MultiKeyVerifier<C> {
 
   /// Adds or replaces the key for `kid`.
   pub fn rotate_key(&self, kid: impl Into<String>, key: AnyVerifyKey) {
-    self.keys_by_kid.write().insert(kid.into(), key);
+    let entry = self.keys_by_kid.keys.entry_sync(kid.into());
+    match entry {
+      scc::hash_index::Entry::Occupied(mut old) => old.update(key),
+      scc::hash_index::Entry::Vacant(free) => drop(free.insert_entry(key)),
+    }
+    self.keys_by_kid.used.store(true, Ordering::Release);
   }
 
   pub fn revoke_kid(&self, kid: &str) {
-    self.keys_by_kid.write().remove(kid);
+    self.keys_by_kid.keys.remove_sync(kid);
   }
 
   pub fn constraints(mut self, c: super::VerifyConstraints) -> Self {
     self.constraints = Arc::new(c);
     self
   }
+}
 
-  fn options(&self) -> VerificationOptions {
-    let mut opts = VerificationOptions {
-      time_tolerance: Some(::jwt_simple::prelude::Duration::from_secs(
-        self.constraints.leeway_secs,
-      )),
+impl<C> MultiKeyVerifier<C>
+where
+  C: Serialize + DeserializeOwned,
+{
+  /// Checks the issuer and audience here: the crate's options take them as sets, which each
+  /// call would have to build.
+  fn check(&self, token: &str, key: &AnyVerifyKey) -> Result<JWTClaims<C>, String> {
+    let leeway = ::jwt_simple::prelude::Duration::from_secs(self.constraints.leeway_secs);
+    let options = VerificationOptions {
+      time_tolerance: Some(leeway),
       ..Default::default()
     };
-    if let Some(iss) = &self.constraints.issuer {
-      let mut set = std::collections::HashSet::new();
-      set.insert(iss.clone());
-      opts.allowed_issuers = Some(set);
-    }
-    if let Some(aud) = &self.constraints.audience {
-      let mut set = std::collections::HashSet::new();
-      set.insert(aud.clone());
-      opts.allowed_audiences = Some(set);
-    }
-    opts
+    let claims = key
+      .verify_token::<C>(token, options)
+      .map_err(|error| error.to_string())?;
+    meets(&claims, &self.constraints).map_err(str::to_owned)?;
+    Ok(claims)
   }
+}
+
+/// Whether `claims` name the issuer and audience `constraints` ask for.
+fn meets<C>(
+  claims: &JWTClaims<C>,
+  constraints: &super::VerifyConstraints,
+) -> Result<(), &'static str> {
+  if let Some(expected) = &constraints.issuer
+    && claims.issuer.as_deref() != Some(expected.as_str())
+  {
+    return Err("issuer mismatch");
+  }
+  if let Some(expected) = &constraints.audience
+    && !match &claims.audiences {
+      Some(Audiences::AsString(audience)) => audience == expected,
+      Some(Audiences::AsSet(audiences)) => audiences.contains(expected),
+      None => false,
+    }
+  {
+    return Err("audience mismatch");
+  }
+  Ok(())
 }
 
 impl<C> super::JwtVerifier for MultiKeyVerifier<C>
@@ -154,30 +191,23 @@ where
   type Error = String;
 
   fn verify(&self, token: &str) -> Result<Self::Claims, Self::Error> {
+    // The check refuses a token of another algorithm, so with one key nothing has to be chosen.
+    if self.keys_by_alg.len() == 1
+      && !self.keys_by_kid.used.load(Ordering::Acquire)
+      && let Some(key) = self.keys_by_alg.values().next()
+    {
+      return self.check(token, key);
+    }
     let meta = ::jwt_simple::token::Token::decode_metadata(token)
       .map_err(|e| format!("Cannot decode JWT header: {e}"))?;
-
+    let by_kid =
+      (meta.key_id()).and_then(|kid| self.keys_by_kid.keys.peek_with(kid, |_, key| key.clone()));
     let alg = meta.algorithm();
-    let kid = meta.key_id();
-
-    let key = if let Some(kid) = kid {
-      let kid_map = self.keys_by_kid.read();
-      kid_map.get(kid).cloned()
-    } else {
-      None
-    };
-    let key = match key {
-      Some(k) => k,
-      None => self
-        .keys_by_alg
-        .get(alg)
-        .cloned()
-        .ok_or_else(|| format!("Algorithm {alg} not allowed"))?,
-    };
-
-    key
-      .verify_token::<C>(token, self.options())
-      .map_err(|e| e.to_string())
+    let key = by_kid
+      .as_ref()
+      .or_else(|| self.keys_by_alg.get(alg))
+      .ok_or_else(|| format!("Algorithm {alg} not allowed"))?;
+    self.check(token, key)
   }
 
   fn verify_with_key(
@@ -192,9 +222,7 @@ where
       if algorithm != key.algorithm || !self.allowed_algorithms.contains(algorithm) {
         return Err("algorithm not allowed".into());
       }
-      super::provider_key::decode(algorithm, &key.bytes)?
-        .verify_token::<C>(token, self.options())
-        .map_err(|error| error.to_string())
+      self.check(token, &super::provider_key::decode(algorithm, &key.bytes)?)
     })())
   }
 
@@ -207,25 +235,6 @@ where
     claims: &Self::Claims,
     constraints: &super::VerifyConstraints,
   ) -> Result<(), super::ConstraintsNotSupported> {
-    if let Some(expected) = &constraints.issuer
-      && claims.issuer.as_deref() != Some(expected.as_str())
-    {
-      return Err(super::ConstraintsNotSupported {
-        reason: "issuer mismatch",
-      });
-    }
-    if let Some(expected) = &constraints.audience {
-      let mut allowed = std::collections::HashSet::new();
-      allowed.insert(expected.clone());
-      match &claims.audiences {
-        Some(a) if a.contains(&allowed) => {}
-        _ => {
-          return Err(super::ConstraintsNotSupported {
-            reason: "audience mismatch",
-          });
-        }
-      }
-    }
-    Ok(())
+    meets(claims, constraints).map_err(|reason| super::ConstraintsNotSupported { reason })
   }
 }

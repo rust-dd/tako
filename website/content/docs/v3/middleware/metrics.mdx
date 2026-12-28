@@ -23,6 +23,10 @@ connections with Tako's signals. A timed-out request counts with the status of
 its timeout answer, 504 by default. A request whose handler panics, or whose
 client leaves before the answer is ready, is not counted.
 
+Requests are labelled with method, route template and status. A request no route
+matched has the route `unmatched`, and its method is `_OTHER` unless it is a
+standard one, so clients cannot create series by making up names.
+
 Two backends ship behind feature flags, each with a config type that installs
 the plugin and wires up the export path in one call.
 

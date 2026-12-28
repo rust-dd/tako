@@ -109,7 +109,8 @@ let dynamic = ApiKeyAuth::with_verify(|key| {
 library, or enable the `jwt-simple` cargo feature for the bundled
 `MultiKeyVerifier` (HMAC, RSA, RSA-PSS, ECDSA, EdDSA, BLAKE2b). On success the
 decoded claims are inserted into the request extensions, where a handler can
-read them. `wrap` turns the `JwtAuth` configuration into a `JwtLayer`.
+read them. It runs as a [hook](/docs/v3/middleware#hooks) unless it has to wait
+for a key provider or an introspection.
 
 ```rust
 use tako::middleware::jwt_auth::{JwtAuth, VerifyConstraints};

@@ -1,6 +1,7 @@
 //! [`ConnInfo`], which every transport adds to request extensions next to its own entries,
 //! such as `SocketAddr` or [`UnixPeerAddr`].
 
+use std::fmt;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 
@@ -21,6 +22,18 @@ impl PeerAddr {
     match self {
       PeerAddr::Ip(addr) => Some(addr),
       _ => None,
+    }
+  }
+}
+
+/// `203.0.113.9:4711`, `unix:/run/app.sock`, or `unix:?` for an unnamed socket.
+impl fmt::Display for PeerAddr {
+  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    match self {
+      PeerAddr::Ip(addr) => addr.fmt(f),
+      PeerAddr::Unix(Some(path)) => write!(f, "unix:{}", path.display()),
+      PeerAddr::Unix(None) => f.write_str("unix:?"),
+      PeerAddr::Other(name) => f.write_str(name),
     }
   }
 }
