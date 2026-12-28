@@ -321,8 +321,8 @@ where
   fn respond(&mut self, id: u32, response: Response) {
     let (parts, body) = response.into_parts();
     let end_stream = body.is_end_stream();
-    let date = (!parts.headers.contains_key(DATE))
-      .then(|| (&b"date"[..], self.date.get().as_bytes(), false));
+    let date =
+      (!parts.headers.contains_key(DATE)).then(|| (&b"date"[..], &self.date.get()[..], false));
     let sent = self.engine.send_headers(
       id,
       parts.status.as_u16(),

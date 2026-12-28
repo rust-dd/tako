@@ -77,14 +77,14 @@ impl Responder for &'static str {
   fn into_response(self) -> Response {
     content_response(
       TakoBody::from(Bytes::from_static(self.as_bytes())),
-      "text/plain; charset=utf-8",
+      TEXT_PLAIN,
     )
   }
 }
 
 impl Responder for String {
   fn into_response(self) -> Response {
-    content_response(TakoBody::from(self), "text/plain; charset=utf-8")
+    content_response(TakoBody::from(self), TEXT_PLAIN)
   }
 }
 
@@ -110,13 +110,13 @@ impl<R: Responder> Responder for (StatusCode, R) {
 
 impl Responder for Bytes {
   fn into_response(self) -> Response {
-    content_response(TakoBody::from(self), "application/octet-stream")
+    content_response(TakoBody::from(self), OCTET_STREAM)
   }
 }
 
 impl Responder for Vec<u8> {
   fn into_response(self) -> Response {
-    content_response(TakoBody::from(self), "application/octet-stream")
+    content_response(TakoBody::from(self), OCTET_STREAM)
   }
 }
 
@@ -249,11 +249,14 @@ pub(crate) fn new_response(body: TakoBody) -> Response {
   response
 }
 
-fn content_response(body: TakoBody, content_type: &'static str) -> Response {
+// Constants, so `from_static` checks the bytes once at compile time instead of on every answer.
+const TEXT_PLAIN: HeaderValue = HeaderValue::from_static("text/plain; charset=utf-8");
+const OCTET_STREAM: HeaderValue = HeaderValue::from_static("application/octet-stream");
+
+fn content_response(body: TakoBody, content_type: HeaderValue) -> Response {
   let mut response = new_response(body);
-  response.headers_mut().insert(
-    http::header::CONTENT_TYPE,
-    HeaderValue::from_static(content_type),
-  );
+  response
+    .headers_mut()
+    .insert(http::header::CONTENT_TYPE, content_type);
   response
 }

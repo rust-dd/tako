@@ -14,6 +14,10 @@ pub struct ResponseHead<'a> {
 impl<'a> ResponseHead<'a> {
   /// Starts the head with `HTTP/1.x <code> <reason>\r\n`.
   pub fn new(out: &'a mut BytesMut, version: Version, code: u16, reason: &str) -> Self {
+    if version == Version::Http11 && code == 200 && reason == "OK" {
+      out.put_slice(b"HTTP/1.1 200 OK\r\n");
+      return Self { out };
+    }
     out.put_slice(match version {
       Version::Http10 => b"HTTP/1.0 ",
       Version::Http11 => b"HTTP/1.1 ",
@@ -35,18 +39,26 @@ impl<'a> ResponseHead<'a> {
   }
 
   pub fn content_length(&mut self, len: u64) {
-    let mut digits = [0u8; 20];
-    let mut at = digits.len();
+    // The whole buffer goes out and is cut back after: a copy of fixed size is a few stores.
+    let mut line = *b"content-length: 00000000000000000000\r\n";
+    let digits = len.checked_ilog10().unwrap_or(0) as usize + 1;
+    let end = 16 + digits;
     let mut rest = len;
-    loop {
-      at -= 1;
-      digits[at] = b'0' + (rest % 10) as u8;
+    for at in (16..end).rev() {
+      line[at] = b'0' + (rest % 10) as u8;
       rest /= 10;
-      if rest == 0 {
-        break;
-      }
     }
-    self.field(b"content-length", &digits[at..]);
+    line[end..end + 2].copy_from_slice(b"\r\n");
+    let start = self.out.len();
+    self.out.put_slice(&line);
+    self.out.truncate(start + end + 2);
+  }
+
+  /// Writes the `date` field; an IMF-fixdate is always 29 bytes long.
+  pub fn date(&mut self, value: &[u8; 29]) {
+    let mut line = *b"date: Thu, 01 Jan 1970 00:00:00 GMT\r\n";
+    line[6..35].copy_from_slice(value);
+    self.out.put_slice(&line);
   }
 
   pub fn finish(self) {

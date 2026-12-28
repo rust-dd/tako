@@ -191,6 +191,9 @@ where
   }
 }
 
+/// A constant, so its bytes are checked at compile time rather than on every answer.
+const JSON: HeaderValue = HeaderValue::from_static("application/json");
+
 thread_local! {
   // Recent body sizes on this thread, so serialization rarely regrows its buffer.
   static JSON_SIZE_HINT: std::cell::Cell<usize> = const { std::cell::Cell::new(128) };
@@ -217,10 +220,7 @@ where
       Ok(()) => {
         JSON_SIZE_HINT.set(next_size_hint(hint, buf.len()));
         let mut res = crate::responder::new_response(TakoBody::from(buf));
-        res.headers_mut().insert(
-          http::header::CONTENT_TYPE,
-          HeaderValue::from_static(mime::APPLICATION_JSON.as_ref()),
-        );
+        res.headers_mut().insert(http::header::CONTENT_TYPE, JSON);
         res
       }
       Err(err) => {

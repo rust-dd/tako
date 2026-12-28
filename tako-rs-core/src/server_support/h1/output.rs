@@ -1,7 +1,10 @@
 use std::io;
+use std::pin::Pin;
 use std::task::Context;
 use std::task::Poll;
+use std::task::ready;
 
+use bytes::Buf;
 use bytes::BufMut;
 use bytes::Bytes;
 use bytes::BytesMut;
@@ -19,6 +22,8 @@ const COPY_LIMIT: usize = 2048;
 pub(super) struct Output {
   buf: BytesMut,
   writer: Writer,
+  /// Bytes went out of `buf` itself since the socket was last flushed.
+  unflushed: bool,
 }
 
 impl Output {
@@ -26,6 +31,7 @@ impl Output {
     Self {
       buf: BytesMut::with_capacity(8 << 10),
       writer: Writer::default(),
+      unflushed: false,
     }
   }
 
@@ -43,7 +49,7 @@ impl Output {
   }
 
   pub(super) fn is_idle(&self) -> bool {
-    self.buf.is_empty() && self.writer.is_idle()
+    self.buf.is_empty() && !self.unflushed && self.writer.is_idle()
   }
 
   /// Writes one piece of body; `false` when it ran past the declared length.
@@ -76,8 +82,31 @@ impl Output {
     io: &mut S,
     cx: &mut Context<'_>,
   ) -> Poll<io::Result<bool>> {
-    self.flush();
-    self.writer.poll_write(io, cx)
+    if !self.writer.is_idle() {
+      self.flush();
+      return self.writer.poll_write(io, cx);
+    }
+    // With nothing queued the buffer goes out in place: splitting it off would share it, and
+    // every later response would pay for the reference count.
+    let mut wrote = false;
+    while !self.buf.is_empty() {
+      let written = match Pin::new(&mut *io).poll_write(cx, &self.buf) {
+        Poll::Ready(result) => result?,
+        Poll::Pending if wrote => return Poll::Ready(Ok(true)),
+        Poll::Pending => return Poll::Pending,
+      };
+      if written == 0 {
+        return Poll::Ready(Err(io::ErrorKind::WriteZero.into()));
+      }
+      self.buf.advance(written);
+      wrote = true;
+      self.unflushed = true;
+    }
+    if self.unflushed {
+      ready!(Pin::new(io).poll_flush(cx))?;
+      self.unflushed = false;
+    }
+    Poll::Ready(Ok(wrote))
   }
 
   fn emit(&mut self, data: Bytes) {

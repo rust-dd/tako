@@ -80,7 +80,7 @@ impl Exchange {
       }
     }
     if !dated {
-      head.field(b"date", date.get().as_bytes());
+      head.date(date.get());
     }
     if connection.is_none() {
       match (self.version, keep_alive) {
@@ -95,13 +95,13 @@ impl Exchange {
 }
 
 /// The answer to a head that cannot be served; the connection closes after it.
-pub(super) fn rejection(out: &mut BytesMut, error: h1::Error, date: &HeaderValue) {
+pub(super) fn rejection(out: &mut BytesMut, error: h1::Error, date: &[u8; 29]) {
   let status = StatusCode::from_u16(error.status()).unwrap_or(StatusCode::BAD_REQUEST);
   let reason = status.canonical_reason().unwrap_or("");
   let mut head = ResponseHead::new(out, h1::Version::Http11, status.as_u16(), reason);
   head.field(b"content-length", b"0");
   head.field(b"connection", b"close");
-  head.field(b"date", date.as_bytes());
+  head.date(date);
   head.finish();
 }
 

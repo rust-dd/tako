@@ -51,8 +51,8 @@ const RESPONSE_BUFFER: usize = 256 << 10;
 const PIPELINE_BUFFER: usize = 16 << 10;
 /// Pipelined requests answered before their responses are written.
 const PIPELINE_BATCH: usize = 64;
-/// A `content-length` body up to this size that is already buffered goes to the handler whole.
-const WHOLE_BODY: u64 = 64 << 10;
+/// A body up to this size that is already buffered goes to the handler whole.
+const WHOLE_BODY: usize = 64 << 10;
 
 const HANDLER: &str = "HTTP/1.1 request handler";
 const BODY: &str = "HTTP/1.1 response body";
@@ -198,7 +198,7 @@ where
           return progress;
         }
         match h1::RequestHead::parse(&mut self.read, &self.limits) {
-          Ok(Some(head)) => self.begin(head),
+          Ok(Some(ref head)) => self.begin(head),
           Ok(None) => {
             self.want_input(true);
             return progress;
@@ -220,7 +220,7 @@ where
     progress
   }
 
-  fn begin(&mut self, head: h1::RequestHead) {
+  fn begin(&mut self, head: &h1::RequestHead) {
     if let Some(idle) = &mut self.idle {
       idle.touch();
     }
@@ -232,27 +232,17 @@ where
     let upgrade = head.upgrade;
     let body = match head.framing {
       h1::Framing::None => TakoBody::empty(),
-      // A body that came in with its head needs neither a channel nor a `100 Continue`.
-      h1::Framing::Length(len) if len <= WHOLE_BODY && self.read.len() as u64 >= len => {
-        TakoBody::from(self.read.split_to(len as usize).freeze())
-      }
       framing => {
-        if head.expect_continue {
-          self
-            .output
-            .buf()
-            .put_slice(b"HTTP/1.1 100 Continue\r\n\r\n");
+        let mut decoder = BodyDecoder::new(framing, self.limits);
+        // A body that came in with its head needs neither a channel nor a `100 Continue`.
+        if let Some(data) = decoder.decode_buffered(&mut self.read, WHOLE_BODY) {
+          TakoBody::from(data)
+        } else {
+          self.channel(decoder, head.expect_continue)
         }
-        let (sender, body) = TakoBody::channel();
-        self.upload = Upload::Feeding {
-          decoder: BodyDecoder::new(framing, self.limits),
-          sender,
-          queued: 0,
-        };
-        body
       }
     };
-    let Some(mut request) = request::build(&head, body) else {
+    let Some(mut request) = request::build(head, body) else {
       self.upload = Upload::Done;
       self.reject(h1::Error::Malformed);
       return;
@@ -276,6 +266,23 @@ where
     let start = &mut self.start;
     // A panic leaves the slot empty, which `drive` answers.
     let _ = guard::catch(HANDLER, || handler.set(Some(start(request))));
+  }
+
+  /// A body still on its way in, fed to the handler as it arrives.
+  fn channel(&mut self, decoder: BodyDecoder, expect_continue: bool) -> TakoBody {
+    if expect_continue {
+      self
+        .output
+        .buf()
+        .put_slice(b"HTTP/1.1 100 Continue\r\n\r\n");
+    }
+    let (sender, body) = TakoBody::channel();
+    self.upload = Upload::Feeding {
+      decoder,
+      sender,
+      queued: 0,
+    };
+    body
   }
 
   /// Answers a head that cannot be served, then closes.

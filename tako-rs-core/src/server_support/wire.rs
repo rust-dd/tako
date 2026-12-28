@@ -18,13 +18,12 @@ use std::time::Duration;
 use bytes::Buf;
 use bytes::Bytes;
 use bytes::BytesMut;
-use http::HeaderValue;
 use parking_lot::Mutex;
 use tokio::io::AsyncRead;
 use tokio::io::AsyncWrite;
 use tokio::io::ReadBuf;
 
-use super::http_date;
+use super::date::http_date_bytes;
 
 /// Bytes waiting for the socket before a connection stops reading.
 #[cfg(feature = "http2")]
@@ -232,15 +231,15 @@ impl Idle {
 
 /// One `Date` value per poll: reading the clock can be a syscall on virtual machines.
 #[derive(Debug, Default)]
-pub(crate) struct PollDate(Option<HeaderValue>);
+pub(crate) struct PollDate(Option<[u8; 29]>);
 
 impl PollDate {
   pub(crate) fn reset(&mut self) {
     self.0 = None;
   }
 
-  pub(crate) fn get(&mut self) -> &HeaderValue {
-    self.0.get_or_insert_with(http_date)
+  pub(crate) fn get(&mut self) -> &[u8; 29] {
+    self.0.get_or_insert_with(http_date_bytes)
   }
 }
 
