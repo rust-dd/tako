@@ -6,6 +6,7 @@ use std::io;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use compio::driver::ToSharedFd;
 use compio::io::AsyncRead;
 use compio::io::AsyncWrite;
 use compio::io::util::Splittable;
@@ -28,9 +29,24 @@ mod http;
 mod socket;
 pub(crate) use http::HttpServing;
 
+/// A compio socket that HTTP can be served on.
+pub(crate) trait Stream:
+  AsyncRead
+  + AsyncWrite
+  + Splittable<
+    ReadHalf: AsyncRead + Unpin + 'static,
+    WriteHalf: AsyncWrite + ToSharedFd<socket2::Socket> + Unpin + 'static,
+  > + 'static
+{
+}
+
+impl Stream for compio::net::TcpStream {}
+#[cfg(unix)]
+impl Stream for compio::net::UnixStream {}
+
 /// A compio listener the accept loop can drive.
 pub(crate) trait Listener {
-  type Stream: Splittable + AsyncRead + AsyncWrite + 'static;
+  type Stream: Stream;
   /// Held for as long as the connection lives, such as a per-core balancer slot.
   type Guard: Send + 'static;
 

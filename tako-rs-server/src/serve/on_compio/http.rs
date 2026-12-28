@@ -5,9 +5,6 @@ use std::io;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use compio::io::AsyncRead;
-use compio::io::AsyncWrite;
-use compio::io::util::Splittable;
 #[cfg(feature = "proxy-protocol")]
 use futures_util::future::Either;
 use tako_rs_core::router::Mode;
@@ -18,6 +15,7 @@ use tako_rs_core::signals::transport as signal_tx;
 use tokio_util::sync::CancellationToken;
 
 use super::Serving;
+use super::Stream;
 use super::socket::Socket;
 use crate::ServerConfig;
 use crate::serve::Peer;
@@ -27,10 +25,6 @@ use crate::serve::Service;
 use crate::serve::Settings;
 use crate::serve::Wire;
 use crate::serve::serve_http;
-
-/// The most plaintext one TLS record holds.
-#[cfg(feature = "tls")]
-const RECORD: usize = 16 << 10;
 
 /// What every HTTP connection of one listener shares.
 pub(crate) struct HttpServing<M: Mode> {
@@ -44,12 +38,7 @@ pub(crate) struct HttpServing<M: Mode> {
   cancel: CancellationToken,
 }
 
-impl<S, M: Mode> Serving<S> for Rc<HttpServing<M>>
-where
-  S: Splittable + AsyncRead + AsyncWrite + 'static,
-  S::ReadHalf: AsyncRead + Unpin,
-  S::WriteHalf: AsyncWrite + Unpin,
-{
+impl<S: Stream, M: Mode> Serving<S> for Rc<HttpServing<M>> {
   fn name(&self) -> &'static str {
     self.protocol.name()
   }
@@ -65,7 +54,12 @@ where
     peer: Peer,
     lease: G,
   ) -> impl Future<Output = ()> + 'static {
-    Rc::clone(self).connection(stream, peer, lease)
+    let serving = Rc::clone(self);
+    async move {
+      if let Err(err) = serving.connection(stream, peer, lease).await {
+        tracing::debug!("connection failed: {err}");
+      }
+    }
   }
 
   fn stop(&self) {
@@ -114,19 +108,18 @@ impl<M: Mode> HttpServing<M> {
     #[cfg_attr(not(feature = "proxy-protocol"), allow(unused_mut))] mut stream: S,
     peer: Peer,
     lease: G,
-  ) where
-    S: Splittable + AsyncRead + AsyncWrite + 'static,
-    S::ReadHalf: AsyncRead + Unpin,
-    S::WriteHalf: AsyncWrite + Unpin,
+  ) -> io::Result<()>
+  where
+    S: Stream,
     G: Send + 'static,
   {
-    let result = match &self.protocol {
+    match &self.protocol {
       Protocol::Http1 => self.plain(stream, Wire::Http1, peer, lease).await,
       #[cfg(feature = "http2")]
       Protocol::Http => {
-        let mut io = Leased::new(Socket::new(stream), lease);
+        let mut io = Leased::new(Socket::new(stream)?, lease);
         let Some((wire, prefix)) = crate::serve::sniff_http(&mut io, &self.settings).await else {
-          return;
+          return Ok(());
         };
         self
           .served(crate::serve::sniff::Prefixed::new(prefix, io), wire, peer)
@@ -140,7 +133,7 @@ impl<M: Mode> HttpServing<M> {
       #[cfg(feature = "proxy-protocol")]
       Protocol::ProxyHttp1 => {
         let Peer::Tcp(proxy) = peer else {
-          return;
+          return Ok(());
         };
         let header = {
           let read = std::pin::pin!(compio::time::timeout(
@@ -149,15 +142,15 @@ impl<M: Mode> HttpServing<M> {
           ));
           let cancelled = std::pin::pin!(self.cancel.cancelled());
           match futures_util::future::select(cancelled, read).await {
-            Either::Left(_) => return,
+            Either::Left(_) => return Ok(()),
             Either::Right((Ok(Ok(header)), _)) => header,
             Either::Right((Ok(Err(err)), _)) => {
               tracing::warn!("invalid PROXY protocol header from {proxy}: {err}");
-              return;
+              return Ok(());
             }
             Either::Right((Err(_), _)) => {
               tracing::warn!("PROXY protocol header from {proxy} timed out");
-              return;
+              return Ok(());
             }
           }
         };
@@ -165,7 +158,7 @@ impl<M: Mode> HttpServing<M> {
           header: Box::new(header),
           proxy,
         };
-        let io = Leased::new(Socket::new(stream), lease);
+        let io = Leased::new(Socket::new(stream)?, lease);
         serve_http(
           io,
           Wire::Http1,
@@ -176,20 +169,15 @@ impl<M: Mode> HttpServing<M> {
         )
         .await
       }
-    };
-    if let Err(err) = result {
-      tracing::debug!("connection failed: {err}");
     }
   }
 
   async fn plain<S, G>(&self, stream: S, wire: Wire, peer: Peer, lease: G) -> io::Result<()>
   where
-    S: Splittable + AsyncRead + AsyncWrite + 'static,
-    S::ReadHalf: AsyncRead + Unpin,
-    S::WriteHalf: AsyncWrite + Unpin,
+    S: Stream,
     G: Send + 'static,
   {
-    let io = Leased::new(Socket::new(stream), lease);
+    let io = Leased::new(Socket::new(stream)?, lease);
     self.served(io, wire, peer).await
   }
 
@@ -223,20 +211,16 @@ impl<M: Mode> HttpServing<M> {
   #[cfg(feature = "tls")]
   async fn tls<S, G>(&self, stream: S, peer: Peer, lease: G) -> io::Result<()>
   where
-    S: Splittable + AsyncRead + AsyncWrite + 'static,
-    S::ReadHalf: AsyncRead + Unpin,
-    S::WriteHalf: AsyncWrite + Unpin,
+    S: Stream,
     G: Send + 'static,
   {
     let Some(acceptor) = &self.acceptor else {
       return Ok(());
     };
-    let io = Leased::new(Socket::new(stream), lease);
-    // The socket gathers the records of one write, so the session only needs room for one.
-    let prepare = |session: &mut rustls::ServerConnection| session.set_buffer_limit(Some(RECORD));
+    let io = Leased::new(Socket::new(stream)?, lease);
     let timeout = self.settings.tls_handshake_timeout;
     let Some((stream, tls)) =
-      crate::serve::tls::handshake(acceptor, io, prepare, timeout, &self.cancel).await
+      crate::serve::tls::handshake(acceptor, io, timeout, &self.cancel).await
     else {
       return Ok(());
     };

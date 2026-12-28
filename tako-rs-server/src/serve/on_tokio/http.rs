@@ -211,7 +211,7 @@ impl<M: Mode> HttpServing<M> {
     };
     let timeout = self.settings.tls_handshake_timeout;
     let Some((stream, tls)) =
-      crate::serve::tls::handshake(acceptor, io, |_| (), timeout, &self.cancel).await
+      crate::serve::tls::handshake(acceptor, io, timeout, &self.cancel).await
     else {
       return Ok(());
     };
