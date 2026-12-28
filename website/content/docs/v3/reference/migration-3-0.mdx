@@ -159,6 +159,7 @@ Server::builder()
 | `PerThreadConfig::{drain_timeout, header_read_timeout, max_connections}` | `ServerConfig` fields, through `.config(config)` |
 | `PerThreadHandle`, `PerThreadReadiness` | `ServerHandle`: `workers()`, `result()`, `wait()` |
 | `PerThreadError`, `PerThreadErrorKind` | `tako::server::WorkerError`, `WorkerErrorKind`, inside `ServerError` |
+| `ServerError::source()` for the error inside | `ServerError::downcast_ref`; `source()` is the cause of that error |
 | `serve_tls_with_rustls_config(listener, router, config, ..)`, custom ALPN | `.listen(Tls(TlsCert::rustls(config)), addr)`, which uses the config unchanged |
 | `bind_with_port_fallback(addr).await` returning a Tokio listener | `bind_with_port_fallback(addr)` returning a `std::net::TcpListener`, passed to `listen` |
 | `ListenFds::tcp_listener(i)`, `unix_listener(i)` returning Tokio listeners | the same methods returning `std::net::TcpListener` and `std::os::unix::net::UnixListener`, passed to `listen` |
