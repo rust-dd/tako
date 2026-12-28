@@ -9,6 +9,7 @@ use serde::Serialize;
 
 use crate::body::TakoBody;
 use crate::responder::Responder;
+use crate::responder::new_response;
 use crate::types::Response;
 
 /// Media type for RFC 7807 problem details.
@@ -79,7 +80,7 @@ impl Responder for Problem {
   fn into_response(self) -> Response {
     let status = StatusCode::from_u16(self.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
     let body = serde_json::to_vec(&self).unwrap_or_else(|_| b"{}".to_vec());
-    let mut res = Response::new(TakoBody::from(body));
+    let mut res = new_response(TakoBody::from(body));
     *res.status_mut() = status;
     res.headers_mut().insert(
       http::header::CONTENT_TYPE,

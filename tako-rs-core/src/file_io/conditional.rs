@@ -8,7 +8,7 @@ use http::header;
 
 use super::date::format_http_date;
 use super::date::parse_http_date;
-use crate::body::TakoBody;
+use crate::responder::Responder;
 use crate::types::Response;
 
 /// GET preconditions: 412 when `If-Match` or `If-Unmodified-Since` fails, 304 on a cache hit,
@@ -35,13 +35,13 @@ pub fn evaluate_conditional_for_method(
     .map(|d| d.as_secs());
   if headers.contains_key(header::IF_MATCH) {
     if !matches(headers, header::IF_MATCH, etag, true) {
-      return Some(empty(StatusCode::PRECONDITION_FAILED));
+      return Some(StatusCode::PRECONDITION_FAILED.into_response());
     }
   } else if let (Some(since), Some(modified)) =
     (date(headers, header::IF_UNMODIFIED_SINCE), modified_secs)
     && modified > since
   {
-    return Some(empty(StatusCode::PRECONDITION_FAILED));
+    return Some(StatusCode::PRECONDITION_FAILED.into_response());
   }
   let unchanged = if headers.contains_key(header::IF_NONE_MATCH) {
     matches(headers, header::IF_NONE_MATCH, etag, false)
@@ -55,9 +55,9 @@ pub fn evaluate_conditional_for_method(
     return None;
   }
   if !safe {
-    return Some(empty(StatusCode::PRECONDITION_FAILED));
+    return Some(StatusCode::PRECONDITION_FAILED.into_response());
   }
-  let mut response = empty(StatusCode::NOT_MODIFIED);
+  let mut response = StatusCode::NOT_MODIFIED.into_response();
   if let Some(etag) = etag.and_then(|s| s.parse().ok()) {
     response.headers_mut().insert(header::ETAG, etag);
   }
@@ -113,12 +113,6 @@ pub(crate) fn etag_match(mut list: &str, value: &str, strong: bool) -> bool {
     list = remaining.strip_prefix(',').unwrap_or(remaining);
   }
   false
-}
-
-fn empty(status: StatusCode) -> Response {
-  let mut response = Response::new(TakoBody::empty());
-  *response.status_mut() = status;
-  response
 }
 
 #[cfg(test)]

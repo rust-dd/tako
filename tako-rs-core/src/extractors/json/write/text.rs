@@ -3,6 +3,7 @@
 use serde_json::ser::CompactFormatter;
 use serde_json::ser::Formatter;
 
+use super::escape::escaped;
 use super::infallible;
 
 const ONES: u64 = u64::from_ne_bytes([1; 8]);
@@ -87,16 +88,11 @@ fn copy(out: &mut Vec<u8>, bytes: &[u8]) {
 #[inline(always)]
 pub(super) fn string(out: &mut Vec<u8>, s: &str) {
   let bytes = s.as_bytes();
-  if any_escape(bytes) {
-    out.push(b'"');
-    escaped(out, bytes);
-    out.push(b'"');
-  } else if bytes.len() < 16 {
+  if bytes.len() < 16 && !any_escape(bytes) {
     quoted(out, bytes);
   } else {
-    out.reserve(bytes.len() + 2);
     out.push(b'"');
-    out.extend_from_slice(bytes);
+    escaped(out, bytes);
     out.push(b'"');
   }
 }
@@ -142,40 +138,11 @@ fn quoted(out: &mut Vec<u8>, bytes: &[u8]) {
 #[inline]
 pub(super) fn contents(out: &mut Vec<u8>, s: &str) {
   let bytes = s.as_bytes();
-  if any_escape(bytes) {
-    escaped(out, bytes);
-  } else {
+  if bytes.len() < 16 && !any_escape(bytes) {
     copy(out, bytes);
+  } else {
+    escaped(out, bytes);
   }
-}
-
-/// Escapes as `serde_json` does: short forms where JSON has them, `\u00xx` for other controls.
-#[cold]
-fn escaped(out: &mut Vec<u8>, bytes: &[u8]) {
-  const HEX: &[u8; 16] = b"0123456789abcdef";
-  let mut start = 0;
-  for (index, &byte) in bytes.iter().enumerate() {
-    let short: &[u8] = match byte {
-      b'"' => b"\\\"",
-      b'\\' => b"\\\\",
-      b'\n' => b"\\n",
-      b'\r' => b"\\r",
-      b'\t' => b"\\t",
-      0x08 => b"\\b",
-      0x0c => b"\\f",
-      0..0x20 => b"",
-      _ => continue,
-    };
-    out.extend_from_slice(&bytes[start..index]);
-    if short.is_empty() {
-      let hex = [HEX[usize::from(byte >> 4)], HEX[usize::from(byte & 15)]];
-      out.extend_from_slice(&[b'\\', b'u', b'0', b'0', hex[0], hex[1]]);
-    } else {
-      out.extend_from_slice(short);
-    }
-    start = index + 1;
-  }
-  out.extend_from_slice(&bytes[start..]);
 }
 
 /// Two digits for each number below 100.

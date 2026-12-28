@@ -1,6 +1,5 @@
 use http::HeaderMap;
 
-use crate::body::TakoBody;
 use crate::responder::Responder;
 use crate::types::Response;
 
@@ -66,7 +65,7 @@ const GRPC_STATUS: http::HeaderName = http::HeaderName::from_static("grpc-status
 const GRPC_MESSAGE: http::HeaderName = http::HeaderName::from_static("grpc-message");
 
 pub(crate) fn build_grpc_error_response(status: GrpcStatusCode, message: &str) -> Response {
-  let mut resp = Response::new(TakoBody::empty());
+  let mut resp = ().into_response();
   resp.headers_mut().insert(
     http::header::CONTENT_TYPE,
     http::HeaderValue::from_static("application/grpc"),

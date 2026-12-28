@@ -6,12 +6,12 @@ use std::net::SocketAddr;
 
 use http::StatusCode;
 use ipnet::IpNet;
-use tako_rs_core::body::TakoBody;
 use tako_rs_core::conn_info::ConnInfo;
 use tako_rs_core::conn_info::PeerAddr;
 use tako_rs_core::extractors::Entries;
 use tako_rs_core::middleware::After;
 use tako_rs_core::middleware::Hook;
+use tako_rs_core::responder::Responder;
 use tako_rs_core::router::Mode;
 use tako_rs_core::types::Request;
 use tako_rs_core::types::Response;
@@ -108,9 +108,7 @@ impl<M: Mode> Hook<M> for IpFilter {
 
   fn before(&self, req: &mut Request) -> Result<(), Response> {
     if self.rejects(peer_ip(req)) {
-      let mut response = Response::new(TakoBody::empty());
-      *response.status_mut() = self.status;
-      return Err(response);
+      return Err(self.status.into_response());
     }
     Ok(())
   }

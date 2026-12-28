@@ -17,6 +17,7 @@ use super::range::RequestedRange;
 use super::range::requested_range;
 use super::range::unsatisfiable;
 use crate::body::TakoBody;
+use crate::responder::Responder;
 use crate::types::Response;
 
 /// Size, validators and type of one version of a file.
@@ -129,8 +130,7 @@ pub(crate) async fn respond(
         RequestedRange::Full => (0, meta.size, StatusCode::OK),
         RequestedRange::Partial { start, length } => (start, length, StatusCode::PARTIAL_CONTENT),
       };
-      let mut response = Response::new(TakoBody::empty());
-      *response.status_mut() = status;
+      let mut response = status.into_response();
       response
         .headers_mut()
         .insert(header::CONTENT_LENGTH, length.into());

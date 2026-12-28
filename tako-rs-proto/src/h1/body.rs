@@ -149,7 +149,8 @@ impl BodyDecoder {
           let Some(line) = self.line(buf)? else {
             return Ok(Decoded::NeedMore);
           };
-          let size = chunk_size(&line)?;
+          let size = chunk_size(&buf[..line])?;
+          buf.advance(line + 2);
           self.state = if size == 0 {
             State::Trailers
           } else {
@@ -171,8 +172,8 @@ impl BodyDecoder {
     }
   }
 
-  /// One CRLF-terminated line, without its terminator; a bare LF is rejected.
-  fn line(&self, buf: &mut BytesMut) -> Result<Option<Bytes>, Error> {
+  /// The length of the line `buf` starts with, without its CRLF; a bare LF is rejected.
+  fn line(&self, buf: &[u8]) -> Result<Option<usize>, Error> {
     let Some(end) = buf.iter().position(|&byte| byte == b'\n') else {
       return if buf.len() > self.limits.max_chunk_line {
         Err(Error::TooLarge)
@@ -186,8 +187,7 @@ impl BodyDecoder {
     if end == 0 || buf[end - 1] != b'\r' {
       return Err(Error::Malformed);
     }
-    let line = buf.split_to(end + 1).freeze();
-    Ok(Some(line.slice(..end - 1)))
+    Ok(Some(end - 1))
   }
 
   fn trailers(&mut self, buf: &mut BytesMut) -> Result<Decoded, Error> {

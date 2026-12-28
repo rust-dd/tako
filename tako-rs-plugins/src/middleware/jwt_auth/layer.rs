@@ -5,6 +5,7 @@ use std::sync::Arc;
 use http::HeaderValue;
 use http::StatusCode;
 use http::header::AUTHORIZATION;
+use http::header::WWW_AUTHENTICATE;
 use tako_rs_core::extractors::Entries;
 use tako_rs_core::middleware::After;
 use tako_rs_core::middleware::Hook;
@@ -89,17 +90,17 @@ impl<V: JwtVerifier> Checks<V> {
   #[allow(clippy::result_large_err, reason = "the answer is moved once")]
   fn admit(&self, claims: Option<V::Claims>, req: &mut Request) -> Result<(), Response> {
     let Some(claims) = claims else {
-      return Err(unauthorized());
+      return Err(unauthorized("Invalid token"));
     };
     if let Err(e) = (self.verifier).validate_constraints(&claims, &self.constraints) {
       tracing::debug!(error = %e, "JWT constraints rejected");
-      return Err(unauthorized());
+      return Err(unauthorized("Invalid token"));
     }
     if let Some((list, extractor)) = &self.revocation
       && let Some(jti) = extractor(&claims)
       && list.is_revoked(&jti)
     {
-      return Err((StatusCode::UNAUTHORIZED, "token revoked").into_response());
+      return Err(unauthorized("token revoked"));
     }
     req.extensions_mut().insert(claims);
     Ok(())
@@ -112,11 +113,12 @@ fn bearer(header: &HeaderValue) -> Option<&str> {
 }
 
 fn missing() -> Response {
-  (
-    StatusCode::UNAUTHORIZED,
-    "Missing or invalid Authorization header",
-  )
-    .into_response()
+  unauthorized("Missing or invalid Authorization header")
+}
+
+fn unauthorized(body: &'static str) -> Response {
+  let challenge = [(WWW_AUTHENTICATE, HeaderValue::from_static("Bearer"))];
+  (StatusCode::UNAUTHORIZED, challenge, body).into_response()
 }
 
 impl<M: Mode, V: JwtVerifier> Hook<M> for Checks<V> {
@@ -207,17 +209,9 @@ impl<V: JwtVerifier, M: Mode> Middleware<M> for JwtLayer<V> {
       if let Some(introspect) = &layer.introspect
         && !introspect(token).await
       {
-        return (StatusCode::UNAUTHORIZED, "token introspection failed").into_response();
+        return unauthorized("token introspection failed");
       }
       next.run(req).await
     }
   }
-}
-
-fn unauthorized() -> Response {
-  http::Response::builder()
-    .status(StatusCode::UNAUTHORIZED)
-    .header(http::header::WWW_AUTHENTICATE, "Bearer")
-    .body(tako_rs_core::body::TakoBody::from("Invalid token"))
-    .expect("valid JWT rejection")
 }

@@ -1,7 +1,6 @@
 //! `vespera` integration: an `OpenAPI` 3.1 spec built at runtime, for example from the
 //! router's route metadata with [`generate_openapi_from_routes`].
 
-use http::StatusCode;
 pub use vespera_core::Contact;
 pub use vespera_core::Example;
 pub use vespera_core::Header;
@@ -27,7 +26,7 @@ pub use vespera_core::openapi;
 pub use vespera_core::route;
 pub use vespera_core::schema;
 
-use crate::body::TakoBody;
+use crate::extractors::json::Json;
 use crate::responder::Responder;
 use crate::types::Response;
 
@@ -55,17 +54,7 @@ pub struct VesperaOpenApiJson(pub OpenApi);
 
 impl Responder for VesperaOpenApiJson {
   fn into_response(self) -> Response {
-    match serde_json::to_vec(&self.0) {
-      Ok(buf) => {
-        let mut res = Response::new(TakoBody::from(buf));
-        res.headers_mut().insert(
-          http::header::CONTENT_TYPE,
-          http::HeaderValue::from_static("application/json"),
-        );
-        res
-      }
-      Err(err) => (StatusCode::INTERNAL_SERVER_ERROR, err.to_string()).into_response(),
-    }
+    Json(self.0).into_response()
   }
 }
 

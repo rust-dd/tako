@@ -24,6 +24,7 @@ use tako_rs_core::middleware::Next;
 use tako_rs_core::middleware::Step;
 use tako_rs_core::middleware::Storable;
 use tako_rs_core::middleware::from_hook;
+use tako_rs_core::responder::Responder;
 use tako_rs_core::router::Mode;
 use tako_rs_core::router_state::MatchedPath;
 use tako_rs_core::types::BuildHasher;
@@ -198,10 +199,9 @@ impl<K> Layer<K> {
   }
 
   fn rejection(&self) -> Response {
-    let mut response = Response::new(TakoBody::from("circuit breaker open"));
-    *response.status_mut() = self.open_status;
-    (response.headers_mut()).insert(RETRY_AFTER, self.retry_after.clone());
-    response
+    let headers = [(RETRY_AFTER, self.retry_after.clone())];
+    let body = TakoBody::from("circuit breaker open");
+    (self.open_status, headers, body).into_response()
   }
 }
 

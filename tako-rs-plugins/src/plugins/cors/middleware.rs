@@ -12,10 +12,10 @@ use http::header::ACCESS_CONTROL_REQUEST_HEADERS;
 use http::header::ACCESS_CONTROL_REQUEST_METHOD;
 use http::header::ORIGIN;
 use http::header::VARY;
-use tako_rs_core::body::TakoBody;
 use tako_rs_core::extractors::Entries;
 use tako_rs_core::middleware::After;
 use tako_rs_core::middleware::Hook;
+use tako_rs_core::responder::Responder;
 use tako_rs_core::router::Mode;
 use tako_rs_core::types::Request;
 use tako_rs_core::types::Response;
@@ -126,8 +126,7 @@ impl CorsLayer {
   }
 
   fn preflight(&self, request: &HeaderMap) -> Response {
-    let mut response = Response::new(TakoBody::empty());
-    *response.status_mut() = StatusCode::NO_CONTENT;
+    let mut response = StatusCode::NO_CONTENT.into_response();
     let headers = response.headers_mut();
     if !self.allow(self.origin(request), headers) {
       return response;

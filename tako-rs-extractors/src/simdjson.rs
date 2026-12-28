@@ -39,17 +39,18 @@
 //! }
 //! ```
 
+#[cfg(feature = "simd-json-impl")]
+use std::cell::Cell;
+
 use http::StatusCode;
-use http::header::HeaderValue;
-use http::header::{self};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
-use tako_rs_core::body::TakoBody;
 use tako_rs_core::extractors::Entries;
 use tako_rs_core::extractors::FromRequest;
 use tako_rs_core::extractors::Ready;
 use tako_rs_core::extractors::body::collect_body;
 use tako_rs_core::extractors::is_json_content_type;
+use tako_rs_core::extractors::json::Json;
 use tako_rs_core::responder::Responder;
 use tako_rs_core::types::Request;
 use tako_rs_core::types::Response;
@@ -109,6 +110,26 @@ impl Responder for SimdJsonError {
   }
 }
 
+/// Longest body whose parse buffers the thread keeps for the next one.
+#[cfg(feature = "simd-json-impl")]
+const MAX_POOLED: usize = 64 * 1024;
+
+#[cfg(feature = "simd-json-impl")]
+thread_local! {
+  static BUFFERS: Cell<Option<simd_json::Buffers>> = const { Cell::new(None) };
+}
+
+#[cfg(feature = "simd-json-impl")]
+fn parse<T: DeserializeOwned>(body: &mut [u8]) -> simd_json::Result<T> {
+  if body.len() > MAX_POOLED {
+    return simd_json::from_slice(body);
+  }
+  let mut buffers = BUFFERS.take().unwrap_or_default();
+  let value = simd_json::serde::from_slice_with_buffers(body, &mut buffers);
+  BUFFERS.set(Some(buffers));
+  value
+}
+
 #[cfg(feature = "simd-json-impl")]
 impl<'a, T> FromRequest<'a> for SimdJson<T>
 where
@@ -136,8 +157,8 @@ where
         Err(b) => b.to_vec(),
       };
 
-      let data = simd_json::from_slice::<T>(&mut owned)
-        .map_err(|e| SimdJsonError::DeserializationError(e.to_string()))?;
+      let data =
+        parse::<T>(&mut owned).map_err(|e| SimdJsonError::DeserializationError(e.to_string()))?;
 
       Ok(SimdJson(data))
     }
@@ -151,25 +172,7 @@ where
 {
   /// A serialization error becomes a plain-text 500.
   fn into_response(self) -> Response {
-    match simd_json::to_vec(&self.0) {
-      Ok(buf) => {
-        let mut res = Response::new(TakoBody::from(buf));
-        res.headers_mut().insert(
-          header::CONTENT_TYPE,
-          HeaderValue::from_static(mime::APPLICATION_JSON.as_ref()),
-        );
-        res
-      }
-      Err(err) => {
-        let mut res = Response::new(TakoBody::from(err.to_string()));
-        *res.status_mut() = StatusCode::INTERNAL_SERVER_ERROR;
-        res.headers_mut().insert(
-          header::CONTENT_TYPE,
-          HeaderValue::from_static(mime::TEXT_PLAIN_UTF_8.as_ref()),
-        );
-        res
-      }
-    }
+    Json(self.0).into_response()
   }
 }
 
@@ -230,24 +233,6 @@ where
 {
   /// A serialization error becomes a plain-text 500.
   fn into_response(self) -> Response {
-    match sonic_rs::to_vec(&self.0) {
-      Ok(buf) => {
-        let mut res = Response::new(TakoBody::from(buf));
-        res.headers_mut().insert(
-          header::CONTENT_TYPE,
-          HeaderValue::from_static(mime::APPLICATION_JSON.as_ref()),
-        );
-        res
-      }
-      Err(err) => {
-        let mut res = Response::new(TakoBody::from(err.to_string()));
-        *res.status_mut() = StatusCode::INTERNAL_SERVER_ERROR;
-        res.headers_mut().insert(
-          header::CONTENT_TYPE,
-          HeaderValue::from_static(mime::TEXT_PLAIN_UTF_8.as_ref()),
-        );
-        res
-      }
-    }
+    Json(self.0).into_response()
   }
 }

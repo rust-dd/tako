@@ -16,11 +16,15 @@ use std::task::Waker;
 
 use bytes::Buf;
 use bytes::Bytes;
+use bytes::BytesMut;
 pub(crate) use pump::Pump;
 use tokio::io::ReadBuf;
 
 /// Bytes a stream buffers each way before the reader or the writer waits.
 const WINDOW: usize = 64 << 10;
+
+/// A write shorter than this joins the ones that wait before it.
+const SMALL: usize = 4 << 10;
 
 /// What a stream's handles and the driver share.
 struct Shared {
@@ -44,6 +48,8 @@ struct State {
   reader: Option<Waker>,
   reader_gone: bool,
   send: VecDeque<Bytes>,
+  /// Small writes behind what `send` holds; empty while `send` is.
+  tail: BytesMut,
   send_len: usize,
   finish: bool,
   stopped: Option<u64>,
@@ -86,8 +92,26 @@ impl State {
     }
   }
 
+  /// Queues bytes for the driver.
+  fn write(&mut self, data: &[u8]) {
+    self.send_len += data.len();
+    if self.send.is_empty() || data.len() >= SMALL {
+      self.close_tail();
+      self.send.push_back(Bytes::copy_from_slice(data));
+    } else {
+      self.tail.extend_from_slice(data);
+    }
+  }
+
+  fn close_tail(&mut self) {
+    if !self.tail.is_empty() {
+      self.send.push_back(self.tail.split().freeze());
+    }
+  }
+
   /// Chunks for the driver to write; QUIC advances a chunk it takes in part.
   fn sending(&mut self) -> &mut [Bytes] {
+    self.close_tail();
     self.send.make_contiguous()
   }
 
@@ -165,8 +189,7 @@ impl SendStream {
     }
     let len = buf.len().min(room);
     let idle = state.send.is_empty();
-    state.send.push_back(Bytes::copy_from_slice(&buf[..len]));
-    state.send_len += len;
+    state.write(&buf[..len]);
     drop(state);
     if idle {
       self.0.driver.wake_by_ref();

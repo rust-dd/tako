@@ -8,7 +8,8 @@ use bytes::Bytes;
 use bytes::BytesMut;
 use futures_util::Stream;
 use futures_util::StreamExt;
-use http::StatusCode;
+use http::HeaderName;
+use http::HeaderValue;
 use http::header;
 use http_body_util::StreamBody;
 use pin_project_lite::pin_project;
@@ -126,13 +127,19 @@ where
 }
 
 fn build_sse_response(body: TakoBody) -> Response {
-  http::Response::builder()
-    .status(StatusCode::OK)
-    .header(header::CONTENT_TYPE, "text/event-stream")
-    .header(header::CACHE_CONTROL, "no-cache, no-store, must-revalidate")
-    .header("X-Accel-Buffering", "no")
-    .body(body)
-    .expect("valid SSE response")
+  const NO_CACHE: HeaderValue = HeaderValue::from_static("no-cache, no-store, must-revalidate");
+  let headers = [
+    (
+      header::CONTENT_TYPE,
+      HeaderValue::from_static("text/event-stream"),
+    ),
+    (header::CACHE_CONTROL, NO_CACHE),
+    (
+      HeaderName::from_static("x-accel-buffering"),
+      HeaderValue::from_static("no"),
+    ),
+  ];
+  (headers, body).into_response()
 }
 
 pin_project! {

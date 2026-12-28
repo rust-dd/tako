@@ -1,14 +1,11 @@
 use bytes::Bytes;
-use http::HeaderValue;
-use http::StatusCode;
 use serde::Serialize;
-use tako_rs_core::body::TakoBody;
 use tako_rs_core::extractors::FromRequest;
 use tako_rs_core::extractors::body::collect_body;
 use tako_rs_core::extractors::is_json_content_type;
+use tako_rs_core::extractors::json::Json;
 use tako_rs_core::extractors::json::JsonError;
 use tako_rs_core::responder::Responder;
-use tako_rs_core::types::Response;
 
 /// A JSON body as a `T` that may borrow from the collected body.
 pub struct JsonBorrowed<'a, T>(pub T, std::marker::PhantomData<&'a ()>);
@@ -51,24 +48,6 @@ where
   T: Serialize,
 {
   fn into_response(self) -> tako_rs_core::types::Response {
-    match serde_json::to_vec(&self.0) {
-      Ok(buf) => {
-        let mut res = Response::new(TakoBody::from(buf));
-        res.headers_mut().insert(
-          http::header::CONTENT_TYPE,
-          HeaderValue::from_static(mime::APPLICATION_JSON.as_ref()),
-        );
-        res
-      }
-      Err(err) => {
-        let mut res = Response::new(tako_rs_core::body::TakoBody::from(err.to_string()));
-        *res.status_mut() = StatusCode::INTERNAL_SERVER_ERROR;
-        res.headers_mut().insert(
-          http::header::CONTENT_TYPE,
-          HeaderValue::from_static(mime::TEXT_PLAIN_UTF_8.as_ref()),
-        );
-        res
-      }
-    }
+    Json(self.0).into_response()
   }
 }

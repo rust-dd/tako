@@ -79,12 +79,9 @@ where
   /// Encodes the message with `Content-Type: application/x-protobuf`.
   fn into_response(self) -> tako_rs_core::types::Response {
     let buf = self.0.encode_to_vec();
-    let mut res = tako_rs_core::types::Response::new(tako_rs_core::body::TakoBody::from(buf));
-    res.headers_mut().insert(
-      http::header::CONTENT_TYPE,
-      http::HeaderValue::from_static("application/x-protobuf"),
-    );
-    res
+    let content_type = http::HeaderValue::from_static("application/x-protobuf");
+    let headers = [(http::header::CONTENT_TYPE, content_type)];
+    (headers, tako_rs_core::body::TakoBody::from(buf)).into_response()
   }
 }
 
