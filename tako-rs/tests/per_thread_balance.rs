@@ -1,4 +1,4 @@
-#![cfg(all(unix, feature = "per-thread", not(feature = "compio")))]
+#![cfg(all(unix, not(feature = "compio")))]
 
 use std::collections::HashMap;
 use std::net::SocketAddr;

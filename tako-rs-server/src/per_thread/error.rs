@@ -15,7 +15,7 @@ pub enum PerThreadErrorKind {
   UnexpectedExit,
 }
 
-/// Worker failure reported by [`PerThreadHandle`](crate::PerThreadHandle).
+/// Worker failure reported by [`PerThreadHandle`](crate::per_thread::PerThreadHandle).
 #[derive(Clone, Debug)]
 pub struct PerThreadError {
   worker_id: usize,

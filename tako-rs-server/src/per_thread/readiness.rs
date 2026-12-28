@@ -2,8 +2,8 @@ use std::io;
 use std::sync::Arc;
 use std::sync::Mutex;
 
-use crate::PerThreadError;
-use crate::PerThreadErrorKind;
+use crate::per_thread::PerThreadError;
+use crate::per_thread::PerThreadErrorKind;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[non_exhaustive]

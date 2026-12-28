@@ -114,9 +114,10 @@ impl CompioServer {
     let (handle, signal) = make_handle(self.config.drain_timeout, Some(listener.local_addr()?));
     spawn_done_compio(
       &handle,
-      crate::server_compio::run(
+      crate::serve::on_compio::run(
         listener,
         router,
+        crate::serve::Protocol::Http1,
         signal,
         self.config.clone(),
         handle.upgrade_supervisor(),
@@ -147,7 +148,14 @@ impl CompioServer {
     let (handle, signal) = make_handle(self.config.drain_timeout, Some(listener.local_addr()?));
     spawn_done_compio(
       &handle,
-      crate::server_compio::run_h2c(listener, router, signal, self.config.clone()),
+      crate::serve::on_compio::run(
+        listener,
+        router,
+        crate::serve::Protocol::H2c,
+        signal,
+        self.config.clone(),
+        handle.upgrade_supervisor(),
+      ),
     );
     Ok(handle)
   }
@@ -178,9 +186,10 @@ impl CompioServer {
     let (handle, signal) = make_handle(self.config.drain_timeout, Some(listener.local_addr()?));
     spawn_done_compio(
       &handle,
-      crate::server_compio::run_proxy_protocol(
+      crate::serve::on_compio::run(
         listener,
         router,
+        crate::serve::Protocol::ProxyHttp1,
         signal,
         self.config.clone(),
         handle.upgrade_supervisor(),
@@ -201,14 +210,16 @@ impl CompioServer {
     let (handle, signal) = make_handle(config.drain_timeout, None);
     let upgrades = handle.upgrade_supervisor();
     spawn_done_compio(&handle, async move {
-      let listener = crate::server_compio::unix::UnixSocketListener::bind(path).await?;
-      crate::server_compio::run_unix(listener, router, signal, config, upgrades).await
+      let listener = crate::serve::on_compio::UnixSocket::bind(path)?;
+      let protocol = crate::serve::Protocol::Http1;
+      crate::serve::on_compio::run(listener, router, protocol, signal, config, upgrades).await
     });
     handle
   }
 
   /// Binds the Unix socket and validates plugins before starting HTTP/1.
   #[cfg(unix)]
+  #[allow(clippy::unused_async_trait_impl, reason = "binding is synchronous now")]
   pub async fn try_spawn_unix_http(
     &self,
     path: impl Into<PathBuf>,
@@ -218,14 +229,15 @@ impl CompioServer {
 
     #[cfg(feature = "plugins")]
     router.setup_plugins_once()?;
-    let listener = crate::server_compio::unix::UnixSocketListener::bind(path.into()).await?;
+    let listener = crate::serve::on_compio::UnixSocket::bind(path.into())?;
     let config = self.config.clone();
     let (handle, signal) = make_handle(config.drain_timeout, None);
     spawn_done_compio(
       &handle,
-      crate::server_compio::run_unix(
+      crate::serve::on_compio::run(
         listener,
         router,
+        crate::serve::Protocol::Http1,
         signal,
         config,
         handle.upgrade_supervisor(),

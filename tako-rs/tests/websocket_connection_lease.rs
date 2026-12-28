@@ -109,7 +109,7 @@ async fn websockets_count_against_max_connections() {
   handle.shutdown(Duration::from_secs(1)).await;
 }
 
-#[cfg(all(unix, feature = "per-thread"))]
+#[cfg(unix)]
 mod per_thread {
   use std::collections::HashMap;
   use std::net::SocketAddr;

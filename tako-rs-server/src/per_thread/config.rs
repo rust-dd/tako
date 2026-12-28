@@ -1,8 +1,8 @@
 use std::time::Duration;
 use std::time::Instant;
 
-/// Configuration for [`serve_per_thread`](crate::serve_per_thread) and
-/// [`spawn_per_thread`](crate::spawn_per_thread).
+/// Configuration for [`serve_per_thread`](crate::per_thread::serve_per_thread) and
+/// [`spawn_per_thread`](crate::per_thread::spawn_per_thread).
 #[derive(Debug, Clone)]
 pub struct PerThreadConfig {
   /// Number of worker threads. Defaults to the number of logical CPUs.
@@ -26,6 +26,16 @@ pub struct PerThreadConfig {
 }
 
 impl PerThreadConfig {
+  /// The connection settings every worker's listeners run with.
+  pub(crate) fn server_config(&self) -> crate::ServerConfig {
+    crate::ServerConfig {
+      drain_timeout: self.drain_timeout,
+      header_read_timeout: self.header_read_timeout,
+      max_connections: self.max_connections,
+      ..crate::ServerConfig::default()
+    }
+  }
+
   /// Rejects invalid counts and deadlines. Zero timeouts expire immediately and are valid.
   pub fn validate(&self) -> std::io::Result<()> {
     let invalid = |message| std::io::Error::new(std::io::ErrorKind::InvalidInput, message);

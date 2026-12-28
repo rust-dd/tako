@@ -1,4 +1,4 @@
-#![cfg(all(unix, feature = "per-thread", feature = "plugins"))]
+#![cfg(all(unix, feature = "plugins"))]
 
 use std::sync::Arc;
 use std::sync::atomic::AtomicUsize;

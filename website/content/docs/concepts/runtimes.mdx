@@ -98,7 +98,7 @@ to a multi-threaded Tokio executor.
 
 ## Thread-per-core
 
-The `per-thread` and `per-thread-compio` features host the same thread-safe
+The thread-per-core server, always built, hosts the same thread-safe
 `Router` on N current-thread workers, fanned out with `SO_REUSEPORT`; Tokio
 workers also hand new connections to the least busy worker.
 `serve_per_thread(addr, router, config)` waits for Ctrl+C, SIGTERM, or a terminal
@@ -106,9 +106,8 @@ worker failure, drains the workers, and returns failures. For observable
 readiness and errors, `spawn_per_thread_supervised(addr, router, config)` returns
 a `PerThreadHandle` with `wait_ready()`, `readiness()`, and async `result()`.
 `spawn_per_thread(addr, router, config)` still returns the worker thread handles
-and a `PerThreadShutdown` for explicit control. Enabling
-`per-thread-compio` also selects Compio for all shared runtime-dependent code.
-These entry points live in `tako-rs-server-pt`.
+and a `PerThreadShutdown` for explicit control. With the `compio` feature the
+workers run on Compio.
 
 On both runtimes the same workers also speak HTTP/2 and TLS:
 `serve_per_thread_h2c(addr, router, config)` (feature `http2`) serves HTTP/2

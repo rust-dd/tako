@@ -1,8 +1,8 @@
 use std::io;
 
-use crate::PerThreadError;
-use crate::PerThreadErrorKind;
-use crate::PerThreadReadiness;
+use crate::per_thread::PerThreadError;
+use crate::per_thread::PerThreadErrorKind;
+use crate::per_thread::PerThreadReadiness;
 
 /// Sticky shutdown signal: workers that start waiting later still receive it.
 #[derive(Clone)]

@@ -1,8 +1,8 @@
 use std::io;
 
-use crate::PerThreadError;
-use crate::PerThreadReadiness;
-use crate::PerThreadShutdown;
+use crate::per_thread::PerThreadError;
+use crate::per_thread::PerThreadReadiness;
+use crate::per_thread::PerThreadShutdown;
 
 /// Owns worker threads; dropping it requests shutdown without blocking.
 pub struct PerThreadHandle {

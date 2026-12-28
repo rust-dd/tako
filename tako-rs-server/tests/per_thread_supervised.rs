@@ -1,10 +1,10 @@
 use std::time::Duration;
 
 use tako_rs_core::router::Router;
-use tako_rs_server_pt::PerThreadConfig;
-use tako_rs_server_pt::PerThreadErrorKind;
-use tako_rs_server_pt::PerThreadWorkerState;
-use tako_rs_server_pt::spawn_per_thread_supervised;
+use tako_rs_server::per_thread::PerThreadConfig;
+use tako_rs_server::per_thread::PerThreadErrorKind;
+use tako_rs_server::per_thread::PerThreadWorkerState;
+use tako_rs_server::per_thread::spawn_per_thread_supervised;
 
 #[tokio::test]
 async fn clean_shutdown_clears_readiness_and_joins_every_worker() {

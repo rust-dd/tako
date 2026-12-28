@@ -80,7 +80,7 @@ jobs:
           - os: ubuntu-latest
             toolchain: "1.95"
             label: msrv-rich
-            features: --features "ws,sse,proxy-protocol,udp,per-thread,tls,http2,plugins,signals,multipart,simd,protobuf,jwt-simple,typed-header,zero-copy-extractors,file-stream"
+            features: --features "ws,sse,proxy-protocol,udp,tls,http2,plugins,signals,multipart,simd,protobuf,jwt-simple,typed-header,zero-copy-extractors,file-stream"
     env:
       # Tests don't need to break on every clippy nit; only enforce build-warnings
       # in build/clippy/doc jobs.
@@ -365,7 +365,7 @@ jobs:
       - name: collect coverage
         run: |
           cargo llvm-cov --workspace \
-            --features "ws,sse,proxy-protocol,udp,per-thread,tls,http2,plugins,signals,multipart,simd,protobuf,jwt-simple,typed-header" \
+            --features "ws,sse,proxy-protocol,udp,tls,http2,plugins,signals,multipart,simd,protobuf,jwt-simple,typed-header" \
             --lcov --output-path lcov.info
       - uses: codecov/codecov-action@v7
         with:
