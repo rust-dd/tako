@@ -60,10 +60,16 @@ struct Reserved {
 }
 
 impl Inner {
-  fn put(&mut self, job: PendingJob) {
-    match self.queues.get_mut(&job.name) {
-      Some(queue) => queue.push(job),
-      None => self.queues.entry(job.name.clone()).or_default().push(job),
+  /// Adds a job, which waits for `run_after` or is ready now.
+  fn put(&mut self, mut job: PendingJob, run_after: Option<Instant>) {
+    job.run_after = run_after.or_else(|| Some(Instant::now()));
+    let queue = match self.queues.get_mut(&job.name) {
+      Some(queue) => queue,
+      None => self.queues.entry(job.name.clone()).or_default(),
+    };
+    match run_after {
+      Some(_) => queue.push(job),
+      None => queue.push_ready(job),
     }
   }
 
@@ -75,8 +81,7 @@ impl Inner {
       self.expiry.pop_first();
       if let Some(Reserved { mut job, .. }) = self.reserved.remove(&id) {
         job.lost = job.lost.saturating_add(1);
-        job.run_after = None;
-        self.put(job);
+        self.put(job, None);
       }
     }
   }
@@ -176,13 +181,13 @@ impl MemoryBackend {
   fn put_back(
     &self,
     held: &Lease,
-    change: impl FnOnce(&mut PendingJob),
+    change: impl FnOnce(&mut PendingJob) -> Option<Instant>,
   ) -> Result<(), BackendError> {
     {
       let mut inner = self.inner.lock();
       let mut job = inner.settle(held)?;
-      change(&mut job);
-      inner.put(job);
+      let run_after = change(&mut job);
+      inner.put(job, run_after);
     }
     self.changed.notify_waiters();
     Ok(())
@@ -211,16 +216,17 @@ impl QueueBackend for MemoryBackend {
       let permit = self.budget.reserve(payload.len(), &self.limits, false)?;
       inner.last_id += 1;
       let id = JobId::new(inner.last_id);
-      inner.put(PendingJob {
+      let job = PendingJob {
         _permit: Some(permit),
         id,
         name: queue.to_owned(),
         payload,
         attempt: 0,
         lost: 0,
-        run_after: options.delay.map(after),
+        run_after: None,
         dedup_key: dedup_key.clone(),
-      });
+      };
+      inner.put(job, options.delay.map(after));
       if let (Some(key), Some(time)) = (dedup_key, options.dedup_for) {
         inner
           .queues
@@ -257,6 +263,7 @@ impl QueueBackend for MemoryBackend {
       payload: job.payload.clone(),
       attempt: job.attempt,
       lost: job.lost,
+      waited: (job.run_after).map(|since| now.saturating_duration_since(since)),
     };
     inner.expiry.insert((until, job.id));
     inner.reserved.insert(
@@ -292,12 +299,12 @@ impl QueueBackend for MemoryBackend {
   async fn retry(&self, held: &Lease, delay: Duration, _error: &str) -> Result<(), BackendError> {
     self.put_back(held, |job| {
       job.attempt = job.attempt.saturating_add(1);
-      job.run_after = (!delay.is_zero()).then(|| after(delay));
+      (!delay.is_zero()).then(|| after(delay))
     })
   }
 
   async fn release(&self, held: &Lease) -> Result<(), BackendError> {
-    self.put_back(held, |job| job.run_after = None)
+    self.put_back(held, |_| None)
   }
 
   async fn dead_letter(&self, held: &Lease, error: &str) -> Result<(), BackendError> {

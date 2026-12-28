@@ -12,6 +12,8 @@ use futures_util::future::Either;
 use parking_lot::Mutex;
 use tokio::sync::Notify;
 
+use super::DeadJob;
+use super::JobEvent;
 use super::QueueHandle;
 use super::QueueRunError;
 use super::Unfinished;
@@ -166,10 +168,11 @@ impl QueueInner {
     }
   }
 
-  pub(crate) fn dead_letter(&self, job: PendingJob, attempts: u32, error: String) {
+  pub(crate) fn dead_letter(&self, job: PendingJob, attempts: u32, error: String) -> Arc<DeadJob> {
     let bytes = job.payload.len();
     let dead = Arc::new(job.into_dead(attempts, error));
-    self.dead_letters.lock().push(dead, bytes);
+    self.dead_letters.lock().push(Arc::clone(&dead), bytes);
+    dead
   }
 
   pub(crate) fn drain_pending(&self) {
@@ -179,9 +182,15 @@ impl QueueInner {
     }
     let waiting = pending.len() as u64;
     self.lifecycle.waiting.fetch_add(waiting, Ordering::SeqCst);
-    for job in pending.drain() {
-      let attempts = job.attempt;
-      self.dead_letter(job, attempts, "queue shutdown before job ran".into());
+    let dead = (pending.drain().into_iter())
+      .map(|job| {
+        let attempts = job.attempt;
+        self.dead_letter(job, attempts, "queue shutdown before job ran".into())
+      })
+      .collect::<Vec<_>>();
+    drop(pending);
+    for job in dead {
+      (self.observers).report(&job.name, JobEvent::DeadLetter { elapsed: None });
     }
   }
 

@@ -24,6 +24,7 @@ pub(crate) struct PendingJob {
   pub(crate) attempt: u32,
   /// Leases that ran out; none do on jobs that never leave the process.
   pub(crate) lost: u32,
+  /// When it may run, or since when it can, if that is known.
   pub(crate) run_after: Option<Instant>,
   pub(crate) dedup_key: Option<Arc<str>>,
 }
@@ -124,14 +125,24 @@ impl PendingQueue {
     self.is_empty() && self.held.keys.is_empty()
   }
 
+  /// Adds a job that waits for its time, if it has one.
   pub(crate) fn push(&mut self, job: PendingJob) {
+    let Some(deadline) = job.run_after else {
+      return self.push_ready(job);
+    };
+    self.note_key(&job);
+    self.delayed.push(ScheduledJob { deadline, job });
+  }
+
+  /// Adds a job that can run already.
+  pub(crate) fn push_ready(&mut self, job: PendingJob) {
+    self.note_key(&job);
+    self.ready.push_back(job);
+  }
+
+  fn note_key(&mut self, job: &PendingJob) {
     if let Some(key) = &job.dedup_key {
       self.dedup.entry(key.clone()).or_default().push(job.id);
-    }
-    if let Some(deadline) = job.run_after {
-      self.delayed.push(ScheduledJob { deadline, job });
-    } else {
-      self.ready.push_back(job);
     }
   }
 
@@ -161,6 +172,12 @@ impl PendingQueue {
 
   pub(crate) fn next_deadline(&self) -> Option<Instant> {
     self.delayed.peek().map(|job| job.deadline)
+  }
+
+  /// Since when the next job can run, or from when on.
+  pub(crate) fn ready_since(&self) -> Option<Instant> {
+    let ready = self.ready.front().and_then(|job| job.run_after);
+    ready.into_iter().chain(self.next_deadline()).min()
   }
 
   /// When the next job may run: now, if one is ready.

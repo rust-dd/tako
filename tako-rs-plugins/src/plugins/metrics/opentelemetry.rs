@@ -1,6 +1,9 @@
+mod jobs;
+
 use anyhow::Result;
 use tako_rs_core::router::Router;
 
+pub use self::jobs::OtelQueueMetrics;
 use crate::plugins::metrics::DEFAULT_LATENCY_BUCKETS_SEC;
 use crate::plugins::metrics::MetricsPlugin;
 

@@ -114,6 +114,8 @@ pub struct ReservedJob {
   pub attempt: u32,
   /// How many leases on it ran out, for example because their process ended.
   pub lost: u32,
+  /// How long the job could have run already, if the store knows; for metrics.
+  pub waited: Option<Duration>,
 }
 
 /// Stores the jobs of any number of queues, one for each job name.

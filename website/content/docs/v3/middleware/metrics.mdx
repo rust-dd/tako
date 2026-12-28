@@ -95,6 +95,49 @@ with the Prometheus backend, which counts them in its own buckets.
 
 <RustExample path="examples/metrics-opentelemetry/src/main.rs" />
 
+### Queues
+
+`PrometheusQueueMetrics` and `OtelQueueMetrics` export the jobs of a
+[queue](/docs/v3/queue), under a label for each queue:
+
+```rust
+use tako::plugins::metrics::PrometheusQueueMetrics;
+
+PrometheusQueueMetrics::new(&registry)
+  .observe("emails", &emails)
+  .observe("reports", &reports);
+```
+
+For OpenTelemetry, use `OtelQueueMetrics::new(&meter)` with a meter of the
+provider, for example `opentelemetry::global::meter("tako")` after `install`.
+
+| Metric | Type | Labels |
+|---|---|---|
+| `tako_queue_pushes_total` | counter | `queue`, `job`, `outcome` |
+| `tako_queue_wait_seconds` | histogram | `queue`, `job` |
+| `tako_queue_run_duration_seconds` | histogram | `queue`, `job`, `outcome` |
+| `tako_queue_dead_letters_total` | counter | `queue`, `job` |
+| `tako_queue_jobs` | gauge | `queue`, `state` |
+| `tako_queue_payload_bytes` | gauge | `queue`, `state` |
+| `tako_queue_lag_seconds` | gauge | `queue` |
+| `tako_queue_dead_letter_evictions_total` | counter | `queue` |
+
+- **Pushes** end as `queued`, `duplicate`, `full` or `failed`. The pushes of a
+  cron schedule count too.
+- **Runs** end as `completed`, `retried`, `dead_letter` or `lost`, which means that
+  the store hands the job out again.
+- **Waiting** starts when a job can run, so a delay does not count. With a store,
+  it is known only if the store reports it.
+- **Lag** is how long the next job in line could have run already. Alert on it:
+  the histogram of waiting times gets no new values while all workers are stuck.
+- **States** are `waiting`, `running` and `dead_letter` for jobs, and `outstanding`
+  and `dead_letter` for bytes. These four last metrics are of jobs in memory. With a
+  store, only `running` counts.
+
+Job names beyond the first 256 of a queue share the name `_OTHER`, so names made
+from data cannot create series without end. Observing a queue does not keep it
+alive. `with_buckets` replaces the buckets, which go up to 30 minutes.
+
 ### Your own backend
 
 `MetricsPlugin::new(backend)` takes any `MetricsBackend`:
@@ -103,7 +146,7 @@ with the Prometheus backend, which counts them in its own buckets.
 `on_request_started` gets the method and the route, and
 `on_connection_opened` and `on_connection_closed` get the connection's signal.
 The methods run on the request's worker or the signal bus, so they must not
-block.
+block. For jobs, use [`Queue::observe`](/docs/v3/queue#metrics).
 
 <Callout type="info">
   Both backends depend on the signal system, so the metrics features enable

@@ -12,6 +12,7 @@ use super::RetryPolicy;
 use super::backend::QueueBackend;
 use super::lifecycle::Lifecycle;
 use super::lifecycle::QueueOwner;
+use super::observe::Observers;
 use super::remote::Remote;
 use super::retention::Retention;
 use super::runtime::Queue;
@@ -91,9 +92,10 @@ impl QueueBuilder {
       shutdown: AtomicBool::new(false),
       inflight: AtomicU64::new(0),
       lifecycle: Lifecycle::default(),
+      observers: Observers::default(),
     });
     Queue {
-      _owner: Arc::new(QueueOwner(Arc::downgrade(&inner))),
+      owner: Arc::new(QueueOwner(Arc::downgrade(&inner))),
       inner,
     }
   }

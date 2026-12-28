@@ -12,6 +12,7 @@ use futures_util::future::select;
 
 use super::CapacityExceeded;
 use super::EnqueueError;
+use super::JobEvent;
 use super::JobId;
 use super::PushOptions;
 use super::Queue;
@@ -79,19 +80,19 @@ impl Queue {
       };
       let permit = (inner.budget).reserve(dead.payload.len(), &inner.limits, false)?;
       dead_letters.remove(|dead| dead.id == id);
-      pending.push(PendingJob {
+      pending.push_ready(PendingJob {
         _permit: Some(permit),
         id,
         name: dead.name.clone(),
         payload: dead.payload.clone().into(),
         attempt: 0,
         lost: 0,
-        run_after: None,
+        run_after: inner.observers.now(),
         dedup_key: None,
       });
-      News::new(&dead.name)
+      News::new(inner, &dead.name)
     };
-    news.tell(inner, id);
+    news.tell(inner, Ok(Pushed::New(id)))?;
     Ok(true)
   }
 
@@ -115,19 +116,14 @@ impl Queue {
     options: PushOptions,
   ) -> Enqueued<'_> {
     let inner = &*self.inner;
+    let news = News::new(inner, &name);
     if inner.shutdown.load(Ordering::SeqCst) {
-      return Either::Left(ready(Err(QueueError::Shutdown.into())));
+      let refused = Err(QueueError::Shutdown.into());
+      return Either::Left(ready(news.tell(inner, refused)));
     }
-    let news = News::new(&name);
-    let done = move |pushed: Pushed| {
-      if let Pushed::New(id) = pushed {
-        news.tell(inner, id);
-      }
-      pushed.id()
-    };
     if inner.remote.is_none() && options.wait.is_none() {
       let pushed = inner.admit(name, payload, options, false);
-      return Either::Left(ready(pushed.map(done)));
+      return Either::Left(ready(news.tell(inner, pushed)));
     }
     let limit = match inner.remote {
       Some(_) => None,
@@ -135,11 +131,12 @@ impl Queue {
     };
     let payload = payload(limit);
     Either::Right(Box::pin(async move {
-      let pushed = match &inner.remote {
-        Some(remote) => remote.push(inner, &name, payload?, options).await,
-        None => inner.wait_for_room(&name, payload?, options).await,
+      let pushed = match (payload, &inner.remote) {
+        (Ok(payload), Some(remote)) => remote.push(inner, &name, payload, options).await,
+        (Ok(payload), None) => inner.wait_for_room(&name, payload, options).await,
+        (Err(error), _) => Err(error),
       };
-      pushed.map(done)
+      news.tell(inner, pushed)
     }))
   }
 }
@@ -154,6 +151,7 @@ impl QueueInner {
     options: PushOptions,
     first: bool,
   ) -> Result<Pushed, EnqueueError> {
+    let delayed = options.delay.is_some();
     let run_after = options.delay.map(after);
     // Jobs of all names wait in one queue, and a key is that of its name's jobs.
     let dedup_key = (options.dedup_key).map(|key| Arc::<str>::from(format!("{name}\0{key}")));
@@ -179,16 +177,21 @@ impl QueueInner {
     if let (Some(key), Some(time)) = (&dedup_key, options.dedup_for) {
       pending.hold(key.clone(), id, time);
     }
-    pending.push(PendingJob {
+    let job = PendingJob {
       _permit: Some(permit),
       id,
       name,
       payload,
       attempt: 0,
       lost: 0,
-      run_after,
+      run_after: run_after.or_else(|| self.observers.now()),
       dedup_key,
-    });
+    };
+    if delayed {
+      pending.push(job);
+    } else {
+      pending.push_ready(job);
+    }
     Ok(Pushed::New(id))
   }
 
@@ -224,33 +227,45 @@ impl QueueInner {
   }
 }
 
-/// Tells a worker and the listeners about a new job.
+/// Tells a worker, the listeners and the observers how a push ended.
 struct News {
   #[cfg(feature = "signals")]
   signal: Option<Signal>,
+  /// The job's name, if there are observers.
+  observed: Option<String>,
 }
 
 impl News {
-  #[cfg_attr(not(feature = "signals"), expect(unused_variables))]
-  fn new(name: &str) -> Self {
+  fn new(inner: &QueueInner, name: &str) -> Self {
     Self {
       #[cfg(feature = "signals")]
       signal: (app_signals().hears(Event::JobQueued))
         .then(|| Signal::with_capacity(Event::JobQueued.id(), 2).meta("name", name.to_owned())),
+      observed: inner.observers.any().then(|| name.to_owned()),
     }
   }
 
-  #[cfg_attr(not(feature = "signals"), expect(unused_variables))]
-  fn tell(self, inner: &QueueInner, id: JobId) {
-    inner.notify.notify_one();
-    let Self {
-      #[cfg(feature = "signals")]
-      signal,
-    } = self;
+  fn tell(
+    self,
+    inner: &QueueInner,
+    pushed: Result<Pushed, EnqueueError>,
+  ) -> Result<JobId, EnqueueError> {
+    if let Ok(Pushed::New(_)) = &pushed {
+      inner.notify.notify_one();
+    }
     #[cfg(feature = "signals")]
-    if let Some(signal) = signal {
+    if let (Some(signal), Ok(Pushed::New(id))) = (self.signal, &pushed) {
       crate::rt::spawn(SignalArbiter::emit_app(signal.meta("id", id.to_string())));
     }
+    if let Some(name) = &self.observed {
+      let event = match &pushed {
+        Ok(Pushed::New(_)) => JobEvent::Queued,
+        Ok(Pushed::Duplicate(_)) => JobEvent::Duplicate,
+        Err(error) => JobEvent::Refused(error),
+      };
+      inner.observers.report(name, event);
+    }
+    pushed.map(Pushed::id)
   }
 }
 

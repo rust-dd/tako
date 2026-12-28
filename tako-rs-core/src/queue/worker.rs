@@ -7,6 +7,7 @@ use std::time::Instant;
 use futures_util::FutureExt;
 
 use super::Job;
+use super::JobEvent;
 use super::QueueError;
 #[cfg(feature = "signals")]
 use super::emit_queue_signal;
@@ -125,23 +126,28 @@ async fn run(inner: &QueueInner, job: PendingJob) {
     inner,
     job: Some(job),
     name: handler.as_ref().map(|handler| handler.name.as_str()),
+    started: None,
   };
   let Some(handler) = &handler else {
     let name = &inflight.job.as_ref().unwrap().name;
     tracing::warn!("No handler for job '{name}', moving to DLQ");
     #[cfg(feature = "signals")]
     emit_queue_signal(Event::JobDeadLetter, name, id, attempt + 1).await;
-    inner.dead_letter(inflight.take(), attempt + 1, "no handler registered".into());
-    return;
+    return inflight.dead_letter(attempt + 1, "no handler registered".into());
   };
   let name = handler.name.as_str();
   #[cfg(feature = "signals")]
   emit_queue_signal(Event::JobStarted, name, id, attempt).await;
 
   let job = inflight.lend();
-  let Err((error, max_retries)) = inner.judge(execute(handler, job).await) else {
+  let result = inner.judge(execute(handler, job).await);
+  let elapsed = inflight.started.map(|started| started.elapsed());
+  let Err((error, max_retries)) = result else {
     inflight.job = None;
     drop(inflight);
+    if let Some(elapsed) = elapsed {
+      (inner.observers).report(name, JobEvent::Completed { elapsed });
+    }
     #[cfg(feature = "signals")]
     emit_queue_signal(Event::JobCompleted, name, id, attempt).await;
     return;
@@ -156,8 +162,7 @@ async fn run(inner: &QueueInner, job: PendingJob) {
     );
     #[cfg(feature = "signals")]
     emit_queue_signal(Event::JobDeadLetter, name, id, next_attempt).await;
-    inner.dead_letter(inflight.take(), next_attempt, error.to_string());
-    return;
+    return inflight.dead_letter(next_attempt, error.to_string());
   }
 
   let delay = inner.retry_policy.delay_for_attempt(attempt);
@@ -170,23 +175,34 @@ async fn run(inner: &QueueInner, job: PendingJob) {
     #[cfg(feature = "signals")]
     emit_queue_signal(Event::JobDeadLetter, name, id, next_attempt).await;
     let error = format!("retry delay cannot be represented: {error}");
-    inner.dead_letter(inflight.take(), next_attempt, error);
-    return;
+    return inflight.dead_letter(next_attempt, error);
   };
 
   let mut job = inflight.take();
   job.attempt = next_attempt;
   job.run_after = Some(run_after);
-  {
+  let stopped = {
     let mut pending = inner.pending.lock();
-    if inner.shutdown.load(Ordering::SeqCst) {
+    let stopped = inner.shutdown.load(Ordering::SeqCst);
+    if stopped {
       inner.lifecycle.waiting.fetch_add(1, Ordering::SeqCst);
       inner.dead_letter(job, next_attempt, "queue shutdown before retry ran".into());
     } else {
       pending.push(job);
     }
-  }
+    stopped
+  };
   inner.notify.notify_one();
+  if let Some(elapsed) = elapsed {
+    let event = if stopped {
+      JobEvent::DeadLetter {
+        elapsed: Some(elapsed),
+      }
+    } else {
+      JobEvent::Retried { elapsed }
+    };
+    inner.observers.report(name, event);
+  }
 }
 
 /// A claimed job, which becomes a dead letter if its worker is dropped before it is done.
@@ -195,12 +211,19 @@ struct Inflight<'a> {
   job: Option<PendingJob>,
   /// Of the job, once its handler has it.
   name: Option<&'a str>,
+  /// When its run started, if there are observers.
+  started: Option<Instant>,
 }
 
 impl Inflight<'_> {
   /// The job for its handler, which gets the name itself: `take` restores it from the handler's.
   fn lend(&mut self) -> Job {
     let job = self.job.as_mut().unwrap();
+    if let Some(now) = self.inner.observers.now() {
+      let waited = (job.run_after).map(|since| now.saturating_duration_since(since));
+      (self.inner.observers).report(&job.name, JobEvent::Started { waited });
+      self.started = Some(now);
+    }
     Job {
       payload: job.payload.clone(),
       name: std::mem::take(&mut job.name),
@@ -216,21 +239,25 @@ impl Inflight<'_> {
     }
     job
   }
+
+  fn dead_letter(&mut self, attempts: u32, error: String) {
+    let job = self.take();
+    let dead = self.inner.dead_letter(job, attempts, error);
+    let elapsed = self.started.map(|started| started.elapsed());
+    (self.inner.observers).report(&dead.name, JobEvent::DeadLetter { elapsed });
+  }
 }
 
 impl Drop for Inflight<'_> {
   fn drop(&mut self) {
-    if self.job.is_some() {
-      let job = self.take();
+    if let Some(job) = &self.job {
       let attempts = job.attempt + 1;
       self
         .inner
         .lifecycle
         .cancelled
         .fetch_add(1, Ordering::SeqCst);
-      self
-        .inner
-        .dead_letter(job, attempts, "job cancelled before completion".into());
+      self.dead_letter(attempts, "job cancelled before completion".into());
     }
     self.inner.inflight.fetch_sub(1, Ordering::SeqCst);
   }

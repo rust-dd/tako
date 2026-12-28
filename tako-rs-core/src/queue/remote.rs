@@ -14,6 +14,7 @@ use parking_lot::RwLock;
 
 use super::EnqueueError;
 use super::Job;
+use super::JobEvent;
 use super::QueueError;
 use super::backend::BackendError;
 use super::backend::Lease;
@@ -65,8 +66,8 @@ pub(crate) async fn worker_loop(inner: Arc<QueueInner>) {
     match remote.backend.reserve(&names, remote.lease).await {
       Ok(Some(job)) => {
         pause = FIRST_PAUSE;
-        let mut inflight = Inflight::new(&inner);
-        run(&inner, remote, job).await;
+        let mut inflight = Inflight::new(&inner, &job.queue);
+        run(&inner, remote, &job, &mut inflight).await;
         inflight.ended = true;
         drop(inflight);
         yield_now().await;
@@ -106,27 +107,32 @@ impl QueueInner {
   }
 }
 
-async fn run(inner: &QueueInner, remote: &Remote, job: ReservedJob) {
+async fn run(inner: &QueueInner, remote: &Remote, job: &ReservedJob, inflight: &mut Inflight<'_>) {
   let (held, attempt) = (job.lease, job.attempt);
   let (name, id) = (job.queue.as_str(), held.id);
   let handler = inner.handlers.read().get(name).cloned();
   let Some(handler) = handler.filter(|_| !inner.shutdown.load(Ordering::SeqCst)) else {
-    return remote.settle(&held, Settle::Release).await;
+    remote.settle(&held, Settle::Release).await;
+    return;
   };
   if job.lost > MAX_LOST {
     let error = format!("{} leases on the job ran out", job.lost);
     tracing::warn!("Job '{name}' (id={id}) moves to DLQ: {error}");
     #[cfg(feature = "signals")]
     emit_queue_signal(Event::JobDeadLetter, name, id, attempt + 1).await;
-    return remote.settle(&held, Settle::DeadLetter(error)).await;
+    if remote.settle(&held, Settle::DeadLetter(error)).await {
+      (inner.observers).report(name, JobEvent::DeadLetter { elapsed: None });
+    }
+    return;
   }
   #[cfg(feature = "signals")]
   emit_queue_signal(Event::JobStarted, name, id, attempt).await;
 
+  inflight.start(job.waited);
   let work = execute(
     &handler,
     Job {
-      payload: job.payload,
+      payload: job.payload.clone(),
       name: job.queue.clone(),
       attempt,
       id,
@@ -136,11 +142,13 @@ async fn run(inner: &QueueInner, remote: &Remote, job: ReservedJob) {
     Either::Left((result, _)) => inner.judge(result),
     Either::Right(((), _)) => {
       tracing::warn!("Job '{name}' (id={id}) is cancelled: its lease ran out");
-      return;
+      return inflight.lost();
     }
   };
+  inflight.stop();
   let Err((error, max_retries)) = result else {
-    remote.settle(&held, Settle::Complete).await;
+    let stored = remote.settle(&held, Settle::Complete).await;
+    inflight.end(stored, |elapsed| JobEvent::Completed { elapsed });
     #[cfg(feature = "signals")]
     emit_queue_signal(Event::JobCompleted, name, id, attempt).await;
     return;
@@ -155,9 +163,12 @@ async fn run(inner: &QueueInner, remote: &Remote, job: ReservedJob) {
     );
     #[cfg(feature = "signals")]
     emit_queue_signal(Event::JobDeadLetter, name, id, next_attempt).await;
-    return remote
+    let stored = remote
       .settle(&held, Settle::DeadLetter(error.to_string()))
       .await;
+    return inflight.end(stored, |elapsed| JobEvent::DeadLetter {
+      elapsed: Some(elapsed),
+    });
   }
   let delay = inner.retry_policy.delay_for_attempt(attempt);
   tracing::debug!(
@@ -165,9 +176,10 @@ async fn run(inner: &QueueInner, remote: &Remote, job: ReservedJob) {
   );
   #[cfg(feature = "signals")]
   emit_queue_signal(Event::JobRetrying, name, id, next_attempt).await;
-  remote
+  let stored = remote
     .settle(&held, Settle::Retry(delay, error.to_string()))
     .await;
+  inflight.end(stored, |elapsed| JobEvent::Retried { elapsed });
 }
 
 /// The store's answer, which nobody waits for once the lease is over.
@@ -232,8 +244,9 @@ impl Remote {
     }
   }
 
-  /// Tells the store how the run ended, again and again until the lease runs out.
-  async fn settle(&self, held: &Lease, end: Settle) {
+  /// Tells the store how the run ended, again and again until the lease runs out. `false` if
+  /// the store may not know it.
+  async fn settle(&self, held: &Lease, end: Settle) -> bool {
     let until = Instant::now() + self.lease;
     let mut pause = FIRST_PAUSE;
     loop {
@@ -244,14 +257,14 @@ impl Remote {
         Settle::DeadLetter(error) => self.backend.dead_letter(held, error),
       };
       let Err(error) = answer_by(until, settled).await else {
-        return;
+        return true;
       };
       if matches!(error, BackendError::LeaseLost) || Instant::now() + pause >= until {
         tracing::error!(
           "job {} may run again, its end was not stored: {error}",
           held.id
         );
-        return;
+        return false;
       }
       crate::rt::sleep(pause).await;
       pause *= 2;
@@ -259,17 +272,55 @@ impl Remote {
   }
 }
 
+/// A reserved job, which is cancelled if its worker is dropped before it is done.
 struct Inflight<'a> {
   inner: &'a QueueInner,
+  name: &'a str,
   ended: bool,
+  /// When its run started, if there are observers.
+  started: Option<Instant>,
+  elapsed: Option<Duration>,
 }
 
 impl<'a> Inflight<'a> {
-  fn new(inner: &'a QueueInner) -> Self {
+  fn new(inner: &'a QueueInner, name: &'a str) -> Self {
     inner.inflight.fetch_add(1, Ordering::SeqCst);
     Self {
       inner,
+      name,
       ended: false,
+      started: None,
+      elapsed: None,
+    }
+  }
+
+  fn start(&mut self, waited: Option<Duration>) {
+    self.started = self.inner.observers.now();
+    if self.started.is_some() {
+      (self.inner.observers).report(self.name, JobEvent::Started { waited });
+    }
+  }
+
+  /// The handler is done, but the store does not know it yet.
+  fn stop(&mut self) {
+    self.elapsed = self.started.map(|started| started.elapsed());
+  }
+
+  fn end(&mut self, stored: bool, event: impl FnOnce(Duration) -> JobEvent<'static>) {
+    if !stored {
+      return self.lost();
+    }
+    if self.started.take().is_some()
+      && let Some(elapsed) = self.elapsed
+    {
+      self.inner.observers.report(self.name, event(elapsed));
+    }
+  }
+
+  fn lost(&mut self) {
+    if let Some(started) = self.started.take() {
+      let elapsed = self.elapsed.unwrap_or_else(|| started.elapsed());
+      (self.inner.observers).report(self.name, JobEvent::Lost { elapsed });
     }
   }
 }
@@ -278,6 +329,7 @@ impl Drop for Inflight<'_> {
   fn drop(&mut self) {
     if !self.ended {
       (self.inner.lifecycle.cancelled).fetch_add(1, Ordering::SeqCst);
+      self.lost();
     }
     self.inner.inflight.fetch_sub(1, Ordering::SeqCst);
   }
