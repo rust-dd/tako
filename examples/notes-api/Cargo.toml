@@ -1,0 +1,12 @@
+[package]
+name = "notes-api"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+argon2 = { workspace = true }
+http = { workspace = true }
+serde = { workspace = true }
+tako-rs = { workspace = true, features = ["plugins", "validator"] }
+tokio = { workspace = true }
+validator = { workspace = true }

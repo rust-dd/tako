@@ -1,4 +1,4 @@
 {
   "title": "Tutorials",
-  "pages": ["index", "rest-api", "realtime-chat"]
+  "pages": ["index", "rest-api", "realtime-chat", "grpc-jobs"]
 }
