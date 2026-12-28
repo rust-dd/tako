@@ -13,6 +13,10 @@ use crate::serve::Peer;
 pub(crate) mod on_compio;
 pub(crate) mod on_tokio;
 
+/// Windows has no `SO_REUSEPORT`, and accepting on one socket from several threads can block one of
+/// them there. So the first worker accepts for all.
+pub(crate) const FIRST_ACCEPTS: bool = cfg!(windows);
+
 /// An accepted connection on its way to another worker, already counted there.
 type Handoff = (std::net::TcpStream, SocketAddr, LiveConnection);
 
@@ -110,6 +114,11 @@ impl Balancer {
 }
 
 impl WorkerBalance {
+  /// Whether this worker accepts connections, or only takes those of the first one.
+  fn accepts(&self) -> bool {
+    !FIRST_ACCEPTS || self.worker == 0
+  }
+
   /// Keeps a connection this worker accepted, or hands it to a less busy worker and returns
   /// `None`.
   fn keep_or_hand_off<S: Movable>(
