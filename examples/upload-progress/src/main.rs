@@ -12,7 +12,7 @@ use tako::types::Request;
 
 async fn upload_handler(req: Request) -> impl Responder {
   // Access the progress tracker from request extensions
-  let info = req
+  req
     .extensions()
     .get::<ProgressTracker>()
     .map(|tracker| {
@@ -21,9 +21,7 @@ async fn upload_handler(req: Request) -> impl Responder {
       let pct = tracker.percent().unwrap_or(0);
       format!("Upload complete: {bytes} bytes received (total: {total:?}, {pct}%)")
     })
-    .unwrap_or_else(|| "No progress tracker found".to_string());
-
-  info
+    .unwrap_or_else(|| "No progress tracker found".to_string())
 }
 
 fn main() -> Result<()> {

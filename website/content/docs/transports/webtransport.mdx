@@ -1,6 +1,6 @@
 ---
 title: WebTransport
-description: Browser-compatible W3C WebTransport over HTTP/3 on Tokio or Compio, routed through the Router, plus a raw QUIC session helper on Tokio.
+description: Browser-compatible W3C WebTransport over HTTP/3 on Tokio or Compio, routed through the Router, plus raw QUIC session listeners.
 category: transport
 crate: tako-rs-server
 runtime: both
@@ -171,16 +171,17 @@ The certificate must be an ECDSA P-256 certificate valid for at most 14 days.
 
 ## Raw QUIC sessions
 
-`serve_webtransport(addr, cert_path, key_path, handler)` is a separate, lower-level
-API. It binds a plain QUIC endpoint and hands each connection to your handler as a
-`RawQuicSession`, with no HTTP/3 or WebTransport handshake. Browsers cannot connect
-to it; use it for private QUIC tunnels between peers you control. It is
-Tokio-only and needs the `webtransport` feature.
+The `Quic(cert, handler)` listener in `tako::server` is a separate, lower-level
+transport. It binds a plain QUIC endpoint on a UDP address and hands each
+connection to your handler as a `RawQuicSession`, with no HTTP/3 or WebTransport
+handshake. Browsers cannot connect to it; use it for private QUIC tunnels between
+peers you control. It runs on both runtimes and needs the `http3` feature.
 
 <RustExample path="examples/raw-quic/src/main.rs" />
 
-`RawQuicSession` wraps a `quinn::Connection` and exposes its stream and datagram
-surface directly:
+`RawQuicSession` wraps the runtime's QUIC connection, a `quinn::Connection` on
+Tokio and a `compio::quic::Connection` on Compio, and exposes its stream and
+datagram surface directly:
 
 | Method | Purpose |
 |---|---|
@@ -192,12 +193,15 @@ surface directly:
 | `read_datagram()` | Read an unreliable datagram. |
 | `send_datagram(bytes)` | Send an unreliable datagram. |
 | `close(code, reason)` | Close the session with a QUIC error code. |
-| `connection()` | Borrow the underlying `quinn::Connection` for advanced use. |
+| `connection()` | Borrow the underlying connection for advanced use. |
 
-`serve_webtransport_with_shutdown(addr, cert, key, handler, signal)` adds a
-graceful-shutdown future: the endpoint stops accepting, drains in-flight sessions
-for up to 30 s, then aborts the rest. The endpoint installs the `ring` rustls
-`CryptoProvider` if none is installed yet and advertises the `h3` ALPN protocol.
+The listener shares the server's shutdown: it stops accepting, gives open
+sessions `ServerConfig::drain_timeout` to end, then closes the rest. Its QUIC
+limits come from the `h3_*` fields of `ServerConfig`, datagrams are always on,
+and a session holds a `max_connections` slot until its handler returns. It
+advertises the `h3` ALPN protocol and accepts no 0-RTT data, unless the
+certificate is a `TlsCert::rustls(config)`, whose ALPN list and early-data
+setting it keeps.
 
 ## Related
 

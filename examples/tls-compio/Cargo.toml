@@ -3,15 +3,15 @@ name = "tls-compio"
 version = "0.1.0"
 edition = "2024"
 
+[[bin]]
+name = "tls-compio"
+path = "src/main.rs"
+required-features = ["compio"]
+
+[features]
+compio = ["tako-rs/compio"]
+
 [dependencies]
 anyhow = { workspace = true }
 http = { workspace = true }
-tako-rs = { workspace = true }
-
-
-[workspace]
-
-[workspace.dependencies]
-anyhow = "1.0.98"
-http = "1"
-tako-rs = { path = "../../tako-rs", features = ["compio", "tls"] }
+tako-rs = { workspace = true, features = ["tls"] }

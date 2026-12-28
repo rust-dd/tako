@@ -5,12 +5,43 @@ use std::net::Ipv4Addr;
 use std::net::Ipv6Addr;
 use std::net::SocketAddr;
 
+use super::Error;
+use super::Parsed;
+use super::crc32c;
 use super::header::MAX_PROXY_ADDR_LEN;
 use super::header::PP2_TYPE_CRC32C;
 use super::header::ProxyHeader;
 use super::header::ProxyTransport;
 use super::header::ProxyVersion;
 use super::header::apply_tlvs;
+
+/// PROXY protocol v2 binary signature (12 bytes).
+pub(super) const SIGNATURE: [u8; 12] = *b"\r\n\r\n\0\r\nQUIT\n";
+
+/// Signature, version and command, family and protocol, and the address block length.
+const FIXED_LEN: usize = 16;
+
+pub(super) fn parse(buf: &[u8]) -> Parsed {
+  let signature = buf.len().min(SIGNATURE.len());
+  if buf[..signature] != SIGNATURE[..signature] {
+    return Parsed::Invalid(Error::Signature);
+  }
+  let Some(fixed) = buf.first_chunk::<FIXED_LEN>() else {
+    return Parsed::Incomplete {
+      needed: FIXED_LEN - buf.len(),
+    };
+  };
+  let total = match address_len(fixed) {
+    Ok(len) => FIXED_LEN + len,
+    Err(err) => return Parsed::Invalid(err),
+  };
+  match buf.get(..total) {
+    Some(header) => Parsed::Header(parse_v2(header), total),
+    None => Parsed::Incomplete {
+      needed: total - buf.len(),
+    },
+  }
+}
 
 /// Offset of the first well-formed `PP2_TYPE_CRC32C` value within the TLV section, and the
 /// checksum it carries.
@@ -36,51 +67,32 @@ fn locate_crc32c_tlv(mut buf: &[u8]) -> Option<(usize, u32)> {
 
 /// Checks the CRC32C TLV against the whole header with its own value zeroed, as the spec
 /// computes it; `None` without such a TLV.
-fn verify_v2_crc32c(
-  sig: &[u8; 12],
-  hdr: &[u8; 4],
-  addr_buf: &[u8],
-  tlv_start: usize,
-) -> Option<bool> {
-  if tlv_start >= addr_buf.len() {
+fn verify_v2_crc32c(bytes: &[u8], tlv_start: usize) -> Option<bool> {
+  if tlv_start >= bytes.len() {
     return None;
   }
-  let (value_offset_in_tlvs, expected) = locate_crc32c_tlv(&addr_buf[tlv_start..])?;
-  let zero_at_in_addr = tlv_start + value_offset_in_tlvs;
-  let mut full = Vec::with_capacity(12 + 4 + addr_buf.len());
-  full.extend_from_slice(sig);
-  full.extend_from_slice(hdr);
-  full.extend_from_slice(addr_buf);
-  let zero_at = 16 + zero_at_in_addr;
-  full[zero_at..zero_at + 4].copy_from_slice(&[0, 0, 0, 0]);
-  let computed = crc32c::crc32c(&full);
+  let (value_offset_in_tlvs, expected) = locate_crc32c_tlv(&bytes[tlv_start..])?;
+  let zero_at = tlv_start + value_offset_in_tlvs;
+  let computed = crc32c::checksum([&bytes[..zero_at], &[0; 4], &bytes[zero_at + 4..]]);
   Some(computed == expected)
 }
 
 /// Validates the 4 bytes after the signature and returns the length of the address block that
 /// follows them.
-pub(crate) fn address_len(hdr: &[u8; 4]) -> std::io::Result<usize> {
+fn address_len(fixed: &[u8; FIXED_LEN]) -> Result<usize, Error> {
+  let hdr = &fixed[SIGNATURE.len()..];
   let version = (hdr[0] >> 4) & 0x0F;
   if version != 2 {
-    return Err(std::io::Error::new(
-      std::io::ErrorKind::InvalidData,
-      format!("unsupported PROXY v2 version: {version}"),
-    ));
+    return Err(Error::V2Version(version));
   }
 
   let addr_len = u16::from_be_bytes([hdr[2], hdr[3]]) as usize;
   if addr_len > MAX_PROXY_ADDR_LEN {
-    return Err(std::io::Error::new(
-      std::io::ErrorKind::InvalidData,
-      format!("PROXY v2 addr_len {addr_len} exceeds {MAX_PROXY_ADDR_LEN}"),
-    ));
+    return Err(Error::V2TooLong(addr_len));
   }
   let command = hdr[0] & 0x0F;
   if command > 1 {
-    return Err(std::io::Error::new(
-      std::io::ErrorKind::InvalidData,
-      format!("unsupported PROXY v2 command: {command}"),
-    ));
+    return Err(Error::V2Command(command));
   }
   if command == 0 {
     return Ok(addr_len);
@@ -88,10 +100,7 @@ pub(crate) fn address_len(hdr: &[u8; 4]) -> std::io::Result<usize> {
   let family = hdr[1] >> 4;
   let protocol = hdr[1] & 0x0F;
   if family > 3 || protocol > 2 {
-    return Err(std::io::Error::new(
-      std::io::ErrorKind::InvalidData,
-      format!("invalid PROXY v2 family/protocol: {:#04x}", hdr[1]),
-    ));
+    return Err(Error::V2Family(hdr[1]));
   }
   let required = match (family, protocol) {
     (0, _) | (_, 0) => 0,
@@ -101,16 +110,18 @@ pub(crate) fn address_len(hdr: &[u8; 4]) -> std::io::Result<usize> {
     _ => unreachable!("family was validated"),
   };
   if addr_len < required {
-    return Err(std::io::Error::new(
-      std::io::ErrorKind::InvalidData,
-      format!("PROXY v2 address block has {addr_len} bytes, requires {required}"),
-    ));
+    return Err(Error::V2Truncated {
+      len: addr_len,
+      required,
+    });
   }
   Ok(addr_len)
 }
 
-/// Parses a v2 header once the address block announced by [`address_len`] has been read.
-pub(crate) fn parse_v2(sig: &[u8; 12], hdr: &[u8; 4], addr_buf: &[u8]) -> ProxyHeader {
+/// Parses a v2 header whose fixed part [`address_len`] validated, address block included.
+fn parse_v2(bytes: &[u8]) -> ProxyHeader {
+  let hdr = &bytes[SIGNATURE.len()..FIXED_LEN];
+  let addr_buf = &bytes[FIXED_LEN..];
   let command = hdr[0] & 0x0F;
   let family = (hdr[1] >> 4) & 0x0F;
   let protocol = hdr[1] & 0x0F;
@@ -162,11 +173,7 @@ pub(crate) fn parse_v2(sig: &[u8; 12], hdr: &[u8; 4], addr_buf: &[u8]) -> ProxyH
     _ => 0,
   };
 
-  // A mismatch only logs; callers decide through `ProxyHeader::crc32c_verified`.
-  header.crc32c_verified = verify_v2_crc32c(sig, hdr, addr_buf, consumed);
-  if header.crc32c_verified == Some(false) {
-    tracing::warn!("PROXY v2 CRC32C mismatch — header may be corrupt or spoofed");
-  }
+  header.crc32c_verified = verify_v2_crc32c(bytes, FIXED_LEN + consumed);
 
   if consumed < addr_buf.len() {
     apply_tlvs(&mut header, &addr_buf[consumed..]);

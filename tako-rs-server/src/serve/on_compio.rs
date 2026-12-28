@@ -236,11 +236,10 @@ impl Serving {
       router,
       #[cfg(feature = "tls")]
       // Each listener gets its own config copy so handshakes do not share one reference count.
-      acceptor: match &protocol {
-        Protocol::Tls(config) => Some(compio::tls::TlsAcceptor::from(Arc::new(
-          (**config).clone(),
-        ))),
-        _ => None,
+      acceptor: if let Protocol::Tls(config) = &protocol {
+        Some(compio::tls::TlsAcceptor::from(Arc::new((**config).clone())))
+      } else {
+        None
       },
       protocol,
       settings,

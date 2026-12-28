@@ -21,7 +21,6 @@ arc-swap = { workspace = true }
 bytes = { workspace = true }
 compio = { workspace = true, optional = true }
 core_affinity = { workspace = true, optional = true }
-crc32c = { workspace = true, optional = true }
 cyper-core = { workspace = true, optional = true }
 futures-util = { workspace = true }
 h3 = { workspace = true, optional = true }
@@ -38,6 +37,7 @@ rustls = { workspace = true, optional = true }
 send_wrapper = { workspace = true, optional = true }
 socket2 = { workspace = true, features = ["all"] }
 tako-rs-core = { workspace = true }
+tako-rs-proto = { workspace = true, optional = true }
 tokio = { workspace = true }
 tokio-rustls = { workspace = true, optional = true }
 tokio-util = { workspace = true }
@@ -47,7 +47,7 @@ tracing = { workspace = true }
 [features]
 default = ["affinity"]
 affinity = ["dep:core_affinity"]
-proxy-protocol = ["tako-rs/proxy-protocol", "dep:crc32c"]
+proxy-protocol = ["tako-rs/proxy-protocol", "dep:tako-rs-proto"]
 udp = ["tako-rs/udp"]
 signals = ["tako-rs/signals", "tako-rs-core/signals"]
 tls = ["tako-rs/tls", "dep:tokio-rustls", "dep:rustls", "tako-rs-core/tls"]
@@ -78,6 +78,7 @@ all-features = true
 rustdoc-args = ["--cfg", "docsrs"]
 
 [dev-dependencies]
+crc32c = { workspace = true }
 http-body-util = { workspace = true }
 hyper = { workspace = true, features = ["client", "http1", "http2"] }
 hyper-util = { workspace = true }

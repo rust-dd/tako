@@ -35,6 +35,20 @@ excludes Tokio-only exports, so both runtime profiles are required. CI and
 `publish.sh` use the same profiles and feature list from
 `scripts/check-workspace.sh`. See the [feature reference](/docs/reference/features).
 
+The runnable examples under `examples/` form a separate workspace with one
+`Cargo.lock`. Build them all, or run one by its package name:
+
+```bash
+cd examples
+cargo build --workspace
+cargo run -p hello-world
+cargo run -p hello-world-compio --features compio
+```
+
+The Compio examples build their binary only with their `compio` feature,
+because Tako's `compio` feature replaces the Tokio server instead of adding to
+it. `bench-ntex` benchmarks ntex without Tako, so it keeps its own lockfile.
+
 ## Toolchain
 
 - **MSRV 1.95**, **edition 2024**, workspace-wide. The code relies on
@@ -101,9 +115,9 @@ implementation detail.
 | `tako-rs` | Umbrella re-export, cargo feature surface, prelude, allocator hook |
 | `tako-rs-core` | Router, handlers, middleware/plugin traits, body/request/response types, state, signals, queue, WebSocket, HTTP/1.1 and HTTP/2 connection drivers, GraphQL / gRPC / OpenAPI helpers |
 | `tako-rs-extractors` | Concrete request extractors |
-| `tako-rs-server` | HTTP/1.1, HTTP/2, HTTP/3, WebTransport, TLS, raw TCP / UDP / Unix, PROXY protocol, compio variants |
+| `tako-rs-server` | HTTP/1.1, HTTP/2, HTTP/3, WebTransport, TLS, raw TCP / UDP / QUIC / Unix, PROXY protocol, compio variants |
 | `tako-rs-proto` | HTTP/1.1 and HTTP/2 protocol engines, with no I/O |
-| `tako-rs-streams` | SSE, file streaming, static files, raw QUIC sessions |
+| `tako-rs-streams` | SSE, file streaming, static files |
 | `tako-rs-plugins` | Bundled middleware and plugins |
 | `tako-rs-macros` | The `#[tako::route]` / `#[tako::get]` attribute family |
 

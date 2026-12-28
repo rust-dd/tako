@@ -23,7 +23,7 @@ async fn numbers(_: Request) -> impl Responder {
       tokio::time::sleep(std::time::Duration::from_secs(1)).await;
       Bytes::from(format!("{}\n", n))
     })
-    .map(|b| Ok::<_, Infallible>(b));
+    .map(Ok::<_, Infallible>);
 
   http::Response::builder()
     .status(StatusCode::OK)
@@ -39,10 +39,7 @@ async fn json_ticks(_: Request) -> impl Responder {
   let s = stream::unfold(0u64, |i| async move {
     tokio::time::sleep(std::time::Duration::from_millis(500)).await;
     if i % 5 == 4 {
-      Some((
-        Err::<Frame<Bytes>, _>(std::io::Error::new(std::io::ErrorKind::Other, "boom")),
-        i + 1,
-      ))
+      Some((Err::<Frame<Bytes>, _>(std::io::Error::other("boom")), i + 1))
     } else {
       let payload = format!("{{\"tick\":{}}}", i);
       Some((Ok(Frame::data(Bytes::from(payload))), i + 1))

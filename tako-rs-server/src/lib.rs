@@ -1,7 +1,7 @@
 #![cfg_attr(docsrs, feature(doc_cfg))]
 
-//! The tako server: one builder for HTTP/1.1, h2c, TLS, HTTP/3, raw TCP and UDP, Unix sockets
-//! and the PROXY protocol, thread-per-core or multi-threaded; use it through the `tako` crate.
+//! The tako server: one builder for HTTP/1.1, h2c, TLS, HTTP/3, raw TCP, UDP and QUIC, Unix
+//! sockets and the PROXY protocol, thread-per-core or multi-threaded; use it through `tako`.
 
 pub use tako_rs_core::server_support::shutdown_signal;
 
@@ -41,6 +41,11 @@ pub mod webtransport;
 
 #[cfg(all(feature = "http3", not(feature = "compio")))]
 mod server_h3;
+
+#[cfg(feature = "http3")]
+mod server_quic;
+#[cfg(feature = "http3")]
+pub use server_quic::RawQuicSession;
 
 mod server_tcp;
 

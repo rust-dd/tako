@@ -24,9 +24,7 @@ timeouts work on both; `middleware::timeout::Timeout` exists only on Tokio.
 
 Without `compio`, Tako selects Tokio. Enabling `compio` switches the HTTP server,
 router timers, middleware, queues, and per-thread workers to Compio.
-`cargo build --all-features` compiles and selects Compio; the Tokio-only raw
-QUIC helper (`RawQuicSession`) is excluded from that build. To use it, choose a
-Tokio feature set without `compio`.
+`cargo build --all-features` compiles and selects Compio.
 
 ## Switching runtimes
 
@@ -78,13 +76,14 @@ Every transport runs on both runtimes:
 | gRPC (unary and streaming) | yes | yes | `grpc` |
 | Raw TCP | yes | yes | *default* |
 | Raw UDP | yes | yes | `udp` |
+| Raw QUIC | yes | yes | `http3` |
 | Unix sockets | yes | yes | *default* (unix only) |
 | PROXY protocol v1/v2 | yes | yes | `proxy-protocol` |
 
 HTTP/2 over TLS, cleartext h2c, HTTP/3, WebTransport, Unix sockets, and PROXY
-protocol are supported on both runtimes. Only the raw QUIC helper
-(`RawQuicSession`) is Tokio-only. Raw TCP and UDP use each runtime’s native I/O
-API.
+protocol are supported on both runtimes. Raw TCP, UDP and QUIC use each runtime’s
+native I/O API; a raw QUIC session wraps quinn on Tokio and `compio-quic` on
+Compio.
 
 ## Crossing the runtime boundary internally
 

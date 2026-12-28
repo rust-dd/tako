@@ -104,6 +104,10 @@ pub mod server {
   pub use tako_rs_server::MultiThreaded;
   #[cfg(feature = "proxy-protocol")]
   pub use tako_rs_server::Proxy;
+  #[cfg(feature = "http3")]
+  pub use tako_rs_server::Quic;
+  #[cfg(feature = "http3")]
+  pub use tako_rs_server::RawQuicSession;
   #[cfg(unix)]
   pub use tako_rs_server::RawUnix;
   pub use tako_rs_server::Runtime;
@@ -140,14 +144,11 @@ pub use tako_rs_streams::file_stream;
 pub use tako_rs_streams::sse;
 pub use tako_rs_streams::r#static;
 
-/// W3C WebTransport sessions on the HTTP/3 server, on either runtime; on Tokio also
-/// `RawQuicSession`, a plain QUIC endpoint for peers that do not speak WebTransport.
+/// W3C WebTransport sessions on the HTTP/3 server, on either runtime.
 #[cfg(feature = "webtransport")]
 #[cfg_attr(docsrs, doc(cfg(feature = "webtransport")))]
 pub mod webtransport {
   pub use tako_rs_server::webtransport::*;
-  #[cfg(not(feature = "compio"))]
-  pub use tako_rs_streams::webtransport::*;
 }
 
 /// Request data extraction utilities.

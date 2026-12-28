@@ -4,7 +4,5 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
-anyhow = "1"
-tako-rs = { path = "../../tako-rs" }
-
-[workspace]
+anyhow = { workspace = true }
+tako-rs = { workspace = true }

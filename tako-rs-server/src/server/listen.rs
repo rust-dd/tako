@@ -59,6 +59,11 @@ pub struct RawUnix<F>(pub F);
 #[cfg(feature = "udp")]
 pub struct Udp<F>(pub F);
 
+/// A raw QUIC handler, called with every accepted connection, on a UDP address. ALPN is `h3`
+/// unless the cert is a [`TlsCert::rustls`] config, whose ALPN ids it keeps.
+#[cfg(feature = "http3")]
+pub struct Quic<F>(pub TlsCert, pub F);
+
 /// A protocol a listener on runtime `B` can speak.
 pub trait Listen<B: Runtime>: sealed::IntoSpec<B> {}
 
@@ -84,6 +89,8 @@ pub(crate) enum Kind<B: Runtime> {
   Udp(B::UdpHandler),
   #[cfg(unix)]
   RawUnix(B::UnixHandler),
+  #[cfg(feature = "http3")]
+  Quic(TlsCert, B::QuicHandler),
 }
 
 impl<B: Runtime> Kind<B> {
@@ -91,7 +98,7 @@ impl<B: Runtime> Kind<B> {
   pub(crate) fn is_datagram(&self) -> bool {
     match self {
       #[cfg(feature = "http3")]
-      Self::H3(_) => true,
+      Self::H3(_) | Self::Quic(..) => true,
       #[cfg(feature = "udp")]
       Self::Udp(_) => true,
       _ => false,
@@ -283,6 +290,54 @@ where
     + Sync
     + 'static,
   Fut: Future<Output = io::Result<()>> + 'static,
+{
+}
+
+#[cfg(all(feature = "http3", not(feature = "compio")))]
+impl<F, Fut> sealed::IntoSpec<Tokio> for Quic<F>
+where
+  F: Fn(crate::RawQuicSession) -> Fut + Send + Sync + 'static,
+  Fut: Future<Output = ()> + Send + 'static,
+{
+  fn into_spec(self) -> Spec<Tokio> {
+    let Self(cert, handler) = self;
+    let handler: super::backend::TokioQuicHandler = Arc::new(move |session| {
+      let served: Pin<Box<dyn Future<Output = ()> + Send>> = Box::pin(handler(session));
+      served
+    });
+    Spec(Kind::Quic(cert, handler))
+  }
+}
+
+#[cfg(all(feature = "http3", not(feature = "compio")))]
+impl<F, Fut> Listen<Tokio> for Quic<F>
+where
+  F: Fn(crate::RawQuicSession) -> Fut + Send + Sync + 'static,
+  Fut: Future<Output = ()> + Send + 'static,
+{
+}
+
+#[cfg(all(feature = "http3", feature = "compio"))]
+impl<F, Fut> sealed::IntoSpec<Compio> for Quic<F>
+where
+  F: Fn(crate::RawQuicSession) -> Fut + Send + Sync + 'static,
+  Fut: Future<Output = ()> + 'static,
+{
+  fn into_spec(self) -> Spec<Compio> {
+    let Self(cert, handler) = self;
+    let handler: super::backend::CompioQuicHandler = Arc::new(move |session| {
+      let served: Pin<Box<dyn Future<Output = ()>>> = Box::pin(handler(session));
+      served
+    });
+    Spec(Kind::Quic(cert, handler))
+  }
+}
+
+#[cfg(all(feature = "http3", feature = "compio"))]
+impl<F, Fut> Listen<Compio> for Quic<F>
+where
+  F: Fn(crate::RawQuicSession) -> Fut + Send + Sync + 'static,
+  Fut: Future<Output = ()> + 'static,
 {
 }
 

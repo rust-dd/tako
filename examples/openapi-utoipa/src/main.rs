@@ -3,7 +3,7 @@
 //! This example demonstrates how to use utoipa's derive macros to generate
 //! OpenAPI documentation with Tako's route-level metadata support.
 //!
-//! Run with: cargo run --example openapi-utoipa --features utoipa
+//! Run with: cargo run --manifest-path examples/Cargo.toml -p openapi-utoipa
 
 use anyhow::Result;
 use serde::Deserialize;

@@ -3,7 +3,7 @@
 //! This example demonstrates how to use route-level OpenAPI metadata
 //! to generate an OpenAPI specification from your Tako routes.
 //!
-//! Run with: cargo run --example openapi --features vespera
+//! Run with: cargo run --manifest-path examples/Cargo.toml -p openapi
 
 use anyhow::Result;
 use serde::Deserialize;

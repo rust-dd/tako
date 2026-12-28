@@ -28,12 +28,13 @@ time — the routing, middleware, and observability model does not change.
 | gRPC (unary and streaming) | yes | yes | `grpc` |
 | Raw TCP | yes | yes | *default* |
 | Raw UDP | yes | yes | `udp` |
+| Raw QUIC | yes | yes | `http3` |
 | Unix sockets | yes | yes | *default* (unix only) |
 | PROXY protocol v1/v2 | yes | yes | `proxy-protocol` |
 
 Every transport runs on both runtimes: HTTP/2 over TLS, cleartext h2c, HTTP/3,
-WebTransport, raw TCP/UDP, Unix sockets, PROXY protocol, gRPC handlers, WebSocket,
-and SSE. Only the raw QUIC session helper behind `webtransport` is Tokio-only. See [Runtimes](/docs/concepts/runtimes) and the
+WebTransport, raw TCP/UDP/QUIC, Unix sockets, PROXY protocol, gRPC handlers,
+WebSocket, and SSE. See [Runtimes](/docs/concepts/runtimes) and the
 [feature reference](/docs/reference/features).
 
 ## How transports attach to a server

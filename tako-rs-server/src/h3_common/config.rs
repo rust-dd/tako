@@ -9,7 +9,10 @@ use crate::H3Congestion;
 use crate::ServerConfig;
 
 /// Builds the QUIC transport limits from the `h3_*` fields of [`ServerConfig`].
-pub(crate) fn transport_config_from(config: &ServerConfig) -> quinn::TransportConfig {
+pub(crate) fn transport_config_from(
+  config: &ServerConfig,
+  datagrams: bool,
+) -> quinn::TransportConfig {
   let mut tc = quinn::TransportConfig::default();
   tc.max_concurrent_bidi_streams(VarInt::from_u32(config.h3_max_concurrent_bidi_streams));
   tc.max_concurrent_uni_streams(VarInt::from_u32(config.h3_max_concurrent_uni_streams));
@@ -18,9 +21,7 @@ pub(crate) fn transport_config_from(config: &ServerConfig) -> quinn::TransportCo
   {
     tc.max_idle_timeout(Some(idle));
   }
-  // WebTransport advertises HTTP/3 datagrams, which RFC 9297 allows only on top of QUIC
-  // datagrams (RFC 9221).
-  if config.h3_enable_datagrams || cfg!(feature = "webtransport") {
+  if datagrams {
     tc.datagram_receive_buffer_size(Some(64 * 1024));
   } else {
     tc.datagram_receive_buffer_size(None);

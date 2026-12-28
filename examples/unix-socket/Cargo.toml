@@ -4,9 +4,7 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
-anyhow = "1.0.98"
-http = "1"
-tako-rs = { path = "../../tako-rs" }
-tracing-subscriber = "0.3"
-
-[workspace]
+anyhow = { workspace = true }
+http = { workspace = true }
+tako-rs = { workspace = true }
+tracing-subscriber = { workspace = true }

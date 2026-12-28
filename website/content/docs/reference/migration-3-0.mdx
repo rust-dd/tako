@@ -83,6 +83,7 @@ Server::builder()
 | `spawn_proxy_protocol(listener, router)` | `.listen(Proxy(Http1), addr)` |
 | `spawn_tcp_raw`, `serve_tcp`, `spawn_udp_raw`, `serve_udp` | `.listen(Tcp(handler), addr)`, `.listen(Udp(handler), addr)` |
 | `server_unix::serve_unix*` | `.listen(RawUnix(handler), Unix(path))`; the handler gets a `UnixPeerAddr` on both runtimes, and the server removes the socket file after shutdown |
+| `webtransport::serve_webtransport*(addr, cert, key, handler)` | `.listen(Quic(TlsCert::pem_paths(cert, key), handler), addr)` with the `http3` feature; the handler takes `tako::server::RawQuicSession` on both runtimes and returns an unboxed future, sessions get `drain_timeout` on shutdown, and 0-RTT data is refused |
 | `CompioServer::builder().build().spawn_*` | `.thread_per_core(Backend::Compio)` |
 | `serve_per_thread(addr, router, PerThreadConfig { .. })` | `.thread_per_core(Backend::Tokio).workers(n).listen(Http1, addr).serve(router)` |
 | `serve_per_thread_h2c`, `serve_per_thread_tls` | `.listen(H2c, addr)`, `.listen(Tls(cert), addr)` |
