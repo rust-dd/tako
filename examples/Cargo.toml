@@ -22,6 +22,7 @@ members = [
   "openapi",
   "openapi-utoipa",
   "proxy-protocol",
+  "queue-postgres",
   "raw-quic",
   "signals-advanced",
   "signals-basic",
@@ -50,7 +51,9 @@ resolver = "2"
 [workspace.dependencies]
 anyhow = "1.0.98"
 async-graphql = "7.2.1"
+async-trait = "0.1.88"
 bytes = "1.10.1"
+deadpool-postgres = "0.15.0"
 futures-util = "0.3.31"
 h3 = "0.0.8"
 h3-quinn = "0.0.10"
@@ -67,6 +70,7 @@ sha2 = "0.11.0"
 tako-rs = { path = "../tako-rs" }
 time = "0.3"
 tokio = { version = "1.53.3", features = ["full"] }
+tokio-postgres = "0.7.19"
 tokio-util = "0.7.15"
 tracing = "0.1.41"
 tracing-subscriber = "0.3.19"

@@ -345,4 +345,35 @@ store has its own limits and dead letters: the builder's `limits` and the counts
 on `Queue`, except `inflight_count()`, are those of jobs in memory.
 
 `MemoryBackend` implements the trait in memory, with the same `QueueLimits`. Use
-it to test handlers against the contract, or as a model for a store.
+it to test handlers that run at least once.
+
+### Checking a store
+
+A store that hands a job to two workers, or loses one, seldom does so in the tests
+of an application. `tako::stores::contract::queue_backend` runs a store through its
+operations, several at the same time, and panics at the first promise that it
+breaks:
+
+```rust
+use tako::stores::contract;
+
+#[tokio::test]
+async fn jobs_in_postgres_keep_the_contract() {
+  let store = PostgresJobs::connect("postgres://localhost/test").await.unwrap();
+  contract::queue_backend(&store).await;
+}
+```
+
+It uses new random queue names, so the database may hold other jobs, and takes a few
+seconds. The order of the jobs, `ready` and the limits of the store are not checked.
+
+### Example: Postgres
+
+This store keeps the contract. Every operation is one statement: a worker takes a
+job with `FOR UPDATE SKIP LOCKED`, and later changes count only while its lease
+lasts.
+
+<RustExample path="examples/queue-postgres/src/store.rs" />
+
+[`examples/queue-postgres`](https://github.com/rust-dd/tako/tree/v3/examples/queue-postgres)
+has its tables and a server that uses it.

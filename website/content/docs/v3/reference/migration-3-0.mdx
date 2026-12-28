@@ -799,6 +799,58 @@ one. Stored sessions stay readable. While 2.8 and 3.0 replicas share a store, th
 old ones can still overwrite a change; roll them together where that matters. See
 [Custom session stores](/docs/v3/middleware/security#custom-session-stores).
 
+## Queue
+
+`push` stays, and one method takes every option. In 2.8:
+
+```rust
+queue.push_delayed("reindex", &id, Duration::from_secs(5)).await?;
+queue.push_dedup("reindex", &id, "user-42").await?;
+queue.try_push("reindex", &id).await?;
+```
+
+In 3.0:
+
+```rust
+use tako::queue::PushOptions;
+
+queue.push_with("reindex", &id, PushOptions::default().delay(Duration::from_secs(5))).await?;
+queue.push_with("reindex", &id, PushOptions::default().dedup_key("user-42")).await?;
+queue.push("reindex", &id).await?;
+```
+
+- Neither waits for room unless the options have a `wait`.
+- They return an `EnqueueError`. A full queue is `EnqueueError::Capacity`, which 2.8
+  hid in the text of a `HandlerError`. `?` in a job handler still works.
+- A deduplication key counts for jobs of one name, no longer for all of them. As
+  before it ends when its job runs; `dedup_for` keeps it for longer.
+- `JobId` has 128 bits. Its `get()` returns the number.
+
+A `QueueBackend` now runs the whole queue: give it to `Queue::builder().backend(..)`,
+and handlers, retries, cron and shutdown work as they do in memory. In 2.8 only cron
+pushed to one, and the application had to take the jobs out. That loop is gone:
+
+```rust
+let queue = Queue::builder().backend(Arc::new(store)).build();
+queue.register("report", |job: Job| async move { write_report(job.deserialize()?).await });
+let workers = queue.spawn();
+let nightly = CronScheduler::new("0 0 3 * * *", "report", "{}", queue)?;
+tokio::spawn(nightly.run());
+```
+
+The trait changes with it, so a store of your own needs more than new signatures:
+
+| 2.8 | 3.0 |
+| --- | --- |
+| `reserve(queue)` | `reserve(queues, lease)`, whose job goes to another worker when the lease ends |
+| `complete(id)`, `dead_letter(id)` | take the `Lease`, and return `BackendError::LeaseLost` once it is over |
+| `fail(id, retry_at)` | `retry(lease, delay, error)`; `release(lease)` for a job that did not run |
+| – | `extend(lease, time)` while a handler runs; `ready(queues)`, optional |
+
+Finish or drain the jobs that a 2.8 store holds before its tables change. See
+[A store of your own](/docs/v3/queue#a-store-of-your-own), which has a complete one on
+Postgres and [a check](/docs/v3/queue#checking-a-store) for yours.
+
 ## Settings that can never work
 
 2.8 took any setting of the bundled middleware and plugins, so a mistake showed on

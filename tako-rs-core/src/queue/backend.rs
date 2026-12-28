@@ -130,7 +130,8 @@ pub struct ReservedJob {
   pub waited: Option<Duration>,
 }
 
-/// Stores the jobs of any number of queues, one for each job name.
+/// Stores the jobs of any number of queues, one for each job name. In a test,
+/// `tako::stores::contract::queue_backend` checks a store for all that is asked of it here.
 ///
 /// `complete`, `retry`, `release` and `dead_letter` settle a job. They and `extend` return
 /// [`BackendError::LeaseLost`] if the lease ran out and the job went back to its queue, even if
