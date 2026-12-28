@@ -28,10 +28,12 @@ headers = { workspace = true, optional = true }
 hkdf = { workspace = true }
 hmac = { workspace = true }
 http = { workspace = true }
+http-body = { workspace = true, optional = true }
 http-body-util = { workspace = true }
+httparse = { workspace = true, optional = true }
 ipnet = { workspace = true }
+memchr = { workspace = true, optional = true }
 mime = { workspace = true }
-multer = { workspace = true, optional = true }
 prost = { workspace = true, optional = true }
 send_wrapper = { workspace = true, optional = true }
 serde = { workspace = true }
@@ -50,7 +52,7 @@ validator = { workspace = true, optional = true }
 default = []
 ahash = ["tako-rs/ahash", "tako-rs-core/ahash"]
 compio = ["tako-rs/compio", "tako-rs-core/compio", "dep:compio", "dep:send_wrapper"]
-multipart = ["tako-rs/multipart", "dep:multer", "dep:uuid", "dep:serde_bytes"]
+multipart = ["tako-rs/multipart", "dep:http-body", "dep:httparse", "dep:memchr", "dep:serde_bytes", "dep:uuid"]
 protobuf = ["tako-rs/protobuf", "dep:prost"]
 # Meta-feature enabling both SIMD JSON backends. Prefer the split features
 # below when you only need one backend.

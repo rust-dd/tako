@@ -73,6 +73,9 @@ guides first, up to [2.6](/docs/v2/reference/migration-2-6), then the
 | `SessionStore` | an update keeps the version | every write changes the version; new `touch` |
 | `FormBorrowed` with a body that is not UTF-8 | wrong bytes are replaced | a `400`, as from `Form` |
 | Features of the `cookie` crate that tako turns on | `private` and `signed` | `signed`; turn on `private` yourself to call `CookieJar::private` |
+| `TakoMultipart`, `TakoTypedMultipart<T, F>` | a lifetime parameter; read with `from_request` | no lifetime; handler arguments |
+| A form's parts | `multer::Field` | `tako::extractors::multipart::Field` |
+| A form field over `per_part_size_limit` | `400` | `413` |
 | `State<T>`'s field | `Arc<T>` | `StateRef<T>`, which derefs to `T` |
 
 ## One server builder
@@ -304,6 +307,20 @@ worker thread counts its own handle, so requests on different cores no longer
 contend on one reference count. A `StateRef` moves into a spawned task as an
 `Arc` would; where code needs the `Arc<T>` itself, call
 `StateRef::to_arc(&value)`.
+
+Forms are read by tako's own reader instead of `multer`:
+
+- `TakoMultipart` and `TakoTypedMultipart<T, F>` take the body out of the
+  request. Drop the lifetime, and take them as handler arguments.
+- `FromMultipartField::from_field` gets a `Field<'_>` of tako's. It has the
+  methods of `multer::Field`, with three differences: `content_type()` is an
+  `Option<&str>` as the client sent it, `text()` takes UTF-8 only, and `json()`
+  and `text_with_charset()` are gone.
+- A field borrows the form until it is dropped, so read one at a time.
+  `Field::index()` replaces `next_field_with_idx()`.
+- `MultipartError` is `#[non_exhaustive]`, and `Malformed`, `Incomplete`,
+  `FieldTooLarge`, `BodyTooLarge` and `Read` replace `FieldError`.
+  `TypedMultipartError` is `#[non_exhaustive]` too and gains `FieldTooLarge`.
 
 ## hyper leaves the serving path
 

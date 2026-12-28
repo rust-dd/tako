@@ -300,11 +300,15 @@ async fn untyped_multipart_inner_stream_enforces_count_boundaries_and_cannot_res
       .unwrap()
       .into_inner();
     for expected_index in 0..expected_count {
-      let (index, field) = multipart.next_field_with_idx().await.unwrap().unwrap();
-      assert_eq!(index, expected_index);
+      let field = multipart.next_field().await.unwrap().unwrap();
+      assert_eq!(field.index(), expected_index);
       assert_eq!(field.text().await.unwrap(), "value");
     }
-    let result = std::future::poll_fn(|cx| multipart.poll_next_field(cx)).await;
+    let result = std::future::poll_fn(|cx| {
+      let polled = multipart.poll_next_field(cx);
+      polled.map(|polled| polled.map(|field| field.is_some()))
+    })
+    .await;
     if rejected {
       assert!(matches!(result, Err(MultipartError::TooManyParts)));
       assert!(matches!(
@@ -312,7 +316,7 @@ async fn untyped_multipart_inner_stream_enforces_count_boundaries_and_cannot_res
         Err(MultipartError::TooManyParts)
       ));
     } else {
-      assert!(result.unwrap().is_none());
+      assert!(!result.unwrap());
     }
   }
 }

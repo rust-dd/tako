@@ -1,28 +1,28 @@
 use std::future::Future;
-use std::sync::Arc;
 use std::time::Duration;
 
 use http::header::CONTENT_TYPE;
-use http_body_util::BodyExt;
-use multer::Multipart;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 use tako_rs_core::extractors::FromRequest;
 use tako_rs_core::extractors::Ready;
 use tako_rs_core::extractors::body::BodyLimit;
+use tako_rs_core::extractors::body::Intake;
+use tako_rs_core::extractors::body::Terms;
+use tako_rs_core::extractors::body::declared_length;
 use tako_rs_core::types::Request;
 
+use super::FromMultipartField;
+use super::MultipartConfig;
+use super::MultipartError;
+use super::MultipartFields;
+use super::TypedMultipartError;
 use super::cleanup::PendingUploads;
 use super::content::Content;
 use super::content::Object;
-use super::counted::Counted;
-use super::counted::Kept;
+use super::head::delimiter;
+use super::reader::Reader;
 use super::runtime::timeout;
-use crate::multipart::FromMultipartField;
-use crate::multipart::MultipartConfig;
-use crate::multipart::MultipartError;
-use crate::multipart::MultipartFields;
-use crate::multipart::TypedMultipartError;
 
 /// A field stream enforcing [`MultipartConfig`]'s size, part-count, and content-type limits.
 ///
@@ -52,153 +52,102 @@ use crate::multipart::TypedMultipartError;
 /// }
 /// ```
 #[doc(alias = "multipart")]
-pub struct TakoMultipart<'a>(pub MultipartFields<'a>);
+pub struct TakoMultipart(pub MultipartFields);
 
-impl<'a> TakoMultipart<'a> {
+impl TakoMultipart {
   #[inline]
-  pub fn into_inner(self) -> MultipartFields<'a> {
+  pub fn into_inner(self) -> MultipartFields {
     self.0
   }
 }
 
-impl<'a> FromRequest<'a> for TakoMultipart<'a> {
+impl<'a> FromRequest<'a> for TakoMultipart {
   type Error = MultipartError;
   const READY: Ready = Ready::Always;
 
   fn from_request(
     req: &'a mut Request,
   ) -> impl core::future::Future<Output = core::result::Result<Self, Self::Error>> + Send + 'a {
-    futures_util::future::ready(Self::extract_multipart(req))
+    let config = MultipartConfig::lookup(req.extensions());
+    futures_util::future::ready(fields(req, config, None).map(Self))
   }
 }
 
-impl<'a> TakoMultipart<'a> {
-  fn extract_multipart(req: &'a mut Request) -> Result<TakoMultipart<'a>, MultipartError> {
-    let content_type = req
-      .headers()
-      .get(CONTENT_TYPE)
-      .ok_or(MultipartError::MissingContentType)?;
-
-    let content_type_str = content_type
-      .to_str()
-      .map_err(|_| MultipartError::InvalidUtf8)?;
-
-    let boundary = multer::parse_boundary(content_type_str)
-      .map_err(|e| MultipartError::BoundaryParseError(e.to_string()))?;
-
-    let cfg = MultipartConfig::lookup(req.extensions());
-    let constraints = cfg.to_constraints();
-    let body_stream = req.body_mut().into_data_stream();
-    Ok(TakoMultipart(MultipartFields::new(
-      Multipart::with_constraints(body_stream, boundary, constraints),
-      cfg,
-    )))
-  }
+/// Takes the body out of the request; an `intake` counts what is kept of it.
+fn fields(
+  req: &mut Request,
+  config: MultipartConfig,
+  intake: Option<Intake>,
+) -> Result<MultipartFields, MultipartError> {
+  let content_type = req
+    .headers()
+    .get(CONTENT_TYPE)
+    .ok_or(MultipartError::MissingContentType)?
+    .to_str()
+    .map_err(|_| MultipartError::InvalidUtf8)?;
+  let delimiter = delimiter(content_type)
+    .map_err(|error| MultipartError::BoundaryParseError(error.to_owned()))?;
+  let declared = declared_length(req.headers());
+  let body = std::mem::take(req.body_mut());
+  let reader = Reader::new(body, declared, delimiter, &config, intake);
+  Ok(MultipartFields::new(reader, config))
 }
 
 /// A multipart body deserialized into `T`: text fields become strings and file fields are
 /// read as `F`. Enforces [`BodyLimit`] and every [`MultipartConfig`] limit.
 #[doc(alias = "typed_multipart")]
-pub struct TakoTypedMultipart<'a, T, F> {
+pub struct TakoTypedMultipart<T, F> {
   pub data: T,
-  _marker: core::marker::PhantomData<&'a F>,
+  _marker: core::marker::PhantomData<fn() -> F>,
 }
 
-impl<'a, T, F> FromRequest<'a> for TakoTypedMultipart<'a, T, F>
+impl<'a, T, F> FromRequest<'a> for TakoTypedMultipart<T, F>
 where
   T: DeserializeOwned + 'static,
-  F: FromMultipartField + serde::Serialize + 'static,
+  F: FromMultipartField + 'static,
 {
   type Error = TypedMultipartError;
 
-  fn from_request(
-    req: &'a mut Request,
-  ) -> impl core::future::Future<Output = core::result::Result<Self, Self::Error>> + Send + 'a {
-    async move {
-      let content_type = req
-        .headers()
-        .get(CONTENT_TYPE)
-        .ok_or(TypedMultipartError::MissingContentType)?;
-
-      let content_type_str = content_type
-        .to_str()
-        .map_err(|_| TypedMultipartError::InvalidUtf8)?;
-
-      let boundary = multer::parse_boundary(content_type_str)
-        .map_err(|e| TypedMultipartError::BoundaryParseError(e.to_string()))?;
-
-      let mut cfg = MultipartConfig::lookup(req.extensions());
-      if let Some(limit) = req
-        .extensions()
-        .get::<BodyLimit>()
-        .copied()
-        .unwrap_or_default()
-        .0
-      {
-        cfg.total_size_limit = Some(
-          cfg
-            .total_size_limit
-            .map_or(limit as u64, |configured| configured.min(limit as u64)),
-        );
-      }
-      let constraints = cfg.to_constraints();
-      let kept = Arc::<Kept>::default();
-      let body = Counted::new(req, Arc::clone(&kept));
-      let mut multipart = Multipart::with_constraints(body, boundary, constraints);
-      let mut form = Object::default();
-      let mut uploads = PendingUploads::default();
-      let mut count: usize = 0;
-
-      let limit = cfg.field_chunk_timeout;
-      while let Some(field) = within(limit, multipart.next_field()).await? {
-        count += 1;
-        if let Some(max) = cfg.max_parts
-          && count > max
-        {
-          return Err(TypedMultipartError::TooManyParts);
-        }
-        let part_ct = field.content_type().map(std::string::ToString::to_string);
-        if !cfg.content_type_ok(part_ct.as_deref()) {
-          return Err(TypedMultipartError::DisallowedContentType(
-            part_ct.unwrap_or_default(),
-          ));
-        }
-
-        let field_name = field
-          .name()
-          .ok_or_else(|| TypedMultipartError::FieldError("Field name missing".to_string()))?
-          .to_owned();
-
-        if field.file_name().is_some() {
-          kept.begin(F::memory_limit(&cfg));
-          let mut file_value = within(limit, F::from_field_with(field, &cfg)).await?;
-          kept.end();
-
-          let content = Content::of(&file_value)
-            .map_err(|e| TypedMultipartError::DeserializationError(e.to_string()))?;
-          uploads.insert(file_value.take_cleanup());
-          form.insert(field_name, content);
-        } else {
-          kept.begin(u64::MAX);
-          let field_bytes = within(limit, field.bytes()).await?;
-          kept.end();
-
-          let text =
-            String::from_utf8(field_bytes.into()).map_err(|_| TypedMultipartError::InvalidUtf8)?;
-
-          form.insert(field_name, Content::Json(Value::String(text)));
-        }
-      }
-
-      let data = uploads
-        .deserialize::<T>(Content::from(form))
-        .map_err(|e| TypedMultipartError::DeserializationError(e.to_string()))?;
-
-      Ok(Self {
-        data,
-        _marker: core::marker::PhantomData,
-      })
+  async fn from_request(req: &'a mut Request) -> Result<Self, Self::Error> {
+    let mut config = MultipartConfig::lookup(req.extensions());
+    let limit = req.extensions().get::<BodyLimit>().copied();
+    if let Some(limit) = limit.unwrap_or_default().0 {
+      let configured = config.total_size_limit.unwrap_or(u64::MAX);
+      config.total_size_limit = Some(configured.min(limit as u64));
     }
+    let limit = config.field_chunk_timeout;
+    let intake = Intake::new(Terms::of(req.extensions()));
+    let mut fields = fields(req, config.clone(), Some(intake))?;
+    let mut form = Object::default();
+    let mut uploads = PendingUploads::default();
+
+    while let Some(mut field) = within(limit, fields.next_field()).await? {
+      let name = field
+        .take_name()
+        .ok_or_else(|| TypedMultipartError::FieldError("Field name missing".to_string()))?;
+      if field.file_name().is_some() {
+        field.keeps(F::memory_limit(&config));
+        let mut file = within(limit, F::from_field_with(field, &config)).await?;
+        let content = Content::of(&file)
+          .map_err(|error| TypedMultipartError::DeserializationError(error.to_string()))?;
+        uploads.insert(file.take_cleanup());
+        form.insert(name, content);
+      } else {
+        field.keeps(u64::MAX);
+        let data = within(limit, field.bytes()).await?;
+        let text = String::from_utf8(data.into()).map_err(|_| TypedMultipartError::InvalidUtf8)?;
+        form.insert(name, Content::Json(Value::String(text)));
+      }
+      fields.kept();
+    }
+
+    let data = uploads
+      .deserialize::<T>(Content::from(form))
+      .map_err(|error| TypedMultipartError::DeserializationError(error.to_string()))?;
+    Ok(Self {
+      data,
+      _marker: core::marker::PhantomData,
+    })
   }
 }
 

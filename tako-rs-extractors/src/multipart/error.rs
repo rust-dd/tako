@@ -2,16 +2,31 @@ use http::StatusCode;
 use tako_rs_core::extractors::body::BodyReadError;
 use tako_rs_core::responder::Responder;
 
-/// Rejection of [`TakoMultipart`](crate::multipart::TakoMultipart).
+/// Rejection of [`TakoMultipart`](crate::multipart::TakoMultipart), or a failure while its
+/// fields are read.
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum MultipartError {
   MissingContentType,
   /// The `Content-Type` header is not visible ASCII.
   InvalidUtf8,
   /// The `Content-Type` is not `multipart/form-data` or lacks a boundary.
   BoundaryParseError(String),
-  /// A field failed to parse or exceeded a size limit.
-  FieldError(multer::Error),
+  /// The form is not built as RFC 7578 asks.
+  Malformed(&'static str),
+  /// The body ended before the form did.
+  Incomplete,
+  /// A field exceeded the configured `per_part_size_limit`.
+  FieldTooLarge {
+    field: Option<String>,
+    limit: u64,
+  },
+  /// The body exceeded the configured `total_size_limit`.
+  BodyTooLarge {
+    limit: u64,
+  },
+  /// The body could not be read.
+  Read(BodyReadError),
   /// The configured `max_parts` count was exceeded.
   TooManyParts,
   /// A part's content type is not in the configured allow-list.
@@ -34,11 +49,13 @@ impl Responder for MultipartError {
         format!("Not multipart/form-data or boundary missing: {err}"),
       )
         .into_response(),
-      MultipartError::FieldError(err) => (
-        StatusCode::BAD_REQUEST,
-        format!("Field processing error: {err}"),
-      )
-        .into_response(),
+      MultipartError::Read(error) => error.into_response(),
+      MultipartError::FieldTooLarge { .. } | MultipartError::BodyTooLarge { .. } => {
+        (StatusCode::PAYLOAD_TOO_LARGE, self.to_string()).into_response()
+      }
+      MultipartError::Malformed(_) | MultipartError::Incomplete => {
+        (StatusCode::BAD_REQUEST, self.to_string()).into_response()
+      }
       MultipartError::TooManyParts => (
         StatusCode::PAYLOAD_TOO_LARGE,
         "too many multipart parts in request",
@@ -59,7 +76,19 @@ impl std::fmt::Display for MultipartError {
       Self::MissingContentType => f.write_str("missing Content-Type header"),
       Self::InvalidUtf8 => f.write_str("invalid Content-Type header encoding"),
       Self::BoundaryParseError(error) => write!(f, "invalid multipart boundary: {error}"),
-      Self::FieldError(error) => write!(f, "multipart field error: {error}"),
+      Self::Malformed(what) => write!(f, "malformed multipart body: {what}"),
+      Self::Incomplete => f.write_str("incomplete multipart body"),
+      Self::FieldTooLarge { field, limit } => {
+        let field = field.as_deref().unwrap_or("<unnamed>");
+        write!(
+          f,
+          "multipart field {field:?} exceeds the limit of {limit} bytes"
+        )
+      }
+      Self::BodyTooLarge { limit } => {
+        write!(f, "multipart body exceeds the limit of {limit} bytes")
+      }
+      Self::Read(error) => error.fmt(f),
       Self::TooManyParts => f.write_str("too many multipart parts in request"),
       Self::DisallowedContentType(content_type) => {
         write!(f, "part content-type not allowed: {content_type}")
@@ -71,7 +100,7 @@ impl std::fmt::Display for MultipartError {
 impl std::error::Error for MultipartError {
   fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
     match self {
-      Self::FieldError(error) => Some(error),
+      Self::Read(error) => Some(error),
       _ => None,
     }
   }
@@ -79,14 +108,17 @@ impl std::error::Error for MultipartError {
 
 /// Rejection of [`TakoTypedMultipart`](crate::multipart::TakoTypedMultipart).
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum TypedMultipartError {
   MissingContentType,
   /// The `Content-Type` header is not visible ASCII, or a text field is not UTF-8.
   InvalidUtf8,
   /// The `Content-Type` is not `multipart/form-data` or lacks a boundary.
   BoundaryParseError(String),
-  /// A field failed to parse, exceeded a size limit, or timed out.
+  /// A field failed to parse or timed out.
   FieldError(String),
+  /// A field exceeded the configured `per_part_size_limit`.
+  FieldTooLarge(String),
   /// The body exceeds the shared buffering cap or the multipart whole-request cap.
   BodyTooLarge,
   /// The body was over the memory budget or arrived too slowly.
@@ -99,12 +131,40 @@ pub enum TypedMultipartError {
   TooManyParts,
 }
 
+impl From<MultipartError> for TypedMultipartError {
+  fn from(error: MultipartError) -> Self {
+    match error {
+      MultipartError::MissingContentType => Self::MissingContentType,
+      MultipartError::InvalidUtf8 => Self::InvalidUtf8,
+      MultipartError::BoundaryParseError(error) => Self::BoundaryParseError(error),
+      MultipartError::DisallowedContentType(content_type) => {
+        Self::DisallowedContentType(content_type)
+      }
+      MultipartError::TooManyParts => Self::TooManyParts,
+      MultipartError::BodyTooLarge { .. } => Self::BodyTooLarge,
+      MultipartError::FieldTooLarge { .. } => Self::FieldTooLarge(error.to_string()),
+      MultipartError::Read(BodyReadError::TooLarge) => Self::BodyTooLarge,
+      MultipartError::Read(error) => Self::Refused(error),
+      MultipartError::Malformed(_) | MultipartError::Incomplete => {
+        Self::FieldError(error.to_string())
+      }
+    }
+  }
+}
+
 impl TypedMultipartError {
   pub(super) fn from_field(error: impl Into<anyhow::Error>) -> Self {
-    let error = error.into();
+    let error = match error.into().downcast::<MultipartError>() {
+      Ok(error) => return error.into(),
+      Err(error) => error,
+    };
     for source in error.chain() {
-      if let Some(multer::Error::StreamSizeExceeded { .. }) = source.downcast_ref() {
-        return Self::BodyTooLarge;
+      match source.downcast_ref::<MultipartError>() {
+        Some(MultipartError::BodyTooLarge { .. }) => return Self::BodyTooLarge,
+        Some(large @ MultipartError::FieldTooLarge { .. }) => {
+          return Self::FieldTooLarge(large.to_string());
+        }
+        _ => {}
       }
       match source.downcast_ref::<BodyReadError>() {
         Some(BodyReadError::TooLarge) => return Self::BodyTooLarge,
@@ -137,6 +197,9 @@ impl Responder for TypedMultipartError {
         format!("Field processing error: {err}"),
       )
         .into_response(),
+      TypedMultipartError::FieldTooLarge(err) => {
+        (StatusCode::PAYLOAD_TOO_LARGE, err).into_response()
+      }
       TypedMultipartError::BodyTooLarge => (
         StatusCode::PAYLOAD_TOO_LARGE,
         "multipart body exceeds the configured limit",

@@ -1,8 +1,5 @@
 use std::sync::Arc;
 
-use multer::Constraints;
-use multer::SizeLimit;
-
 /// Multipart limits, read from a request extension, then `Router::with_state`, then a
 /// process-global value registered with `get_or_init_state`.
 #[derive(Debug, Clone)]
@@ -85,17 +82,6 @@ impl MultipartConfig {
     self
   }
 
-  pub(crate) fn to_constraints(&self) -> Constraints {
-    let mut limit = SizeLimit::new();
-    if let Some(b) = self.total_size_limit {
-      limit = limit.whole_stream(b);
-    }
-    if let Some(b) = self.per_part_size_limit {
-      limit = limit.per_field(b);
-    }
-    Constraints::new().size_limit(limit)
-  }
-
   pub(crate) fn lookup(req_ext: &http::Extensions) -> MultipartConfig {
     if let Some(cfg) = req_ext.get::<MultipartConfig>() {
       return cfg.clone();
@@ -113,17 +99,11 @@ impl MultipartConfig {
       return true;
     }
     let ct = ct.unwrap_or("");
-    // Exact match, or the entry followed by `;` or whitespace (RFC 7231 parameters),
-    // so an allowed `image/png` does not admit `image/pngx`.
-    allow.iter().any(|a| {
-      let a = a.as_str();
-      ct == a
-        || ct.strip_prefix(a).is_some_and(|rest| {
-          rest
-            .chars()
-            .next()
-            .is_some_and(|c| c == ';' || c == ' ' || c == '\t')
-        })
+    // An entry matches with parameters after it too, but `image/png` not `image/pngx`.
+    allow.iter().any(|allowed| {
+      let (start, rest) = ct.as_bytes().split_at(allowed.len().min(ct.len()));
+      start.eq_ignore_ascii_case(allowed.as_bytes())
+        && matches!(rest.first(), None | Some(b';' | b' ' | b'\t'))
     })
   }
 }
