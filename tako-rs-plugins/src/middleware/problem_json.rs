@@ -1,5 +1,5 @@
-//! Rewrites handlers' non-JSON 4xx/5xx responses into RFC 9457 problem documents; the router's
-//! [`use_problem_json`](tako_rs_core::router::Router::use_problem_json) covers only its own.
+//! Rewrites non-JSON 4xx/5xx responses of the routes it wraps into RFC 9457 problem documents;
+//! [`use_problem_json`](tako_rs_core::router::Router::use_problem_json) does so for a whole router.
 
 use tako_rs_core::extractors::Entries;
 use tako_rs_core::middleware::After;
