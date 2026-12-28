@@ -2,7 +2,9 @@
 
 use std::time::Duration;
 
+mod unused;
 mod validation;
+pub(crate) use unused::Spoken;
 pub use validation::ServerConfigError;
 
 /// QUIC congestion controller of HTTP/3 and raw QUIC connections.

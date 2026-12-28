@@ -465,6 +465,10 @@ fn main() -> Result<(), ServerError> {
 | `tls_handshake_timeout` | 10 s | Deadline for a client's TLS handshake |
 | `accept_backoff` | 5 ms doubling to 1 s | Backoff after `accept` errors such as `EMFILE` and UDP receive errors such as `ENOBUFS`; the listener keeps serving |
 
+A setting for a protocol that no listener of the server speaks has no effect, such as
+`h3_use_retry` without an `H3` or `Quic` listener. `start` logs one warning that names
+the settings you changed in vain.
+
 An invalid value, such as `max_connections: Some(0)`, makes `start` fail with a
 `ServerError` that holds a `ServerConfigError`, whose `field()` and `reason()`
 name the problem. `ServerConfig::validate()` runs the same check up front. It

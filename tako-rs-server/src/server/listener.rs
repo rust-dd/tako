@@ -6,8 +6,11 @@ use std::net::SocketAddr;
 use std::path::PathBuf;
 
 use super::backend::Runtime;
+use super::bind::Bound;
 use super::bind::Serve;
 use super::bind::Socket;
+use crate::config::ServerConfig;
+use crate::config::Spoken;
 
 /// A listener of a running server. It prints as the server logs it, such as
 /// `HTTP/3 on 0.0.0.0:443`.
@@ -93,11 +96,24 @@ pub(super) fn announce(listeners: &[Listener], on: fmt::Arguments<'_>) {
   tracing::info!("tako serves {listeners}; {on}");
 }
 
+/// Warns about settings that none of the listeners reads.
+pub(super) fn check_settings<B: Runtime>(bound: &[Bound<B>], config: &ServerConfig, qlog: bool) {
+  let mut spoken = Spoken::default();
+  for bound in bound {
+    bound.serve.tell(&mut spoken);
+  }
+  let mut unused = config.unused(spoken);
+  if qlog && !spoken.http3 && !spoken.raw_quic {
+    unused.push("h3_qlog_dir");
+  }
+  if !unused.is_empty() {
+    let unused = unused.join("`, `");
+    tracing::warn!("no listener of this server uses these settings: `{unused}`");
+  }
+}
+
 /// Warns when `max_connections` allows more connections than the process may have files.
-pub(super) fn check_file_limit<B: Runtime>(
-  bound: &[super::bind::Bound<B>],
-  max_connections: Option<usize>,
-) {
+pub(super) fn check_file_limit<B: Runtime>(bound: &[Bound<B>], max_connections: Option<usize>) {
   let (Some(max), Some(files)) = (
     max_connections,
     tako_rs_core::server_support::open_file_limit(),
