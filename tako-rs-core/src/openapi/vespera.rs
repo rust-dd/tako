@@ -26,29 +26,32 @@ pub use vespera_core::openapi;
 pub use vespera_core::route;
 pub use vespera_core::schema;
 
+use super::Difference;
+use super::difference::Described;
 use crate::extractors::json::Json;
 use crate::responder::Responder;
+use crate::router::Mode;
+use crate::router::Router;
 use crate::types::Response;
 
 /// Serves the spec as JSON.
 ///
 /// # Examples
 ///
-/// ```rust,ignore
-/// use tako::openapi::vespera::{OpenApi, Info, VesperaOpenApiJson};
+/// ```rust
+/// use tako::openapi::vespera::{Info, VesperaOpenApiJson, generate_openapi_from_routes};
+/// use tako::router::Router;
 ///
-/// async fn openapi_handler(_req: tako::types::Request) -> VesperaOpenApiJson {
-///     let spec = OpenApi {
-///         openapi: Default::default(),
-///         info: Info {
-///             title: "My API".to_string(),
-///             version: "1.0.0".to_string(),
-///             ..Default::default()
-///         },
-///         ..Default::default()
-///     };
-///     VesperaOpenApiJson(spec)
-/// }
+/// let mut router = Router::new();
+/// router.get("/health", || async { "ok" }).summary("Health check");
+///
+/// let spec = generate_openapi_from_routes(&router, Info::default());
+/// router
+///   .get("/openapi.json", move || {
+///     let spec = spec.clone();
+///     async move { VesperaOpenApiJson(spec) }
+///   })
+///   .hidden();
 /// ```
 pub struct VesperaOpenApiJson(pub OpenApi);
 
@@ -101,8 +104,9 @@ pub fn route_openapi_to_operation(route: &super::RouteOpenApi) -> Operation {
       name: p.name.clone(),
       r#in: parameter_location_to_vespera(&p.location),
       description: p.description.clone(),
-      required: Some(p.required),
-      schema: None,
+      required: Some(p.required || matches!(p.location, super::ParameterLocation::Path)),
+      // Without a schema, the document would not be valid; an empty one allows any value.
+      schema: Some(SchemaRef::Inline(Box::default())),
       example: None,
     })
     .collect();
@@ -206,7 +210,9 @@ pub fn route_openapi_to_operation(route: &super::RouteOpenApi) -> Operation {
   }
 }
 
-/// Builds a spec from the routes of `router` that carry `OpenAPI` metadata.
+/// Builds a spec from the routes of `router` that carry `OpenAPI` metadata. A parameter of the
+/// path that the metadata leaves out is a string, and an operation without responses gets a
+/// `default` one, since the spec requires both.
 /// Unsupported HTTP methods are omitted and logged as warnings with their method and path.
 ///
 /// # Examples
@@ -226,7 +232,7 @@ pub fn route_openapi_to_operation(route: &super::RouteOpenApi) -> Operation {
 ///
 /// let spec = generate_openapi_from_routes(&router, info);
 /// ```
-pub fn generate_openapi_from_routes(router: &crate::router::Router, info: Info) -> OpenApi {
+pub fn generate_openapi_from_routes<M: Mode>(router: &Router<M>, info: Info) -> OpenApi {
   use std::collections::BTreeMap;
 
   let routes = router.collect_openapi_routes();
@@ -237,7 +243,9 @@ pub fn generate_openapi_from_routes(router: &crate::router::Router, info: Info) 
       tracing::warn!(%method, %path, "skipping unsupported OpenAPI route method");
       continue;
     };
-    let operation = route_openapi_to_operation(&route_openapi);
+    let path = super::template(&path);
+    let mut operation = route_openapi_to_operation(&route_openapi);
+    complete(&mut operation, &path);
 
     let path_item = paths.entry(path).or_default();
     path_item.set_operation(vespera_method, operation);
@@ -253,4 +261,72 @@ pub fn generate_openapi_from_routes(router: &crate::router::Router, info: Info) 
     tags: None,
     external_docs: None,
   }
+}
+
+/// Adds what the spec requires of an operation and its route's metadata left out.
+fn complete(operation: &mut Operation, path: &str) {
+  let described = path_parameters(operation.parameters.iter().flatten());
+  let missing = (super::parameters(path).into_iter())
+    .filter(|name| !described.iter().any(|known| known == name))
+    .map(|name| Parameter {
+      name: name.to_owned(),
+      r#in: ParameterLocation::Path,
+      description: None,
+      required: Some(true),
+      schema: Some(SchemaRef::Inline(Box::new(Schema {
+        schema_type: Some(SchemaType::String),
+        ..Default::default()
+      }))),
+      example: None,
+    })
+    .collect::<Vec<_>>();
+  if !missing.is_empty() {
+    let parameters = operation.parameters.get_or_insert_default();
+    parameters.splice(0..0, missing);
+  }
+  if operation.responses.is_empty() {
+    let any = VesperaResponse {
+      description: "Any response".to_owned(),
+      headers: None,
+      content: None,
+    };
+    operation.responses.insert("default".to_owned(), any);
+  }
+}
+
+fn path_parameters<'a>(parameters: impl Iterator<Item = &'a Parameter>) -> Vec<String> {
+  (parameters.filter(|p| matches!(p.r#in, ParameterLocation::Path)))
+    .map(|p| p.name.clone())
+    .collect()
+}
+
+/// Compares `api` with the routes of `router`, for a test that keeps them the same. A document
+/// from [`generate_openapi_from_routes`] lacks the routes without metadata.
+///
+/// The paths of `api` are taken as they are, without its `servers`. For a document of a nested
+/// router, pass that router before it is nested.
+pub fn differences<M: Mode>(router: &Router<M>, api: &OpenApi) -> Vec<Difference> {
+  use http::Method;
+
+  let operations = (api.paths.iter()).flat_map(|(path, item)| {
+    let methods = [
+      (Method::GET, &item.get),
+      (Method::PUT, &item.put),
+      (Method::POST, &item.post),
+      (Method::DELETE, &item.delete),
+      (Method::OPTIONS, &item.options),
+      (Method::HEAD, &item.head),
+      (Method::PATCH, &item.patch),
+      (Method::TRACE, &item.trace),
+    ];
+    methods.into_iter().filter_map(move |(method, operation)| {
+      let own = operation.as_ref()?.parameters.iter();
+      Some(Described {
+        method,
+        path: path.clone(),
+        parameters: path_parameters(own.chain(&item.parameters).flatten()),
+      })
+    })
+  });
+  super::difference::differences(router, operations.collect())
 }

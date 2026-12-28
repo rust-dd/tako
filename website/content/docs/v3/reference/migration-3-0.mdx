@@ -100,6 +100,8 @@ guides first, up to [2.6](/docs/v2/reference/migration-2-6), then the
 | `MemoryBackend::with_max_pending`, `try_push`, `dedup_size`, `purge_dedup_key` | Available | Removed: use `with_limits` and `push`; a key ends when its job runs |
 | Settings that can never work, such as an empty API key or `*` as a CORS origin | taken, and fail on requests | [panic](#settings-that-can-never-work) where they are made |
 | A duration too long for the clock, such as `Duration::MAX` | a panic on the first request that uses it | a wait of decades |
+| `openapi::utoipa::routes!` inside a `scope` | the document has the paths without the prefix | with it |
+| `generate_openapi_from_routes` | catch-alls as `{*name}`; undescribed path parameters and responses are missing | a valid document: `{name}`, a string parameter, a `default` response |
 | `State<T>` without a `T` in the router | reads the process-global `T` | `500`; the log names the type |
 | `State<T>`'s field | `Arc<T>` | `StateRef<T>`, which derefs to `T` |
 

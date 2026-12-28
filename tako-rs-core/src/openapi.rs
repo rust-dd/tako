@@ -4,49 +4,31 @@
 //! # Examples
 //!
 //! ```rust,ignore
-//! use tako::{router::Router, Method};
+//! use tako::openapi::utoipa::{OpenApiJson, routes};
+//! use tako::router::Router;
+//!
+//! #[utoipa::path(get, path = "/users/{id}", params(("id" = u64, Path)), responses((status = 200)))]
+//! async fn user() -> &'static str {
+//!   "user"
+//! }
 //!
 //! let mut router = Router::new();
-//! router.route(Method::GET, "/users/{id}", get_user)
+//! let api = routes!(&mut router, user);
+//! router.get("/openapi.json", move || { let api = api.clone(); async move { OpenApiJson(api) } });
+//! ```
+//!
+//! ```rust,ignore
+//! use tako::openapi::vespera::{Info, generate_openapi_from_routes};
+//! use tako::router::Router;
+//!
+//! let mut router = Router::new();
+//! router
+//!     .get("/users/{id}", get_user)
 //!     .summary("Get user by ID")
-//!     .description("Retrieves a user by their unique identifier")
 //!     .tag("users")
-//!     .response(200, "Successful response")
-//!     .response(404, "User not found");
-//! ```
-//!
-//! ```rust,ignore
-//! use tako::openapi::utoipa::{OpenApi, OpenApiJson, ToSchema};
-//!
-//! #[derive(ToSchema)]
-//! struct User {
-//!     id: u64,
-//!     name: String,
-//! }
-//!
-//! #[derive(OpenApi)]
-//! #[openapi(components(schemas(User)))]
-//! struct ApiDoc;
-//!
-//! async fn openapi(_req: tako::types::Request) -> OpenApiJson {
-//!     OpenApiJson(ApiDoc::openapi())
-//! }
-//! ```
-//!
-//! ```rust,ignore
-//! use tako::openapi::vespera::{OpenApi, Info, VesperaOpenApiJson};
-//!
-//! async fn openapi(_req: tako::types::Request) -> VesperaOpenApiJson {
-//!     let spec = OpenApi {
-//!         info: Info {
-//!             title: "My API".to_string(),
-//!             version: "1.0.0".to_string(),
-//!             ..Default::default()
-//!         },
-//!         ..Default::default()
-//!     };
-//!     VesperaOpenApiJson(spec)
-//! }
+//!     .response(200, "The user")
+//!     .response(404, "No such user");
+//! let spec = generate_openapi_from_routes(&router, Info::default());
 //! ```
 
 use std::collections::BTreeMap;
@@ -65,6 +47,8 @@ pub struct RouteOpenApi {
   pub request_body: Option<OpenApiRequestBody>,
   /// Names of the security schemes the operation requires.
   pub security: Vec<String>,
+  /// Leaves the route out of documents.
+  pub hidden: bool,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -101,6 +85,31 @@ pub struct RequestBodyProperty {
   pub property_type: String,
   pub description: Option<String>,
 }
+
+/// The path of a route as a document writes it, without the `*` of a catch-all.
+fn template(path: &str) -> String {
+  path.replace("{*", "{")
+}
+
+/// The names of the parameters in a [`template`]. Doubled braces stand for themselves.
+fn parameters(template: &str) -> Vec<&str> {
+  let mut names = Vec::new();
+  let mut rest = template;
+  while let Some(start) = rest.find('{') {
+    rest = &rest[start + 1..];
+    if let Some(literal) = rest.strip_prefix('{') {
+      rest = literal;
+    } else if let Some(end) = rest.find('}') {
+      names.push(&rest[..end]);
+      rest = &rest[end + 1..];
+    }
+  }
+  names
+}
+
+mod difference;
+
+pub use difference::Difference;
 
 #[cfg(feature = "utoipa")]
 #[cfg_attr(docsrs, doc(cfg(feature = "utoipa")))]
