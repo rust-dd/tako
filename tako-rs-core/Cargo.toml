@@ -62,6 +62,9 @@ url = { workspace = true, optional = true }
 utoipa = { workspace = true, optional = true }
 vespera_core = { workspace = true, optional = true }
 
+[target.'cfg(target_os = "linux")'.dependencies]
+rustix = { workspace = true }
+
 [features]
 async-graphql = ["tako-rs/async-graphql", "dep:async-graphql", "dep:sha2"]
 compio = ["tako-rs/compio", "dep:compio", "dep:send_wrapper"]

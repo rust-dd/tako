@@ -210,23 +210,11 @@ impl<M: Mode> HttpServing<M> {
       return Ok(());
     };
     let timeout = self.settings.tls_handshake_timeout;
-    let handshake = tokio::select! {
-      biased;
-      () = self.cancel.cancelled() => return Ok(()),
-      result = tokio::time::timeout(timeout, acceptor.accept(io)) => result,
+    let Some((stream, tls)) =
+      crate::serve::tls::handshake(acceptor, io, |_| (), timeout, &self.cancel).await
+    else {
+      return Ok(());
     };
-    let stream = match handshake {
-      Ok(Ok(stream)) => stream,
-      Ok(Err(err)) => {
-        tracing::debug!("TLS handshake failed: {err}");
-        return Ok(());
-      }
-      Err(_) => {
-        tracing::warn!("TLS handshake timed out after {timeout:?}");
-        return Ok(());
-      }
-    };
-    let tls = crate::serve::tls_info(stream.get_ref().1);
     let wire = Wire::from_alpn(tls.alpn.as_deref());
 
     #[cfg(feature = "signals")]

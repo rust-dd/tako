@@ -40,27 +40,42 @@ pub(crate) fn give_back(buf: &mut BytesMut) {
   }
 }
 
-/// Room for the next read; a buffer awaiting a head of at most `head` bytes doubles up to that
-/// limit and no further, so an oversized head costs at most the limit.
-pub(crate) fn make_room(read: &mut BytesMut, head: Option<usize>) {
-  if read.capacity() == 0 {
-    *read = take();
-  }
+/// Room for the next read of a head of at most `limit` bytes: the buffer doubles up to that and
+/// no further, so an oversized head costs at most the limit.
+pub(crate) fn make_head_room(read: &mut BytesMut, limit: usize) {
   let len = read.len();
-  match head {
-    Some(limit)
-      if len + 4096 > BUFFER
-        && len < limit
-        && read.capacity() - len < 4096
-        && !read.try_reclaim(4096) =>
-    {
-      let mut grown = BytesMut::with_capacity((2 * len).min(limit));
-      grown.extend_from_slice(read);
-      give_back(read);
-      *read = grown;
-    }
-    _ => reserve(read, 4096),
+  if len + 4096 <= BUFFER || len >= limit {
+    reserve(read, 4096);
+  } else if read.capacity() - len < 4096 && !read.try_reclaim(4096) {
+    move_to(read, (2 * len).min(limit));
   }
+}
+
+/// Room for a body read of about `size` bytes; `true` when that took a new block, as the last
+/// one was full.
+pub(crate) fn make_body_room(read: &mut BytesMut, size: usize) -> bool {
+  if read.capacity() - read.len() >= 4096 || read.try_reclaim(size.max(BUFFER)) {
+    return false;
+  }
+  if size <= BUFFER {
+    reserve(read, 4096);
+  } else {
+    move_to(read, read.len() + size);
+  }
+  true
+}
+
+/// Whether bytes split off `buf`, which must have been read into, still hold its block.
+pub(crate) fn is_pinned(buf: &mut BytesMut) -> bool {
+  let free = buf.capacity() - buf.len();
+  free > 0 && !buf.try_reclaim(free + 1)
+}
+
+fn move_to(buf: &mut BytesMut, capacity: usize) {
+  let mut larger = BytesMut::with_capacity(capacity);
+  larger.extend_from_slice(buf);
+  give_back(buf);
+  *buf = larger;
 }
 
 /// Makes room for `additional` more bytes: in place when it can, else in a fresh pooled buffer

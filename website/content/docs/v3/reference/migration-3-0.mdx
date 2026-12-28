@@ -291,12 +291,10 @@ protocol, the per-thread workers, and the Compio servers. The drivers parse and
 frame both protocols with `tako-rs-proto`, a new internal crate that does no
 I/O. Keep depending on `tako-rs`; the umbrella pulls the new crate in.
 
-No tako crate depends on hyper or h2. With the default features, and with every
-Tokio feature except `metrics-opentelemetry`, hyper is absent from the
-dependency graph. It still arrives through `cyper-core`, the Compio stream
-adapter, when `compio` is on, and through the OTLP exporter's HTTP client with
-`metrics-opentelemetry`; neither serves requests. The h2 crate is absent with
-every feature set.
+No tako crate depends on hyper or h2. With every feature except
+`metrics-opentelemetry`, on both runtimes, hyper is absent from the dependency
+graph. There it arrives through the OTLP exporter's HTTP client, which serves no
+requests. The h2 crate is absent with every feature set.
 
 ## Upgrades
 
@@ -464,11 +462,13 @@ at error level.
 HTTP/1.1 and HTTP/2 connections close with FIN instead of RST. After the last
 response or GOAWAY, the server shuts down its write side and drops further input
 until the client closes, stays quiet for 200 ms, or 2 s pass, so a client does
-not see `ECONNRESET` right after a graceful close. When the connection closes on
-a protocol error, such as a rejected head, a malformed chunked body or an
-HTTP/2 connection error, it also stops once 64 KiB were dropped; a client still
-sending then gets RST. A closing HTTP/2 connection frees its streams, tables and
-buffers before it waits.
+not see `ECONNRESET` right after a graceful close. A cleartext HTTP/1.1
+connection skips that wait when its client asked for the close, with
+`Connection: close` or as HTTP/1.0, and all it sent has been read. When the
+connection closes on a protocol error, such as a rejected head, a malformed
+chunked body or an HTTP/2 connection error, it also stops once 64 KiB were
+dropped; a client still sending then gets RST. A closing HTTP/2 connection frees
+its streams, tables and buffers before it waits.
 
 ## HTTP/2
 
@@ -730,7 +730,9 @@ and `dispatch_with_info` remain.
 `tako-rs-server` and always built, so the `per-thread` and `per-thread-compio`
 features are removed. Drop `per-thread` from your features; replace
 `per-thread-compio` with `compio`. The `compio-tls` feature is gone too: TLS on
-Compio is `compio` plus `tls`.
+Compio is `compio` plus `tls`, and it runs on `tokio-rustls` as on Tokio. Tako no
+longer turns on Compio's own `rustls` feature: code that uses `compio::tls`
+enables it on its own `compio` dependency.
 
 `tako-rs-streams` is folded into `tako-rs-core`, which now holds SSE, file
 streaming and static file serving behind the same `sse` and `file-stream`

@@ -39,12 +39,14 @@ use crate::types::Response;
 use crate::upgrade::Upgraded;
 
 mod half_close;
+mod input;
 mod output;
 mod request;
 mod response;
 mod upload;
 
 use half_close::HalfClose;
+use input::Input;
 use output::Output;
 use upload::Failure;
 use upload::Upload;
@@ -74,6 +76,8 @@ pub struct H1Options {
   pub half_close_timeout: Option<Duration>,
   /// Where upgraded connections register for graceful shutdown.
   pub upgrades: Option<UpgradeRegistry>,
+  /// The connection is a TCP socket without TLS, which closing ends as a client expects.
+  pub plain_tcp: bool,
 }
 
 impl Default for H1Options {
@@ -84,6 +88,7 @@ impl Default for H1Options {
       idle_timeout: None,
       half_close_timeout: Some(Duration::from_secs(30)),
       upgrades: None,
+      plain_tcp: false,
     }
   }
 }
@@ -116,14 +121,9 @@ struct Exchange {
   upgrade: Option<oneshot::Sender<Upgraded>>,
   /// A `101` went out; the connection is handed over once it is flushed.
   upgrading: bool,
+  /// The client asked to close after this exchange, so it sends nothing more.
+  last: bool,
   phase: Phase,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Input {
-  Wanted,
-  Paused,
-  Closed,
 }
 
 struct Driver<S, M, F> {
@@ -141,6 +141,7 @@ struct Driver<S, M, F> {
   input: Input,
   /// No request is started after the one in flight.
   closing: bool,
+  plain_tcp: bool,
   half_close: HalfClose,
   linger: Linger,
   date: PollDate,
@@ -167,6 +168,7 @@ where
       upload: Upload::Done,
       input: Input::Wanted,
       closing: false,
+      plain_tcp: options.plain_tcp,
       half_close: HalfClose::new(options.half_close_timeout),
       linger: Linger::default(),
       date: PollDate::default(),
@@ -179,12 +181,6 @@ where
     this.closing = true;
     if let Some(exchange) = &mut this.exchange {
       exchange.meta.keep_alive = false;
-    }
-  }
-
-  fn want_input(&mut self, wanted: bool) {
-    if self.input != Input::Closed {
-      self.input = if wanted { Input::Wanted } else { Input::Paused };
     }
   }
 
@@ -276,6 +272,7 @@ where
       meta,
       upgrade: sender,
       upgrading: false,
+      last: !head.keep_alive,
       phase: Phase::Handler,
     });
     let handler = &mut self.handler;
@@ -297,6 +294,7 @@ where
       decoder,
       sender,
       queued: 0,
+      piece: 0,
     };
     body
   }
@@ -330,6 +328,7 @@ where
     self.want_input(false);
     if let Some(exchange) = &mut self.exchange {
       exchange.meta.keep_alive = false;
+      exchange.last = false;
     }
   }
 
@@ -460,6 +459,10 @@ where
       return false;
     }
     if !exchange.meta.keep_alive {
+      let all_read = self.upload.is_done() && self.read.is_empty();
+      if self.plain_tcp && exchange.last && all_read && self.input != Input::Closed {
+        self.input = Input::Finished;
+      }
       self.upload = Upload::Done;
       self.closing = true;
     }
@@ -473,15 +476,6 @@ where
     true
   }
 
-  /// Whether to read on while a request is in flight, which is how a client that left is
-  /// noticed; pipelined requests are kept within one buffer.
-  fn watches_client(&self) -> bool {
-    self.input == Input::Paused
-      && self.upload.is_done()
-      && self.read.len() <= buffers::BUFFER / 2
-      && (self.exchange.as_ref()).is_some_and(|exchange| !exchange.upgrading)
-  }
-
   /// Gives the connection, with whatever the client sent past its head, to the upgrade.
   fn hand_over(&mut self) {
     let Some(exchange) = self.exchange.take() else {
@@ -492,14 +486,6 @@ where
       let rest = Bytes::copy_from_slice(&self.read);
       buffers::give_back(&mut self.read);
       let _ = sender.send(Upgraded::new(io, rest));
-    }
-  }
-
-  /// Gives back the buffers a waiting connection does not need: each one once it is empty.
-  fn release_buffers(&mut self) {
-    self.output.release();
-    if self.read.is_empty() {
-      buffers::give_back(&mut self.read);
     }
   }
 
@@ -523,6 +509,8 @@ where
     let this = self.get_mut();
     this.date.reset();
     this.poll_timers(cx);
+    // The last read was in this very poll, and took all the socket had.
+    let mut drained = false;
     for _ in 0..POLL_BUDGET {
       let mut progress = this.advance(cx);
       let Some(io) = this.io.as_mut() else {
@@ -539,35 +527,23 @@ where
         return Poll::Ready(Ok(()));
       }
       let watching = !progress && this.watches_client();
-      let Some(io) = this.io.as_mut() else {
-        return Poll::Ready(Ok(()));
-      };
       if this.output.is_idle() && this.exchange.is_none() && this.closing {
         // Nothing read from here on is parsed, and a rejected head left the buffer at its largest.
         buffers::give_back(&mut this.read);
         this.output.release();
-        // A client that closed first left nothing unread, so closing cannot send it a reset.
-        if this.input == Input::Closed {
+        if this.may_close(drained, cx) {
           return Poll::Ready(Ok(()));
         }
+        let Some(io) = this.io.as_mut() else {
+          return Poll::Ready(Ok(()));
+        };
         return this.linger.poll(io, cx);
       }
-      if watching || this.input == Input::Wanted {
-        let head = this.exchange.is_none().then_some(this.limits.max_head_len);
-        buffers::make_room(&mut this.read, head);
-        if let Poll::Ready(result) = tokio_util::io::poll_read_buf(Pin::new(io), cx, &mut this.read)
-        {
-          match result {
-            Ok(0) => this.input = Input::Closed,
-            Ok(_) => {}
-            // A TLS client that closed without a `close_notify`.
-            Err(error) if watching && error.kind() == io::ErrorKind::UnexpectedEof => {
-              this.input = Input::Closed;
-            }
-            Err(error) => return Poll::Ready(Err(error)),
-          }
-          progress = true;
-        }
+      if (watching || this.input == Input::Wanted)
+        && let Poll::Ready(result) = this.poll_fill(cx, watching)
+      {
+        drained = result?;
+        progress = true;
       }
       if !progress {
         if this.input == Input::Closed && this.half_close.expired(cx) {

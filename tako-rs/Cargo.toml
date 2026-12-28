@@ -92,7 +92,7 @@ anyhow = { workspace = true }
 async-trait = { workspace = true }
 base64 = { workspace = true }
 bytes = { workspace = true }
-compio = { workspace = true, features = ["macros"] }
+compio = { workspace = true, features = ["macros", "rustls"] }
 futures-util = { workspace = true }
 http = { workspace = true }
 http-body-util = { workspace = true }

@@ -35,13 +35,12 @@ async-trait = "0.1.88"
 base64 = "0.23.1"
 brotli = "8.0.1"
 bytes = "1.10.1"
-compio = { version = "0.19.2", features = ["macros", "rustls", "time", "fs", "net"] }
+compio = { version = "0.19.2", features = ["macros", "time", "fs", "net"] }
 cookie = { version = "0.18.4", features = ["private", "signed"] }
 core_affinity = { version = "0.8" }
 crc32c = "0.6"
 criterion = { version = "0.8.2", features = ["html_reports"] }
 croner = { version = "5.1.0", default-features = false, features = ["std", "jiff"] }
-cyper-core = "0.9.0"
 envy = "0.4"
 flate2 = { version = "1.1.10", default-features = false, features = ["runtime_detection", "zlib-rs"] }
 futures-util = "0.3.31"
@@ -83,6 +82,7 @@ quinn-proto = { version = "0.11.19", default-features = false, features = ["bloo
 quinn-udp = { version = "0.5.16", default-features = false, features = ["tracing"] }
 quote = { version = "1" }
 rcgen = { version = "0.14.10", default-features = false, features = ["aws_lc_rs"] }
+rustix = { version = "1.1.6", default-features = false, features = ["std"] }
 rustls = "0.23.45"
 scc = "3.4.8"
 send_wrapper = { version = "0.6.0", features = ["futures"] }

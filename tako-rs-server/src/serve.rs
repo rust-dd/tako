@@ -41,6 +41,8 @@ pub(crate) mod on_compio;
 pub(crate) mod on_tokio;
 #[cfg(feature = "http2")]
 pub(crate) mod sniff;
+#[cfg(feature = "tls")]
+mod tls;
 
 /// What a listener speaks on every connection it accepts.
 #[derive(Clone)]
@@ -130,6 +132,15 @@ impl Peer {
     match self {
       Self::Tcp(addr) => Some(*addr),
       _ => None,
+    }
+  }
+
+  fn is_tcp(&self) -> bool {
+    match self {
+      Self::Tcp(_) => true,
+      #[cfg(feature = "proxy-protocol")]
+      Self::Proxy { .. } => true,
+      _ => false,
     }
   }
 
@@ -333,10 +344,14 @@ pub(crate) fn serve_http<S, M: Mode>(
 where
   S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
+  let plain_tcp = tls.is_none() && peer.is_tcp();
   let info = peer.info(wire, tls);
   let stopping = Arc::clone(&settings.stopping);
   let http = match wire {
-    Wire::Http1 => Http::Http1(settings.h1.clone()),
+    Wire::Http1 => Http::Http1(H1Options {
+      plain_tcp,
+      ..settings.h1.clone()
+    }),
     #[cfg(feature = "http2")]
     Wire::H2 => Http::Http2(settings.h2),
   };

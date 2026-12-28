@@ -11,6 +11,8 @@ use crate::body::BodySender;
 const BODY_BUFFER: usize = 256 << 10;
 /// Request body a handler did not read that is skipped to keep the connection; more closes it.
 const DRAIN_LIMIT: usize = 256 << 10;
+/// The most one read of a body asks for.
+const LARGEST_READ: usize = 64 << 10;
 
 /// The request body still on its way in.
 pub(super) enum Upload {
@@ -19,6 +21,8 @@ pub(super) enum Upload {
     decoder: BodyDecoder,
     sender: BodySender,
     queued: usize,
+    /// The largest piece the last read brought.
+    piece: usize,
   },
   Discarding {
     decoder: BodyDecoder,
@@ -50,6 +54,16 @@ impl Upload {
     matches!(self, Self::Done)
   }
 
+  /// How much the next read asks for: twice the last piece, as the pieces a handler keeps pin
+  /// the blocks they were read into.
+  pub(super) fn next_read(&self) -> usize {
+    let Self::Feeding { decoder, piece, .. } = self else {
+      return 0;
+    };
+    let left = decoder.remaining().unwrap_or(u64::MAX);
+    ((2 * piece).min(LARGEST_READ) as u64).min(left) as usize
+  }
+
   /// The handler let go of a body whose declared rest is more than the connection skips.
   pub(super) fn abandoned_beyond_drain(&self) -> bool {
     match self {
@@ -63,6 +77,7 @@ impl Upload {
   /// Moves body from `read` to the handler, or past it once the handler let go.
   pub(super) fn feed(&mut self, read: &mut BytesMut, cx: &Context<'_>) -> Fed {
     let mut fed = Fed::default();
+    let mut largest = 0;
     loop {
       match self {
         Self::Done => return fed,
@@ -70,6 +85,7 @@ impl Upload {
           decoder,
           sender,
           queued,
+          piece,
         } => {
           *queued = queued.saturating_sub(sender.take_consumed(cx.waker()));
           if sender.is_abandoned() {
@@ -89,6 +105,8 @@ impl Upload {
           match decoder.decode(read) {
             Ok(Decoded::Data(data)) => {
               *queued += data.len();
+              largest = data.len().max(largest);
+              *piece = largest;
               sender.send(data);
               fed.progress = true;
             }
