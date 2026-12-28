@@ -6,6 +6,7 @@ use http::HeaderValue;
 use http::StatusCode;
 use http::header::ACCEPT_ENCODING;
 use http::header::AUTHORIZATION;
+use http::header::CACHE_CONTROL;
 use http::header::CONTENT_ENCODING;
 use http::header::CONTENT_RANGE;
 use http::header::CONTENT_TYPE;
@@ -64,13 +65,14 @@ pub(super) fn response(resp: &Response, cfg: &Config, authenticated: bool) -> Op
     if name == CONTENT_RANGE
       || name == CONTENT_ENCODING
       || (cfg.protect_sensitive && name == SET_COOKIE)
+      || (name == CACHE_CONTROL && lists(value, "no-transform"))
     {
       return None;
     }
     if name == CONTENT_TYPE {
       content_type.get_or_insert(value);
     } else if name == VARY {
-      varies |= lists_accept_encoding(value);
+      varies |= lists(value, "Accept-Encoding");
     }
   }
   let mut event_stream = false;
@@ -88,9 +90,9 @@ pub(super) fn response(resp: &Response, cfg: &Config, authenticated: bool) -> Op
   })
 }
 
-fn lists_accept_encoding(value: &HeaderValue) -> bool {
+fn lists(value: &HeaderValue, entry: &str) -> bool {
   value.to_str().is_ok_and(|s| {
     s.split(',')
-      .any(|token| token.trim().eq_ignore_ascii_case("Accept-Encoding"))
+      .any(|token| token.trim().eq_ignore_ascii_case(entry))
   })
 }

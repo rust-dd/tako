@@ -1079,7 +1079,7 @@ memory go through an encoder of tako's own, which is faster, most of all for
 bodies of a few KiB, and gives output of about the same size. The compressed bytes
 can differ from 2.8 and decode to the same body. The compression API and its
 defaults do not change. A strong `ETag` becomes a weak one when its response is
-compressed.
+compressed. A response with `Cache-Control: no-transform` is sent as it is.
 
 ## Rolling out and going back
 
