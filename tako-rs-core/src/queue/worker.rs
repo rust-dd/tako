@@ -181,25 +181,25 @@ async fn run(inner: &QueueInner, job: PendingJob) {
   let mut job = inflight.take();
   job.attempt = next_attempt;
   job.run_after = Some(run_after);
-  let stopped = {
+  let dead = {
     let mut pending = inner.pending.lock();
-    let stopped = inner.shutdown.load(Ordering::SeqCst);
-    if stopped {
+    if inner.shutdown.load(Ordering::SeqCst) {
       inner.lifecycle.waiting.fetch_add(1, Ordering::SeqCst);
-      inner.dead_letter(job, next_attempt, "queue shutdown before retry ran".into());
+      let error = "queue shutdown before retry ran".into();
+      Some(inner.dead_letter(job, next_attempt, error))
     } else {
       pending.push(job);
+      None
     }
-    stopped
   };
   inner.notify.notify_one();
   if let Some(elapsed) = elapsed {
-    let event = if stopped {
-      JobEvent::DeadLetter {
+    let event = match &dead {
+      Some(job) => JobEvent::DeadLetter {
+        job,
         elapsed: Some(elapsed),
-      }
-    } else {
-      JobEvent::Retried { elapsed }
+      },
+      None => JobEvent::Retried { elapsed },
     };
     inner.observers.report(name, event);
   }
@@ -244,8 +244,11 @@ impl Inflight<'_> {
   fn dead_letter(&mut self, attempts: u32, error: String) {
     let job = self.take();
     let dead = self.inner.dead_letter(job, attempts, error);
-    let elapsed = self.started.map(|started| started.elapsed());
-    (self.inner.observers).report(&dead.name, JobEvent::DeadLetter { elapsed });
+    let event = JobEvent::DeadLetter {
+      job: &dead,
+      elapsed: self.started.map(|started| started.elapsed()),
+    };
+    self.inner.observers.report(&dead.name, event);
   }
 }
 

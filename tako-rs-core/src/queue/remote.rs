@@ -12,6 +12,7 @@ use futures_util::future::Either;
 use futures_util::future::select;
 use parking_lot::RwLock;
 
+use super::DeadJob;
 use super::EnqueueError;
 use super::Job;
 use super::JobEvent;
@@ -120,8 +121,13 @@ async fn run(inner: &QueueInner, remote: &Remote, job: &ReservedJob, inflight: &
     tracing::warn!("Job '{name}' (id={id}) moves to DLQ: {error}");
     #[cfg(feature = "signals")]
     emit_queue_signal(Event::JobDeadLetter, name, id, attempt + 1).await;
+    let dead = dead_job(job, attempt + 1, &error);
     if remote.settle(&held, Settle::DeadLetter(error)).await {
-      (inner.observers).report(name, JobEvent::DeadLetter { elapsed: None });
+      let event = JobEvent::DeadLetter {
+        job: &dead,
+        elapsed: None,
+      };
+      inner.observers.report(name, event);
     }
     return;
   }
@@ -164,10 +170,11 @@ async fn run(inner: &QueueInner, remote: &Remote, job: &ReservedJob, inflight: &
     );
     #[cfg(feature = "signals")]
     emit_queue_signal(Event::JobDeadLetter, name, id, next_attempt).await;
-    let stored = remote
-      .settle(&held, Settle::DeadLetter(error.to_string()))
-      .await;
+    let error = error.to_string();
+    let dead = dead_job(job, next_attempt, &error);
+    let stored = remote.settle(&held, Settle::DeadLetter(error)).await;
     return inflight.end(stored, |elapsed| JobEvent::DeadLetter {
+      job: &dead,
       elapsed: Some(elapsed),
     });
   }
@@ -181,6 +188,19 @@ async fn run(inner: &QueueInner, remote: &Remote, job: &ReservedJob, inflight: &
     .settle(&held, Settle::Retry(delay, error.to_string()))
     .await;
   inflight.end(stored, |elapsed| JobEvent::Retried { elapsed });
+}
+
+/// What the observers get; the store keeps its own.
+fn dead_job(job: &ReservedJob, attempts: u32, error: &str) -> DeadJob {
+  DeadJob {
+    id: job.lease.id,
+    name: job.queue.clone(),
+    payload: job.payload.to_vec(),
+    headers: job.headers.clone(),
+    attempts,
+    error: error.to_owned(),
+    failed_at: Instant::now(),
+  }
 }
 
 /// The store's answer, which nobody waits for once the lease is over.
@@ -307,7 +327,7 @@ impl<'a> Inflight<'a> {
     self.elapsed = self.started.map(|started| started.elapsed());
   }
 
-  fn end(&mut self, stored: bool, event: impl FnOnce(Duration) -> JobEvent<'static>) {
+  fn end<'e>(&mut self, stored: bool, event: impl FnOnce(Duration) -> JobEvent<'e>) {
     if !stored {
       return self.lost();
     }

@@ -42,3 +42,10 @@ pub struct DeadJob {
   /// When the job entered the dead letter queue.
   pub failed_at: Instant,
 }
+
+impl DeadJob {
+  /// Like [`Job::deserialize`].
+  pub fn deserialize<T: serde::de::DeserializeOwned>(&self) -> Result<T, QueueError> {
+    serde_json::from_slice(&self.payload).map_err(|e| QueueError::HandlerError(e.to_string()))
+  }
+}

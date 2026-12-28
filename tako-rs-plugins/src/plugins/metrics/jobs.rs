@@ -115,7 +115,7 @@ fn record(jobs: &impl Jobs, labels: [&str; 2], report: &JobReport<'_>) {
     JobEvent::Completed { elapsed } => jobs.ran(labels, "completed", elapsed),
     JobEvent::Retried { elapsed } => jobs.ran(labels, "retried", elapsed),
     JobEvent::Lost { elapsed } => jobs.ran(labels, "lost", elapsed),
-    JobEvent::DeadLetter { elapsed } => {
+    JobEvent::DeadLetter { elapsed, .. } => {
       if let Some(elapsed) = elapsed {
         jobs.ran(labels, "dead_letter", elapsed);
       }
