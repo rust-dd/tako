@@ -15,11 +15,12 @@ use crate::server::bind::Serve;
 use crate::server::bind::Socket;
 use crate::server::error::WorkerError;
 use crate::server::error::WorkerErrorKind;
-use crate::server::handle::Supervisor;
 use crate::server::per_core::WorkerListener;
 use crate::server::run::Context;
 use crate::server::socket::for_http;
 use crate::server::socket::without_nagle;
+use crate::server::supervisor::Supervisor;
+use crate::server::supervisor::WorkerRuntime;
 
 /// Tokio: a current-thread runtime per core, or one work-stealing runtime.
 #[derive(Debug, Clone, Copy, Default)]
@@ -52,6 +53,7 @@ impl super::sealed::Sealed for Tokio {
       .enable_all()
       .build()
       .map_err(|error| WorkerError::new(id, WorkerErrorKind::Startup, error))?;
+    let runtime = WorkerRuntime::new(runtime, supervisor);
     let local = tokio::task::LocalSet::new();
     local.block_on(&runtime, async move {
       tako_rs_core::rt::enter_worker();
@@ -153,8 +155,8 @@ pub(crate) async fn serve_socket<M: ServeMode, L: Locality>(
       accept_loop::<L, _, _>(listener, http(protocol), config, stop).await
     }
     #[cfg(all(target_os = "linux", feature = "vsock"))]
-    (Serve::Http(protocol), Socket::Vsock { cid, port }) => {
-      let listener = tokio_vsock::VsockListener::bind(tokio_vsock::VsockAddr::new(cid, port))?;
+    (Serve::Http(protocol), Socket::Vsock(socket)) => {
+      let listener = tokio_vsock::VsockListener::from(socket);
       accept_loop::<L, _, _>(listener, http(protocol), config, stop).await
     }
     #[cfg(feature = "http3")]

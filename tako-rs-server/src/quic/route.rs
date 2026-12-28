@@ -15,6 +15,7 @@ use quinn_proto::EcnCodepoint;
 use quinn_proto::EndpointConfig;
 use quinn_proto::InvalidCid;
 use quinn_proto::RandomConnectionIdGenerator;
+use tokio::sync::Semaphore;
 
 use super::udp::Datagram;
 use super::wake::Ready;
@@ -32,11 +33,20 @@ pub(crate) struct Seat {
   pub(super) ready: Arc<Ready>,
   /// `None` for the only worker, which keeps quinn's own IDs.
   pub(super) router: Option<Router>,
+  /// `max_connections` places, shared by the drivers of a multi-threaded server.
+  pub(super) places: Option<Arc<Semaphore>>,
 }
 
 impl Seat {
   /// A seat for the worker of each of a listener's sockets, given in the order they were bound.
-  pub(crate) fn for_sockets(sockets: &[UdpSocket]) -> Vec<Self> {
+  /// `max_connections` holds for each, or for all together if they are `one_server`'s threads.
+  pub(crate) fn for_sockets(
+    sockets: &[UdpSocket],
+    max_connections: Option<usize>,
+    one_server: bool,
+  ) -> Vec<Self> {
+    let places = || max_connections.map(|max| Arc::new(Semaphore::new(max)));
+    let together = one_server.then(places);
     // Shared, so a worker can answer for one that has stopped with a reset the client believes.
     let shared = EndpointConfig::default();
     let key = Key::random();
@@ -68,6 +78,7 @@ impl Seat {
           endpoint: Arc::new(endpoint),
           ready: Arc::clone(ready),
           router,
+          places: together.clone().unwrap_or_else(places),
         }
       })
       .collect()

@@ -28,9 +28,9 @@ pub(crate) mod sealed {
   use crate::serve::mode::ServeMode;
   use crate::server::balance::WorkerBalance;
   use crate::server::error::WorkerError;
-  use crate::server::handle::Supervisor;
   use crate::server::per_core::WorkerListener;
   use crate::server::run::Context;
+  use crate::server::supervisor::Supervisor;
 
   #[allow(
     private_interfaces,

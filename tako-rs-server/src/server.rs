@@ -37,6 +37,7 @@ mod multi;
 mod per_core;
 mod run;
 mod socket;
+mod supervisor;
 
 pub use backend::Backend;
 #[cfg(feature = "compio")]
@@ -49,7 +50,6 @@ pub use error::WorkerError;
 pub use error::WorkerErrorKind;
 pub use handle::ServerError;
 pub use handle::ServerHandle;
-pub use handle::WorkerState;
 pub use listen::Address;
 #[cfg(feature = "http2")]
 pub use listen::H2c;
@@ -77,6 +77,7 @@ pub use listen::Vsock;
 pub use multi::CurrentRuntime;
 pub use multi::MultiThreaded;
 pub use per_core::ThreadPerCore;
+pub use supervisor::WorkerState;
 #[cfg(unix)]
 pub use tako_rs_core::conn_info::UnixPeerAddr;
 
@@ -107,7 +108,7 @@ pub struct ServerBuilder<M> {
 #[derive(Default)]
 struct Common {
   config: ServerConfig,
-  notices: handle::Notices,
+  notices: supervisor::Notices,
   #[cfg(feature = "http3-qlog")]
   qlog_dir: Option<PathBuf>,
 }
@@ -254,7 +255,7 @@ struct Prepared<B: Runtime, M: tako_rs_core::router::Mode> {
   ctx: Context<M>,
   bound: Vec<Bound<B>>,
   addrs: Vec<std::net::SocketAddr>,
-  notices: handle::Notices,
+  notices: supervisor::Notices,
 }
 
 /// Blocks until Ctrl+C, SIGTERM or the server's end, then drains it and returns its result.

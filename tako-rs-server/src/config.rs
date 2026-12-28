@@ -79,7 +79,7 @@ pub struct ServerConfig {
   pub h3_socket_buffer: Option<usize>,
   /// Cap on concurrent connections, `None` for none; an upgraded connection such as a WebSocket
   /// counts until its socket closes. Raw TCP, Unix and QUIC connections count until their
-  /// handler returns.
+  /// handler returns. Holds for each listener and, thread-per-core, for each worker.
   /// On raw UDP, caps active datagram handlers; excess datagrams are dropped without queuing.
   /// A configured limit must be positive and at most [`tokio::sync::Semaphore::MAX_PERMITS`].
   pub max_connections: Option<usize>,

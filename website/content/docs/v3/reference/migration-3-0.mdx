@@ -170,6 +170,10 @@ listener. Readiness is gone: binding happens in `start`, and a worker that fails
 to start makes `start` return its error. The first worker failure stops the
 others and is what `ServerHandle::result` returns.
 
+A shutdown ends five seconds after its deadline even if a handler
+[blocks its thread](/docs/v3/server#blocking-code-at-shutdown), and `serve` then
+returns an error.
+
 With an `H3` listener, the server's TLS listeners add
 `Alt-Svc: h3=":<port>"; ma=86400` to their responses, so the
 `AltSvc::h3(port, ..)` middleware is no longer needed for that. The

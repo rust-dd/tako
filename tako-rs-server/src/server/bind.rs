@@ -49,10 +49,7 @@ pub(crate) enum Socket {
     owner: bool,
   },
   #[cfg(all(target_os = "linux", feature = "vsock"))]
-  Vsock {
-    cid: u32,
-    port: u32,
-  },
+  Vsock(std::os::fd::OwnedFd),
   #[cfg(feature = "http3")]
   Quic(std::net::UdpSocket, crate::quic::Seat),
   #[cfg(feature = "udp")]
@@ -88,7 +85,7 @@ pub(crate) fn bind<B: Runtime>(
     )?;
     let sockets = match serve {
       #[cfg(feature = "http3")]
-      Serve::H3(_) | Serve::Quic(..) => quic_sockets(place, quic_drivers, config.h3_socket_buffer)?,
+      Serve::H3(_) | Serve::Quic(..) => quic_sockets(place, quic_drivers, workers == 1, config)?,
       #[cfg(feature = "udp")]
       Serve::Udp(_) => datagram_sockets(place, workers, None, true)?
         .into_iter()
@@ -256,20 +253,22 @@ fn stream_sockets<B: Runtime>(
       if workers != 1 {
         return Err("vsock listeners need the multi-threaded server".into());
       }
-      vec![Socket::Vsock { cid, port }]
+      vec![Socket::Vsock(socket::bind_vsock(cid, port, backlog)?)]
     }
   })
 }
 
-/// A socket for each QUIC driver, with the driver's place among them.
+/// A socket for each QUIC driver, with the driver's seat among them; `one_server` if they share
+/// its connection limit.
 #[cfg(feature = "http3")]
 fn quic_sockets(
   place: Where,
   drivers: usize,
-  buffer: Option<usize>,
+  one_server: bool,
+  config: &crate::ServerConfig,
 ) -> Result<Vec<Socket>, ServerError> {
-  let sockets = datagram_sockets(place, drivers, buffer, false)?;
-  let seats = crate::quic::Seat::for_sockets(&sockets);
+  let sockets = datagram_sockets(place, drivers, config.h3_socket_buffer, false)?;
+  let seats = crate::quic::Seat::for_sockets(&sockets, config.max_connections, one_server);
   let seated = sockets.into_iter().zip(seats);
   Ok(
     seated

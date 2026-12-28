@@ -15,10 +15,11 @@ use super::error::WorkerError;
 use super::error::WorkerErrorKind;
 use super::handle::ServerError;
 use super::handle::ServerHandle;
-use super::handle::Supervisor;
 use super::listen::Address;
 use super::listen::Spec;
 use super::run::Context;
+use super::supervisor::Supervisor;
+use super::supervisor::WorkerRuntime;
 
 /// Multi-threaded settings and listeners; the server runs on its own runtime.
 pub struct MultiThreaded<B: WorkStealing> {
@@ -124,7 +125,8 @@ impl ServerBuilder<MultiThreaded<Tokio>> {
       runtime.worker_threads(threads);
     }
     let runtime = runtime.enable_all().thread_name("tako-worker").build()?;
-    let supervisor = Supervisor::new(1, notices);
+    let supervisor = Supervisor::new(1, notices, ctx.config.drain_timeout);
+    let runtime = WorkerRuntime::new(runtime, &supervisor);
     let config = Arc::clone(&ctx.config);
     let reporter = Arc::clone(&supervisor);
     let thread = std::thread::Builder::new()
@@ -134,12 +136,15 @@ impl ServerBuilder<MultiThreaded<Tokio>> {
         let outcome = runtime
           .block_on(served.catch_unwind())
           .unwrap_or_else(|payload| Err(WorkerError::panic(0, payload.as_ref())));
+        drop(runtime);
         reporter.finished(0, outcome);
       })?;
-    let started = supervisor.wait_started();
-    tracing::info!("tako listening on {addrs:?}, multi-threaded");
-    let handle = ServerHandle::new(supervisor, addrs, &config, vec![thread]);
-    started.map(|()| handle)
+    let handle = ServerHandle::new(supervisor, addrs, &config, vec![thread]).started()?;
+    tracing::info!(
+      "tako listening on {:?}, multi-threaded",
+      handle.local_addrs()
+    );
+    Ok(handle)
   }
 
   /// [`Self::start`], then blocks until Ctrl+C, SIGTERM or a failure, and drains.
@@ -171,7 +176,7 @@ impl ServerBuilder<CurrentRuntime<Tokio>> {
       addrs,
       notices,
     } = super::prepare(common, listeners, 1, threads, mode.inner.backlog, router)?;
-    let supervisor = Supervisor::new(1, notices);
+    let supervisor = Supervisor::new(1, notices, ctx.config.drain_timeout);
     let config = Arc::clone(&ctx.config);
     tracing::info!("tako listening on {addrs:?} on the current runtime");
     let reporter = Arc::clone(&supervisor);

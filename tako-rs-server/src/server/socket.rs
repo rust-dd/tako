@@ -49,6 +49,16 @@ pub(crate) fn bind_tcp(
   Ok(socket.into())
 }
 
+/// A listening vsock socket.
+#[cfg(all(target_os = "linux", feature = "vsock"))]
+pub(crate) fn bind_vsock(cid: u32, port: u32, backlog: i32) -> io::Result<std::os::fd::OwnedFd> {
+  let socket = Socket::new(Domain::VSOCK, Type::STREAM, None)?;
+  socket.set_nonblocking(true)?;
+  socket.bind(&socket2::SockAddr::vsock(cid, port))?;
+  socket.listen(backlog)?;
+  Ok(socket.into())
+}
+
 /// Turns Nagle's algorithm off on a listener. Unix sockets accepted from it inherit the option, so
 /// a connection needs no call of its own; elsewhere each still sets it.
 pub(crate) fn without_nagle(listener: std::net::TcpListener) -> std::net::TcpListener {

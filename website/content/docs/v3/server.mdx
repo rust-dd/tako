@@ -240,7 +240,8 @@ code 1001.
 Binding happens inside `start`, so a port in use, a certificate that does not
 load, an invalid `ServerConfig` or a missing qlog directory is an error there,
 before any request is served. A server without any `listen` call is an error
-too.
+too. If a worker cannot start, `start` stops the others and returns its
+`WorkerError` once their addresses are free again.
 
 `ServerHandle` controls a running server. Dropping it leaves the server running.
 
@@ -250,7 +251,7 @@ too.
 | `wait()` | blocking | Blocks until the server stopped; returns the first worker failure |
 | `join()` | async | Waits until every worker stopped, without starting a shutdown |
 | `result()` | async | Like `join`, and returns the first worker failure |
-| `shutdown(timeout)` | async | `trigger`, then waits at most `timeout` or `drain_timeout`, whichever is shorter, before dropping what still runs |
+| `shutdown(timeout)` | async | `trigger`, then waits at most `timeout` or `drain_timeout`, whichever is shorter, before dropping what still runs. See [Blocking code at shutdown](#blocking-code-at-shutdown) |
 | `shutdown_on_signal()` | async | Waits for Ctrl+C, SIGTERM or a worker failure, after a signal also for `shutdown_delay`, then drains; returns the first worker failure |
 | `local_addr()`, `local_addrs()` | sync | The bound TCP and UDP addresses, in `listen` order; Unix and vsock listeners have none |
 | `workers()` | sync | Each worker's `WorkerState`: `Starting`, `Running`, `Stopped` or `Failed` |
@@ -259,6 +260,20 @@ too.
 From a plain `main`, stop the server with `trigger` and `wait`. The async
 methods need a Tokio or Compio runtime on the calling thread; do not call
 `wait` on a thread the server runs on.
+
+### Blocking code at shutdown
+
+A connection is dropped at an `.await` of its handler. A handler that blocks its
+thread, with a synchronous database call or a loop that never awaits, cannot be
+dropped, and a thread cannot be stopped from outside. Five seconds after the
+deadline the shutdown therefore ends without the workers that still run such
+code: `serve`, `wait` and `result` return an error of kind `TimedOut`, an error is
+logged, and the threads end with the process.
+
+Work that a handler gave to `tokio::task::spawn_blocking` gets until the deadline
+to finish; what still runs then goes on in the background until the process ends.
+Compio does not wait for its own `spawn_blocking` tasks, so await the ones that
+matter.
 
 ```rust
 use std::time::Duration;
@@ -320,7 +335,7 @@ or `shutdown(timeout).await`, to stop it from async code.
 
 `.config(ServerConfig { .. })` sets limits and timeouts for every listener.
 Limits such as `max_connections` hold per listener and, thread-per-core, per
-worker.
+worker. The threads of a `multi_threaded` server share one limit.
 
 ```rust
 use std::time::Duration;

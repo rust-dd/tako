@@ -123,7 +123,9 @@ fn main() -> Result<(), ServerError> {
 
 `trigger` stops accepting and starts the drain; `wait` blocks until every
 worker stopped and returns the first worker failure. Connections still open
-after `drain_timeout` are dropped. HTTP/2 connections get `GOAWAY` and finish
+after `drain_timeout` are dropped, and handlers that
+[block their thread](/docs/v3/server#blocking-code-at-shutdown) are left behind
+five seconds later. HTTP/2 connections get `GOAWAY` and finish
 their open streams; HTTP/1.1 connections finish the request in flight, and
 HTTP/3 streams get `h3_goaway_grace`. A worker that fails stops the whole
 server, so a supervisor such as systemd or Kubernetes can restart it.
@@ -149,8 +151,8 @@ drain until its timeout.
 
 - Make `shutdown_delay` longer than the load balancer takes to notice: its check
   interval times the failures it needs. In Kubernetes, a few seconds are enough.
-- Keep `shutdown_delay` and `drain_timeout` together below the pod's
-  `terminationGracePeriodSeconds`.
+- Keep `shutdown_delay` and `drain_timeout` together at least five seconds below
+  the pod's `terminationGracePeriodSeconds`.
 - Point the liveness probe at `/live`, which checks nothing but the server. A
   liveness probe that asks a database has every instance restarted when the
   database is down. Readiness probes may ask it.
