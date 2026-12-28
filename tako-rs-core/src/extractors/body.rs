@@ -6,6 +6,7 @@ use std::task::Poll;
 
 use bytes::Bytes;
 use bytes::BytesMut;
+use http::HeaderMap;
 use http::HeaderValue;
 use http::StatusCode;
 use http::header::CONNECTION;
@@ -14,6 +15,7 @@ use http_body::Body;
 use http_body_util::LengthLimitError;
 
 use super::FromRequest;
+use crate::body::TakoBody;
 use crate::extractors::Entries;
 use crate::extractors::Ready;
 use crate::responder::Responder;
@@ -146,9 +148,30 @@ pub fn collect_body(
 }
 
 /// [`collect_body`] with `limit` in place of the router's; `None` reads a body of any size.
-pub async fn collect_up_to(
+pub fn collect_up_to(
   req: &mut Request,
   limit: Option<usize>,
+) -> impl Future<Output = Result<Bytes, BodyReadError>> + Send + '_ {
+  collect(req, limit, None)
+}
+
+/// [`collect_up_to`] for middleware: the body and its trailers stay in the request for what runs
+/// next.
+pub async fn buffer_body(req: &mut Request, limit: Option<usize>) -> Result<Bytes, BodyReadError> {
+  let mut trailers = HeaderMap::new();
+  let body = collect(req, limit, Some(&mut trailers)).await?;
+  *req.body_mut() = if trailers.is_empty() {
+    TakoBody::from(body.clone())
+  } else {
+    TakoBody::with_trailers(body.clone(), trailers)
+  };
+  Ok(body)
+}
+
+async fn collect(
+  req: &mut Request,
+  limit: Option<usize>,
+  mut trailers: Option<&mut HeaderMap>,
 ) -> Result<Bytes, BodyReadError> {
   let limit = limit.unwrap_or(usize::MAX);
   if let Some(bytes) = req.body_mut().take_buffered() {
@@ -183,8 +206,14 @@ pub async fn collect_up_to(
     let Some(frame) = frame.await? else {
       return Ok(parts.finish());
     };
-    let Ok(data) = frame.map_err(BodyReadError::from_boxed)?.into_data() else {
-      continue;
+    let data = match frame.map_err(BodyReadError::from_boxed)?.into_data() {
+      Ok(data) => data,
+      Err(frame) => {
+        if let (Some(kept), Ok(sent)) = (&mut trailers, frame.into_trailers()) {
+          kept.extend(sent);
+        }
+        continue;
+      }
     };
     if data.len() > limit - parts.len {
       return Err(BodyReadError::TooLarge);

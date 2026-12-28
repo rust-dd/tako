@@ -10,8 +10,7 @@ use http::StatusCode;
 use http::header;
 use sha2::Digest;
 use sha2::Sha256;
-use tako_rs_core::body::TakoBody;
-use tako_rs_core::extractors::body::collect_up_to;
+use tako_rs_core::extractors::body::buffer_body;
 use tako_rs_core::middleware::IntoMiddleware;
 use tako_rs_core::middleware::Middleware;
 use tako_rs_core::middleware::Next;
@@ -168,22 +167,21 @@ async fn handle<M: Mode>(
   let Some(cache_key) = identity_source.cache_key(&request, cfg.scope, &key) else {
     return Ok(StatusCode::UNAUTHORIZED.into_response());
   };
-  let body = match collect_up_to(&mut request, Some(cfg.max_request_body_bytes)).await {
+  let body = match buffer_body(&mut request, Some(cfg.max_request_body_bytes)).await {
     Ok(body) => body,
     Err(error) => return Ok(error.into_response()),
   };
-  let (parts, _) = request.into_parts();
   let payload_sig = if cfg.verify_payload {
     let mut hash = Sha256::new();
-    let target = parts
-      .uri
+    let uri = request.uri();
+    let target = uri
       .path_and_query()
-      .map_or(parts.uri.path(), http::uri::PathAndQuery::as_str);
+      .map_or(uri.path(), http::uri::PathAndQuery::as_str);
     for bytes in [
-      parts.method.as_str().as_bytes(),
+      request.method().as_str().as_bytes(),
       target.as_bytes(),
-      parts
-        .headers
+      request
+        .headers()
         .get(header::CONTENT_TYPE)
         .map_or(&[][..], http::HeaderValue::as_bytes),
       &body,
@@ -195,6 +193,7 @@ async fn handle<M: Mode>(
   } else {
     [0; 32]
   };
+  drop(body);
   let lease = match store.begin(&cache_key, payload_sig).await? {
     IdempotencyBegin::Acquired(lease) => lease,
     IdempotencyBegin::Existing(entry) => {
@@ -223,7 +222,6 @@ async fn handle<M: Mode>(
     }
   };
   let lease = Lease::new(store, cache_key, lease);
-  let request = http::Request::from_parts(parts, TakoBody::from(body));
   let response = next.run(request).await;
   // The handler has run, so a client that leaves now must not keep its response from being stored.
   Ok(Detached::new(finish(lease, response, payload_sig, cfg)).await)
