@@ -205,7 +205,7 @@ fn with_info(mut req: Request, info: Option<&ConnInfo>) -> Request {
 }
 
 /// Adds `ConnInfo` and the peer address, building on a recycled map unless the
-/// transport already attached entries, such as hyper's upgrade handle.
+/// transport already attached entries, such as the upgrade handle.
 pub(super) fn attach_info(extensions: &mut Extensions, info: &ConnInfo) {
   if extensions.is_empty() {
     *extensions = recycle::take_extensions();

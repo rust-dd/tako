@@ -50,12 +50,11 @@ mod channel;
 pub use channel::BodyAborted;
 pub use channel::BodySender;
 
-/// `Full`, `Empty`, hyper's `Incoming` and data followed by trailers are stored unboxed; any
-/// other body is boxed.
+/// `Full`, `Empty`, connection-fed request bodies and data followed by trailers are stored
+/// unboxed; any other body is boxed.
 enum BodyInner {
   Full(Full<Bytes>),
   Empty(Empty<Bytes>),
-  Incoming(hyper::body::Incoming),
   Trailed(Option<Bytes>, Option<http::HeaderMap>),
   Channel(channel::Receiver),
   Boxed(BoxBody),
@@ -138,13 +137,6 @@ impl TakoBody {
   #[inline]
   pub fn full(body: Full<Bytes>) -> Self {
     Self(BodyInner::Full(body))
-  }
-
-  /// Wraps a `hyper::body::Incoming` **without heap-boxing**.
-  #[inline]
-  #[doc(hidden)]
-  pub fn incoming(body: hyper::body::Incoming) -> Self {
-    Self(BodyInner::Incoming(body))
   }
 
   /// A request body the connection feeds as frames arrive, **without heap-boxing**.
@@ -237,13 +229,6 @@ fn map_infallible_frame(
   poll.map(|opt| opt.map(|res| res.map_err(|e| match e {})))
 }
 
-#[inline]
-fn map_hyper_frame(
-  poll: Poll<Option<Result<Frame<Bytes>, hyper::Error>>>,
-) -> Poll<Option<Result<Frame<Bytes>, BoxError>>> {
-  poll.map(|opt| opt.map(|res| res.map_err(Into::into)))
-}
-
 impl Body for TakoBody {
   type Data = Bytes;
   type Error = BoxError;
@@ -257,7 +242,6 @@ impl Body for TakoBody {
     match &mut self.get_mut().0 {
       BodyInner::Full(body) => map_infallible_frame(Pin::new(body).poll_frame(cx)),
       BodyInner::Empty(body) => map_infallible_frame(Pin::new(body).poll_frame(cx)),
-      BodyInner::Incoming(body) => map_hyper_frame(Pin::new(body).poll_frame(cx)),
       BodyInner::Trailed(data, trailers) => Poll::Ready(
         data
           .take()
@@ -275,7 +259,6 @@ impl Body for TakoBody {
     match &self.0 {
       BodyInner::Full(body) => body.size_hint(),
       BodyInner::Empty(body) => body.size_hint(),
-      BodyInner::Incoming(body) => body.size_hint(),
       BodyInner::Trailed(data, _) => {
         let mut hint = SizeHint::new();
         hint.set_lower(data.as_ref().map_or(0, |data| data.len() as u64));
@@ -291,7 +274,6 @@ impl Body for TakoBody {
     match &self.0 {
       BodyInner::Full(body) => body.is_end_stream(),
       BodyInner::Empty(body) => body.is_end_stream(),
-      BodyInner::Incoming(body) => body.is_end_stream(),
       BodyInner::Trailed(data, trailers) => data.is_none() && trailers.is_none(),
       BodyInner::Channel(body) => body.is_end_stream(),
       BodyInner::Boxed(body) => body.is_end_stream(),

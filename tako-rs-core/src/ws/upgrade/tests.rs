@@ -48,9 +48,9 @@ async fn handler(_: crate::ws::WebSocket) {}
 fn an_upgrade_requested_before_shutdown_is_rejected_if_it_finishes_during_drain() {
   let supervisor = crate::server_support::UpgradeSupervisor::default();
   let mut request = request();
-  let upgrade = hyper::upgrade::on(&mut request);
+  let (_sender, upgrade) = crate::upgrade::pending();
   request.extensions_mut().insert(upgrade);
-  supervisor.registry().attach(&mut request);
+  request.extensions_mut().insert(supervisor.registry());
   let pending = WebSocketUpgrade::new(request, handler);
 
   supervisor.trigger();

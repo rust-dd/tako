@@ -58,6 +58,7 @@ pub use tako_rs_core::tls;
 #[cfg_attr(docsrs, doc(cfg(feature = "tako-tracing")))]
 pub use tako_rs_core::tracing;
 pub use tako_rs_core::types;
+pub use tako_rs_core::upgrade;
 #[cfg(feature = "ws")]
 #[cfg_attr(docsrs, doc(cfg(feature = "ws")))]
 pub use tako_rs_core::ws;

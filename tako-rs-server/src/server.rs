@@ -3,15 +3,12 @@
 use std::future::Future;
 use std::sync::Arc;
 
-use hyper::server::conn::http1;
+use tako_rs_core::conn_info::ConnInfo;
 use tako_rs_core::router::Router;
-use tako_rs_core::server_support::ConnCtx;
-use tako_rs_core::server_support::ConnDriver;
-use tako_rs_core::server_support::Http1Io;
 use tako_rs_core::server_support::Leased;
 use tako_rs_core::server_support::ShutdownSignal;
 use tako_rs_core::server_support::UpgradeSupervisor;
-use tako_rs_core::server_support::tcp_service;
+use tako_rs_core::server_support::serve_h1;
 #[cfg(feature = "signals")]
 use tako_rs_core::signals::transport as signal_tx;
 use tako_rs_core::types::BoxError;
@@ -21,6 +18,7 @@ use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 
 use crate::ServerConfig;
+use crate::h1_settings::h1_options;
 
 /// Serves until `signal` resolves, then drains connections for at most `config.drain_timeout`.
 pub(crate) async fn run(
@@ -50,8 +48,7 @@ pub(crate) async fn run(
   let mut join_set = JoinSet::new();
   let mut accept_backoff = config.accept_backoff;
   let max_conn_semaphore = config.max_connections.map(|n| Arc::new(Semaphore::new(n)));
-  let keep_alive = config.keep_alive;
-  let header_read_timeout = config.header_read_timeout;
+  let h1 = h1_options(&config, Some(upgrades.registry()));
   let drain_timeout = config.drain_timeout;
 
   let cancel = CancellationToken::new();
@@ -93,36 +90,16 @@ pub(crate) async fn run(
         };
 
         let _ = stream.set_nodelay(true);
-        let ctx = Arc::new(ConnCtx::new(Arc::clone(&router), addr).with_upgrades(upgrades.registry()));
-        let io = Http1Io::new(
-          hyper_util::rt::TokioIo::new(Leased::new(stream, permit)),
-          Arc::clone(&ctx.activity),
-        );
+        let io = Leased::new(stream, permit);
+        let router = Arc::clone(&router);
+        let options = h1.clone();
         let stopping = Arc::clone(&stopping);
         join_set.spawn(async move {
           #[cfg(feature = "signals")]
           signal_tx::emit_connection_opened(&addr.to_string(), false, None).await;
 
-          let mut http = http1::Builder::new();
-          http.keep_alive(keep_alive);
-          http.pipeline_flush(true);
-          let conn = http
-            .serve_connection(io, tcp_service(Arc::clone(&ctx)))
-            .with_upgrades();
-          let driven = ConnDriver::new(
-            conn,
-            http1::UpgradeableConnection::graceful_shutdown,
-            stopping,
-            ctx,
-            header_read_timeout,
-          );
-          match driven.await {
-            Some(Err(err)) if err.is_incomplete_message() => {
-              tracing::debug!("client disconnected mid-message: {err}");
-            }
-            Some(Err(err)) => tracing::error!("Error serving connection: {err}"),
-            Some(Ok(())) => {}
-            None => tracing::debug!("closed {addr} at the header deadline"),
+          if let Err(err) = serve_h1(io, &router, ConnInfo::tcp(addr), options, stopping).await {
+            tracing::debug!("connection from {addr} failed: {err}");
           }
 
           #[cfg(feature = "signals")]

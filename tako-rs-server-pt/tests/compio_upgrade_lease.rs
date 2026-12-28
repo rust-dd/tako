@@ -20,7 +20,7 @@ async fn upgraded_connection_holds_its_worker_slot_until_io_is_dropped() {
   router.get("/upgrade", move |mut req: Request| {
     let release = handler_release.clone();
     async move {
-      let upgraded = hyper::upgrade::on(&mut req);
+      let upgraded = tako_rs_core::upgrade::on(&mut req).unwrap();
       compio::runtime::spawn(async move {
         let io = upgraded.await.unwrap();
         release.cancelled().await;

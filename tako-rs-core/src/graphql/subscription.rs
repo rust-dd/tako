@@ -11,7 +11,6 @@ use async_graphql::http::default_on_ping;
 use http::HeaderValue;
 use http::StatusCode;
 use http::header;
-use hyper::upgrade::OnUpgrade;
 
 use super::GraphQLWebSocket;
 use crate::body::TakoBody;
@@ -141,7 +140,7 @@ where
       on_ping,
       keepalive_timeout,
     } = self;
-    if let Some(on_upgrade) = request.extensions_mut().remove::<OnUpgrade>() {
+    if let Some(on_upgrade) = crate::upgrade::on(&mut request) {
       let lease = match request
         .extensions()
         .get::<crate::server_support::UpgradeRegistry>()

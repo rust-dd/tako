@@ -11,10 +11,9 @@ use bytes::Buf;
 use bytes::BytesMut;
 use futures_util::Sink;
 use futures_util::Stream;
-use hyper::rt::Read;
-use hyper::rt::ReadBuf;
-use hyper::rt::Write;
-use hyper::upgrade::Upgraded;
+use tokio::io::AsyncRead;
+use tokio::io::AsyncWrite;
+use tokio::io::ReadBuf;
 
 use super::CloseCode;
 use super::CloseFrame;
@@ -28,6 +27,7 @@ use super::runtime::Owner;
 use super::runtime::Shared;
 use super::runtime::lock;
 use super::wake::Fanout;
+use crate::upgrade::Upgraded;
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Config {
@@ -178,7 +178,7 @@ impl Core {
       let spare = self.read_buf.spare_capacity_mut();
       let len = spare.len().min(want);
       let mut buf = ReadBuf::uninit(&mut spare[..len]);
-      ready!(Pin::new(io).poll_read(&mut proxy, buf.unfilled()))?;
+      ready!(Pin::new(io).poll_read(&mut proxy, &mut buf))?;
       buf.filled().len()
     };
     // SAFETY: the transport initialized `filled` bytes of the spare capacity.

@@ -1,0 +1,193 @@
+//! Pieces the HTTP/1.1 and HTTP/2 drivers share: buffered reads, vectored writes, timers.
+
+use std::collections::VecDeque;
+use std::future::Future;
+use std::io;
+use std::io::IoSlice;
+use std::pin::Pin;
+use std::task::Context;
+use std::task::Poll;
+use std::task::ready;
+use std::time::Duration;
+
+use bytes::Buf;
+use bytes::Bytes;
+use bytes::BytesMut;
+use http::HeaderValue;
+use tokio::io::AsyncRead;
+use tokio::io::AsyncWrite;
+
+use super::http_date;
+
+/// Bytes waiting for the socket before a connection stops reading.
+#[cfg(feature = "http2")]
+pub(crate) const WRITE_HIGH_WATER: usize = 1 << 20;
+/// Loop turns per poll before yielding, so one busy connection cannot starve its worker.
+pub(crate) const POLL_BUDGET: usize = 32;
+const MAX_IOV: usize = 64;
+
+/// Reads what the socket has into `buf`; `Ok(0)` is end of stream.
+pub(crate) fn poll_read<S: AsyncRead + Unpin>(
+  io: &mut S,
+  cx: &mut Context<'_>,
+  buf: &mut BytesMut,
+) -> Poll<io::Result<usize>> {
+  if buf.capacity() - buf.len() < 4096 {
+    buf.reserve(16 << 10);
+  }
+  tokio_util::io::poll_read_buf(Pin::new(io), cx, buf)
+}
+
+/// Chunks queued for the socket, written vectored without copying them together.
+#[derive(Debug, Default)]
+pub(crate) struct Writer {
+  queue: VecDeque<Bytes>,
+  backlog: usize,
+  unflushed: bool,
+}
+
+impl Writer {
+  pub(crate) fn push(&mut self, chunk: Bytes) {
+    if !chunk.is_empty() {
+      self.backlog += chunk.len();
+      self.queue.push_back(chunk);
+      self.unflushed = true;
+    }
+  }
+
+  pub(crate) fn backlog(&self) -> usize {
+    self.backlog
+  }
+
+  /// Everything queued has been written and flushed.
+  pub(crate) fn is_idle(&self) -> bool {
+    self.queue.is_empty() && !self.unflushed
+  }
+
+  /// Writes as much as the socket takes; `Ok(true)` when some bytes went out.
+  pub(crate) fn poll_write<S: AsyncWrite + Unpin>(
+    &mut self,
+    io: &mut S,
+    cx: &mut Context<'_>,
+  ) -> Poll<io::Result<bool>> {
+    let mut wrote = false;
+    while !self.queue.is_empty() {
+      let mut slices = [IoSlice::new(&[]); MAX_IOV];
+      let count = self.queue.len().min(MAX_IOV);
+      for (slice, chunk) in slices.iter_mut().zip(&self.queue) {
+        *slice = IoSlice::new(chunk);
+      }
+      let written = match Pin::new(&mut *io).poll_write_vectored(cx, &slices[..count]) {
+        Poll::Ready(result) => result?,
+        Poll::Pending if wrote => return Poll::Ready(Ok(true)),
+        Poll::Pending => return Poll::Pending,
+      };
+      if written == 0 {
+        return Poll::Ready(Err(io::ErrorKind::WriteZero.into()));
+      }
+      wrote = true;
+      self.backlog -= written;
+      let mut left = written;
+      while left > 0 {
+        let Some(front) = self.queue.front_mut() else {
+          break;
+        };
+        if front.len() <= left {
+          left -= front.len();
+          self.queue.pop_front();
+        } else {
+          front.advance(left);
+          left = 0;
+        }
+      }
+    }
+    if self.unflushed {
+      ready!(Pin::new(io).poll_flush(cx))?;
+      self.unflushed = false;
+    }
+    Poll::Ready(Ok(wrote))
+  }
+}
+
+/// A repeating timer on the runtime's sleep future.
+pub(crate) struct Tick<Z> {
+  period: Duration,
+  timer: Pin<Box<Z>>,
+}
+
+impl<Z: Future<Output = ()>> Tick<Z> {
+  pub(crate) fn new<T: Fn(Duration) -> Z>(period: Duration, sleep: &T) -> Self {
+    Self {
+      period,
+      timer: Box::pin(sleep(period)),
+    }
+  }
+
+  /// Whether the period ended; the timer is armed again for the next one.
+  pub(crate) fn fired<T: Fn(Duration) -> Z>(&mut self, cx: &mut Context<'_>, sleep: &T) -> bool {
+    if self.timer.as_mut().poll(cx).is_pending() {
+      return false;
+    }
+    self.timer = Box::pin(sleep(self.period));
+    let _ = self.timer.as_mut().poll(cx);
+    true
+  }
+}
+
+/// An idle deadline checked on a half-timeout tick, so no request reads the clock.
+pub(crate) struct Idle<Z> {
+  tick: Tick<Z>,
+  busy: bool,
+  quiet_ticks: u8,
+}
+
+impl<Z: Future<Output = ()>> Idle<Z> {
+  pub(crate) fn new<T: Fn(Duration) -> Z>(timeout: Duration, sleep: &T) -> Self {
+    Self {
+      tick: Tick::new(timeout / 2, sleep),
+      busy: false,
+      quiet_ticks: 0,
+    }
+  }
+
+  /// Something happened that keeps the connection alive.
+  pub(crate) fn touch(&mut self) {
+    self.busy = true;
+  }
+
+  /// Whether the connection has been idle for 1 to 1.5 times the timeout: two quiet ticks in a
+  /// row. `active` says whether work is still in progress.
+  pub(crate) fn expired<T: Fn(Duration) -> Z>(
+    &mut self,
+    cx: &mut Context<'_>,
+    sleep: &T,
+    active: bool,
+  ) -> bool {
+    while self.tick.fired(cx, sleep) {
+      if self.busy || active {
+        self.quiet_ticks = 0;
+      } else {
+        self.quiet_ticks += 1;
+      }
+      self.busy = false;
+      if self.quiet_ticks >= 2 {
+        return true;
+      }
+    }
+    false
+  }
+}
+
+/// One `Date` value per poll: reading the clock can be a syscall on virtual machines.
+#[derive(Debug, Default)]
+pub(crate) struct PollDate(Option<HeaderValue>);
+
+impl PollDate {
+  pub(crate) fn reset(&mut self) {
+    self.0 = None;
+  }
+
+  pub(crate) fn get(&mut self) -> &HeaderValue {
+    self.0.get_or_insert_with(http_date)
+  }
+}

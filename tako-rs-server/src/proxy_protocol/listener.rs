@@ -1,25 +1,22 @@
 //! Tokio HTTP/1 accept loop that reads a PROXY protocol header before each connection.
 
-use std::convert::Infallible;
 use std::future::Future;
 use std::sync::Arc;
 
-use hyper::server::conn::http1;
-use hyper::service::service_fn;
-use tako_rs_core::body::TakoBody;
 use tako_rs_core::router::Router;
-use tako_rs_core::server_support::ConnectionTimer;
-use tako_rs_core::server_support::Graceful;
 use tako_rs_core::server_support::Leased;
 use tako_rs_core::server_support::ShutdownSignal;
 use tako_rs_core::server_support::UpgradeSupervisor;
 use tako_rs_core::server_support::connection_router;
+use tako_rs_core::server_support::serve_h1_fn;
 use tako_rs_core::types::BoxError;
+use tako_rs_core::types::Request;
 use tokio::task::JoinSet;
 
 use super::apply_to_request;
 use super::read_proxy_protocol;
 use crate::ServerConfig;
+use crate::h1_settings::h1_options;
 
 pub(crate) async fn run_proxy_http(
   listener: tokio::net::TcpListener,
@@ -54,8 +51,7 @@ pub(crate) async fn run_proxy_http(
     .max_connections
     .map(|n| Arc::new(tokio::sync::Semaphore::new(n)));
   let drain_timeout = config.drain_timeout;
-  let header_read_timeout = config.header_read_timeout;
-  let keep_alive = config.keep_alive;
+  let h1 = h1_options(&config, Some(upgrades.registry()));
   let proxy_read_timeout = config.proxy_read_timeout;
   let cancel = tokio_util::sync::CancellationToken::new();
   let stopping = Arc::new(ShutdownSignal::default());
@@ -98,7 +94,7 @@ pub(crate) async fn run_proxy_http(
         let conn_cancel = cancel.clone();
 
         let stopping = Arc::clone(&stopping);
-        let registry = upgrades.registry();
+        let options = h1.clone();
         join_set.spawn(async move {
 
           let handshake = tokio::select! {
@@ -121,30 +117,14 @@ pub(crate) async fn run_proxy_http(
               }
             };
 
-          let io = hyper_util::rt::TokioIo::new(Leased::new(stream, permit));
-
-          let svc = service_fn(move |mut req| {
-            registry.attach(&mut req);
+          let io = Leased::new(stream, permit);
+          let start = move |mut req: Request| {
             apply_to_request(&mut req, &proxy_header);
-            let router = router.clone();
-            async move {
-              let response = router.dispatch(req.map(TakoBody::incoming)).await;
-              Ok::<_, Infallible>(response)
-            }
-          });
-
-          let mut http = http1::Builder::new();
-          http.keep_alive(keep_alive);
-          http.timer(ConnectionTimer::new());
-          http.header_read_timeout(header_read_timeout);
-          let conn = http.serve_connection(io, svc).with_upgrades();
-
-          if let Err(err) = Graceful::new(conn, hyper::server::conn::http1::UpgradeableConnection::graceful_shutdown, stopping).await {
-            if err.is_incomplete_message() {
-              tracing::debug!("client disconnected mid-message on PROXY protocol connection: {err}");
-            } else {
-              tracing::error!("Error serving PROXY protocol connection: {err}");
-            }
+            let router = Arc::clone(&router);
+            async move { router.dispatch(req).await }
+          };
+          if let Err(err) = serve_h1_fn(io, options, stopping, tokio::time::sleep, start).await {
+            tracing::debug!("PROXY protocol connection failed: {err}");
           }
         });
         while join_set.try_join_next().is_some() {}

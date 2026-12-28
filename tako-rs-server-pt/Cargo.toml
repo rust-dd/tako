@@ -21,8 +21,6 @@ compio = { workspace = true, optional = true }
 core_affinity = { workspace = true, optional = true }
 cyper-core = { workspace = true, optional = true }
 futures-util = { workspace = true }
-hyper = { workspace = true, features = ["http1", "server"] }
-hyper-util = { workspace = true }
 rustls = { workspace = true, optional = true }
 socket2 = { workspace = true, features = ["all"] }
 tako-rs-core = { workspace = true }
@@ -48,4 +46,6 @@ all-features = true
 rustdoc-args = ["--cfg", "docsrs"]
 
 [dev-dependencies]
+hyper = { workspace = true, features = ["client", "http1"] }
+hyper-util = { workspace = true }
 tako-rs = { workspace = true }

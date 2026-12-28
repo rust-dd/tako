@@ -6,7 +6,6 @@ use futures_util::future::Either;
 use http::HeaderValue;
 use http::StatusCode;
 use http::header;
-use hyper::upgrade::OnUpgrade;
 
 use super::WebSocket;
 use super::driver::Driver;
@@ -20,6 +19,8 @@ use crate::server_support::UpgradeRegistry;
 use crate::server_support::UpgradeSession;
 use crate::types::Request;
 use crate::types::Response;
+use crate::upgrade::OnUpgrade;
+use crate::upgrade::Upgraded;
 
 #[cfg(test)]
 mod tests;
@@ -155,9 +156,7 @@ where
       max_lifetime,
       ..
     } = self;
-    let session = request
-      .extensions_mut()
-      .remove::<OnUpgrade>()
+    let session = crate::upgrade::on(&mut request)
       .map(|on_upgrade| {
         let lease = match request.extensions().get::<UpgradeRegistry>() {
           Some(registry) => Some(registry.register().ok_or(())?),
@@ -242,10 +241,7 @@ impl<H> Session<H> {
     driver.await;
   }
 
-  async fn upgrade(
-    mut on_upgrade: OnUpgrade,
-    timeout: Option<Duration>,
-  ) -> Option<hyper::upgrade::Upgraded> {
+  async fn upgrade(mut on_upgrade: OnUpgrade, timeout: Option<Duration>) -> Option<Upgraded> {
     let upgraded = match timeout {
       Some(limit) => {
         match futures_util::future::select(&mut on_upgrade, runtime::sleep(limit)).await {

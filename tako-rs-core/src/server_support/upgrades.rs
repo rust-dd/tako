@@ -94,21 +94,6 @@ impl UpgradeRegistry {
     }
   }
 
-  /// Attaches the registry to requests that support HTTP upgrades.
-  pub fn attach<B>(
-    &self,
-    #[cfg_attr(not(feature = "ws"), allow(unused_variables))] request: &mut http::Request<B>,
-  ) {
-    #[cfg(feature = "ws")]
-    if request
-      .extensions()
-      .get::<hyper::upgrade::OnUpgrade>()
-      .is_some()
-    {
-      request.extensions_mut().insert(self.clone());
-    }
-  }
-
   #[cfg(feature = "ws")]
   pub(crate) fn register(&self) -> Option<UpgradeSession> {
     let mut state = self.0.state.lock();

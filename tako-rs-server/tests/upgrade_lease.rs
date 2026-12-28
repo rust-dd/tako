@@ -5,7 +5,6 @@
 use std::future::Future;
 use std::time::Duration;
 
-use hyper_util::rt::TokioIo;
 use tako_rs_core::body::TakoBody;
 use tako_rs_core::router::Router;
 use tako_rs_core::types::Request;
@@ -21,10 +20,13 @@ const UPGRADE: &[u8] =
 const GET: &[u8] = b"GET / HTTP/1.1\r\nHost: localhost\r\n\r\n";
 
 async fn hold_upgrade(req: Request) -> Response {
-  if let Some(on_upgrade) = req.extensions().get::<hyper::upgrade::OnUpgrade>().cloned() {
+  if let Some(on_upgrade) = req
+    .extensions()
+    .get::<tako_rs_core::upgrade::OnUpgrade>()
+    .cloned()
+  {
     tokio::spawn(async move {
-      if let Ok(upgraded) = on_upgrade.await {
-        let mut io = TokioIo::new(upgraded);
+      if let Ok(mut io) = on_upgrade.await {
         let mut buf = [0; 64];
         while matches!(io.read(&mut buf).await, Ok(read) if read > 0) {}
       }

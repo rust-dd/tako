@@ -45,7 +45,6 @@ pub(crate) use pipe::Counts;
 pub(crate) use pipe::upgraded_pair;
 
 mod pipe {
-  use std::convert::Infallible;
   use std::io;
   use std::pin::Pin;
   use std::sync::Arc;
@@ -55,15 +54,12 @@ mod pipe {
   use std::task::Poll;
 
   use bytes::Bytes;
-  use http_body_util::Empty;
-  use hyper::upgrade::Upgraded;
-  use hyper_util::rt::TokioIo;
   use tokio::io::AsyncRead;
-  use tokio::io::AsyncReadExt;
   use tokio::io::AsyncWrite;
-  use tokio::io::AsyncWriteExt;
   use tokio::io::DuplexStream;
   use tokio::io::ReadBuf;
+
+  use crate::upgrade::Upgraded;
 
   /// Successful reads and writes on the server end of a test pipe.
   #[derive(Clone, Default)]
@@ -125,47 +121,15 @@ mod pipe {
   }
 
   /// The server end of an upgraded connection over a pipe of `capacity` bytes, the client end,
-  /// and counters for the server end that start at zero after the upgrade.
+  /// and counters for the server end.
   pub(crate) async fn upgraded_pair(capacity: usize) -> (Upgraded, DuplexStream, Counts) {
-    let (mut client, server) = tokio::io::duplex(capacity);
+    let (client, server) = tokio::io::duplex(capacity);
     let counts = Counts::default();
     let io = Counting {
       inner: server,
       counts: counts.clone(),
     };
-    let (upgrades, mut upgrade) = tokio::sync::mpsc::unbounded_channel();
-    let service = hyper::service::service_fn(move |mut request| {
-      let _ = upgrades.send(hyper::upgrade::on(&mut request));
-      async {
-        Ok::<_, Infallible>(
-          hyper::Response::builder()
-            .status(hyper::StatusCode::SWITCHING_PROTOCOLS)
-            .header(hyper::header::UPGRADE, "websocket")
-            .header(hyper::header::CONNECTION, "upgrade")
-            .body(Empty::<Bytes>::new())
-            .unwrap(),
-        )
-      }
-    });
-    crate::ws::runtime::spawn(async move {
-      let _ = hyper::server::conn::http1::Builder::new()
-        .serve_connection(TokioIo::new(io), service)
-        .with_upgrades()
-        .await;
-    });
-    client
-      .write_all(
-        b"GET / HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\nConnection: upgrade\r\n\r\n",
-      )
-      .await
-      .unwrap();
-    let mut head = Vec::new();
-    while !head.ends_with(b"\r\n\r\n") {
-      head.push(client.read_u8().await.unwrap());
-    }
-    let upgraded = upgrade.recv().await.unwrap().await.unwrap();
-    counts.reads.store(0, Ordering::SeqCst);
-    counts.writes.store(0, Ordering::SeqCst);
+    let upgraded = Upgraded::new(io, Bytes::new());
     (upgraded, client, counts)
   }
 }
