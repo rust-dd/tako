@@ -282,7 +282,10 @@ where
       self.uploads.insert(stream_id, sender);
       body
     };
-    let Some(req) = request::build(head, body) else {
+    let mut head = head;
+    let req = request::build(&mut head, body);
+    self.engine.recycle_fields(head.fields);
+    let Some(req) = req else {
       self.uploads.remove(&stream_id);
       self.engine.reset(stream_id, Reason::PROTOCOL_ERROR);
       return;
@@ -355,6 +358,8 @@ where
       date.into_iter().chain(fields),
       end_stream,
     );
+    // Once encoded, the map serves a later request or response on this thread.
+    crate::recycle::recycle_headers(parts.headers);
     if sent.is_ok() && !end_stream {
       self.bodies.push((id, body));
     }
