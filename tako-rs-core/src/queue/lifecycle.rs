@@ -190,7 +190,11 @@ impl QueueInner {
       .collect::<Vec<_>>();
     drop(pending);
     for job in dead {
-      (self.observers).report(&job.name, JobEvent::DeadLetter { elapsed: None });
+      let event = JobEvent::DeadLetter {
+        job: &job,
+        elapsed: None,
+      };
+      self.observers.report(&job.name, event);
     }
   }
 

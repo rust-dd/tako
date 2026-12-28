@@ -218,7 +218,7 @@ use tako::queue::JobEvent;
 
 queue.observe(|job| match job.event {
   JobEvent::Retried { elapsed } => println!("{} failed after {elapsed:?}", job.name),
-  JobEvent::DeadLetter { .. } => eprintln!("{} failed for good", job.name),
+  JobEvent::DeadLetter { job, .. } => eprintln!("{} failed for good: {}", job.name, job.error),
   _ => {}
 });
 ```
@@ -230,6 +230,24 @@ lease ran out, shutdown cancelled it or its end could not be stored. A job that
 never ran can become a `DeadLetter` too, without an elapsed time. The function
 runs in the producer or the worker, so it must not block. If it panics, the panic
 is logged and the job goes on.
+
+A `DeadLetter` comes with the whole job, so an application can mark its own record as
+failed, whatever ended the job: its last error, a panic, or a shutdown before it ran:
+
+```rust
+use tako::queue::JobEvent;
+
+queue.observe(move |report| {
+  if let JobEvent::DeadLetter { job, .. } = report.event
+    && let Ok(order) = job.deserialize::<u64>()
+  {
+    orders.mark_failed(order, &job.error);
+  }
+});
+```
+
+With a store, the process whose worker gave the job up reports it, and a shutdown reports
+nothing: the store keeps the jobs that wait.
 
 ## Capacity and retention
 

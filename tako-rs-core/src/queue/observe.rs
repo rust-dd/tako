@@ -8,6 +8,7 @@ use std::time::Instant;
 
 use arc_swap::ArcSwap;
 
+use super::DeadJob;
 use super::EnqueueError;
 use super::Queue;
 use crate::server_support::guard;
@@ -32,7 +33,10 @@ pub enum JobEvent<'a> {
   /// The run was cancelled or could not be settled, so the store hands the job out again.
   Lost { elapsed: Duration },
   /// It was set aside for good, after a run or without one.
-  DeadLetter { elapsed: Option<Duration> },
+  DeadLetter {
+    job: &'a DeadJob,
+    elapsed: Option<Duration>,
+  },
 }
 
 /// A job of a [`Queue`], as [`Queue::observe`] reports it.
@@ -90,8 +94,8 @@ impl Queue {
   ///
   /// let queue = Queue::new();
   /// queue.observe(|job| {
-  ///     if let JobEvent::DeadLetter { .. } = job.event {
-  ///         eprintln!("{} failed for good", job.name);
+  ///     if let JobEvent::DeadLetter { job, .. } = job.event {
+  ///         eprintln!("{} failed for good: {}", job.name, job.error);
   ///     }
   /// });
   /// ```
