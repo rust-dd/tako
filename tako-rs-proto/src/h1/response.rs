@@ -150,11 +150,61 @@ impl BodyEncoder {
 }
 
 fn field_line(out: &mut BytesMut, name: &[u8], value: &[u8]) {
-  out.reserve(name.len() + value.len() + 4);
-  out.put_slice(name);
-  out.put_slice(b": ");
-  out.put_slice(value);
-  out.put_slice(b"\r\n");
+  let len = name.len() + value.len() + 4;
+  out.reserve(len);
+  // SAFETY: `len` bytes past the end are reserved, and the four parts fill exactly those.
+  unsafe {
+    let at = out.as_mut_ptr().add(out.len());
+    copy_short(name, at);
+    let at = at.add(name.len());
+    at.cast::<[u8; 2]>().write_unaligned(*b": ");
+    copy_short(value, at.add(2));
+    let at = at.add(2 + value.len());
+    at.cast::<[u8; 2]>().write_unaligned(*b"\r\n");
+    out.set_len(out.len() + len);
+  }
+}
+
+/// Copies `src` in overlapping steps of fixed size, which spares a short field the call to
+/// `memcpy`.
+///
+/// # Safety
+///
+/// `dst` must be valid for writes of `src.len()` bytes that do not overlap `src`.
+#[inline]
+unsafe fn copy_short(src: &[u8], dst: *mut u8) {
+  let (from, len) = (src.as_ptr(), src.len());
+  // SAFETY: every step stays within the `len` bytes both sides are valid for.
+  unsafe {
+    match len {
+      0..4 => {
+        for at in 0..len {
+          *dst.add(at) = *from.add(at);
+        }
+      }
+      4..8 => copy_ends::<4>(from, dst, len),
+      8..16 => copy_ends::<8>(from, dst, len),
+      16..33 => copy_ends::<16>(from, dst, len),
+      33..65 => copy_ends::<32>(from, dst, len),
+      _ => std::ptr::copy_nonoverlapping(from, dst, len),
+    }
+  }
+}
+
+/// Copies the first and the last `N` of `len` bytes, which is all of them up to `2 * N`.
+///
+/// # Safety
+///
+/// `len` must be at least `N`, and both pointers valid for `len` bytes that do not overlap.
+#[inline]
+unsafe fn copy_ends<const N: usize>(from: *const u8, dst: *mut u8, len: usize) {
+  // SAFETY: both blocks lie within the `len` bytes.
+  unsafe {
+    let head = from.cast::<[u8; N]>().read_unaligned();
+    let tail = from.add(len - N).cast::<[u8; N]>().read_unaligned();
+    dst.cast::<[u8; N]>().write_unaligned(head);
+    dst.add(len - N).cast::<[u8; N]>().write_unaligned(tail);
+  }
 }
 
 fn chunk_size(out: &mut BytesMut, len: usize) {

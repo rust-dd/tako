@@ -34,7 +34,7 @@ use std::sync::OnceLock;
 
 use scc::HashMap as SccHashMap;
 
-use crate::router_state::StateEntry;
+use crate::router_state::RouterState;
 
 pub(crate) type Erased = Arc<dyn Any + Send + Sync>;
 
@@ -119,8 +119,8 @@ impl<T: PartialEq> PartialEq for StateRef<T> {
 /// The `T` a request reads: its router's, else the process-global one, each counted per thread.
 pub fn lookup<T: Send + Sync + 'static>(extensions: &http::Extensions) -> Option<StateRef<T>> {
   extensions
-    .get::<StateEntry>()
-    .and_then(|entry| entry.0.as_ref()?.get_ref::<T>())
+    .get::<Arc<RouterState>>()
+    .and_then(|state| state.get_ref::<T>())
     .or_else(get_state_ref::<T>)
 }
 

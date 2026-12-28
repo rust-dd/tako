@@ -20,7 +20,6 @@ use crate::recycle;
 use crate::router::Router;
 use crate::router_state::MatchedPath;
 use crate::router_state::RouterState;
-use crate::router_state::StateEntry;
 use crate::types::Request;
 use crate::types::Response;
 
@@ -52,7 +51,7 @@ fn describe(req: &Request) -> String {
       .iter()
       .map(|(k, v)| format!("{k}={v}"))
       .collect::<Vec<_>>()),
-    (extensions.get::<StateEntry>()).is_some_and(|entry| entry.0.is_some()),
+    (extensions.get::<Arc<RouterState>>()).is_some_and(|state| !state.is_empty()),
     extensions.get::<BodyLimit>().map(|limit| limit.0),
   )
 }
@@ -87,7 +86,7 @@ fn pool_stale_map() {
   let mut params = PathParams::default();
   params.0.push(("id".into(), "stale".to_owned()));
   used.insert(params);
-  used.insert(StateEntry(Some(Arc::new(RouterState::new()))));
+  used.insert(Arc::new(RouterState::new()));
   used.insert(BodyLimit(Some(1)));
   recycle::recycle_extensions(used);
 }
@@ -136,6 +135,7 @@ fn plain_routes_start_their_handler_immediately() {
   let mut router = Router::new();
   router.get("/", || async { "ok" });
   assert!(is_handler(&router.begin(request(Method::GET, "/"), None)));
+  assert!(is_handler(&router.begin(request(Method::HEAD, "/"), None)));
 }
 
 #[test]
@@ -161,10 +161,9 @@ fn routes_with_middleware_or_timeouts_start_no_bare_handler() {
 }
 
 #[test]
-fn head_unmatched_and_error_hooked_requests_start_no_bare_handler() {
+fn unmatched_and_error_hooked_requests_start_no_bare_handler() {
   let mut router = Router::new();
   router.get("/", || async { "ok" });
-  assert!(!is_handler(&router.begin(request(Method::HEAD, "/"), None)));
   assert!(!is_handler(
     &router.begin(request(Method::GET, "/missing"), None)
   ));

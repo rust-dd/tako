@@ -18,14 +18,22 @@ use crate::state::StateRef;
 /// Counts inserts into every state, so values a thread already read know when to be read again.
 static VERSION: AtomicU64 = AtomicU64::new(0);
 
+thread_local! {
+  static PLACEHOLDER: Arc<RouterState> = Arc::new(RouterState {
+    placeholder: true,
+    ..RouterState::new()
+  });
+}
+
+/// What a recycled extension map holds instead of a router's state, so that attaching the next one
+/// allocates nothing. Every request on the thread shares it, so no handler may see it.
+pub(crate) fn placeholder() -> Arc<RouterState> {
+  PLACEHOLDER.with(Arc::clone)
+}
+
 /// The URI at the first router entry, preserved when middleware or a nested dispatch rewrites it.
 #[derive(Debug, Clone)]
 pub struct OriginalUriMarker(pub http::Uri);
-
-/// The state a request reads; a recycled extension map keeps the entry, emptied, so attaching
-/// a state allocates nothing.
-#[derive(Clone)]
-pub(crate) struct StateEntry(pub(crate) Option<Arc<RouterState>>);
 
 /// Values keyed by type; a nested route's state also searches the states it was layered on.
 #[derive(Default)]
@@ -34,6 +42,7 @@ pub struct RouterState {
   parents: Vec<Arc<RouterState>>,
   /// A per-thread handle's target, which every call reaches instead.
   forward: Option<Forward>,
+  placeholder: bool,
 }
 
 struct Forward {
@@ -59,6 +68,10 @@ impl RouterState {
   #[must_use]
   pub fn new() -> Self {
     Self::default()
+  }
+
+  pub(crate) fn is_placeholder(&self) -> bool {
+    self.placeholder
   }
 
   pub(crate) fn layered(child: Arc<Self>, parent: Arc<Self>) -> Self {

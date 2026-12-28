@@ -10,6 +10,7 @@ mod h2;
 mod headers;
 mod http;
 mod lease;
+mod names;
 mod request;
 mod shutdown;
 mod upgrades;

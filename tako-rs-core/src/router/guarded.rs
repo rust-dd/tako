@@ -9,6 +9,8 @@ use std::task::Poll;
 use std::task::ready;
 use std::time::Instant;
 
+use http::Method;
+
 use super::Mode;
 use super::Router;
 use super::dispatch::empty_status_response;
@@ -37,6 +39,8 @@ impl<M: Mode> Held<M> for Arc<Arc<Router<M>>> {
 /// The route of a guarded request, and when it started if an observer asks.
 pub(crate) struct Guard<M: Mode> {
   route: NonNull<Route<M>>,
+  /// The request is a HEAD, which a GET route answers too.
+  head: bool,
   started: Option<Instant>,
 }
 
@@ -44,9 +48,10 @@ pub(crate) struct Guard<M: Mode> {
 unsafe impl<M: Mode> Send for Guard<M> where Route<M>: Sync {}
 
 impl<M: Mode> Guard<M> {
-  pub(super) fn new(route: &Route<M>, observed: bool) -> Self {
+  pub(super) fn new(route: &Route<M>, head: bool, observed: bool) -> Self {
     Self {
       route: NonNull::from(route),
+      head,
       started: observed.then(Instant::now),
     }
   }
@@ -101,7 +106,12 @@ impl<M: Mode, R: Held<M>> Future for Guarded<M, R> {
     };
     let response = router.maybe_apply_error_handler(response);
     if let Some(started) = this.guard.started {
-      router.report(&route.method, Some(&route.path), response.status(), started);
+      let method = if this.guard.head {
+        &Method::HEAD
+      } else {
+        &route.method
+      };
+      router.report(method, Some(&route.path), response.status(), started);
     }
     Poll::Ready(response)
   }

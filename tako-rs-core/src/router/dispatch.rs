@@ -31,7 +31,48 @@ pub(crate) fn empty_status_response(status: StatusCode) -> Response {
   crate::responder::FrameworkGenerated::mark(resp)
 }
 
+/// Turns a GET's response into the one to its HEAD: the same fields, with the length the body
+/// had if it is known, and no body.
+pub(crate) fn drop_body(response: &mut Response) {
+  let status = response.status();
+  if !status.is_informational()
+    && status != StatusCode::NO_CONTENT
+    && status != StatusCode::NOT_MODIFIED
+    && !response
+      .headers()
+      .contains_key(http::header::TRANSFER_ENCODING)
+    && let Some(length) = response.body().size_hint().exact()
+  {
+    response
+      .headers_mut()
+      .entry(http::header::CONTENT_LENGTH)
+      .or_insert(http::HeaderValue::from(length));
+  }
+  *response.body_mut() = TakoBody::empty();
+}
+
 impl<M: Mode> Router<M> {
+  /// The route for a request; a GET route also answers HEAD.
+  #[inline]
+  pub(super) fn route_at<'r, 'p>(
+    &'r self,
+    method: &Method,
+    path: &'p str,
+  ) -> Option<matchit::Match<'r, 'p, &'r Arc<Route<M>>>> {
+    let mut method = method;
+    loop {
+      if let Some(routes) = self.inner.get(method)
+        && let Ok(matched) = routes.at(path)
+      {
+        return Some(matched);
+      }
+      if *method != Method::HEAD {
+        return None;
+      }
+      method = &Method::GET;
+    }
+  }
+
   /// Starts `endpoint` behind the global middleware.
   pub(crate) fn start_behind_middleware(
     &self,
@@ -78,7 +119,19 @@ impl<M: Mode> Router<M> {
   /// Cancellation drops pending hooks without replaying completion events.
   #[inline]
   pub async fn dispatch(&self, req: Request) -> Response {
-    match self.begin(req, None) {
+    let head = req.method() == Method::HEAD;
+    let begun = self.begin(req, None);
+    let mut response = self.finish(begun).await;
+    if head {
+      drop_body(&mut response);
+    }
+    response
+  }
+
+  /// Runs what [`Router::begin`] left to do.
+  #[inline]
+  pub(crate) async fn finish(&self, begun: Dispatch<M>) -> Response {
+    match begun {
       Dispatch::Handler(handler) => handler.await,
       Dispatch::Chain(middleware) => middleware.await,
       // SAFETY: the guard comes from this router.
@@ -87,7 +140,8 @@ impl<M: Mode> Router<M> {
     }
   }
 
-  /// Runs a request through middleware, timeouts, fallbacks, and error hooks.
+  /// Runs a request through middleware, timeouts, fallbacks, and error hooks; the response to a
+  /// HEAD still has its body.
   pub(crate) async fn dispatch_full(&self, mut req: Request) -> Response {
     #[cfg(feature = "plugins")]
     if self.setup_plugins_once().is_err() {
@@ -101,32 +155,14 @@ impl<M: Mode> Router<M> {
       let original = crate::router_state::OriginalUriMarker(req.uri().clone());
       req.extensions_mut().insert(original);
     }
-    let is_head = req.method() == Method::HEAD;
-
     let (mut parts, body) = req.into_parts();
-    let route = {
-      let matched = self
-        .inner
-        .get(&parts.method)
-        .and_then(|router| router.at(parts.uri.path()).ok())
-        .or_else(|| {
-          if is_head {
-            self
-              .inner
-              .get(&Method::GET)
-              .and_then(|router| router.at(parts.uri.path()).ok())
-          } else {
-            None
-          }
-        });
-      if let Some(matched) = matched {
-        set_params(&mut parts.extensions, matched.value, &matched.params);
-        set_matched_path(&mut parts.extensions, matched.value);
-        Some(matched.value.as_ref())
-      } else {
-        clear_route_entries(&mut parts.extensions);
-        None
-      }
+    let route = if let Some(matched) = self.route_at(&parts.method, parts.uri.path()) {
+      set_params(&mut parts.extensions, matched.value, &matched.params);
+      set_matched_path(&mut parts.extensions, matched.value);
+      Some(matched.value.as_ref())
+    } else {
+      clear_route_entries(&mut parts.extensions);
+      None
     };
     self.set_route_entries(&mut parts.extensions, route);
     let req = Request::from_parts(parts, body);
@@ -151,8 +187,8 @@ impl<M: Mode> Router<M> {
       if let Some(signals) = &signals {
         signals.started().await;
       }
-      let response = self.start_endpoint(req, route, is_head).await;
-      let response = self.finish_response(response, is_head, request_parts.as_ref());
+      let response = self.start_endpoint(req, route).await;
+      let response = self.handle_errors(response, request_parts.as_ref());
       #[cfg(feature = "signals")]
       if let Some(signals) = signals {
         signals.complete(response.status()).await;
@@ -164,7 +200,7 @@ impl<M: Mode> Router<M> {
       response
     } else {
       let response = timeout_router.handle_timeout(fallback_request).await;
-      self.finish_response(response, is_head, request_parts.as_ref())
+      self.handle_errors(response, request_parts.as_ref())
     };
     // Completion signal hooks can still time out, so only here is the client's answer known.
     if let Some((method, started)) = observed {
@@ -174,9 +210,9 @@ impl<M: Mode> Router<M> {
     response
   }
 
-  fn start_endpoint(&self, req: Request, route: Option<&Route<M>>, is_head: bool) -> Started<M> {
+  fn start_endpoint(&self, req: Request, route: Option<&Route<M>>) -> Started<M> {
     let Some(route) = route else {
-      return self.start_unmatched(req, is_head);
+      return self.start_unmatched(req);
     };
     // Failures still pass through error formatting and completion signals.
     #[cfg(feature = "plugins")]
@@ -197,10 +233,9 @@ impl<M: Mode> Router<M> {
     }
   }
 
-  fn finish_response(
+  fn handle_errors(
     &self,
     response: Response,
-    is_head: bool,
     request_parts: Option<&http::request::Parts>,
   ) -> Response {
     let mut response = self.maybe_apply_error_handler(response);
@@ -209,24 +244,6 @@ impl<M: Mode> Router<M> {
     {
       response = handler(parts, response);
     }
-    if is_head {
-      let status = response.status();
-      if !status.is_informational()
-        && status != StatusCode::NO_CONTENT
-        && status != StatusCode::NOT_MODIFIED
-        && !response
-          .headers()
-          .contains_key(http::header::TRANSFER_ENCODING)
-        && let Some(length) = response.body().size_hint().exact()
-      {
-        response
-          .headers_mut()
-          .entry(http::header::CONTENT_LENGTH)
-          .or_insert(http::HeaderValue::from(length));
-      }
-      *response.body_mut() = TakoBody::empty();
-    }
-
     response
   }
 

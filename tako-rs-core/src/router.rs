@@ -50,6 +50,7 @@ mod unmatched;
 pub(crate) use buffering::Buffering;
 pub(crate) use chain::Chain;
 pub use definition::Router;
+pub(crate) use dispatch::drop_body;
 pub(crate) use dispatch::empty_status_response;
 pub(crate) use fast_path::Dispatch;
 pub(crate) use guarded::Guard;

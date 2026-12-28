@@ -6,21 +6,37 @@ use flate2::Compression;
 use flate2::FlushCompress;
 use flate2::Status;
 #[cfg(feature = "zstd")]
-use zstd::stream::encode_all as zstd_encode;
+use zstd::bulk::Compressor;
+
+use super::fast;
 
 /// Gzip member header: deflate, no flags, no mtime, unknown OS.
 const GZIP_HEADER: [u8; 10] = [0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 0xff];
 
+/// The zlib header of the fastest level: deflate, a 32 KiB window.
+const FAST_ZLIB_HEADER: [u8; 2] = [0x78, 0x01];
+
+/// A zstd context that grew past this is freed: at the highest levels it takes 100 MiB and more.
+#[cfg(feature = "zstd")]
+const MAX_KEPT_ZSTD: usize = 4 * 1024 * 1024;
+
 thread_local! {
-  // A deflate state is a few hundred KiB; resetting it beats zeroing a new one per response.
+  // An encoder's state is large; keeping it beats zeroing a new one per response.
+  static FAST: RefCell<fast::Encoder> = RefCell::default();
   static RAW_DEFLATE: RefCell<Option<(u32, Compress)>> = const { RefCell::new(None) };
   static ZLIB_DEFLATE: RefCell<Option<(u32, Compress)>> = const { RefCell::new(None) };
+  #[cfg(feature = "zstd")]
+  static ZSTD: RefCell<Option<(i32, Compressor<'static>)>> = const { RefCell::new(None) };
 }
 
 pub(crate) fn compress_gzip(data: &[u8], lvl: u32) -> std::io::Result<Vec<u8>> {
   let mut out = Vec::with_capacity(data.len() / 2 + GZIP_HEADER.len() + 8);
   out.extend_from_slice(&GZIP_HEADER);
-  deflate_into(&RAW_DEFLATE, false, data, lvl, &mut out)?;
+  if lvl == 1 {
+    FAST.with_borrow_mut(|encoder| encoder.deflate(data, &mut out));
+  } else {
+    deflate_into(&RAW_DEFLATE, false, data, lvl, &mut out)?;
+  }
   let mut crc = flate2::Crc::new();
   crc.update(data);
   out.extend_from_slice(&crc.sum().to_le_bytes());
@@ -88,11 +104,28 @@ fn brotli_window(len: usize) -> i32 {
 
 pub(crate) fn compress_deflate(data: &[u8], lvl: u32) -> std::io::Result<Vec<u8>> {
   let mut out = Vec::with_capacity(data.len() / 2 + 8);
-  deflate_into(&ZLIB_DEFLATE, true, data, lvl, &mut out)?;
+  if lvl == 1 {
+    out.extend_from_slice(&FAST_ZLIB_HEADER);
+    FAST.with_borrow_mut(|encoder| encoder.deflate(data, &mut out));
+    out.extend_from_slice(&fast::adler32(data).to_be_bytes());
+  } else {
+    deflate_into(&ZLIB_DEFLATE, true, data, lvl, &mut out)?;
+  }
   Ok(out)
 }
 
 #[cfg(feature = "zstd")]
 pub(crate) fn compress_zstd(data: &[u8], lvl: i32) -> std::io::Result<Vec<u8>> {
-  zstd_encode(data, lvl)
+  ZSTD.with_borrow_mut(|slot| {
+    let kept = slot.take().filter(|(level, _)| *level == lvl);
+    let (_, mut compressor) = match kept {
+      Some(kept) => kept,
+      None => (lvl, Compressor::new(lvl)?),
+    };
+    let out = compressor.compress(data)?;
+    if compressor.context_mut().sizeof() <= MAX_KEPT_ZSTD {
+      *slot = Some((lvl, compressor));
+    }
+    Ok(out)
+  })
 }

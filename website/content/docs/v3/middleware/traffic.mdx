@@ -94,7 +94,8 @@ the client `Accept-Encoding` header. gzip, brotli, and deflate are available by
 default; zstd requires the `zstd` feature. Compression is applied selectively
 by content type, response size, and status. The plugin registers a
 [hook](/docs/v3/middleware#hooks), so a response it does not compress costs no
-allocation; only compressing one boxes that work.
+allocation. A body in memory is compressed on the spot if it is smaller than
+`Config::blocking_threshold` (64 KiB) and on a blocking worker otherwise.
 
 ```rust
 use tako::plugins::compression::CompressionBuilder;
@@ -118,6 +119,11 @@ gzip, then Brotli, DEFLATE and zstd, since gzip is the cheapest to produce per
 request. Precompressed `.br` sidecars served by `ServeDir` are not affected. `content_types(policy)` controls which MIME
 types are compressed, and `protect_sensitive(true)` skips compression on
 responses that could be vulnerable to compression side-channels.
+
+Each thread that compresses keeps the state of its encoders for the next
+response: 32 KiB for gzip and DEFLATE at level 1, about 370 KiB for each of the
+two at any other level, and for zstd up to 1.3 MiB at level 3 and never more
+than 4 MiB.
 
 <Callout type="warn">
   `enable_zstd(true)` only has an effect when the crate is built with the

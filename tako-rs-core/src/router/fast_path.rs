@@ -23,7 +23,6 @@ use crate::recycle;
 use crate::route::Route;
 use crate::router_state::MatchedPath;
 use crate::router_state::RouterState;
-use crate::router_state::StateEntry;
 use crate::types::Request;
 
 /// How [`Router::begin`] handled a request.
@@ -60,15 +59,11 @@ impl<M: Mode> Router<M> {
 
   /// Attaches transport metadata only when the handler or full pipeline can read it.
   pub(crate) fn begin_with_info(&self, req: Request, info: Option<&ConnInfo>) -> Dispatch<M> {
-    if req.method() == Method::HEAD || !self.starts_routes() {
+    if !self.starts_routes() {
       return Dispatch::Full(with_info(req, info));
     }
     let (mut parts, body) = req.into_parts();
-    let Some(matched) = self
-      .inner
-      .get(&parts.method)
-      .and_then(|routes| routes.at(parts.uri.path()).ok())
-    else {
+    let Some(matched) = self.route_at(&parts.method, parts.uri.path()) else {
       let req = Request::from_parts(parts, body);
       return (self.begin_unmatched(&req)).unwrap_or_else(|| Dispatch::Full(with_info(req, info)));
     };
@@ -187,7 +182,7 @@ impl<M: Mode> Router<M> {
     chain: Option<Arc<Chain<M>>>,
     req: Request,
   ) -> Dispatch<M> {
-    let guard = Guard::new(route, self.observers.any());
+    let guard = Guard::new(route, *req.method() == Method::HEAD, self.observers.any());
     let started = match chain {
       Some(chain) => Self::start_chain(chain, req),
       None => Started::Handler {
@@ -303,11 +298,12 @@ impl<M: Mode> Router<M> {
     }
   }
 
-  /// Sets the state and body entries for `route`, or for an unmatched request; recycling
-  /// already emptied the state entry of a used map.
+  /// Sets the state and body entries for `route`, or for an unmatched request.
   pub(super) fn set_route_entries(&self, extensions: &mut Extensions, route: Option<&Route<M>>) {
     if let Some(state) = self.state_for(route) {
       set_state(extensions, state);
+    } else if (extensions.get::<Arc<RouterState>>()).is_some_and(|state| state.is_placeholder()) {
+      extensions.remove::<Arc<RouterState>>();
     }
     let scoped = route.map(|route| &route.buffering);
     self.buffering.attach(scoped, extensions);
@@ -377,11 +373,11 @@ fn set_info(extensions: &mut Extensions, info: &ConnInfo) {
 }
 
 fn set_state(extensions: &mut Extensions, state: &Arc<RouterState>) {
-  let state = Some(Arc::clone(state));
-  match extensions.get_mut::<StateEntry>() {
-    Some(entry) => entry.0 = state,
+  let state = Arc::clone(state);
+  match extensions.get_mut::<Arc<RouterState>>() {
+    Some(current) => *current = state,
     None => {
-      extensions.insert(StateEntry(state));
+      extensions.insert(state);
     }
   }
 }
@@ -399,7 +395,7 @@ fn drop_unset(extensions: &mut Extensions, set: Entries) {
     extensions.remove::<MatchedPath>();
   }
   if !set.contains(Entries::STATE) {
-    extensions.remove::<StateEntry>();
+    extensions.remove::<Arc<RouterState>>();
   }
   if !set.contains(Entries::BODY_LIMIT) {
     extensions.remove::<BodyLimit>();

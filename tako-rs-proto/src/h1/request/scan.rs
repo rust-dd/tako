@@ -1,11 +1,16 @@
 //! The request line and field lines, accepted and refused byte for byte as httparse does with its
 //! default configuration, but without a UTF-8 pass over an ASCII target.
 
+use std::mem::MaybeUninit;
+
 use super::Error;
-use super::Fields;
+use super::Field;
 use super::Span;
 use super::Version;
 use super::reading::Reading;
+use super::simd;
+use crate::names;
+use crate::names::FOLD;
 
 /// Why a scan ended before a whole head.
 pub(super) enum Stop {
@@ -18,6 +23,7 @@ const MALFORMED: Stop = Stop::Invalid(Error::Malformed);
 /// A whole head's length and request line.
 pub(super) struct Line {
   pub(super) len: usize,
+  pub(super) fields: usize,
   pub(super) method: Span,
   pub(super) target: Span,
   pub(super) version: Version,
@@ -25,11 +31,11 @@ pub(super) struct Line {
   pub(super) deferred: Option<Error>,
 }
 
-/// Scans the head at the start of `buf`, recording up to `max_fields` fields and reading each.
+/// Scans the head at the start of `buf`, writing its fields to the front of `list` and reading
+/// those the engine acts on.
 pub(super) fn head(
   buf: &[u8],
-  max_fields: usize,
-  fields: &mut Fields,
+  list: &mut [MaybeUninit<Field>],
   reading: &mut Reading,
 ) -> Result<Line, Stop> {
   let start = skip_empty_lines(buf)?;
@@ -39,27 +45,30 @@ pub(super) fn head(
   let mut at = line_end(buf, at)?;
   // RFC 9112, section 3.2: the target is ASCII.
   let mut deferred = (!ascii).then_some(Error::Malformed);
+  let mut fields = 0;
   loop {
     let first = byte(buf, at)?;
     if first == b'\r' || first == b'\n' {
       return Ok(Line {
         len: line_end(buf, at)?,
+        fields,
         method,
         target,
         version,
         deferred,
       });
     }
-    let (name, value, next) = field(buf, at, first)?;
-    if fields.len() == max_fields {
+    let (field, next) = field(buf, at, first)?;
+    let Some(slot) = list.get_mut(fields) else {
       return Err(Stop::Invalid(Error::TooLarge));
-    }
-    if deferred.is_none() {
+    };
+    if field.id < names::READ && deferred.is_none() {
       deferred = reading
-        .read(&buf[name.range()], &buf[value.range()], version)
+        .read(field.id, &buf[field.value.range()], version)
         .err();
     }
-    fields.push((name, value));
+    slot.write(field);
+    fields += 1;
     at = next;
   }
 }
@@ -162,29 +171,24 @@ fn version(buf: &[u8], at: usize) -> Result<(Version, usize), Stop> {
   }
 }
 
-/// The field line at `at`, which starts with `first`: its name, its value without surrounding
-/// whitespace, and where the next line starts.
-fn field(buf: &[u8], at: usize, first: u8) -> Result<(Span, Span, usize), Stop> {
-  if !TOKEN[usize::from(first)] {
-    return Err(MALFORMED);
-  }
-  // A name holding a byte other than tchar is refused wherever its colon is, or if it has none yet.
-  let Some(colon) = colon(buf, at + 1) else {
-    return Err(if tokens(&buf[at..]) {
-      Stop::Partial
-    } else {
-      MALFORMED
-    });
+/// The field line at `at`, which starts with `first`, its value without surrounding whitespace, and
+/// where the next line starts.
+#[inline]
+fn field(buf: &[u8], at: usize, first: u8) -> Result<(Field, usize), Stop> {
+  let (colon, id) = match known_name(buf, at) {
+    Some(found) => found,
+    None => (any_name(buf, at, first)?, names::OTHER),
   };
-  if !tokens(&buf[at..colon]) {
-    return Err(MALFORMED);
-  }
-  let name = span(at, colon);
+  let field = |start: usize, end: usize| Field {
+    name: span(at, colon),
+    value: span(start, end),
+    id,
+  };
   let mut start = colon + 1;
   loop {
     match byte(buf, start)? {
       b' ' | b'\t' => start += 1,
-      b'\r' | b'\n' => return Ok((name, span(start, start), line_end(buf, start)?)),
+      b'\r' | b'\n' => return Ok((field(start, start), line_end(buf, start)?)),
       byte if VALUE[usize::from(byte)] => break,
       _ => return Err(MALFORMED),
     }
@@ -196,7 +200,61 @@ fn field(buf: &[u8], at: usize, first: u8) -> Result<(Span, Span, usize), Stop> 
   while matches!(buf[last - 1], b' ' | b'\t') {
     last -= 1;
   }
-  Ok((name, span(start, last), next))
+  Ok((field(start, last), next))
+}
+
+/// Where the colon after the name at `at` is, and the name's id if it is a known one.
+#[inline]
+fn known_name(buf: &[u8], at: usize) -> Option<(usize, u8)> {
+  let mut key = [0; 4];
+  let mut controls = 0;
+  for (i, slot) in key.iter_mut().enumerate() {
+    let start = at + 8 * i;
+    let word = word(buf, start).or_else(|| last_word(buf, start))?;
+    let colon = below(word ^ (ONES * u64::from(b':')), 1);
+    if colon == 0 {
+      controls |= names::control(word);
+      *slot = word | FOLD;
+      continue;
+    }
+    // Ones in the bytes before the colon.
+    let before = ((colon & colon.wrapping_neg()) - 1) >> 7;
+    controls |= names::control(word) & before;
+    *slot = (word | FOLD) & before;
+    let id = names::id(&key);
+    return (controls == 0 && id != names::OTHER).then(|| (start + lowest(colon), id));
+  }
+  None
+}
+
+/// The under 8 bytes from `at` on, with zeros after them.
+#[cold]
+fn last_word(buf: &[u8], at: usize) -> Option<u64> {
+  let rest = buf.get(at..)?;
+  let mut bytes = [0; 8];
+  bytes.get_mut(..rest.len())?.copy_from_slice(rest);
+  Some(u64::from_le_bytes(bytes))
+}
+
+/// Where the colon after the name at `at` is, whatever tchar bytes the name holds.
+#[inline(never)]
+fn any_name(buf: &[u8], at: usize, first: u8) -> Result<usize, Stop> {
+  if !TOKEN[usize::from(first)] {
+    return Err(MALFORMED);
+  }
+  // A name holding a byte other than tchar is refused wherever its colon is, or if it has none yet.
+  let Some(colon) = colon(buf, at + 1) else {
+    return Err(if tokens(&buf[at..]) {
+      Stop::Partial
+    } else {
+      MALFORMED
+    });
+  };
+  if tokens(&buf[at..colon]) {
+    Ok(colon)
+  } else {
+    Err(MALFORMED)
+  }
 }
 
 fn colon(buf: &[u8], mut at: usize) -> Option<usize> {
@@ -222,23 +280,17 @@ fn tokens(name: &[u8]) -> bool {
 }
 
 /// The first byte from `at` on that a field value cannot hold: a control other than HTAB, or DEL.
+#[inline]
 fn value_end(buf: &[u8], mut at: usize) -> Result<usize, Stop> {
-  loop {
-    let Some(word) = word(buf, at) else {
-      let rest = buf[at..].iter().position(|&byte| !VALUE[usize::from(byte)]);
-      return Ok(at + rest.ok_or(Stop::Partial)?);
-    };
-    let flags = below(word, 0x20) | below(word ^ (ONES * 0x7F), 1);
-    if flags == 0 {
-      at += 8;
-      continue;
+  while let Some(block) = buf.get(at..).and_then(|rest| rest.first_chunk::<16>()) {
+    let refused = simd::refused(block);
+    if refused != 0 {
+      return Ok(at + refused.trailing_zeros() as usize / simd::BITS);
     }
-    let stop = at + lowest(flags);
-    if buf[stop] != b'\t' {
-      return Ok(stop);
-    }
-    at = stop + 1;
+    at += 16;
   }
+  let rest = buf[at..].iter().position(|&byte| !VALUE[usize::from(byte)]);
+  Ok(at + rest.ok_or(Stop::Partial)?)
 }
 
 fn word(buf: &[u8], at: usize) -> Option<u64> {

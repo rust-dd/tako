@@ -50,7 +50,7 @@ impl<M: Mode> Router<M> {
       return None;
     }
     let started = self.observers.any().then(Instant::now);
-    let miss = self.miss(req.method(), req.uri(), false);
+    let miss = self.miss(req.method(), req.uri());
     let response = self.maybe_apply_error_handler(miss.response());
     if let Some(started) = started {
       self.report(req.method(), None, response.status(), started);
@@ -59,8 +59,8 @@ impl<M: Mode> Router<M> {
   }
 
   /// Starts a request without a route, behind the global middleware.
-  pub(super) fn start_unmatched(&self, req: Request, is_head: bool) -> Started<M> {
-    let miss = self.miss(req.method(), req.uri(), is_head);
+  pub(super) fn start_unmatched(&self, req: Request) -> Started<M> {
+    let miss = self.miss(req.method(), req.uri());
     let fallback = (self.fallback.as_ref()).filter(|_| miss.status == StatusCode::NOT_FOUND);
     let has_middleware = self.has_global_middleware.load(Ordering::Acquire);
     match fallback {
@@ -77,7 +77,7 @@ impl<M: Mode> Router<M> {
     }
   }
 
-  fn miss(&self, method: &Method, uri: &http::Uri, is_head: bool) -> Miss {
+  fn miss(&self, method: &Method, uri: &http::Uri) -> Miss {
     let path = uri.path();
     let other = match path.strip_suffix('/') {
       Some(_) => path.trim_end_matches('/').to_owned(),
@@ -87,6 +87,7 @@ impl<M: Mode> Router<M> {
       let matched = (self.inner.get(method)).and_then(|router| router.at(&other).ok());
       matched.map(|matched| matched.value.tsr)
     };
+    let is_head = *method == Method::HEAD;
     let redirect = redirects(method).or_else(|| is_head.then(|| redirects(&Method::GET))?);
     if redirect == Some(true) {
       let location = match uri.query() {

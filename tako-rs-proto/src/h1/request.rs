@@ -1,3 +1,5 @@
+use std::mem::MaybeUninit;
+
 use bytes::Bytes;
 use bytes::BytesMut;
 
@@ -6,20 +8,22 @@ use super::Framing;
 use super::Limits;
 use super::MAX_HEADERS;
 use super::Version;
+use crate::names::Name;
 
 mod reading;
 mod scan;
+mod simd;
 
 use reading::Reading;
 use scan::Stop;
 
 /// One parsed request head: the bytes as received, and where each part sits in them.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RequestHead {
+pub struct RequestHead<'a> {
   bytes: Bytes,
   method: Span,
   target: Span,
-  fields: Fields,
+  fields: &'a [Field],
   pub version: Version,
   pub framing: Framing,
   pub keep_alive: bool,
@@ -41,68 +45,47 @@ impl Span {
   }
 }
 
-/// Field positions inside the head itself up to [`INLINE`], so a typical request allocates
-/// none; more spill to the heap.
-const INLINE: usize = 16;
-
-#[allow(
-  clippy::large_enum_variant,
-  reason = "keeping the spans inline is what saves the allocation"
-)]
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum Fields {
-  Inline(usize, [(Span, Span); INLINE]),
-  Heap(Vec<(Span, Span)>),
+/// Where a field's name and value sit, and the id of its name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Field {
+  name: Span,
+  value: Span,
+  id: u8,
 }
 
-impl Fields {
-  fn new() -> Self {
-    Self::Inline(0, [(Span::default(), Span::default()); INLINE])
-  }
+/// Room for the fields of one head at a time. It is too large for the state of a connection and
+/// costs nothing to set up, so it belongs on the stack of whoever parses.
+pub struct FieldList([MaybeUninit<Field>; MAX_HEADERS]);
 
-  fn len(&self) -> usize {
-    match self {
-      Self::Inline(len, _) => *len,
-      Self::Heap(items) => items.len(),
-    }
-  }
-
-  fn push(&mut self, field: (Span, Span)) {
-    match self {
-      Self::Inline(len, items) if *len < INLINE => {
-        items[*len] = field;
-        *len += 1;
-      }
-      Self::Inline(_, items) => {
-        let mut spilled = Vec::with_capacity(4 * INLINE);
-        spilled.extend_from_slice(items);
-        spilled.push(field);
-        *self = Self::Heap(spilled);
-      }
-      Self::Heap(items) => items.push(field),
-    }
-  }
-
-  fn as_slice(&self) -> &[(Span, Span)] {
-    match self {
-      Self::Inline(len, items) => &items[..*len],
-      Self::Heap(items) => items,
-    }
+impl FieldList {
+  #[must_use]
+  pub const fn new() -> Self {
+    Self([const { MaybeUninit::uninit() }; MAX_HEADERS])
   }
 }
 
-impl RequestHead {
-  /// Splits one request head off the front of `buf`; `Ok(None)` means more bytes are needed.
+impl Default for FieldList {
+  fn default() -> Self {
+    Self::new()
+  }
+}
+
+impl<'a> RequestHead<'a> {
+  /// Splits one request head off the front of `buf`, keeping its field positions in `list`;
+  /// `Ok(None)` means more bytes are needed.
   ///
   /// # Errors
   ///
   /// A head that is malformed, too large, or asks for something section 6 forbids, such as
   /// both `Content-Length` and `Transfer-Encoding`.
-  pub fn parse(buf: &mut BytesMut, limits: &Limits) -> Result<Option<Self>, Error> {
-    let mut fields = Fields::new();
+  pub fn parse(
+    buf: &mut BytesMut,
+    limits: &Limits,
+    list: &'a mut FieldList,
+  ) -> Result<Option<Self>, Error> {
     let mut reading = Reading::default();
-    let max_fields = limits.max_headers.min(MAX_HEADERS);
-    let line = match scan::head(buf, max_fields, &mut fields, &mut reading) {
+    let list = &mut list.0[..limits.max_headers.min(MAX_HEADERS)];
+    let line = match scan::head(buf, list, &mut reading) {
       Ok(line) if line.len > limits.max_head_len || u32::try_from(line.len).is_err() => {
         return Err(Error::TooLarge);
       }
@@ -117,6 +100,8 @@ impl RequestHead {
     let semantics = reading.finish(line.version)?;
     // Splitting keeps the bytes where they are, so the spans stay valid.
     let bytes = buf.split_to(line.len).freeze();
+    // SAFETY: the scan wrote the first `line.fields` items.
+    let fields = unsafe { list[..line.fields].assume_init_ref() };
     Ok(Some(Self {
       bytes,
       method: line.method,
@@ -141,12 +126,12 @@ impl RequestHead {
     self.bytes.slice(self.target.range())
   }
 
-  /// Field names keep the case the client used; values share the head's memory.
-  pub fn fields(&self) -> impl ExactSizeIterator<Item = (&[u8], Bytes)> + '_ {
-    self
-      .fields
-      .as_slice()
-      .iter()
-      .map(|&(name, value)| (&self.bytes[name.range()], self.bytes.slice(value.range())))
+  /// A name that is not a known one keeps the case the client used; values share the head's
+  /// memory.
+  pub fn fields(&self) -> impl ExactSizeIterator<Item = (Name<'_>, Bytes)> + '_ {
+    self.fields.iter().map(|field| {
+      let name = Name::from_id(field.id, || &self.bytes[field.name.range()]);
+      (name, self.bytes.slice(field.value.range()))
+    })
   }
 }
