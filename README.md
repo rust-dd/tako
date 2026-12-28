@@ -2,22 +2,21 @@
 [![Crates.io](https://img.shields.io/crates/v/tako-rs?style=flat-square)](https://crates.io/crates/tako-rs)
 ![License](https://img.shields.io/crates/l/tako-rs?style=flat-square)
 
-# 🐙 Tako — Multi-Transport Rust Framework for Modern Network Services
+# 🐙 Tako
 
-> **Tako** (*"octopus"* in Japanese) is a pragmatic, ergonomic and extensible Rust framework for services that go beyond plain HTTP.
-> Build one cohesive application across HTTP/1.1, HTTP/2, HTTP/3, WebSocket, SSE, gRPC, TCP, UDP, Unix sockets, and WebTransport with a single routing, middleware, and observability model.
+Tako (*octopus* in Japanese) is a Rust web framework. It serves HTTP/1.1, HTTP/2, HTTP/3, WebSocket, SSE, gRPC and
+WebTransport from one router, on Tokio or Compio. The same server can listen for raw TCP, UDP, QUIC and Unix sockets.
 
 📖 **Full documentation → [tako.rust-dd.com](https://tako.rust-dd.com)** &nbsp;·&nbsp; [API docs (docs.rs)](https://docs.rs/tako-rs/latest/tako/) &nbsp;·&nbsp; [Release notes](https://github.com/rust-dd/tako/releases) &nbsp;·&nbsp; [llms.txt](https://tako.rust-dd.com/llms.txt) for AI assistants
 
 ## Why Tako
 
-- **Typed handlers** — ordinary async functions, typed request extractors, and flexible response types. A server does not start while a route lacks the state its handler takes.
-- **Beyond HTTP** — add WebSockets, event streams, gRPC, or raw socket services as your application grows.
-- **Its own protocol engines** — HTTP/1.1, HTTP/2 and HTTP/3 are part of Tako, with `quinn-proto` for QUIC.
-- **Your choice of runtime** — Tokio or Compio, in one build; every transport but vsock runs on both.
-- **One builder for every server** — `thread_per_core` runs one current-thread runtime per core, `multi_threaded` one work-stealing Tokio runtime, with any number of listeners.
-- **Limits that hold together** — unfinished request bodies, WebSocket messages and QUIC windows share one memory budget, and a shutdown drains connections in a set time.
-- **Tests without a port** — `tako::testing::TestClient` calls your router with its middleware and state.
+- Handlers are async functions with typed arguments. A server does not start while a route lacks the state its handler takes.
+- HTTP/1.1, HTTP/2 and HTTP/3 run on Tako's own protocol engines, with `quinn-proto` for QUIC.
+- Tokio and Compio are in one build. Every transport but vsock runs on both.
+- One builder starts every server: `thread_per_core` with one current-thread runtime per core, or `multi_threaded` with one work-stealing Tokio runtime, and any number of listeners.
+- Unfinished request bodies, WebSocket messages and QUIC windows share one memory budget. A shutdown drains connections in a set time.
+- `tako::testing::TestClient` calls your router, with its middleware and state, without a port.
 
 ## Quick start
 
@@ -27,7 +26,7 @@ Add these dependencies to your `Cargo.toml`:
 
 ```toml
 [dependencies]
-tako-rs = { git = "https://github.com/rust-dd/tako", branch = "v3" }
+tako-rs = { git = "https://github.com/rust-dd/tako", branch = "main" }
 ```
 
 This is Tako 3.0, which is not on crates.io yet, so the dependency points at the
@@ -71,7 +70,7 @@ applications.
 | Area | Capabilities |
 | --- | --- |
 | Transports | HTTP/1.1, HTTP/2, HTTP/3, WebSocket, WebTransport, SSE, TCP, UDP, Unix sockets, PROXY protocol |
-| Extractors | JSON, form, query, path, headers, cookies, JWT claims, API keys, multipart, protobuf |
+| Extractors | JSON, form, query, path, headers, cookies, JWT claims, state, multipart, protobuf |
 | Middleware | Authentication, CSRF, sessions, security headers, request IDs, body limits, rate limiting, CORS, idempotency, compression |
 | Integrations | GraphQL, gRPC (unary and streaming), OpenAPI, Prometheus, OpenTelemetry, signals |
 | Background jobs | Queues with retries, deduplication and a store of your own, cron schedules with time zones |
@@ -105,18 +104,18 @@ CPU cycles of the server per request, the released 2.8.1 against 3.0:
 | `POST`, JSON both ways | 29,198 | 26,567 | 7,457 | 3,454 |
 | `GET`, 50 JSON items with gzip | 66,995 | 50,638 | 63,569 | 29,879 |
 
-Medians of nine rounds that took turns, with default settings on Tokio, one
-worker, an Apple M4 Max and `h2load` as the client, in December 2026. Over HTTP/1.1
-most cycles of a small request are the system calls of its connection, so there is
-little to gain there.
+Medians of nine rounds that took turns, on an Apple M4 Max with `h2load` as the
+client, in December 2026. Both versions ran on Tokio with one worker, default
+settings and mimalloc. Over HTTP/1.1 most cycles of a small request are the system
+calls of its connection, so there is little to gain there.
 
-The [benchmarks page](https://tako.rust-dd.com/docs/v3/benchmarks) compares Tako 2.4
-with Axum, Actix Web and ntex. [HttpArena](https://http-arena.com/) compares
-frameworks across HTTP/1.1, HTTP/2, HTTP/3, gRPC and WebSocket under one set of
-rules; its board has the official numbers.
+The [benchmarks page](https://tako.rust-dd.com/docs/v3/benchmarks) has more requests
+and the method. The [one of 2.x](https://tako.rust-dd.com/docs/v2/benchmarks) compares
+Tako 2.4 with Axum, Actix Web and ntex. [HttpArena](https://http-arena.com/) compares
+frameworks over HTTP/1.1, HTTP/2, HTTP/3, gRPC and WebSocket under one set of rules.
 
 ## License
 
-`MIT` — see [LICENSE](./LICENSE).
+MIT, see [LICENSE](./LICENSE).
 
 Made with ❤️ & 🦀 by the Tako contributors.
