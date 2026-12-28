@@ -14,6 +14,7 @@ use tako::signals::SignalArbiter;
 use tako::signals::app_signals;
 use tako::signals::ids;
 use tako::types::BuildHasher;
+use tokio::sync::broadcast::error::RecvError;
 use tokio::time::Duration;
 use tokio::time::sleep;
 
@@ -62,7 +63,15 @@ fn init_app_signals() {
   // Metrics-style listener for completed requests
   let mut rx = arbiter.subscribe(ids::REQUEST_COMPLETED);
   tokio::spawn(async move {
-    while let Ok(signal) = rx.recv().await {
+    loop {
+      let signal = match rx.recv().await {
+        Ok(signal) => signal,
+        Err(RecvError::Lagged(missed)) => {
+          println!("[signals-complex] missed {missed} requests");
+          continue;
+        }
+        Err(RecvError::Closed) => break,
+      };
       let method = signal.metadata.get("method").cloned().unwrap_or_default();
       let path = signal.metadata.get("path").cloned().unwrap_or_default();
       let status = signal.metadata.get("status").cloned().unwrap_or_default();

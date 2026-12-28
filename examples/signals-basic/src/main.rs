@@ -9,6 +9,7 @@ use tako::signals::Signal;
 use tako::signals::app_signals;
 use tako::signals::ids;
 use tako::types::Request;
+use tokio::sync::broadcast::error::RecvError;
 
 async fn hello(_: Request) -> impl Responder {
   "Hello from signals example".into_response()
@@ -25,7 +26,15 @@ fn init_signals() {
   // Stream-style listener for completed requests
   let mut rx = arbiter.subscribe(ids::REQUEST_COMPLETED);
   tokio::spawn(async move {
-    while let Ok(signal) = rx.recv().await {
+    loop {
+      let signal = match rx.recv().await {
+        Ok(signal) => signal,
+        Err(RecvError::Lagged(missed)) => {
+          println!("[signals-basic] missed {missed} requests");
+          continue;
+        }
+        Err(RecvError::Closed) => break,
+      };
       let method = signal.metadata.get("method").cloned().unwrap_or_default();
       let path = signal.metadata.get("path").cloned().unwrap_or_default();
       let status = signal.metadata.get("status").cloned().unwrap_or_default();
