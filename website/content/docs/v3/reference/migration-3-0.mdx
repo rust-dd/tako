@@ -535,9 +535,11 @@ is known. Otherwise HTTP/1.1 sends the body chunked, which also carries
 trailers, and HTTP/1.0 delimits it by closing the connection. A
 `Transfer-Encoding` the handler set is replaced by this choice. HEAD responses
 carry the `Content-Length` the body would have had, when it is known; `1xx` and
-`204` responses carry none. An HTTP/1.1 connection stays open unless the client
-or the handler sends `Connection: close`, or `ServerConfig::keep_alive` is
-`false`; an HTTP/1.0 connection stays open only with `Connection: keep-alive`.
+`204` responses carry none. A `205` response has no content either, on any HTTP
+version, whatever the handler returned. An HTTP/1.1 connection stays open unless
+the client or the handler sends `Connection: close`, or
+`ServerConfig::keep_alive` is `false`; an HTTP/1.0 connection stays open only
+with `Connection: keep-alive`.
 Graceful shutdown finishes the request in flight, then closes the connection.
 When a streamed response body fails, the connection closes and the client sees
 the body cut short, [over HTTP/1.0 too](/docs/v3/transports/http#handler-panics).
