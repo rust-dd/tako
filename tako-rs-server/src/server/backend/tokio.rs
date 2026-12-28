@@ -3,8 +3,6 @@
 
 use std::future::Future;
 use std::io;
-use std::net::SocketAddr;
-use std::pin::Pin;
 use std::sync::Arc;
 
 use tako_rs_core::router::Local;
@@ -25,42 +23,17 @@ use crate::server::run::Context;
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Tokio;
 
-pub(crate) type TokioTcpHandler = Arc<
-  dyn Fn(tokio::net::TcpStream, SocketAddr) -> Pin<Box<dyn Future<Output = io::Result<()>> + Send>>
-    + Send
-    + Sync,
->;
-
-#[cfg(feature = "udp")]
-pub(crate) type TokioUdpHandler = Arc<
-  dyn Fn(Vec<u8>, SocketAddr, Arc<tokio::net::UdpSocket>) -> Pin<Box<dyn Future<Output = ()> + Send>>
-    + Send
-    + Sync,
->;
-
-#[cfg(unix)]
-pub(crate) type TokioUnixHandler = Arc<
-  dyn Fn(
-      tokio::net::UnixStream,
-      tako_rs_core::conn_info::UnixPeerAddr,
-    ) -> Pin<Box<dyn Future<Output = io::Result<()>> + Send>>
-    + Send
-    + Sync,
->;
-
 #[allow(
   private_interfaces,
   private_bounds,
   reason = "sealed: only this crate names, implements or calls it"
 )]
 impl super::sealed::Sealed for Tokio {
-  type TcpHandler = TokioTcpHandler;
-  #[cfg(feature = "udp")]
-  type UdpHandler = TokioUdpHandler;
+  type TcpStream = tokio::net::TcpStream;
   #[cfg(unix)]
-  type UnixHandler = TokioUnixHandler;
-  #[cfg(feature = "http3")]
-  type QuicHandler = crate::quic::QuicHandler;
+  type UnixStream = tokio::net::UnixStream;
+  #[cfg(feature = "udp")]
+  type UdpSocket = tokio::net::UdpSocket;
 
   const MOVES_CONNECTIONS: bool = true;
 
@@ -213,7 +186,6 @@ pub(crate) async fn serve_socket<M: ServeMode, L: Locality>(
     #[cfg(feature = "udp")]
     (Serve::Udp(handler), Socket::Udp(socket)) => {
       let socket = tokio::net::UdpSocket::from_std(socket)?;
-      let handler = move |data, peer, socket| handler(data, peer, socket);
       crate::server_udp::run_socket(socket, handler, stop, (**config).clone()).await?;
       Ok(())
     }

@@ -66,6 +66,7 @@ impl<B: Runtime> ThreadPerCore<B> {
 
 impl<B: Runtime> super::mode::Sealed for ThreadPerCore<B> {
   type Runtime = B;
+  type Locality = tako_rs_core::router::Local;
 
   fn listeners(&mut self) -> &mut Vec<(Spec<B>, Address)> {
     &mut self.listeners

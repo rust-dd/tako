@@ -67,8 +67,9 @@ one process can run servers on both runtimes. The raw listener handlers take the
 streams of their server's runtime. See [Runtimes](/docs/v3/concepts/runtimes).
 
 Thread-per-core servers also run a [local router](/docs/v3/local-router), whose
-handler futures need not be `Send`. `multi_threaded` takes only the shared
-`Router`.
+handler futures need not be `Send`, and raw listener handlers whose futures
+need not be `Send`. `multi_threaded` takes only the shared `Router` and `Send`
+raw handler futures.
 
 ## Listeners
 
@@ -121,15 +122,28 @@ fn main() -> Result<(), ServerError> {
 }
 ```
 
-| Handler | Tokio | Compio |
-| --- | --- | --- |
-| `Tcp` | `Fn(tokio::net::TcpStream, SocketAddr) -> impl Future<Output = io::Result<()>> + Send` | `Fn(compio::net::TcpStream, SocketAddr) -> impl Future<Output = io::Result<()>>` |
-| `Udp` | `Fn(Vec<u8>, SocketAddr, Arc<tokio::net::UdpSocket>) -> impl Future<Output = ()> + Send` | `Fn(Vec<u8>, SocketAddr, Arc<compio::net::UdpSocket>) -> impl Future<Output = ()>` |
-| `RawUnix` | `Fn(tokio::net::UnixStream, UnixPeerAddr) -> impl Future<Output = io::Result<()>> + Send` | `Fn(compio::net::UnixStream, UnixPeerAddr) -> impl Future<Output = io::Result<()>>` |
-| `Quic` | `Fn(RawQuicSession) -> impl Future<Output = ()> + Send` | `Fn(RawQuicSession) -> impl Future<Output = ()>` |
+| Handler | Signature |
+| --- | --- |
+| `Tcp` | `Fn(TcpStream, SocketAddr) -> impl Future<Output = io::Result<()>>` |
+| `Udp` | `Fn(Vec<u8>, SocketAddr, Arc<UdpSocket>) -> impl Future<Output = ()>` |
+| `RawUnix` | `Fn(UnixStream, UnixPeerAddr) -> impl Future<Output = io::Result<()>>` |
+| `Quic` | `Fn(RawQuicSession) -> impl Future<Output = ()>` |
 
-The handler itself must be `Send + Sync + 'static`; on Compio its future need not
-be `Send`. The transport pages cover each protocol:
+`TcpStream`, `UdpSocket` and `UnixStream` are `tokio::net`'s on a Tokio server
+and `compio::net`'s on a Compio one. The handler itself must be
+`Send + Sync + 'static`, since every worker shares it. Whether its future must be
+`Send` follows the worker model:
+
+| Worker model | Handler future |
+| --- | --- |
+| `thread_per_core`, Tokio or Compio | Need not be `Send`; it runs on the worker that accepted the connection or datagram |
+| `multi_threaded`, with or without `on_current_runtime` | Must be `Send`; one that is not fails to compile at `listen` |
+
+`Listen<M>`, the trait behind `listen`, takes the worker model, such as
+`ThreadPerCore<Tokio>` or `CurrentRuntime<Tokio>`; a helper that takes any
+protocol for one server names it, as in `impl Listen<ThreadPerCore<Tokio>>`. See
+[Handlers that are not `Send`](/docs/v3/transports/tcp-udp-unix#handlers-that-are-not-send)
+for an example. The transport pages cover each protocol:
 [HTTP](/docs/v3/transports/http), [HTTP/3](/docs/v3/transports/http3),
 [WebTransport and raw QUIC](/docs/v3/transports/webtransport),
 [TCP, UDP and Unix sockets](/docs/v3/transports/tcp-udp-unix) and the

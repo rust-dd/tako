@@ -2,8 +2,6 @@
 
 use std::future::Future;
 use std::io;
-use std::net::SocketAddr;
-use std::pin::Pin;
 use std::sync::Arc;
 
 #[cfg(feature = "http3")]
@@ -24,42 +22,17 @@ use crate::server::run::Context;
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Compio;
 
-pub(crate) type CompioTcpHandler = Arc<
-  dyn Fn(compio::net::TcpStream, SocketAddr) -> Pin<Box<dyn Future<Output = io::Result<()>>>>
-    + Send
-    + Sync,
->;
-
-#[cfg(feature = "udp")]
-pub(crate) type CompioUdpHandler = Arc<
-  dyn Fn(Vec<u8>, SocketAddr, Arc<compio::net::UdpSocket>) -> Pin<Box<dyn Future<Output = ()>>>
-    + Send
-    + Sync,
->;
-
-#[cfg(unix)]
-pub(crate) type CompioUnixHandler = Arc<
-  dyn Fn(
-      compio::net::UnixStream,
-      tako_rs_core::conn_info::UnixPeerAddr,
-    ) -> Pin<Box<dyn Future<Output = io::Result<()>>>>
-    + Send
-    + Sync,
->;
-
 #[allow(
   private_interfaces,
   private_bounds,
   reason = "sealed: only this crate names, implements or calls it"
 )]
 impl super::sealed::Sealed for Compio {
-  type TcpHandler = CompioTcpHandler;
-  #[cfg(feature = "udp")]
-  type UdpHandler = CompioUdpHandler;
+  type TcpStream = compio::net::TcpStream;
   #[cfg(unix)]
-  type UnixHandler = CompioUnixHandler;
-  #[cfg(feature = "http3")]
-  type QuicHandler = crate::quic::QuicHandler;
+  type UnixStream = compio::net::UnixStream;
+  #[cfg(feature = "udp")]
+  type UdpSocket = compio::net::UdpSocket;
 
   // On Windows a socket stays on the completion port of the worker that accepted it.
   const MOVES_CONNECTIONS: bool = cfg!(unix);
@@ -194,7 +167,6 @@ async fn serve_socket<M: ServeMode>(
     #[cfg(feature = "udp")]
     (Serve::Udp(handler), Socket::Udp(socket)) => {
       let socket = compio::net::UdpSocket::from_std(socket)?;
-      let handler = move |data, peer, socket| handler(data, peer, socket);
       crate::server_udp::run_socket_compio(socket, handler, stop, (**config).clone()).await?;
       Ok(())
     }

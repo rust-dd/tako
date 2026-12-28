@@ -47,6 +47,7 @@ impl<B: WorkStealing> MultiThreaded<B> {
 
 impl<B: WorkStealing> super::mode::Sealed for MultiThreaded<B> {
   type Runtime = B;
+  type Locality = Shared;
 
   fn listeners(&mut self) -> &mut Vec<(Spec<B>, Address)> {
     &mut self.listeners
@@ -57,6 +58,7 @@ impl<B: WorkStealing> super::Mode for MultiThreaded<B> {}
 
 impl<B: WorkStealing> super::mode::Sealed for CurrentRuntime<B> {
   type Runtime = B;
+  type Locality = Shared;
 
   fn listeners(&mut self) -> &mut Vec<(Spec<B>, Address)> {
     &mut self.inner.listeners

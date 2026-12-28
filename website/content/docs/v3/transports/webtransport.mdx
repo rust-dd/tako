@@ -220,9 +220,11 @@ fn main() -> Result<(), ServerError> {
 }
 ```
 
-The handler is an `Fn(RawQuicSession)` returning a future of `()`; on Tokio the
-future must be `Send`, on Compio it need not be. A `Quic` listener can sit next
-to HTTP listeners on the same server, sharing its shutdown and limits.
+The handler is a `Send + Sync` `Fn(RawQuicSession)` returning a future of `()`.
+On a thread-per-core server, Tokio or Compio, that future need not be `Send`
+and runs on the worker whose driver serves the connection; on a multi-threaded
+server it must be `Send`. A `Quic` listener can sit next to HTTP listeners on the
+same server, sharing its shutdown and limits.
 
 <RustExample path="examples/raw-quic/src/main.rs" />
 

@@ -25,20 +25,12 @@ use tako_rs_core::server_support::guard;
 use super::App;
 use super::Conn;
 use super::Io;
-use super::SendTask;
 use super::Session;
 use super::StreamMap;
 use super::stream::Pump;
 use crate::ServerConfig;
-
-/// A `Quic` listener's handler, whose sessions are `Send` on Tokio and need not be on compio.
-// `pub` in a private module: the sealed `Runtime` names it as its handler type.
-#[derive(Clone)]
-pub enum QuicHandler {
-  Shared(Arc<dyn Fn(RawQuicSession) -> SendTask + Send + Sync>),
-  #[cfg(feature = "compio")]
-  Local(Arc<dyn Fn(RawQuicSession) -> super::LocalTask + Send + Sync>),
-}
+use crate::server::handler::QuicHandler;
+use crate::server::handler::RawHandler;
 
 /// The raw QUIC side of one driver.
 pub(crate) struct Raw {
@@ -141,13 +133,12 @@ impl RawConn {
     let session = RawQuicSession::new(Arc::clone(&self.shared));
     let shared = Arc::clone(&self.shared);
     match &app.handler {
-      QuicHandler::Shared(handler) => {
+      RawHandler::Shared(handler) => {
         let handler = Arc::clone(handler);
         let run = guard::run(WHAT, move || handler(session));
         io.tasks.push(Box::pin(finished(run, shared)));
       }
-      #[cfg(feature = "compio")]
-      QuicHandler::Local(handler) => {
+      RawHandler::Local(handler) => {
         let handler = Arc::clone(handler);
         let run = guard::run(WHAT, move || handler(session));
         if io
@@ -155,7 +146,7 @@ impl RawConn {
           .push_local(Box::pin(finished(run, shared)))
           .is_err()
         {
-          tracing::error!("a compio raw QUIC handler needs a thread-per-core worker");
+          tracing::error!("a local raw QUIC handler needs a thread-per-core worker");
           self.shared.quic.handler_finished();
         }
       }

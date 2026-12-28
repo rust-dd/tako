@@ -20,9 +20,10 @@ use tokio_util::sync::CancellationToken;
 
 use super::Peer;
 use crate::ServerConfig;
-use crate::server::backend::CompioTcpHandler;
+use crate::server::backend::Compio;
+use crate::server::handler::TcpHandler;
 #[cfg(unix)]
-use crate::server::backend::CompioUnixHandler;
+use crate::server::handler::UnixHandler;
 
 mod http;
 pub(crate) use http::HttpServing;
@@ -152,11 +153,11 @@ pub(crate) trait Serving<S>: 'static {
 }
 
 /// A `Tcp` listener's handler.
-pub(crate) struct RawTcp(pub(crate) CompioTcpHandler);
+pub(crate) struct RawTcp(pub(crate) TcpHandler<Compio>);
 
 /// A `RawUnix` listener's handler.
 #[cfg(unix)]
-pub(crate) struct RawUnix(pub(crate) CompioUnixHandler);
+pub(crate) struct RawUnix(pub(crate) UnixHandler<Compio>);
 
 impl Serving<compio::net::TcpStream> for RawTcp {
   fn name(&self) -> &'static str {
@@ -170,11 +171,11 @@ impl Serving<compio::net::TcpStream> for RawTcp {
     lease: G,
     _: &CancellationToken,
   ) -> impl Future<Output = ()> + 'static {
-    let handler = Arc::clone(&self.0);
+    let handler = self.0.clone();
     async move {
       let _lease = lease;
       let Peer::Tcp(addr) = peer else { return };
-      if let Err(err) = handler(stream, addr).await {
+      if let Err(err) = handler.call_local((stream, addr)).await {
         tracing::error!("TCP connection error from {addr}: {err}");
       }
     }
@@ -194,11 +195,11 @@ impl Serving<compio::net::UnixStream> for RawUnix {
     lease: G,
     _: &CancellationToken,
   ) -> impl Future<Output = ()> + 'static {
-    let handler = Arc::clone(&self.0);
+    let handler = self.0.clone();
     async move {
       let _lease = lease;
       let Peer::Unix(peer) = peer else { return };
-      if let Err(err) = handler(stream, peer).await {
+      if let Err(err) = handler.call_local((stream, peer)).await {
         tracing::error!("Unix socket connection error: {err}");
       }
     }

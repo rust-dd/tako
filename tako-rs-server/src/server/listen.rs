@@ -6,7 +6,15 @@ use std::net::ToSocketAddrs;
 #[cfg(unix)]
 use std::path::PathBuf;
 
+use super::Mode;
 use super::backend::Runtime;
+#[cfg(feature = "http3")]
+use super::handler::QuicHandler;
+use super::handler::TcpHandler;
+#[cfg(feature = "udp")]
+use super::handler::UdpHandler;
+#[cfg(unix)]
+use super::handler::UnixHandler;
 #[cfg(any(feature = "tls", feature = "http3"))]
 use crate::TlsCert;
 use crate::serve::Protocol;
@@ -40,15 +48,17 @@ pub struct H3(pub TlsCert);
 #[derive(Debug, Clone, Copy)]
 pub struct Proxy<P>(pub P);
 
-/// A raw TCP handler, called with every accepted stream and its peer address.
+/// A raw TCP handler, called with every accepted stream (Tokio's or compio's `TcpStream`, as the
+/// server's runtime) and its peer address.
 pub struct Tcp<F>(pub F);
 
-/// A raw Unix-socket handler, called with every accepted stream and its peer; listen on a
-/// [`Unix`] address.
+/// A raw Unix-socket handler, called with every accepted stream (the runtime's `UnixStream`) and
+/// its peer; listen on a [`Unix`] address.
 #[cfg(unix)]
 pub struct RawUnix<F>(pub F);
 
-/// A raw UDP handler, called with every datagram, its sender, and the socket to reply on.
+/// A raw UDP handler, called with every datagram, its sender, and the socket to reply on (the
+/// runtime's `UdpSocket`).
 #[cfg(feature = "udp")]
 pub struct Udp<F>(pub F);
 
@@ -57,15 +67,16 @@ pub struct Udp<F>(pub F);
 #[cfg(feature = "http3")]
 pub struct Quic<F>(pub TlsCert, pub F);
 
-/// A protocol a listener on runtime `B` can speak.
-pub trait Listen<B: Runtime>: sealed::IntoSpec<B> {}
+/// A protocol a listener on worker model `M` can speak. A raw handler's future must be `Send` on
+/// a multi-threaded server; thread-per-core, it need not be and stays on the accepting worker.
+pub trait Listen<M: Mode>: sealed::IntoSpec<M> {}
 
 mod raw;
 
 pub(crate) mod sealed {
-  pub trait IntoSpec<B: super::Runtime> {
+  pub trait IntoSpec<M: super::Mode> {
     #[doc(hidden)]
-    fn into_spec(self) -> super::Spec<B>;
+    fn into_spec(self) -> super::Spec<M::Runtime>;
   }
 }
 
@@ -79,13 +90,13 @@ pub(crate) enum Kind<B: Runtime> {
   Tls(TlsCert),
   #[cfg(feature = "http3")]
   H3(TlsCert),
-  Tcp(B::TcpHandler),
+  Tcp(TcpHandler<B>),
   #[cfg(feature = "udp")]
-  Udp(B::UdpHandler),
+  Udp(UdpHandler<B>),
   #[cfg(unix)]
-  RawUnix(B::UnixHandler),
+  RawUnix(UnixHandler<B>),
   #[cfg(feature = "http3")]
-  Quic(TlsCert, B::QuicHandler),
+  Quic(TlsCert, QuicHandler),
 }
 
 impl<B: Runtime> Kind<B> {
@@ -101,10 +112,10 @@ impl<B: Runtime> Kind<B> {
   }
 }
 
-macro_rules! listen_for_every_runtime {
+macro_rules! listen_on_every_mode {
   ($ty:ty => $spec:expr) => {
-    impl<B: Runtime> sealed::IntoSpec<B> for $ty {
-      fn into_spec(self) -> Spec<B> {
+    impl<M: Mode> sealed::IntoSpec<M> for $ty {
+      fn into_spec(self) -> Spec<M::Runtime> {
         #[allow(
           clippy::redundant_closure_call,
           reason = "the macro takes the spec as a closure"
@@ -112,23 +123,23 @@ macro_rules! listen_for_every_runtime {
         ($spec)(self)
       }
     }
-    impl<B: Runtime> Listen<B> for $ty {}
+    impl<M: Mode> Listen<M> for $ty {}
   };
 }
 
-listen_for_every_runtime!(Http1 => |_| Spec(Kind::Http(Protocol::Http1)));
+listen_on_every_mode!(Http1 => |_| Spec(Kind::Http(Protocol::Http1)));
 #[cfg(feature = "http2")]
-listen_for_every_runtime!(H2c => |_| Spec(Kind::Http(Protocol::H2c)));
+listen_on_every_mode!(H2c => |_| Spec(Kind::Http(Protocol::H2c)));
 #[cfg(feature = "http2")]
-listen_for_every_runtime!(Http => |_| Spec(Kind::Http(Protocol::Http)));
+listen_on_every_mode!(Http => |_| Spec(Kind::Http(Protocol::Http)));
 #[cfg(not(feature = "http2"))]
-listen_for_every_runtime!(Http => |_| Spec(Kind::Http(Protocol::Http1)));
+listen_on_every_mode!(Http => |_| Spec(Kind::Http(Protocol::Http1)));
 #[cfg(feature = "tls")]
-listen_for_every_runtime!(Tls => |tls: Tls| Spec(Kind::Tls(tls.0)));
+listen_on_every_mode!(Tls => |tls: Tls| Spec(Kind::Tls(tls.0)));
 #[cfg(feature = "http3")]
-listen_for_every_runtime!(H3 => |h3: H3| Spec(Kind::H3(h3.0)));
+listen_on_every_mode!(H3 => |h3: H3| Spec(Kind::H3(h3.0)));
 #[cfg(feature = "proxy-protocol")]
-listen_for_every_runtime!(Proxy<Http1> => |_| Spec(Kind::Http(Protocol::ProxyHttp1)));
+listen_on_every_mode!(Proxy<Http1> => |_| Spec(Kind::Http(Protocol::ProxyHttp1)));
 
 /// Where a listener listens; built from anything [`IntoAddress`] takes.
 pub struct Address(pub(crate) Where);
