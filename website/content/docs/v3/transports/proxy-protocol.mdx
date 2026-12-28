@@ -106,18 +106,17 @@ source so downstream middleware sees a consistent view.
 
 The v2 parser is TLV-aware and CRC32C-verified. When a `PP2_TYPE_CRC32C` TLV is
 present, the checksum is recomputed over the full reconstructed header (with the CRC
-field zeroed):
-
-- `Some(true)` — TLV present and matched.
-- `Some(false)` — present but **mismatched**; the header may be corrupt or spoofed.
-- `None` — no CRC TLV (it is optional), or a v1 header.
+field zeroed), as the specification requires of a receiver that supports it. A
+mismatch, or a CRC32C TLV that is not 4 bytes, rejects the header like any other
+malformed one: the listener closes the connection, and `read_proxy_protocol`
+returns an `InvalidData` error. `crc32c_verified` is `true` when the header carried
+the checksum, and `false` when it had none (it is optional) or is a v1 header.
 
 <Callout type="warn">
-A CRC32C mismatch is logged but does **not** abort the parse — the framework hands
-you `crc32c_verified == Some(false)` and lets the operator decide. If you require
-verified headers, reject connections where it is `Some(false)`. The advertised v2
-address length is also capped (536 bytes) so a malformed header cannot force a large
-per-connection allocation.
+The checksum only catches corruption: a proxy that can forge the header can forge
+its checksum too, so accept PROXY headers only from trusted proxies. The advertised
+v2 address length is also capped (536 bytes) so a malformed header cannot force a
+large per-connection allocation.
 </Callout>
 
 <Callout type="info">

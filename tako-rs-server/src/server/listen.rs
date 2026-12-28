@@ -349,6 +349,10 @@ pub(crate) enum Where {
   #[cfg(unix)]
   Unix(PathBuf),
   #[cfg(all(target_os = "linux", feature = "vsock"))]
+  #[cfg_attr(
+    feature = "compio",
+    allow(dead_code, reason = "`Vsock` is not an address on compio")
+  )]
   Vsock {
     cid: u32,
     port: u32,
@@ -360,8 +364,15 @@ pub(crate) enum Where {
   UnixListener(std::os::unix::net::UnixListener),
 }
 
-/// A listener address: `"host:port"`, a [`SocketAddr`], [`Unix`], [`Vsock`], or a bound
+/// A listener address: `"host:port"`, a [`SocketAddr`], [`Unix`], [`Vsock`] on Tokio, or a bound
 /// [`std::net::TcpListener`] or Unix listener.
+#[cfg_attr(
+  all(target_os = "linux", feature = "vsock", feature = "compio"),
+  diagnostic::on_unimplemented(
+    message = "`{Self}` is not a listener address on compio",
+    note = "compio has no vsock sockets; `Vsock` listens on `Backend::Tokio` only"
+  )
+)]
 pub trait IntoAddress {
   fn into_address(self) -> Address;
 }
@@ -435,7 +446,7 @@ impl<P: Into<PathBuf>> IntoAddress for Unix<P> {
   }
 }
 
-/// A Linux vsock address, for traffic between a VM and its host.
+/// A Linux vsock address, for traffic between a VM and its host; Tokio only.
 #[cfg(all(target_os = "linux", feature = "vsock"))]
 #[derive(Debug, Clone, Copy)]
 pub struct Vsock {
@@ -443,7 +454,7 @@ pub struct Vsock {
   pub port: u32,
 }
 
-#[cfg(all(target_os = "linux", feature = "vsock"))]
+#[cfg(all(target_os = "linux", feature = "vsock", not(feature = "compio")))]
 impl IntoAddress for Vsock {
   fn into_address(self) -> Address {
     Address(Where::Vsock {

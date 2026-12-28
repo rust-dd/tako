@@ -35,29 +35,24 @@ pub(super) fn parse(buf: &[u8]) -> Parsed {
     Ok(len) => FIXED_LEN + len,
     Err(err) => return Parsed::Invalid(err),
   };
-  match buf.get(..total) {
-    Some(header) => Parsed::Header(parse_v2(header), total),
+  match buf.get(..total).map(parse_v2) {
+    Some(Ok(header)) => Parsed::Header(header, total),
+    Some(Err(err)) => Parsed::Invalid(err),
     None => Parsed::Incomplete {
       needed: total - buf.len(),
     },
   }
 }
 
-/// Offset of the first well-formed `PP2_TYPE_CRC32C` value within the TLV section, and the
-/// checksum it carries.
-fn locate_crc32c_tlv(mut buf: &[u8]) -> Option<(usize, u32)> {
+/// Offset of the first `PP2_TYPE_CRC32C` value within the TLV section, and that value.
+fn locate_crc32c_tlv(mut buf: &[u8]) -> Option<(usize, &[u8])> {
   let mut offset = 0usize;
   while buf.len() >= 3 {
     let kind = buf[0];
     let len = u16::from_be_bytes([buf[1], buf[2]]) as usize;
-    if buf.len() < 3 + len {
-      return None;
-    }
-    if kind == PP2_TYPE_CRC32C && len == 4 {
-      let value_offset = offset + 3;
-      let v = &buf[3..7];
-      let expected = u32::from_be_bytes([v[0], v[1], v[2], v[3]]);
-      return Some((value_offset, expected));
+    let value = buf.get(3..3 + len)?;
+    if kind == PP2_TYPE_CRC32C {
+      return Some((offset + 3, value));
     }
     buf = &buf[3 + len..];
     offset += 3 + len;
@@ -66,15 +61,15 @@ fn locate_crc32c_tlv(mut buf: &[u8]) -> Option<(usize, u32)> {
 }
 
 /// Checks the CRC32C TLV against the whole header with its own value zeroed, as the spec
-/// computes it; `None` without such a TLV.
+/// computes it; `None` without such a TLV, `Some(false)` for one that is not 4 bytes.
 fn verify_v2_crc32c(bytes: &[u8], tlv_start: usize) -> Option<bool> {
-  if tlv_start >= bytes.len() {
-    return None;
-  }
-  let (value_offset_in_tlvs, expected) = locate_crc32c_tlv(&bytes[tlv_start..])?;
+  let (value_offset_in_tlvs, value) = locate_crc32c_tlv(bytes.get(tlv_start..)?)?;
+  let Ok(expected) = <[u8; 4]>::try_from(value) else {
+    return Some(false);
+  };
   let zero_at = tlv_start + value_offset_in_tlvs;
   let computed = crc32c::checksum([&bytes[..zero_at], &[0; 4], &bytes[zero_at + 4..]]);
-  Some(computed == expected)
+  Some(computed == u32::from_be_bytes(expected))
 }
 
 /// Validates the 4 bytes after the signature and returns the length of the address block that
@@ -119,7 +114,7 @@ fn address_len(fixed: &[u8; FIXED_LEN]) -> Result<usize, Error> {
 }
 
 /// Parses a v2 header whose fixed part [`address_len`] validated, address block included.
-fn parse_v2(bytes: &[u8]) -> ProxyHeader {
+fn parse_v2(bytes: &[u8]) -> Result<ProxyHeader, Error> {
   let hdr = &bytes[SIGNATURE.len()..FIXED_LEN];
   let addr_buf = &bytes[FIXED_LEN..];
   let command = hdr[0] & 0x0F;
@@ -128,7 +123,10 @@ fn parse_v2(bytes: &[u8]) -> ProxyHeader {
 
   // LOCAL ignores the protocol block, including its optional metadata.
   if command == 0 {
-    return ProxyHeader::empty(ProxyVersion::V2, ProxyTransport::Unknown);
+    return Ok(ProxyHeader::empty(
+      ProxyVersion::V2,
+      ProxyTransport::Unknown,
+    ));
   }
 
   let transport = match (family, protocol) {
@@ -173,13 +171,16 @@ fn parse_v2(bytes: &[u8]) -> ProxyHeader {
     _ => 0,
   };
 
-  header.crc32c_verified = verify_v2_crc32c(bytes, FIXED_LEN + consumed);
+  header.crc32c_verified = match verify_v2_crc32c(bytes, FIXED_LEN + consumed) {
+    Some(false) => return Err(Error::V2Checksum),
+    verified => verified.is_some(),
+  };
 
   if consumed < addr_buf.len() {
     apply_tlvs(&mut header, &addr_buf[consumed..]);
   }
 
-  header
+  Ok(header)
 }
 
 /// Decodes a NUL-terminated `AF_UNIX` path; `None` when it is empty.

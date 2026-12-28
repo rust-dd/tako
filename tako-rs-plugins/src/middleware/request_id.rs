@@ -20,13 +20,14 @@ pub struct RequestIdValue(pub String);
 ///
 /// ```rust
 /// use tako::middleware::request_id::RequestId;
-/// use tako::middleware::IntoMiddleware;
+/// use tako::router::Router;
 ///
 /// // Default: uses X-Request-ID header with UUID v4
-/// let mw = RequestId::new().into_middleware();
+/// let router = Router::new();
+/// router.wrap(RequestId::new());
 ///
 /// // Custom header name
-/// let mw = RequestId::new().header_name("X-Correlation-ID").into_middleware();
+/// let custom = RequestId::new().header_name("X-Correlation-ID");
 /// ```
 pub struct RequestId {
   header: HeaderName,

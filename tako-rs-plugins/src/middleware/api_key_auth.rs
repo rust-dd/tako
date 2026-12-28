@@ -5,11 +5,12 @@
 //!
 //! ```rust,ignore
 //! use tako::middleware::api_key_auth::{ApiKeyAuth, ApiKeyLocation};
-//! use tako::middleware::IntoMiddleware;
+//! use tako::router::Router;
 //!
 //! // Single API key from header
 //! let auth = ApiKeyAuth::new("secret-api-key");
-//! let middleware = auth.into_middleware();
+//! let router = Router::new();
+//! router.wrap(auth);
 //!
 //! // Multiple valid keys
 //! let multi_auth = ApiKeyAuth::from_keys(["key1", "key2", "admin-key"]);

@@ -5,7 +5,7 @@
 //!
 //! ```rust
 //! use tako::middleware::upload_progress::UploadProgress;
-//! use tako::middleware::IntoMiddleware;
+//! use tako::router::Router;
 //!
 //! // With callback
 //! let progress = UploadProgress::new()
@@ -16,7 +16,8 @@
 //!             state.total_bytes.unwrap_or(0),
 //!         );
 //!     });
-//! let mw = progress.into_middleware();
+//! let router = Router::new();
+//! router.wrap(progress);
 //! ```
 
 use std::future::Future;
@@ -92,7 +93,6 @@ impl ProgressTracker {
 ///
 /// ```rust
 /// use tako::middleware::upload_progress::UploadProgress;
-/// use tako::middleware::IntoMiddleware;
 ///
 /// // Simple progress tracking (access via ProgressTracker in extensions)
 /// let progress = UploadProgress::new();

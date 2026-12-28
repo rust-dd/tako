@@ -118,9 +118,6 @@ fn next(buf: &[u8]) -> io::Result<ControlFlow<ProxyHeader, usize>> {
     Parsed::Incomplete { needed } => Ok(ControlFlow::Continue(needed)),
     Parsed::Header(header, consumed) => {
       debug_assert_eq!(consumed, buf.len(), "reads never pass the parser's hint");
-      if header.crc32c_verified == Some(false) {
-        tracing::warn!("PROXY v2 CRC32C mismatch — header may be corrupt or spoofed");
-      }
       Ok(ControlFlow::Break(header))
     }
     Parsed::Invalid(err) => Err(io::Error::new(io::ErrorKind::InvalidData, err)),

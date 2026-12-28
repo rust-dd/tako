@@ -9,7 +9,7 @@ separate `tako` crate on crates.io is an unrelated project.
 
 ```toml
 [dependencies]
-tako-rs = "2.8"
+tako-rs = { git = "https://github.com/rust-dd/tako", branch = "v3" }
 ```
 
 ```rust,no_run
@@ -111,19 +111,18 @@ core extractors and middleware. Everything else is opt-in:
 | `signals`, `queue-cron` | In-process signals and cron-scheduled queue jobs |
 | `metrics-prometheus`, `metrics-opentelemetry` | Metrics export |
 | `async-graphql`, `utoipa`, `vespera` | GraphQL and `OpenAPI` integrations |
-| `per-thread` | Thread-per-core server |
 | `compio` | The Compio runtime: `io_uring` on Linux, IOCP on Windows |
 | `local-router` | `Router::local()`, whose `!Send` futures thread-per-core servers run; nightly only |
 
-The [feature reference](https://tako.rust-dd.com/docs/reference/features) lists
-every flag.
+The [feature reference](https://tako.rust-dd.com/docs/v3/reference/features)
+lists every flag.
 
 # Learn more
 
-- [Guide](https://tako.rust-dd.com/docs), also as
-  [llms.txt](https://tako.rust-dd.com/llms.txt) for AI assistants
-- [Runnable examples](https://github.com/rust-dd/tako/tree/main/examples)
-- [Coming from Axum](https://tako.rust-dd.com/docs/getting-started/coming-from-axum)
+- [Guide](https://tako.rust-dd.com/docs/v3), also as
+  [llms.txt](https://tako.rust-dd.com/v3/llms.txt) for AI assistants
+- [Runnable examples](https://github.com/rust-dd/tako/tree/v3/examples)
+- [Coming from Axum](https://tako.rust-dd.com/docs/v3/getting-started/coming-from-axum)
 
 # Crate layout
 

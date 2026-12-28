@@ -5,11 +5,12 @@
 //!
 //! ```rust
 //! use tako::middleware::body_limit::BodyLimit;
-//! use tako::middleware::IntoMiddleware;
+//! use tako::router::Router;
 //!
 //! // Static 1MB limit for all requests
 //! let limit = BodyLimit::new(1024 * 1024);
-//! let middleware = limit.into_middleware();
+//! let router = Router::new();
+//! router.wrap(limit);
 //!
 //! // Dynamic limit based on request properties
 //! let dynamic = BodyLimit::with_dynamic_limit(|req| {

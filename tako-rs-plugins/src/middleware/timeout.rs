@@ -6,10 +6,13 @@
 //! ```rust
 //! use std::time::Duration;
 //! use tako::middleware::timeout::Timeout;
-//! use tako::middleware::IntoMiddleware;
+//! use tako::router::Router;
 //!
-//! let mw = Timeout::new(Duration::from_secs(30)).into_middleware();
+//! let router = Router::new();
+//! router.wrap(Timeout::new(Duration::from_secs(30)));
 //! ```
+//!
+//! `Timeout::new(..).into_middleware()` gives the same layer as a closure for `middleware(..)`.
 
 use std::future::Future;
 use std::sync::Arc;
