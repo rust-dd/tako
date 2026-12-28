@@ -8,8 +8,6 @@ use http::HeaderValue;
 use http::Method;
 use http::StatusCode;
 use http::header;
-use tako_rs_core::body::TakoBody;
-use tako_rs_core::types::Response;
 
 use super::OpenFile;
 use super::conditional::evaluate_conditional;
@@ -18,6 +16,8 @@ use super::etag::weak_etag_from_metadata;
 use super::range::RequestedRange;
 use super::range::requested_range;
 use super::range::unsatisfiable;
+use crate::body::TakoBody;
+use crate::types::Response;
 
 /// Size, validators and type of one version of a file.
 pub(crate) struct FileMeta {

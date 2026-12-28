@@ -8,6 +8,7 @@ use super::error::ParamsError;
 use crate::extractors::Entries;
 use crate::extractors::FromRequest;
 use crate::extractors::FromRequestParts;
+use crate::extractors::Ready;
 use crate::types::Request;
 
 /// The matched parameters as `(name, value)` pairs, in path order.
@@ -25,6 +26,7 @@ where
 {
   type Error = ParamsError;
   const ENTRIES: Entries = Entries::PARAMS;
+  const READY: Ready = Ready::Always;
 
   fn from_request(
     req: &'a mut Request,
@@ -39,6 +41,7 @@ where
 {
   type Error = ParamsError;
   const ENTRIES: Entries = Entries::PARAMS;
+  const READY: Ready = Ready::Always;
 
   fn from_request_parts(
     parts: &'a mut http::request::Parts,

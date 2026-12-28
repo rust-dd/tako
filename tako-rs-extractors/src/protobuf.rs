@@ -32,6 +32,7 @@ use http::StatusCode;
 use prost::Message;
 use tako_rs_core::extractors::Entries;
 use tako_rs_core::extractors::FromRequest;
+use tako_rs_core::extractors::Ready;
 use tako_rs_core::extractors::body::collect_body;
 use tako_rs_core::responder::Responder;
 use tako_rs_core::types::Request;
@@ -104,6 +105,7 @@ where
 {
   type Error = ProtobufError;
   const ENTRIES: Entries = Entries::BODY_LIMIT;
+  const READY: Ready = Ready::IfBuffered;
 
   fn from_request(
     req: &'a mut Request,

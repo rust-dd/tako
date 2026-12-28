@@ -4,9 +4,6 @@ use std::sync::Arc;
 use http::HeaderMap;
 use http::StatusCode;
 use http::header;
-use tako_rs_core::responder::Responder;
-use tako_rs_core::types::Request;
-use tako_rs_core::types::Response;
 
 use super::cache::Entry;
 use super::cache::FileCache;
@@ -15,6 +12,9 @@ use super::dir::ServeDir;
 use crate::file_io::OpenFile;
 use crate::file_io::response;
 use crate::file_io::response::Contents;
+use crate::responder::Responder;
+use crate::types::Request;
+use crate::types::Response;
 
 impl ServeDir {
   /// Serves GET and HEAD, percent-decoding the path before checking it; other methods get 405.

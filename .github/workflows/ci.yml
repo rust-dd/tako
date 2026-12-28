@@ -144,7 +144,7 @@ jobs:
       - name: Standalone crate doctests
         run: |
           set -euo pipefail
-          for crate in tako-rs-core tako-rs-extractors tako-rs-plugins tako-rs-proto tako-rs-server tako-rs-streams; do
+          for crate in tako-rs-core tako-rs-extractors tako-rs-plugins tako-rs-proto tako-rs-server; do
             cargo test -p "$crate" --all-features --doc
           done
 

@@ -1,9 +1,9 @@
 use bytes::Bytes;
 use futures_util::FutureExt;
 use http_body_util::BodyExt;
-use tako_rs_core::responder::Responder;
 
 use super::Sse;
+use crate::responder::Responder;
 
 #[test]
 fn sse_response_leaves_connection_management_to_the_transport() {

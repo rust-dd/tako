@@ -27,7 +27,7 @@ use tako_rs_core::server_support::UpgradeRegistry;
 use crate::ServerConfig;
 
 mod affinity;
-mod backend;
+pub(crate) mod backend;
 #[cfg(not(feature = "compio"))]
 mod balance;
 mod bind;

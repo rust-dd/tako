@@ -22,6 +22,7 @@ use http::HeaderValue;
 use parking_lot::Mutex;
 use tokio::io::AsyncRead;
 use tokio::io::AsyncWrite;
+use tokio::io::ReadBuf;
 
 use super::http_date;
 
@@ -240,5 +241,51 @@ impl PollDate {
 
   pub(crate) fn get(&mut self) -> &HeaderValue {
     self.0.get_or_insert_with(http_date)
+  }
+}
+
+/// How long a closing connection waits for more input, and how long it lingers at most.
+const LINGER_QUIET: Duration = Duration::from_millis(200);
+const LINGER_MAX: Duration = Duration::from_secs(2);
+
+/// Closes a connection without a reset. Dropping a socket that still has unread input makes the
+/// kernel send RST, which the peer reports as an error, so this sends FIN and then reads and
+/// drops input until the peer closes, goes quiet for `LINGER_QUIET`, or `LINGER_MAX` passes.
+#[derive(Default)]
+pub(crate) struct Linger {
+  shut: bool,
+  quiet: Option<crate::rt::Sleep>,
+  until: Option<std::time::Instant>,
+}
+
+impl Linger {
+  pub(crate) fn poll<S: AsyncRead + AsyncWrite + Unpin>(
+    &mut self,
+    io: &mut S,
+    cx: &mut Context<'_>,
+  ) -> Poll<io::Result<()>> {
+    if !self.shut {
+      // A failed shutdown changes nothing: every response is already written.
+      if ready!(Pin::new(&mut *io).poll_shutdown(cx)).is_err() {
+        return Poll::Ready(Ok(()));
+      }
+      self.shut = true;
+    }
+    let now = crate::rt::now();
+    let until = *self.until.get_or_insert(now + LINGER_MAX);
+    let mut scratch = [0u8; 2048];
+    loop {
+      let mut buf = ReadBuf::new(&mut scratch);
+      match Pin::new(&mut *io).poll_read(cx, &mut buf) {
+        Poll::Ready(Ok(())) if buf.filled().is_empty() => return Poll::Ready(Ok(())),
+        Poll::Ready(Ok(())) => self.quiet = None,
+        Poll::Ready(Err(_)) => return Poll::Ready(Ok(())),
+        Poll::Pending => break,
+      }
+    }
+    let quiet = self
+      .quiet
+      .get_or_insert_with(|| crate::rt::sleep_until((now + LINGER_QUIET).min(until)));
+    Pin::new(quiet).poll(cx).map(|()| Ok(()))
   }
 }

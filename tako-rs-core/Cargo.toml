@@ -37,6 +37,7 @@ matchit = { workspace = true }
 mime = { workspace = true }
 mime_guess = { workspace = true }
 parking_lot = { workspace = true }
+percent-encoding = { workspace = true }
 pin-project-lite = { workspace = true }
 prost = { workspace = true, optional = true }
 prost-types = { workspace = true, optional = true }
@@ -75,6 +76,7 @@ multipart = ["tako-rs/multipart"]
 plugins = ["tako-rs/plugins"]
 protobuf = ["tako-rs/protobuf", "dep:prost"]
 signals = ["tako-rs/signals"]
+sse = ["tako-rs/sse"]
 # Both SIMD JSON backends; the split features below skip the unused parser.
 simd = ["tako-rs/simd", "simd-sonic", "simd-json-impl"]
 # The `sonic-rs` fast path of `Json<T>`, which otherwise uses `serde_json`.

@@ -21,6 +21,7 @@ use std::convert::Infallible;
 
 use tako_rs_core::body::TakoBody;
 use tako_rs_core::extractors::FromRequest;
+use tako_rs_core::extractors::Ready;
 use tako_rs_core::types::Request;
 
 /// The unbuffered request body. Not the `bytes::Bytes` buffer: import one under an alias,
@@ -30,6 +31,7 @@ pub struct Bytes<'a>(pub &'a mut TakoBody);
 
 impl<'a> FromRequest<'a> for Bytes<'a> {
   type Error = Infallible;
+  const READY: Ready = Ready::Always;
 
   fn from_request(
     req: &'a mut Request,

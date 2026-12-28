@@ -1,0 +1,263 @@
+//! HTTP on the connections a compio listener accepts.
+
+use std::future::Future;
+use std::io;
+use std::rc::Rc;
+use std::sync::Arc;
+
+use compio::io::AsyncRead;
+use compio::io::AsyncWrite;
+use compio::io::util::Splittable;
+use cyper_core::HyperStream;
+#[cfg(any(feature = "tls", feature = "proxy-protocol"))]
+use futures_util::future::Either;
+use tako_rs_core::router::Router;
+use tako_rs_core::server_support::Leased;
+use tako_rs_core::server_support::UpgradeSupervisor;
+#[cfg(feature = "signals")]
+use tako_rs_core::signals::transport as signal_tx;
+use tokio::sync::OwnedSemaphorePermit;
+use tokio_util::compat::FuturesAsyncReadCompatExt;
+use tokio_util::sync::CancellationToken;
+
+use super::Serving;
+use crate::ServerConfig;
+use crate::serve::Peer;
+use crate::serve::Protocol;
+use crate::serve::Service;
+use crate::serve::Settings;
+use crate::serve::Wire;
+use crate::serve::serve_http;
+
+/// What every HTTP connection of one listener shares.
+pub(crate) struct HttpServing {
+  router: Arc<Router>,
+  protocol: Protocol,
+  settings: Settings,
+  #[cfg(feature = "tls")]
+  acceptor: Option<compio::tls::TlsAcceptor>,
+  upgrades: UpgradeSupervisor,
+}
+
+impl<S> Serving<S> for Rc<HttpServing>
+where
+  S: Splittable + AsyncRead + AsyncWrite + 'static,
+  S::ReadHalf: AsyncRead + Unpin,
+  S::WriteHalf: AsyncWrite + Unpin,
+{
+  fn name(&self) -> &'static str {
+    self.protocol.name()
+  }
+
+  #[cfg(feature = "signals")]
+  fn is_tls(&self) -> bool {
+    self.protocol.is_tls()
+  }
+
+  fn serve(
+    &self,
+    stream: S,
+    peer: Peer,
+    permit: Option<OwnedSemaphorePermit>,
+    cancel: &CancellationToken,
+  ) -> impl Future<Output = ()> + 'static {
+    Rc::clone(self).connection(stream, peer, permit, cancel.clone())
+  }
+
+  fn stop(&self) {
+    self.settings.stopping.trigger();
+    self.upgrades.trigger();
+  }
+
+  fn drained(&self) -> impl Future<Output = ()> {
+    self.upgrades.join()
+  }
+
+  fn abort(&self) {
+    self.upgrades.abort();
+  }
+}
+
+impl HttpServing {
+  pub(crate) fn new(service: Service, config: &ServerConfig) -> Self {
+    let Service {
+      router,
+      protocol,
+      alt_svc,
+      upgrades,
+    } = service;
+    let alt_svc = alt_svc.filter(|_| protocol.is_tls());
+    Self {
+      router,
+      #[cfg(feature = "tls")]
+      // Each listener gets its own config copy so handshakes do not share one reference count.
+      acceptor: if let Protocol::Tls(config) = &protocol {
+        Some(compio::tls::TlsAcceptor::from(Arc::new((**config).clone())))
+      } else {
+        None
+      },
+      protocol,
+      settings: Settings::new(config, upgrades.registry(), alt_svc),
+      upgrades,
+    }
+  }
+
+  async fn connection<S>(
+    self: Rc<Self>,
+    #[cfg_attr(not(feature = "proxy-protocol"), allow(unused_mut))] mut stream: S,
+    peer: Peer,
+    permit: Option<OwnedSemaphorePermit>,
+    #[cfg_attr(
+      not(any(feature = "tls", feature = "proxy-protocol")),
+      allow(unused_variables)
+    )]
+    cancel: CancellationToken,
+  ) where
+    S: Splittable + AsyncRead + AsyncWrite + 'static,
+    S::ReadHalf: AsyncRead + Unpin,
+    S::WriteHalf: AsyncWrite + Unpin,
+  {
+    let result = match &self.protocol {
+      Protocol::Http1 => self.plain(stream, Wire::Http1, peer, permit).await,
+      #[cfg(feature = "http2")]
+      Protocol::Http => {
+        let mut io = Leased::new(HyperStream::new_plain(stream).compat(), permit);
+        let Some((wire, prefix)) = crate::serve::sniff_http(&mut io, &self.settings).await else {
+          return;
+        };
+        self
+          .served(crate::serve::sniff::Prefixed::new(prefix, io), wire, peer)
+          .await
+      }
+      #[cfg(feature = "http2")]
+      Protocol::H2c => self.plain(stream, Wire::H2, peer, permit).await,
+      #[cfg(feature = "tls")]
+      Protocol::Tls(_) => self.tls(stream, peer, permit, &cancel).await,
+      #[cfg(feature = "proxy-protocol")]
+      Protocol::ProxyHttp1 => {
+        let Peer::Tcp(proxy) = peer else {
+          return;
+        };
+        let header = {
+          let read = std::pin::pin!(compio::time::timeout(
+            self.settings.proxy_read_timeout,
+            crate::proxy_protocol::read_proxy_protocol(&mut stream),
+          ));
+          let cancelled = std::pin::pin!(cancel.cancelled());
+          match futures_util::future::select(cancelled, read).await {
+            Either::Left(_) => return,
+            Either::Right((Ok(Ok(header)), _)) => header,
+            Either::Right((Ok(Err(err)), _)) => {
+              tracing::warn!("invalid PROXY protocol header from {proxy}: {err}");
+              return;
+            }
+            Either::Right((Err(_), _)) => {
+              tracing::warn!("PROXY protocol header from {proxy} timed out");
+              return;
+            }
+          }
+        };
+        let peer = Peer::Proxy {
+          header: Box::new(header),
+          proxy,
+        };
+        let io = Leased::new(HyperStream::new_plain(stream).compat(), permit);
+        serve_http(io, Wire::Http1, peer, None, &self.router, &self.settings).await
+      }
+    };
+    if let Err(err) = result {
+      tracing::debug!("connection failed: {err}");
+    }
+  }
+
+  async fn plain<S>(
+    &self,
+    stream: S,
+    wire: Wire,
+    peer: Peer,
+    permit: Option<OwnedSemaphorePermit>,
+  ) -> io::Result<()>
+  where
+    S: Splittable + AsyncRead + AsyncWrite + 'static,
+    S::ReadHalf: AsyncRead + Unpin,
+    S::WriteHalf: AsyncWrite + Unpin,
+  {
+    let io = Leased::new(HyperStream::new_plain(stream).compat(), permit);
+    self.served(io, wire, peer).await
+  }
+
+  /// Serves cleartext HTTP on a connection already adapted to Tokio's I/O traits.
+  async fn served<S>(&self, io: S, wire: Wire, peer: Peer) -> io::Result<()>
+  where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
+  {
+    #[cfg(feature = "signals")]
+    let label = peer.signal_label();
+    #[cfg(feature = "signals")]
+    if let Some(label) = &label {
+      signal_tx::emit_connection_opened(label, false, None).await;
+    }
+    let result = serve_http(io, wire, peer, None, &self.router, &self.settings).await;
+    #[cfg(feature = "signals")]
+    if let Some(label) = &label {
+      signal_tx::emit_connection_closed(label, false, None).await;
+    }
+    result
+  }
+
+  #[cfg(feature = "tls")]
+  async fn tls<S>(
+    &self,
+    stream: S,
+    peer: Peer,
+    permit: Option<OwnedSemaphorePermit>,
+    cancel: &CancellationToken,
+  ) -> io::Result<()>
+  where
+    S: Splittable + AsyncRead + AsyncWrite + 'static,
+    S::ReadHalf: AsyncRead + Unpin,
+    S::WriteHalf: AsyncWrite + Unpin,
+  {
+    let Some(acceptor) = &self.acceptor else {
+      return Ok(());
+    };
+    let timeout = self.settings.tls_handshake_timeout;
+    let handshake = std::pin::pin!(compio::time::timeout(timeout, acceptor.accept(stream)));
+    let cancelled = std::pin::pin!(cancel.cancelled());
+    let stream = match futures_util::future::select(cancelled, handshake).await {
+      Either::Left(_) => return Ok(()),
+      Either::Right((Ok(Ok(stream)), _)) => stream,
+      Either::Right((Ok(Err(err)), _)) => {
+        tracing::debug!("TLS handshake failed: {err}");
+        return Ok(());
+      }
+      Either::Right((Err(_), _)) => {
+        tracing::warn!("TLS handshake timed out after {timeout:?}");
+        return Ok(());
+      }
+    };
+    let alpn = stream
+      .negotiated_alpn()
+      .map(|alpn| bytes::Bytes::copy_from_slice(&alpn));
+    let wire = Wire::from_alpn(alpn.as_deref());
+    let tls = tako_rs_core::conn_info::TlsInfo {
+      alpn,
+      sni: None,
+      version: None,
+    };
+
+    #[cfg(feature = "signals")]
+    let label = peer.signal_label();
+    #[cfg(feature = "signals")]
+    if let Some(label) = &label {
+      signal_tx::emit_connection_opened(label, true, None).await;
+    }
+    let io = Leased::new(HyperStream::new_tls(stream).compat(), permit);
+    let result = serve_http(io, wire, peer, Some(tls), &self.router, &self.settings).await;
+    #[cfg(feature = "signals")]
+    if let Some(label) = &label {
+      signal_tx::emit_connection_closed(label, true, None).await;
+    }
+    result
+  }
+}

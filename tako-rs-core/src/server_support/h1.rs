@@ -12,7 +12,6 @@ use std::time::Duration;
 use bytes::BufMut;
 use bytes::BytesMut;
 use http::StatusCode;
-use http::header::DATE;
 use http_body::Body;
 use tako_rs_proto::h1;
 use tako_rs_proto::h1::BodyDecoder;
@@ -26,6 +25,7 @@ use super::Graceful;
 use super::ShutdownSignal;
 use super::UpgradeRegistry;
 use super::wire::Idle;
+use super::wire::Linger;
 use super::wire::POLL_BUDGET;
 use super::wire::PollDate;
 use super::wire::poll_read;
@@ -46,6 +46,8 @@ use upload::Upload;
 const RESPONSE_BUFFER: usize = 256 << 10;
 /// Pipelined requests answered before their responses are written.
 const PIPELINE_BATCH: usize = 64;
+/// A `content-length` body up to this size that is already buffered goes to the handler whole.
+const WHOLE_BODY: u64 = 64 << 10;
 
 /// HTTP/1.1 settings of [`super::serve_connection`].
 #[derive(Clone)]
@@ -124,6 +126,7 @@ struct Driver<S, M, F> {
   input: Input,
   /// No request is started after the one in flight.
   closing: bool,
+  linger: Linger,
   date: PollDate,
   idle: Option<Idle>,
 }
@@ -148,6 +151,7 @@ where
       upload: Upload::Done,
       input: Input::Wanted,
       closing: false,
+      linger: Linger::default(),
       date: PollDate::default(),
       idle: options.idle_timeout.map(Idle::new),
     }
@@ -218,22 +222,27 @@ where
       keep_alive: self.keep_alive && head.keep_alive,
     };
     let upgrade = head.upgrade;
-    let body = if head.framing == h1::Framing::None {
-      TakoBody::empty()
-    } else {
-      if head.expect_continue {
-        self
-          .output
-          .buf()
-          .put_slice(b"HTTP/1.1 100 Continue\r\n\r\n");
+    let body = match head.framing {
+      h1::Framing::None => TakoBody::empty(),
+      // A body that came in with its head needs neither a channel nor a `100 Continue`.
+      h1::Framing::Length(len) if len <= WHOLE_BODY && self.read.len() as u64 >= len => {
+        TakoBody::from(self.read.split_to(len as usize).freeze())
       }
-      let (sender, body) = TakoBody::channel();
-      self.upload = Upload::Feeding {
-        decoder: BodyDecoder::new(head.framing, self.limits),
-        sender,
-        queued: 0,
-      };
-      body
+      framing => {
+        if head.expect_continue {
+          self
+            .output
+            .buf()
+            .put_slice(b"HTTP/1.1 100 Continue\r\n\r\n");
+        }
+        let (sender, body) = TakoBody::channel();
+        self.upload = Upload::Feeding {
+          decoder: BodyDecoder::new(framing, self.limits),
+          sender,
+          queued: 0,
+        };
+        body
+      }
     };
     let Some(mut request) = request::build(&head, body) else {
       self.upload = Upload::Done;
@@ -323,12 +332,14 @@ where
       }
       exchange.upgrade = None;
     }
-    let date = (!parts.headers.contains_key(DATE)).then(|| self.date.get());
     let exact = body.size_hint().exact();
-    let (mut encoder, keep_alive) =
-      exchange
-        .meta
-        .head(self.output.buf(), parts.status, &parts.headers, exact, date);
+    let (mut encoder, keep_alive) = exchange.meta.head(
+      self.output.buf(),
+      parts.status,
+      &parts.headers,
+      exact,
+      &mut self.date,
+    );
     exchange.meta.keep_alive = keep_alive && !exchange.upgrading;
     // Once written, the map serves a later request or response on this thread.
     crate::recycle::recycle_headers(parts.headers);
@@ -340,8 +351,14 @@ where
       exchange.phase = Phase::Body(body, encoder);
       return;
     }
-    let data = body.into_full_bytes().unwrap_or_default();
-    let complete = self.output.body(&mut encoder, data) && self.output.end_body(encoder, None);
+    let written = match body.into_owned() {
+      Ok(data) => self.output.body_owned(&mut encoder, data),
+      Err(body) => {
+        let data = body.into_full_bytes().unwrap_or_default();
+        self.output.body(&mut encoder, data)
+      }
+    };
+    let complete = written && self.output.end_body(encoder, None);
     exchange.meta.keep_alive &= complete;
     exchange.phase = Phase::Sent;
   }
@@ -466,8 +483,7 @@ where
         && this.exchange.is_none()
         && (this.closing || this.input == Input::Closed)
       {
-        // A failed shutdown changes nothing: every response is already written.
-        return Pin::new(io).poll_shutdown(cx).map(|_| Ok(()));
+        return this.linger.poll(io, cx);
       }
       if this.input == Input::Wanted
         && let Poll::Ready(result) = poll_read(io, cx, &mut this.read)

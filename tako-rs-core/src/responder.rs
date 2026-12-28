@@ -24,7 +24,6 @@ use http::HeaderMap;
 use http::StatusCode;
 use http::header::HeaderName;
 use http::header::HeaderValue;
-use http_body_util::Full;
 
 use crate::body::TakoBody;
 use crate::types::Response;
@@ -117,7 +116,7 @@ impl Responder for Bytes {
 
 impl Responder for Vec<u8> {
   fn into_response(self) -> Response {
-    Bytes::from(self).into_response()
+    content_response(TakoBody::from(self), "application/octet-stream")
   }
 }
 
@@ -134,7 +133,7 @@ impl Responder for serde_json::Value {
   fn into_response(self) -> Response {
     match serde_json::to_vec(&self) {
       Ok(buf) => {
-        let mut res = new_response(TakoBody::full(Full::from(Bytes::from(buf))));
+        let mut res = new_response(TakoBody::from(buf));
         res.headers_mut().insert(
           http::header::CONTENT_TYPE,
           HeaderValue::from_static(mime::APPLICATION_JSON.as_ref()),

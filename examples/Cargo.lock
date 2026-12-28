@@ -810,15 +810,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "crc32c"
-version = "0.6.9"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7f132a176423ee852e8f0a35d43088d1850966b50745be818a88b76f64b1c6cb"
-dependencies = [
- "rustc_version",
-]
-
-[[package]]
 name = "crossbeam-queue"
 version = "0.3.14"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3498,7 +3489,6 @@ dependencies = [
  "tako-rs-macros",
  "tako-rs-plugins",
  "tako-rs-server",
- "tako-rs-streams",
 ]
 
 [[package]]
@@ -3523,6 +3513,7 @@ dependencies = [
  "mime",
  "mime_guess",
  "parking_lot",
+ "percent-encoding",
  "pin-project-lite",
  "prost",
  "prost-types",
@@ -3635,7 +3626,6 @@ dependencies = [
  "bytes",
  "compio",
  "core_affinity",
- "crc32c",
  "cyper-core",
  "futures-util",
  "h3",
@@ -3651,31 +3641,9 @@ dependencies = [
  "send_wrapper",
  "socket2",
  "tako-rs-core",
+ "tako-rs-proto",
  "tokio",
  "tokio-rustls",
- "tokio-util",
- "tracing",
-]
-
-[[package]]
-name = "tako-rs-streams"
-version = "2.8.1"
-dependencies = [
- "anyhow",
- "bytes",
- "compio",
- "futures-util",
- "http",
- "http-body",
- "http-body-util",
- "httpdate",
- "mime_guess",
- "percent-encoding",
- "pin-project-lite",
- "scc",
- "send_wrapper",
- "tako-rs-core",
- "tokio",
  "tokio-util",
  "tracing",
 ]

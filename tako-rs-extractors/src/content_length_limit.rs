@@ -5,6 +5,7 @@ use http_body_util::Limited;
 use tako_rs_core::body::TakoBody;
 use tako_rs_core::extractors::Entries;
 use tako_rs_core::extractors::FromRequest;
+use tako_rs_core::extractors::Ready;
 use tako_rs_core::responder::Responder;
 use tako_rs_core::types::Request;
 
@@ -65,6 +66,7 @@ where
 {
   type Error = ContentLengthLimitError<T::Error>;
   const ENTRIES: Entries = <T as FromRequest<'a>>::ENTRIES;
+  const READY: Ready = <T as FromRequest<'a>>::READY;
 
   fn from_request(
     req: &'a mut Request,

@@ -4,7 +4,7 @@ description: Server-Sent Events, WebSocket, ranged file streaming, and WebTransp
 category: guide
 since: 2.0.0
 status: stable
-crate: tako-rs-streams
+crate: tako-rs-core
 features: [file-stream]
 ---
 
@@ -12,8 +12,8 @@ features: [file-stream]
 
 Tako's streaming surface covers Server-Sent Events, WebSocket,
 file streaming with range / conditional GET, and WebTransport over
-HTTP/3. All four live in the `tako-rs-streams` crate and are re-exported
-under `tako::*`.
+HTTP/3. SSE, WebSocket and file streaming live in `tako-rs-core`, WebTransport
+in `tako-rs-server`; all four are re-exported under `tako::*`.
 
 ## Server-Sent Events
 

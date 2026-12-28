@@ -34,6 +34,7 @@ use http::request::Parts;
 use tako_rs_core::extractors::Entries;
 use tako_rs_core::extractors::FromRequest;
 use tako_rs_core::extractors::FromRequestParts;
+use tako_rs_core::extractors::Ready;
 use tako_rs_core::responder::Responder;
 use tako_rs_core::types::Request;
 use tako_rs_core::types::Response;
@@ -172,6 +173,7 @@ impl Responder for CookieJar {
 impl<'a> FromRequest<'a> for CookieJar {
   type Error = Infallible;
   const ENTRIES: Entries = Entries::NONE;
+  const READY: Ready = Ready::Always;
 
   fn from_request(
     req: &'a mut Request,
@@ -183,6 +185,7 @@ impl<'a> FromRequest<'a> for CookieJar {
 impl<'a> FromRequestParts<'a> for CookieJar {
   type Error = Infallible;
   const ENTRIES: Entries = Entries::NONE;
+  const READY: Ready = Ready::Always;
 
   fn from_request_parts(
     parts: &'a mut Parts,

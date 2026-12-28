@@ -1382,7 +1382,6 @@ dependencies = [
  "tako-rs-extractors",
  "tako-rs-plugins",
  "tako-rs-server",
- "tako-rs-streams",
  "tokio",
 ]
 
@@ -1406,6 +1405,7 @@ dependencies = [
  "mime",
  "mime_guess",
  "parking_lot",
+ "percent-encoding",
  "pin-project-lite",
  "prost",
  "prost-types",
@@ -1490,26 +1490,6 @@ dependencies = [
  "http-body",
  "hyper",
  "hyper-util",
- "pin-project-lite",
- "tako-rs-core",
- "tokio",
- "tokio-util",
- "tracing",
-]
-
-[[package]]
-name = "tako-rs-streams"
-version = "2.7.2"
-dependencies = [
- "anyhow",
- "bytes",
- "futures-util",
- "http",
- "http-body",
- "http-body-util",
- "httpdate",
- "mime_guess",
- "percent-encoding",
  "pin-project-lite",
  "tako-rs-core",
  "tokio",

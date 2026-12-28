@@ -20,6 +20,7 @@ use tako_rs_core::server_support::H2Options;
 use tako_rs_core::server_support::Http;
 use tako_rs_core::server_support::ShutdownSignal;
 use tako_rs_core::server_support::UpgradeRegistry;
+use tako_rs_core::server_support::UpgradeSupervisor;
 use tako_rs_core::server_support::connection_router;
 use tako_rs_core::server_support::respond;
 use tako_rs_core::server_support::serve_connection;
@@ -28,9 +29,6 @@ use tokio::io::AsyncRead;
 use tokio::io::AsyncWrite;
 
 use crate::ServerConfig;
-use crate::h1_settings::h1_options;
-#[cfg(feature = "http2")]
-use crate::h2_settings::h2_options;
 #[cfg(feature = "proxy-protocol")]
 use crate::proxy_protocol::ProxyHeader;
 
@@ -191,11 +189,13 @@ impl Annotation {
   }
 }
 
-/// What one listener serves: the router, its protocol, and the `Alt-Svc` its TLS responses carry.
+/// What one HTTP listener serves: the router, its protocol, the `Alt-Svc` its TLS responses
+/// carry, and the supervisor of its upgraded connections.
 pub(crate) struct Service {
   pub(crate) router: Arc<Router>,
   pub(crate) protocol: Protocol,
   pub(crate) alt_svc: Option<http::HeaderValue>,
+  pub(crate) upgrades: UpgradeSupervisor,
 }
 
 /// Per-connection settings, copied out of [`ServerConfig`] once per listener.
@@ -215,17 +215,42 @@ pub(crate) struct Settings {
 }
 
 impl Settings {
-  pub(crate) fn new(config: &ServerConfig, upgrades: UpgradeRegistry) -> Self {
+  /// Settings from `config`; upgraded connections register with `upgrades`.
+  pub(crate) fn new(
+    config: &ServerConfig,
+    upgrades: UpgradeRegistry,
+    alt_svc: Option<http::HeaderValue>,
+  ) -> Self {
+    let idle_timeout = config
+      .header_read_timeout
+      .filter(|timeout| !timeout.is_zero());
     Self {
-      h1: h1_options(config, Some(upgrades)),
+      h1: H1Options {
+        keep_alive: config.keep_alive,
+        idle_timeout,
+        upgrades: Some(upgrades),
+        ..H1Options::default()
+      },
       #[cfg(feature = "http2")]
-      h2: h2_options(config),
+      h2: {
+        let mut h2 = H2Options {
+          stream_buffer: config.h2_max_send_buf_size,
+          keep_alive: config
+            .h2_keep_alive_interval
+            .filter(|interval| !interval.is_zero()),
+          idle_timeout,
+          ..H2Options::default()
+        };
+        h2.engine.max_concurrent_streams = config.h2_max_concurrent_streams;
+        h2.engine.max_header_list_size = config.h2_max_header_list_size;
+        h2
+      },
       stopping: Arc::default(),
       #[cfg(feature = "proxy-protocol")]
       proxy_read_timeout: config.proxy_read_timeout,
       #[cfg(feature = "tls")]
       tls_handshake_timeout: config.tls_handshake_timeout,
-      alt_svc: None,
+      alt_svc,
     }
   }
 }

@@ -66,7 +66,6 @@ PUBLISH_ORDER=(
   "tako-rs-core"       # tako-rs-macros
   "tako-rs-extractors" # tako-rs-core
   "tako-rs-server"     # tako-rs-core
-  "tako-rs-streams"    # tako-rs-core
   "tako-rs-plugins"    # tako-rs-core, tako-rs-extractors
   "tako-rs"            # umbrella — last
 )

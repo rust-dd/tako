@@ -7,6 +7,7 @@ use http::request::Parts;
 use crate::extractors::Entries;
 use crate::extractors::FromRequest;
 use crate::extractors::FromRequestParts;
+use crate::extractors::Ready;
 use crate::responder::Responder;
 use crate::types::Request;
 
@@ -165,6 +166,7 @@ impl Range {
 impl<'a> FromRequest<'a> for Option<Range> {
   type Error = RangeError;
   const ENTRIES: Entries = Entries::NONE;
+  const READY: Ready = Ready::Always;
 
   fn from_request(
     req: &'a mut Request,
@@ -176,6 +178,7 @@ impl<'a> FromRequest<'a> for Option<Range> {
 impl<'a> FromRequestParts<'a> for Option<Range> {
   type Error = RangeError;
   const ENTRIES: Entries = Entries::NONE;
+  const READY: Ready = Ready::Always;
 
   fn from_request_parts(
     parts: &'a mut Parts,

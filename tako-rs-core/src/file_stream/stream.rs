@@ -9,16 +9,16 @@ use futures_util::TryStreamExt;
 use http::StatusCode;
 use http::header;
 use http_body::Frame;
-use tako_rs_core::body::TakoBody;
-use tako_rs_core::responder::Responder;
-use tako_rs_core::types::BoxError;
-use tako_rs_core::types::Response;
 
+use crate::body::TakoBody;
 use crate::file_io::FileByteStream;
 use crate::file_io::OpenFile;
 use crate::file_io::date::format_http_date;
 use crate::file_io::etag::weak_etag_from_metadata;
 use crate::file_io::range::unsatisfiable;
+use crate::responder::Responder;
+use crate::types::BoxError;
+use crate::types::Response;
 
 /// A byte stream response with optional download metadata. With `compio`, poll and drop a
 /// disk-backed stream on the thread that opened the file.

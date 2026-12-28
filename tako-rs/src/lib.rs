@@ -139,10 +139,10 @@ pub mod server {
 }
 #[cfg(feature = "file-stream")]
 #[cfg_attr(docsrs, doc(cfg(feature = "file-stream")))]
-pub use tako_rs_streams::file_stream;
+pub use tako_rs_core::file_stream;
 #[cfg(feature = "sse")]
-pub use tako_rs_streams::sse;
-pub use tako_rs_streams::r#static;
+pub use tako_rs_core::sse;
+pub use tako_rs_core::r#static;
 
 /// W3C WebTransport sessions on the HTTP/3 server, on either runtime.
 #[cfg(feature = "webtransport")]
@@ -157,6 +157,7 @@ pub mod extractors {
   pub use tako_rs_core::extractors::FromRequest;
   pub use tako_rs_core::extractors::FromRequestParts;
   pub use tako_rs_core::extractors::FromRequestViaParts;
+  pub use tako_rs_core::extractors::Ready;
   pub use tako_rs_core::extractors::body;
   pub use tako_rs_core::extractors::json;
   pub use tako_rs_core::extractors::params;
@@ -277,6 +278,7 @@ pub mod prelude {
   pub use tako_rs_core::extractors::FromRequest;
   pub use tako_rs_core::extractors::FromRequestParts;
   pub use tako_rs_core::extractors::FromRequestViaParts;
+  pub use tako_rs_core::extractors::Ready;
   pub use tako_rs_core::extractors::json::Json;
   pub use tako_rs_core::extractors::params::Params;
   pub use tako_rs_core::middleware::IntoMiddleware;

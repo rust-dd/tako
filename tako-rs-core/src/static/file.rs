@@ -2,12 +2,12 @@ use std::path::PathBuf;
 
 use http::HeaderValue;
 use http::StatusCode;
-use tako_rs_core::responder::Responder;
-use tako_rs_core::types::Request;
-use tako_rs_core::types::Response;
 
 use crate::file_io::OpenFile;
 use crate::file_io::response;
+use crate::responder::Responder;
+use crate::types::Request;
+use crate::types::Response;
 
 /// One file with cache validators and byte ranges, served whatever the request path.
 #[doc(alias = "serve_file")]
