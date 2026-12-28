@@ -240,6 +240,32 @@ CSRF — keep their persistence behind the `tako_rs_plugins::stores` traits. The
 in-process default is backed by `scc::HashMap`; companion crates can implement
 the same traits to swap in Redis or Postgres without touching handler code.
 
+A store that answers wrongly under load lets two requests share a session or a
+quota, which the tests of an application rarely show. `tako::stores::contract` has
+the checks for it: each function runs a store through its operations, several at the
+same time, and panics at the first promise it breaks.
+
+```rust
+use tako::stores::contract;
+
+#[tokio::test]
+async fn sessions_in_redis_keep_the_contract() {
+  let store = RedisSessions::connect("redis://127.0.0.1").await.unwrap();
+  contract::session_store(&store).await;
+}
+```
+
+| Function | Checks |
+|---|---|
+| `session_store` | that a write applies only to the current version, in one step, and that versions never repeat |
+| `idempotency_store` | that a key has one owner at a time, and that a stored response comes back unchanged |
+| `rate_limit_store` | that requests at the same time get the whole quota and no more, and that a refusal is free |
+| `csrf_token_store` | that a token belongs to one session, and that a single use is a single one |
+
+All of them also check that expired entries are gone and that keys are compared
+exactly: a database column that ignores case or trailing spaces fails. They use new
+random keys, so the database may hold other data, and take a few seconds.
+
 ## Catalog
 
 All of the following ship in `tako-rs-plugins` and are re-exported under

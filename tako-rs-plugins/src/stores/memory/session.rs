@@ -109,13 +109,8 @@ impl SessionStore for MemorySessionStore {
   }
 
   async fn remove(&self, id: &str, version: &str) -> StoreResult<bool> {
-    Ok(
-      self
-        .inner
-        .entries
-        .remove_if_sync(id, |entry| entry.session.version == version)
-        .is_some(),
-    )
+    let removed = (self.inner.entries).remove_if_sync(id, |entry| entry.is_live_at(version));
+    Ok(removed.is_some())
   }
 
   async fn sweep(&self) -> StoreResult<()> {
