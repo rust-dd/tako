@@ -311,6 +311,13 @@ other listener; with `thread_per_core`, limits hold per worker.
   way; the listener ends only when its socket is gone.
 - On shutdown the listener stops accepting and gives running handlers
   `drain_timeout` to finish, then drops them with a warning.
+- A handler that waits for its client's next message does not notice the shutdown.
+  Give the server a [`DrainSignal`](/docs/v3/server#starting-and-stopping) and the
+  handler a clone, and wait for `begun()` beside the next read, so that the handler can
+  say goodbye and return.
+- An error that a TCP or Unix handler returns is logged as an error, unless it says
+  that the client left, such as `ConnectionReset`, `BrokenPipe` or `UnexpectedEof`.
+  Those are logged at the debug level. A panic ends only its own connection.
 
 ```rust
 use std::io;

@@ -45,7 +45,7 @@ where
       None
     }
     Err(_) => {
-      tracing::warn!("TLS handshake timed out after {timeout:?}");
+      tracing::debug!("TLS handshake timed out after {timeout:?}");
       None
     }
   }

@@ -23,7 +23,7 @@ pub(crate) fn bind_listener(path: &Path) -> io::Result<UnixListener> {
     .open(lock_path)?;
   match lock.try_lock() {
     Ok(()) => {}
-    Err(TryLockError::WouldBlock) => return Err(in_use(path)),
+    Err(TryLockError::WouldBlock) => return Err(in_use()),
     Err(TryLockError::Error(error)) => return Err(error),
   }
   cleanup_stale_socket(path)?;
@@ -68,20 +68,17 @@ fn existing_socket(path: &Path) -> io::Result<bool> {
   if !meta.file_type().is_socket() {
     return Err(io::Error::new(
       io::ErrorKind::AlreadyExists,
-      format!(
-        "{} exists but is not a unix socket; refusing to remove",
-        path.display()
-      ),
+      "the file there is not a unix socket",
     ));
   }
   Ok(true)
 }
 
 /// The error for a socket path that another process still serves.
-fn in_use(path: &Path) -> io::Error {
+fn in_use() -> io::Error {
   io::Error::new(
     io::ErrorKind::AddrInUse,
-    format!("Unix socket {} is already in use", path.display()),
+    "the socket there is already in use",
   )
 }
 
@@ -105,6 +102,6 @@ fn cleanup_stale_socket(path: &Path) -> io::Result<()> {
   probe.set_nonblocking(true)?;
   match probe.connect(path) {
     Err(error) if error.kind() == io::ErrorKind::ConnectionRefused => remove_stale(path),
-    _ => Err(in_use(path)),
+    _ => Err(in_use()),
   }
 }

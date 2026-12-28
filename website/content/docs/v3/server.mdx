@@ -171,6 +171,17 @@ TCP address, and `RawUnix` needs a Unix one; a mismatch is an error from `start`
 HTTP requests that arrive on a Unix socket carry a `tako::server::UnixPeerAddr`
 extension with the peer's path.
 
+An address that cannot be used is an error from `start` that names it, such as
+`cannot listen on 0.0.0.0:80: Permission denied (os error 13)`.
+
+A thread-per-core server with several workers can take a TCP or UDP port that another
+such server already serves, since its workers share the port in the same way. The
+kernel then sends connections to either server. A restart
+[can use that](/docs/v3/deployment#http3-with-several-processes), but it also happens
+when you forget that the server already runs in another terminal. A debug build
+therefore tries to connect to the port before it starts, and warns when somebody
+answers. A release build does not try.
+
 ### Socket activation
 
 With the `socket-activation` feature, `tako::socket_activation::ListenFds` takes

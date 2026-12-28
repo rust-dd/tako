@@ -77,6 +77,11 @@ where
   .await
   .is_err()
   {
+    tracing::warn!(
+      "{local}: drain timeout ({:?}) exceeded, dropping {} datagram handlers",
+      config.drain_timeout,
+      tasks.len()
+    );
     tasks.shutdown().await;
   }
 
@@ -177,6 +182,11 @@ where
   .await
   .is_err()
   {
+    tracing::warn!(
+      "{local}: drain timeout ({:?}) exceeded, dropping {} datagram handlers",
+      config.drain_timeout,
+      tasks.len()
+    );
     for task in tasks {
       task.cancel().await;
     }
