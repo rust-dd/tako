@@ -17,6 +17,7 @@ pub mod opentelemetry_backend {
   use opentelemetry::metrics::Histogram;
   use opentelemetry::metrics::Meter;
   use tako_rs_core::Method;
+  use tako_rs_core::budget::MemoryPool;
   use tako_rs_core::router::Completed;
   use tako_rs_core::router::EndedStream;
   use tako_rs_core::signals::Signal;
@@ -68,6 +69,7 @@ pub mod opentelemetry_backend {
         .i64_observable_gauge("tako_http_response_streams_in_progress")
         .with_callback(move |gauge| gauge.observe(streaming.streams(), &[]))
         .build();
+      export_budget(&meter);
       let streams = (meter.f64_histogram("tako_http_response_stream_duration_seconds"))
         .with_unit("s")
         .with_boundaries(DEFAULT_JOB_BUCKETS_SEC.to_vec())
@@ -137,6 +139,21 @@ pub mod opentelemetry_backend {
     meter
       .u64_observable_counter("tako_requests_flush")
       .with_callback(move |_| flush())
+      .build();
+  }
+
+  /// Reads [`MemoryPool::process`] on each export.
+  fn export_budget(meter: &Meter) {
+    (meter.u64_observable_gauge("tako_memory_budget_held_bytes"))
+      .with_unit("By")
+      .with_callback(|gauge| gauge.observe(MemoryPool::process().held() as u64, &[]))
+      .build();
+    (meter.u64_observable_gauge("tako_memory_budget_limit_bytes"))
+      .with_unit("By")
+      .with_callback(|gauge| gauge.observe(MemoryPool::process().limit() as u64, &[]))
+      .build();
+    (meter.u64_observable_counter("tako_memory_budget_refusals_total"))
+      .with_callback(|counter| counter.observe(MemoryPool::process().refused(), &[]))
       .build();
   }
 

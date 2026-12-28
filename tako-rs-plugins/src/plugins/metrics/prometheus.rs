@@ -1,3 +1,4 @@
+mod budget;
 mod jobs;
 mod requests;
 
@@ -28,6 +29,7 @@ pub mod prometheus_backend {
   use tako_rs_core::signals::Signal;
 
   use super::super::recorder::transport_label;
+  use super::budget::Budget;
   use super::requests::Requests;
   use crate::plugins::metrics::DEFAULT_LATENCY_BUCKETS_SEC;
   use crate::plugins::metrics::MetricsBackend;
@@ -83,6 +85,7 @@ pub mod prometheus_backend {
       .expect("failed to create connections_closed_total metric");
 
       register_metric(&registry, &requests, "http_requests");
+      register_metric(&registry, &Budget::new(), "memory_budget");
       register_metric(
         &registry,
         &connections_opened_total,
