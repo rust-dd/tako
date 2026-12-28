@@ -114,6 +114,9 @@ port; on Linux the kernel spreads datagrams across them by sender address. On
 Windows the workers read from one shared socket, and with Compio one worker reads
 them all.
 
+On a `[::]` address the socket gives an IPv4 sender as `::ffff:203.0.113.9`, the
+form that a reply needs. Compare `peer.ip().to_canonical()` with IPv4 addresses.
+
 ## Unix domain sockets
 
 Unix sockets give you local, file-backed IPC without binding a TCP port — ideal

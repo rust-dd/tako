@@ -60,7 +60,7 @@ blocks until Ctrl+C or SIGTERM and then drains. See
 <RustExample path="examples/hello-world/src/main.rs" />
 
 Tako parses HTTP/1.1 itself. Pipelined requests are answered in order, and their
-responses go out in one write. A request head is answered with `400` and the
+responses go out together, about 24 KiB at a time. A request head is answered with `400` and the
 connection closes when it carries both `Content-Length` and `Transfer-Encoding`,
 two different lengths, `chunked` anywhere but as the last coding, or more than
 one `Host`; a transfer coding other than `chunked` gets `501`. The

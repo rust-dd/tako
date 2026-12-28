@@ -28,6 +28,7 @@ pub mod time;
 pub mod types;
 pub mod upgrade;
 
+mod cache;
 mod file_io;
 mod local_arc;
 mod recycle;

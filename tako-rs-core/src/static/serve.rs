@@ -1,19 +1,36 @@
+use std::borrow::Cow;
 use std::sync::Arc;
 
 use http::HeaderMap;
 use http::StatusCode;
 use http::header;
+use http::request::Parts;
 
-use super::cache::Entry;
-use super::cache::FileCache;
-use super::cache::Slot;
+use super::cache::Held;
 use super::dir::ServeDir;
+use super::entry::Entry;
+use super::entry::Located;
+use super::entry::Slot;
 use crate::file_io::OpenFile;
+use crate::file_io::page_cache;
 use crate::file_io::response;
 use crate::file_io::response::Contents;
 use crate::responder::Responder;
 use crate::types::Request;
 use crate::types::Response;
+
+/// Where the cache keeps the fallback; `valid_relative` lets no request ask for it.
+const FALLBACK: &str = ".";
+
+/// The sidecar encodings a client takes, most preferred first.
+type Preferred = [(&'static str, f32); 2];
+
+enum Loaded {
+  /// With the file to answer from, if it is open already.
+  Entry(Arc<Held>, Option<OpenFile>),
+  /// The path leads nowhere, and the cache has the fallback.
+  Fallback,
+}
 
 impl ServeDir {
   /// Serves GET and HEAD, percent-decoding the path before checking it; other methods get 405.
@@ -29,87 +46,166 @@ impl ServeDir {
     if !relative.is_empty() && !self.config.valid_relative(relative) {
       return StatusCode::NOT_FOUND.into_response();
     }
+    let relative = &*single_slashes(relative);
     let preferred = self.preferred(&parts.headers);
-
-    if let Some(cache) = &self.config.cache
-      && let Some(entry) = cache.get(relative)
+    let held = self.kept(relative, &preferred);
+    if let Some(held) = &held
+      && let Some(response) = self.memory_response(held, &preferred, &parts)
     {
-      if let Some(response) = self.respond(&entry, &preferred, &parts, true).await {
+      return response;
+    }
+    self
+      .find(relative, held, &preferred, &parts)
+      .await
+      .unwrap_or_else(|| StatusCode::NOT_FOUND.into_response())
+  }
+
+  /// What the cache has for `key`, unless the disk has changed since.
+  fn kept(&self, key: &str, preferred: &Preferred) -> Option<Arc<Held>> {
+    let held = self.config.cache.get(key)?;
+    let entry = held.entry();
+    let (slot, encoding) = entry.pick(preferred);
+    let link = entry.link.as_ref().filter(|_| encoding.is_some());
+    let fresh = link.is_none_or(Located::is_same_file)
+      && match &entry.slots[slot] {
+        Slot::Memory(variant) => variant.at.is_unchanged(),
+        // Seen when it is opened.
+        _ => true,
+      };
+    if !fresh {
+      self.config.cache.remove(&held);
+      return None;
+    }
+    Some(held)
+  }
+
+  /// The way without waiting, which is why it is no part of `find`: most requests take it.
+  fn memory_response(&self, held: &Held, preferred: &Preferred, parts: &Parts) -> Option<Response> {
+    let (slot, encoding) = held.entry().pick(preferred);
+    let (bytes, meta) = held.contents(slot)?;
+    let contents = Contents::Memory(bytes.clone());
+    let response = response::respond(
+      meta,
+      contents,
+      encoding,
+      self.varies(),
+      self.config.cache_control.as_ref(),
+      parts,
+    );
+    Some(response.unwrap_or_else(failed))
+  }
+
+  /// `None` if the path of the entry now leads to another file, or to none.
+  async fn disk_response(
+    &self,
+    held: &Held,
+    file: Option<OpenFile>,
+    preferred: &Preferred,
+    parts: &Parts,
+  ) -> Option<Response> {
+    let entry = held.entry();
+    let (slot, encoding) = entry.pick(preferred);
+    let Slot::Disk(at) = &entry.slots[slot] else {
+      return None;
+    };
+    let file = match file {
+      Some(file) => file,
+      None => OpenFile::open_static(&at.path).await?,
+    };
+    if !file.stamp.same_file(&at.stamp) {
+      return None;
+    }
+    let response = response::serve(
+      file,
+      &entry.name,
+      encoding,
+      self.varies(),
+      self.config.cache_control.as_ref(),
+      parts,
+    );
+    Some(response.unwrap_or_else(failed))
+  }
+
+  async fn find(
+    &self,
+    relative: &str,
+    held: Option<Arc<Held>>,
+    preferred: &Preferred,
+    parts: &Parts,
+  ) -> Option<Response> {
+    if let Some(held) = held {
+      if let Some(response) = self.disk_response(&held, None, preferred, parts).await {
+        return Some(response);
+      }
+      self.config.cache.remove(&held);
+    }
+    if page_cache::known_missing(&self.config.base.join(relative)) {
+      self.config.fallback.as_ref()?;
+      if let Some(response) = self.fallback(preferred, parts).await {
+        return Some(response);
+      }
+    }
+    // Again when a file was replaced right after it was found.
+    for _ in 0..3 {
+      let response = match self.load(relative, preferred).await? {
+        Loaded::Fallback => self.fallback(preferred, parts).await,
+        Loaded::Entry(held, file) => match self.memory_response(&held, preferred, parts) {
+          None => self.disk_response(&held, file, preferred, parts).await,
+          response => response,
+        },
+      };
+      if response.is_some() {
         return response;
       }
-      cache.remove(relative);
     }
-    match self.load(relative).await {
-      Some(entry) => self
-        .respond(&entry, &preferred, &parts, false)
-        .await
-        .unwrap_or_else(|| StatusCode::NOT_FOUND.into_response()),
-      None => StatusCode::NOT_FOUND.into_response(),
-    }
+    None
   }
 
-  /// `None` when a cached entry no longer matches the disk.
-  async fn respond(
-    &self,
-    entry: &Entry,
-    preferred: &[(&'static str, f32); 2],
-    parts: &http::request::Parts,
-    cached: bool,
-  ) -> Option<Response> {
-    let (slot, encoding) = entry.pick(preferred);
-    let vary = self.config.precompressed.brotli || self.config.precompressed.gzip;
-    let cache_control = self.config.cache_control.as_ref();
-    let result = match slot {
-      Slot::Memory(variant) => {
-        if cached && !variant.is_fresh() {
-          return None;
-        }
-        let contents = Contents::Memory(variant.bytes.clone());
-        response::respond(
-          &variant.meta,
-          contents,
-          encoding,
-          vary,
-          cache_control,
-          parts,
-        )
-        .await
-      }
-      Slot::Disk(path) => {
-        let Some(file) = OpenFile::open_static(path.clone()).await else {
-          return (!cached).then(|| StatusCode::NOT_FOUND.into_response());
-        };
-        response::serve(file, &entry.original, encoding, vary, cache_control, parts).await
-      }
-      Slot::Missing => return (!cached).then(|| StatusCode::NOT_FOUND.into_response()),
-    };
-    Some(result.unwrap_or_else(|error| {
-      tracing::debug!(%error, "could not stream static file");
-      StatusCode::INTERNAL_SERVER_ERROR.into_response()
-    }))
+  /// The fallback, if the cache has it and it is unchanged.
+  async fn fallback(&self, preferred: &Preferred, parts: &Parts) -> Option<Response> {
+    let held = self.kept(FALLBACK, preferred)?;
+    if let Some(response) = self.memory_response(&held, preferred, parts) {
+      return Some(response);
+    }
+    let response = self.disk_response(&held, None, preferred, parts).await;
+    if response.is_none() {
+      self.config.cache.remove(&held);
+    }
+    response
   }
 
-  /// Resolves `relative` on a blocking thread; the entry is cached unless it is the fallback.
-  async fn load(&self, relative: &str) -> Option<Arc<Entry>> {
+  /// Resolves `relative` on a blocking thread, or else the fallback.
+  async fn load(&self, relative: &str, preferred: &Preferred) -> Option<Loaded> {
+    let cache = &self.config.cache;
     let config = Arc::clone(self.config.shared());
-    let key = relative.to_owned();
-    let read_limit = config.cache.as_ref().map_or(0, FileCache::read_limit);
-    let (entry, fallback) = crate::rt::spawn_blocking(move || {
-      let resolved = config.resolve(&key)?;
-      Some((
-        Entry::load(resolved.target, resolved.sidecars, read_limit),
-        resolved.fallback,
-      ))
+    let (path, preferred) = (relative.to_owned(), *preferred);
+    let has_fallback = cache.contains(FALLBACK);
+    let loaded = crate::rt::spawn_blocking(move || {
+      let (key, found) = match config.resolve(&path) {
+        Some(found) => (path, found),
+        None if has_fallback => return Some(None),
+        None => (FALLBACK.to_owned(), config.resolve_fallback()?),
+      };
+      let (entry, file) = Entry::load(found, config.cache.capacity(), &preferred);
+      let readable = !matches!(entry.slots[entry.pick(&preferred).0], Slot::Missing);
+      readable.then_some(Some((key, entry, file)))
     })
     .await??;
-    Some(match &self.config.cache {
-      Some(cache) if !fallback => cache.insert(relative, entry),
-      _ => Arc::new(entry),
-    })
+    let Some((key, entry, file)) = loaded else {
+      return Some(Loaded::Fallback);
+    };
+    // Compio streams only files of its own.
+    #[cfg(feature = "compio")]
+    let file = file.filter(|file| file.is_read() || !crate::rt::on_compio());
+    Some(Loaded::Entry(cache.insert(&key, entry), file))
+  }
+
+  fn varies(&self) -> bool {
+    self.config.precompressed.brotli || self.config.precompressed.gzip
   }
 
   /// Enabled sidecar encodings, most preferred first.
-  fn preferred(&self, headers: &HeaderMap) -> [(&'static str, f32); 2] {
+  fn preferred(&self, headers: &HeaderMap) -> Preferred {
     let mut encodings = [
       ("br", self.config.precompressed.brotli),
       ("gzip", self.config.precompressed.gzip),
@@ -120,6 +216,25 @@ impl ServeDir {
     }
     encodings
   }
+}
+
+fn failed(error: std::io::Error) -> Response {
+  tracing::debug!(%error, "could not stream static file");
+  StatusCode::INTERNAL_SERVER_ERROR.into_response()
+}
+
+/// `path` with runs of slashes as one: they lead to the same file, which is to be kept once.
+fn single_slashes(path: &str) -> Cow<'_, str> {
+  if !path.contains("//") {
+    return Cow::Borrowed(path);
+  }
+  let mut last = ' ';
+  Cow::Owned(
+    path
+      .chars()
+      .filter(|&next| std::mem::replace(&mut last, next) != '/' || next != '/')
+      .collect(),
+  )
 }
 
 fn quality(headers: &HeaderMap, encoding: &str) -> f32 {

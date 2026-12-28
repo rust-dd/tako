@@ -101,17 +101,22 @@ and provides conditional and single-range response helpers. Metadata validators
 are weak ETags. `tako::r#static::ServeDirBuilder` and `ServeFile` stream assets,
 handle HEAD and conditional/range requests, and optionally select `.br` / `.gz`
 sidecars. `ServeDir` keeps files up to 1 MiB in memory, 64 MiB per directory by
-default (`cache_capacity` changes or disables it), and checks each cached file
-with one `stat` per request, so a replaced file is served on the next request.
-Each worker thread answers from its own copy of an entry, sharing the file's
-bytes, so a cached response takes no lock and no count other workers touch.
+default. `cache_capacity` changes that, and 0 keeps no contents. Once the memory
+is used up, files that were not asked for lately make room. One `stat` per
+request checks the file by its path, so the next request gets the new contents
+after a file was replaced, and also after a link on the way was changed, such as
+a `current` link that a deployment moves to the next release. Each worker thread
+answers from its own copy of an entry, sharing the file's bytes, so a cached
+response waits for no lock and writes to no count that other workers use.
 Larger files stream in chunks of up to 96 KiB, the next one read while the last
 is sent; a download whose client stalls holds less than 512 KiB over HTTP/1.1.
 A file cut short while it is sent ends the body with an error. Dotfiles are
 denied by default. Use an explicit fallback file path and keep served roots
 read-only to untrusted processes.
 
-On Linux with Tokio, files that are in the page cache take shorter ways:
+On Linux, a path that leads nowhere mostly gets its 404 or the fallback at once,
+without a blocking thread. With Tokio, files that are in the page cache take
+shorter ways as well:
 
 - They are opened and read on the worker itself, if the file system can tell what
   is cached: ext4 and XFS can, overlayfs and tmpfs cannot. In a container, serve

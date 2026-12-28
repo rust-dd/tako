@@ -46,7 +46,7 @@ stops accepting and drains open connections for up to `drain_timeout`.
 `thread_per_core(Backend::Tokio)` runs one current-thread Tokio runtime per
 worker, and `thread_per_core(Backend::Compio)` one Compio runtime, on
 `io_uring` (Linux), IOCP (Windows) or kqueue (macOS), with the `compio`
-feature. Each worker binds its own `SO_REUSEPORT` socket for every listener,
+feature. Many containers [refuse io_uring](#compio-in-a-container). Each worker binds its own `SO_REUSEPORT` socket for every listener,
 so the kernel spreads connections across workers, and a connection never
 leaves the worker that accepted it. This is the shape to start with.
 
@@ -54,7 +54,7 @@ leaves the worker that accepted it. This is the shape to start with.
 | --- | --- | --- |
 | `.workers(n)` | The number of logical CPUs | Leave cores to other processes on a shared machine, or match a container's CPU quota |
 | `.pin_to_core(true)` | Off | When the server has the machine to itself; worker N then stays on the Nth CPU the process may use, which keeps its caches warm |
-| `.balance_connections(false)` | On, Tokio only | Rarely; balancing hands a new connection to the least busy worker when the kernel sends too many to one socket |
+| `.balance_connections(false)` | On | Rarely; balancing hands a new connection to the least busy worker when the kernel sends too many to one socket |
 | `.backlog(n)` | 1024 | Bursty accept rates; also raise `net.core.somaxconn` |
 
 `std::thread::available_parallelism` counts the CPUs the process may use, which
@@ -176,6 +176,34 @@ drain until its timeout.
   the container may use.
 - Under systemd, `Restart=on-failure` restarts a server whose worker failed, and
   `KillSignal=SIGTERM` (the default) triggers the drain.
+
+### Compio in a container
+
+Docker's default seccomp profile refuses io_uring, and so do some hosts, for
+example with the `kernel.io_uring_disabled` setting. A Compio server then fails to
+start and says so. Two ways out:
+
+- Let Compio fall back to epoll. Add it to your own dependencies with its `polling`
+  feature, in the version that tako uses:
+
+  ```toml
+  [dependencies]
+  compio = { version = "0.19", features = ["polling"] }
+  ```
+
+  The server still takes io_uring wherever it may, and logs a line at start where it
+  may not.
+- Run the container with a seccomp profile that allows `io_uring_setup`,
+  `io_uring_enter` and `io_uring_register`. Docker blocks them because kernel bugs in
+  io_uring have let programs out of their container, so weigh that first.
+
+A server on `Backend::Tokio` needs neither.
+
+Since Linux 6.14 io_uring also needs locked memory, about 100 KiB for each worker,
+and the limit holds for all processes of a user together. The usual 8 MiB is enough
+for about 75 workers. If a server fails to start with "Cannot allocate memory",
+raise the limit with `ulimit -l`, `LimitMEMLOCK=` in systemd or
+`--ulimit memlock=-1` for Docker, or start fewer workers.
 
 ### Open files
 

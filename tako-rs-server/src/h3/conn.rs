@@ -139,7 +139,7 @@ pub(crate) struct Conn<M: Mode> {
 
 impl<M: Mode> Conn<M> {
   pub(super) fn new(quic: Quic, app: &Http3<M>) -> Self {
-    let peer = quic.remote_address();
+    let peer = quic.peer();
     Self {
       core: Core {
         quic,
@@ -180,7 +180,7 @@ impl<M: Mode> Conn<M> {
               .ok()
           })
           .and_then(|data| data.server_name);
-        self.core.info = info(self.core.quic.remote_address(), sni);
+        self.core.info = info(self.core.quic.peer(), sni);
       }
       QuicEvent::Connected => {
         self.open_control();
@@ -358,7 +358,7 @@ impl<M: Mode> Conn<M> {
 
   #[cfg(feature = "signals")]
   fn signal(&mut self, opened: bool, tasks: &mut dyn Tasks) {
-    let peer = self.core.quic.remote_address();
+    let peer = self.core.quic.peer();
     crate::quic::signal(tasks, &mut self.opened, peer, opened, "h3");
   }
 }

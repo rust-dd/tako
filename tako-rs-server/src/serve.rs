@@ -211,6 +211,10 @@ pub(crate) enum Peer {
 }
 
 impl Peer {
+  pub(crate) fn tcp(address: SocketAddr) -> Self {
+    Self::Tcp(tako_rs_core::conn_info::canonical(address))
+  }
+
   /// The address lifecycle signals carry; only TCP peers emit them.
   #[cfg(feature = "signals")]
   pub(crate) fn signal_addr(&self) -> Option<SocketAddr> {

@@ -3,11 +3,9 @@ use std::io::Read;
 use std::io::Seek;
 use std::io::SeekFrom;
 use std::path::Path;
-use std::path::PathBuf;
 use std::pin::Pin;
 use std::task::Context;
 use std::task::Poll;
-use std::time::SystemTime;
 
 use bytes::Bytes;
 use futures_util::Stream;
@@ -17,6 +15,7 @@ use futures_util::StreamExt;
 use futures_util::stream::BoxStream;
 
 use self::read_ahead::ReadAhead;
+pub(crate) use self::stamp::Stamp;
 use crate::body::TakoBody;
 
 pub(crate) mod conditional;
@@ -26,6 +25,7 @@ pub(crate) mod page_cache;
 pub(crate) mod range;
 mod read_ahead;
 pub(crate) mod response;
+mod stamp;
 
 /// Bounded chunks of an open file; one opened on a compio thread is polled and dropped there.
 pub struct FileByteStream(Chunks);
@@ -79,12 +79,12 @@ impl Stream for FileByteStream {
 }
 
 /// Files up to this size are read by the blocking call that opens them.
-const INLINE_READ_MAX: u64 = 128 * 1024;
+pub(crate) const INLINE_READ_MAX: u64 = 128 * 1024;
 
 pub(crate) struct OpenFile {
   source: Source,
-  pub(crate) size: u64,
-  pub(crate) modified: Option<SystemTime>,
+  /// The length is that of the contents, if they were read.
+  pub(crate) stamp: Stamp,
 }
 
 enum Source {
@@ -92,6 +92,13 @@ enum Source {
   Read(Bytes),
   #[cfg(feature = "compio")]
   Compio(send_wrapper::SendWrapper<compio::fs::File>),
+}
+
+/// The first `len` bytes of `file`, or fewer if it was cut short.
+pub(crate) fn read_whole(file: std::fs::File, len: u64) -> io::Result<Bytes> {
+  let mut contents = Vec::with_capacity(len as usize);
+  file.take(len).read_to_end(&mut contents)?;
+  Ok(Bytes::from(contents))
 }
 
 fn not_regular() -> io::Error {
@@ -116,14 +123,15 @@ impl OpenFile {
   }
 
   /// Opens `path` for a static response; off compio small files are read whole.
-  pub(crate) async fn open_static(path: PathBuf) -> Option<Self> {
+  pub(crate) async fn open_static(path: &Path) -> Option<Self> {
     #[cfg(feature = "compio")]
     if crate::rt::on_compio() {
-      return Self::open_compio(&path).await.ok();
+      return Self::open_compio(path).await.ok();
     }
-    if let Some(file) = Self::open_cached(&path, INLINE_READ_MAX) {
+    if let Some(file) = Self::open_cached(path, INLINE_READ_MAX) {
       return Some(file);
     }
+    let path = path.to_owned();
     crate::rt::spawn_blocking(move || Self::open_blocking(&path, INLINE_READ_MAX).ok())
       .await
       .flatten()
@@ -139,8 +147,7 @@ impl OpenFile {
       }
       Ok(Self {
         source: Source::Compio(send_wrapper::SendWrapper::new(file)),
-        size: metadata.len(),
-        modified: metadata.modified().ok(),
+        stamp: Stamp::of_compio(&metadata),
       })
     })
     .await
@@ -162,8 +169,7 @@ impl OpenFile {
     };
     Some(Self {
       source,
-      size: metadata.len(),
-      modified: metadata.modified().ok(),
+      stamp: Stamp::of(&metadata),
     })
   }
 
@@ -174,21 +180,28 @@ impl OpenFile {
     if !metadata.is_file() {
       return Err(not_regular());
     }
-    let modified = metadata.modified().ok();
-    if metadata.len() > inline {
-      return Ok(Self {
-        source: Source::File(file),
-        size: metadata.len(),
-        modified,
-      });
-    }
-    let mut contents = Vec::with_capacity(metadata.len() as usize);
-    file.take(metadata.len()).read_to_end(&mut contents)?;
-    Ok(Self {
-      size: contents.len() as u64,
-      source: Source::Read(Bytes::from(contents)),
-      modified,
-    })
+    Self::read_blocking(file, Stamp::of(&metadata), inline)
+  }
+
+  /// A file just opened, whose contents are read if they have at most `inline` bytes.
+  pub(crate) fn read_blocking(
+    file: std::fs::File,
+    mut stamp: Stamp,
+    inline: u64,
+  ) -> io::Result<Self> {
+    let source = if stamp.len > inline {
+      Source::File(file)
+    } else {
+      let contents = read_whole(file, stamp.len)?;
+      stamp.len = contents.len() as u64;
+      Source::Read(contents)
+    };
+    Ok(Self { source, stamp })
+  }
+
+  #[cfg(feature = "compio")]
+  pub(crate) fn is_read(&self) -> bool {
+    matches!(self.source, Source::Read(_))
   }
 
   /// The body for `length` bytes from `start`; a file already read becomes one buffer.

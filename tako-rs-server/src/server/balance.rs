@@ -129,7 +129,7 @@ impl WorkerBalance {
     let (balancer, worker) = (&self.balancer, self.worker);
     let (target, live) = balancer.assign(worker, &self.cursor);
     if target == worker {
-      return Some((stream, Peer::Tcp(peer), live));
+      return Some((stream, Peer::tcp(peer), live));
     }
     let stream = match stream.detach() {
       Ok(stream) => stream,
@@ -164,7 +164,7 @@ impl WorkerBalance {
   /// Serves a connection another worker handed to this one, on this worker's runtime.
   fn adopt<S: Movable>(&self, (stream, peer, live): Handoff) -> Option<(S, Peer, LiveConnection)> {
     match S::attach(stream) {
-      Ok(stream) => Some((stream, Peer::Tcp(peer), live)),
+      Ok(stream) => Some((stream, Peer::tcp(peer), live)),
       Err(error) => {
         tracing::debug!("worker {}: could not adopt {peer}: {error}", self.worker);
         None

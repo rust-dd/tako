@@ -42,6 +42,7 @@ guides first, up to [2.6](/docs/v2/reference/migration-2-6), then the
 | PROXY v2 CRC32C mismatch | logged; `crc32c_verified` is `Some(false)` | header rejected; `crc32c_verified` is a `bool` |
 | PROXY v2 TLV past the end of the header | skipped | header rejected |
 | `ProxyHeader` | a struct with public fields | derefs to `ProxyFields`; clones share it |
+| IPv4 client of a `[::]` listener | `::ffff:203.0.113.9`, which no IPv4 network of `IpFilter` and no trusted proxy matched | `203.0.113.9`; IPv6 networks such as `::/0` no longer match it |
 | `X-Forwarded-*` headers behind the PROXY protocol | `-For`, `-Host` and `-Proto` removed | all removed |
 | Thread-per-core on Compio | HTTP/1.1 | every listener kind but vsock |
 | The `compio` feature | replaces the Tokio server | adds Compio; `Backend::Tokio` and `multi_threaded` stay |
@@ -85,6 +86,8 @@ guides first, up to [2.6](/docs/v2/reference/migration-2-6), then the
 | A session nobody stored anything in | created on the first request | not created, no cookie |
 | `SessionStore` | an update keeps the version | every write changes the version; new `touch` |
 | `FormBorrowed` with a body that is not UTF-8 | wrong bytes are replaced | a `400`, as from `Form` |
+| `MemoryPersistedQueryStore` | 1,024 queries of any size, all dropped when it is full | up to 16 MiB too, and the queries not used lately go first |
+| Violations a `JsonSchema` answer lists | all | up to 32, or the first one for a body over 64 KiB |
 | Features of the `cookie` crate that tako turns on | `private` and `signed` | `signed`; turn on `private` yourself to call `CookieJar::private` |
 | `TakoMultipart`, `TakoTypedMultipart<T, F>` | a lifetime parameter; read with `from_request` | no lifetime; handler arguments |
 | A form's parts | `multer::Field` | `tako::extractors::multipart::Field` |
@@ -631,8 +634,8 @@ async fn pass_on(answer: Backend) -> Response {
 
 ## HTTP/1.1
 
-Tako reads request heads with `httparse` and applies the framing rules of
-RFC 9112. A head it cannot serve gets one of these responses, and the connection
+Tako parses request heads itself, with the same verdicts as `httparse`, and
+applies the framing rules of RFC 9112. A head it cannot serve gets one of these responses, and the connection
 closes:
 
 | Status | Cause |
@@ -651,9 +654,10 @@ not change these limits.
 
 Requests are answered one at a time, in order. The responses to pipelined
 requests already in the read buffer, up to 64 at a time, are written together.
-No further pipelined request is read while 4 KiB of responses wait for the
-socket, and a streamed response body is not polled while 256 KiB do. The read
-buffer of a head grows with it up to the 64 KiB limit, never past it.
+No further pipelined request is read while 24 KiB of responses wait for the
+socket, or 4 KiB once clients that do not read hold 16 MiB in the whole process.
+A streamed response body is not polled while 256 KiB wait. The read buffer of a
+head grows with it up to the 64 KiB limit, never past it.
 
 Responses carry `Content-Length` when the handler set one or the body's length
 is known. Otherwise HTTP/1.1 sends the body chunked, which also carries
@@ -858,6 +862,8 @@ async fn ticker(req: Request) -> impl Responder {
 - `WebSocket` takes the session's locality as a parameter, `WebSocket<Shared>`
   by default, so code that names the type keeps working.
 - GraphQL subscriptions over WebSocket build with the `compio` feature too.
+- One connection runs up to 100 GraphQL operations at a time, whose messages take
+  up to 1 MiB together. `GraphQLSubscription::operation_limits` sets both.
 - A message in progress counts toward the
   [memory budget](/docs/v3/deployment#memory-budget). Without room for it the
   connection closes with 1013, and with 1008 when the message arrives too slowly.
@@ -1074,10 +1080,10 @@ message names it. Check these if they come from the environment or a file:
 ## Compression
 
 gzip and DEFLATE responses use flate2 on the zlib-rs backend instead of
-miniz_oxide; both are pure Rust. At level 1, the default for gzip, bodies in
-memory go through an encoder of tako's own, which is faster, most of all for
-bodies of a few KiB, and gives output of about the same size. The compressed bytes
-can differ from 2.8 and decode to the same body. The compression API and its
+miniz_oxide; both are pure Rust. Level 1, the default for gzip, is an encoder of
+tako's own, which takes less time than the one of 2.8 and gives output that was 4
+to 12% smaller for JSON of 1 to 144 KB. The compressed bytes can differ from 2.8
+and decode to the same body. The compression API and its
 defaults do not change. A strong `ETag` becomes a weak one when its response is
 compressed. A response with `Cache-Control: no-transform` is sent as it is.
 

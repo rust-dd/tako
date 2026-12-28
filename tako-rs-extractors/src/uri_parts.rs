@@ -36,7 +36,8 @@ fn peer_is_trusted(ext: &http::Extensions) -> bool {
     return false;
   };
   tako_rs_core::state::configured(ext, |cfg: &UriPartsConfig| {
-    cfg.trusted_proxies.contains(&peer.ip())
+    let peer = peer.ip().to_canonical();
+    (cfg.trusted_proxies.iter()).any(|proxy| proxy.to_canonical() == peer)
   })
   .unwrap_or(false)
 }

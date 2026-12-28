@@ -25,6 +25,30 @@ pub(super) fn open(_: &Path) -> Option<File> {
   None
 }
 
+/// Whether the kernel knows, without asking the disk, that `path` leads nowhere.
+#[cfg(target_os = "linux")]
+pub(crate) fn known_missing(path: &Path) -> bool {
+  use rustix::fs::Mode;
+  use rustix::fs::OFlags;
+  use rustix::fs::ResolveFlags;
+  use rustix::io::Errno;
+
+  let flags = OFlags::PATH | OFlags::CLOEXEC;
+  let found = rustix::fs::openat2(
+    rustix::fs::CWD,
+    path,
+    flags,
+    Mode::empty(),
+    ResolveFlags::CACHED,
+  );
+  matches!(found, Err(Errno::NOENT | Errno::NOTDIR))
+}
+
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn known_missing(_: &Path) -> bool {
+  false
+}
+
 /// Reads up to `len` bytes from where `file` stands, as far as the page cache holds them and
 /// without waiting for the disk. `None` where the file system cannot do that.
 #[cfg(target_os = "linux")]

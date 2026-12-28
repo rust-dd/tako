@@ -124,6 +124,18 @@ matter, read and drop them, for example in a `tokio::select!` with `socket.recv(
 A handler that waits for something that may never come also needs that to learn that its
 client has left.
 
+## GraphQL subscriptions
+
+With `async-graphql` and `ws`, `tako::graphql::GraphQLSubscription::new(request,
+schema)` serves both GraphQL protocols over a WebSocket, `graphql-transport-ws` and
+`graphql-ws`. Up to 100 operations run on one connection at a time, and their
+messages take up to 1 MiB together; one more gets an `error` message, and the
+others go on. `operation_limits(max_operations, max_bytes)` changes both.
+
+A running subscription keeps its parsed query, which takes over a hundred times
+the memory of its text. `tako::graphql::limits::Limits` caps the depth and the
+complexity of a query, so a large one is refused before it runs.
+
 ## Server shutdown
 
 WebSocket sessions participate in the listener's shutdown on both runtimes and

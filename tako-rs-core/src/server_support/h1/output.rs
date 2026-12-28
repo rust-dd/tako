@@ -14,6 +14,7 @@ use tokio::io::AsyncWrite;
 
 use super::super::buffers;
 use super::super::wire::Writer;
+use super::batch::Held;
 
 /// Body pieces up to this size are copied next to the head instead of written on their own.
 const COPY_LIMIT: usize = 2048;
@@ -25,6 +26,7 @@ pub(super) struct Output {
   writer: Writer,
   /// Bytes went out of `buf` itself since the socket was last flushed.
   unflushed: bool,
+  held: Held,
 }
 
 impl Output {
@@ -33,6 +35,7 @@ impl Output {
       buf: BytesMut::new(),
       writer: Writer::default(),
       unflushed: false,
+      held: Held::default(),
     }
   }
 
@@ -46,9 +49,10 @@ impl Output {
     &mut self.buf
   }
 
-  /// Gives the buffer back once everything in it has been written, even while queued body
-  /// chunks still wait for the socket.
+  /// Before the connection waits: gives the buffer back once everything in it has been written,
+  /// even while queued body chunks still wait for the socket.
   pub(super) fn release(&mut self) {
+    self.held.set(self.backlog());
     if self.buf.is_empty() {
       buffers::give_back(&mut self.buf);
     }
@@ -57,6 +61,11 @@ impl Output {
   /// Bytes not yet taken by the socket.
   pub(super) fn backlog(&self) -> usize {
     self.writer.backlog() + self.buf.len()
+  }
+
+  /// Enough is ready to be written before the next pipelined request is answered.
+  pub(super) fn is_batch(&self) -> bool {
+    self.backlog() >= Held::batch()
   }
 
   pub(super) fn is_idle(&self) -> bool {

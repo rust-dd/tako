@@ -338,4 +338,6 @@ Beyond the grouped catalog, `tako-rs-plugins` ships several more middleware:
 `timeout::Timeout`, `tenant::TenantMiddleware`, `circuit_breaker::CircuitBreaker`,
 `problem_json::ProblemJson`, `healthcheck::Healthcheck`, plus the feature-gated
 `ip_filter::IpFilter` (`ip-filter`), `hmac_signature::HmacSignature`
-(`hmac-signature`), and `json_schema::JsonSchema` (`json-schema`).
+(`hmac-signature`), and `json_schema::JsonSchema` (`json-schema`), whose answer
+to a wrong body lists up to 32 violations, or the first one if the body is over
+64 KiB.

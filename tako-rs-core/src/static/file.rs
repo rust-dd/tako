@@ -54,7 +54,7 @@ impl ServeFile {
     if let Some(response) = response::method_error(&parts) {
       return response;
     }
-    let Some(file) = OpenFile::open_static(self.path.clone()).await else {
+    let Some(file) = OpenFile::open_static(&self.path).await else {
       return StatusCode::NOT_FOUND.into_response();
     };
     response::serve(
@@ -65,7 +65,6 @@ impl ServeFile {
       self.cache_control.as_ref(),
       &parts,
     )
-    .await
     .unwrap_or_else(|error| {
       tracing::debug!(%error, "could not stream static file");
       StatusCode::INTERNAL_SERVER_ERROR.into_response()
