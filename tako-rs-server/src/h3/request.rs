@@ -9,7 +9,6 @@ use tako_rs_core::body::BodySender;
 use tako_rs_core::body::TakoBody;
 use tako_rs_core::router::Mode;
 use tako_rs_core::server_support::build_request;
-use tako_rs_core::server_support::request_trailers;
 use tako_rs_core::server_support::respond;
 use tako_rs_core::types::Response;
 use tako_rs_proto::fields::RequestHead;
@@ -239,7 +238,7 @@ impl Exchange {
         }
         Event::Trailers(fields) => {
           if let Some(upload) = self.upload.take() {
-            upload.sender.finish(Some(request_trailers(fields)));
+            upload.sender.finish(Some(fields));
           }
         }
         Event::WebTransport { .. } => {}
@@ -268,18 +267,13 @@ impl Exchange {
     &mut self,
     core: &mut Core<M>,
     id: StreamId,
-    mut head: RequestHead,
+    head: RequestHead,
     body: TakoBody,
     ctx: &mut Ctx<'_, '_, M>,
   ) {
     #[cfg(feature = "webtransport")]
     let offer = Self::offer(core, &head);
-    let request = build_request(&mut head, body, Version::HTTP_3);
-    core.h3.recycle_fields(head.fields);
-    let Some(request) = request else {
-      self.reset(core, id, Code::H3_MESSAGE_ERROR);
-      return;
-    };
+    let request = build_request(head, body, Version::HTTP_3);
     #[cfg(feature = "webtransport")]
     let mut request = request;
     #[cfg(feature = "webtransport")]

@@ -5,11 +5,10 @@ use super::Block;
 use super::Connection;
 use super::Event;
 use super::Phase;
-use super::pool::take_fields;
 use super::pool::take_streams;
 use super::stream::Recv;
 use super::stream::Stream;
-use crate::fields;
+use crate::fields::Section;
 use crate::h2::Reason;
 use crate::h2::frame;
 use crate::h2::frame::Data;
@@ -219,27 +218,25 @@ impl Connection {
     end_stream: bool,
     events: &mut Vec<Event>,
   ) -> Result<(), Reason> {
-    let mut fields = take_fields();
+    let mut section = Section::default();
     let fits = self
       .decoder
-      .decode(block, &mut fields)
+      .decode(block, &mut section)
       .map_err(|_| Reason::COMPRESSION_ERROR)?;
     if let Some(stream) = self.streams.get_mut(&id) {
       let complete = stream
         .expected_len
         .is_none_or(|expected| expected == stream.received);
-      let reason = if stream.recv == Recv::Closed {
-        Some(Reason::STREAM_CLOSED)
-      } else if !end_stream || !complete || fields::trailers(&fields).is_err() {
-        Some(Reason::PROTOCOL_ERROR)
-      } else if !fits {
-        Some(Reason::ENHANCE_YOUR_CALM)
-      } else {
-        None
+      let trailers = match section.into_trailers() {
+        _ if stream.recv == Recv::Closed => Err(Reason::STREAM_CLOSED),
+        Ok(_) if end_stream && complete && !fits => Err(Reason::ENHANCE_YOUR_CALM),
+        Ok(fields) if end_stream && complete => Ok(fields),
+        _ => Err(Reason::PROTOCOL_ERROR),
       };
-      if let Some(reason) = reason {
-        return self.reset_stream(id, reason, events);
-      }
+      let fields = match trailers {
+        Ok(fields) => fields,
+        Err(reason) => return self.reset_stream(id, reason, events),
+      };
       let discarding = stream.recv == Recv::Discarding;
       stream.recv = Recv::Closed;
       if discarding {
@@ -267,8 +264,7 @@ impl Connection {
       self.reject(id, 431, end_stream);
       return Ok(());
     }
-    let Ok((head, expected_len)) = fields::request(fields, self.config.enable_connect_protocol)
-    else {
+    let Ok((head, expected_len)) = section.into_request(self.config.enable_connect_protocol) else {
       return self.stream_error(id, Reason::PROTOCOL_ERROR);
     };
     if end_stream && expected_len.is_some_and(|len| len > 0) {

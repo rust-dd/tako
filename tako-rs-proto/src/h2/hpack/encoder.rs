@@ -18,7 +18,7 @@ const NOT_INDEXED: [&[u8]; 6] = [
 /// Huffman codes: the CPU matters more than the bytes saved.
 #[derive(Debug)]
 pub struct Encoder {
-  table: Table,
+  table: Table<(Bytes, Bytes)>,
   /// The table order of a field sent before, by a hash of its lengths. Without it each field
   /// would be searched for behind the `date` of every past second.
   hints: [u64; 16],
@@ -114,7 +114,7 @@ impl Encoder {
       || Bytes::copy_from_slice(name),
       |index| Bytes::from_static(static_table::STATIC[index - 1].0),
     );
-    self.table.insert(name, Bytes::copy_from_slice(value));
+    self.table.insert((name, Bytes::copy_from_slice(value)));
     self.hints[hint] = self.table.order(0);
   }
 

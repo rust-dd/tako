@@ -1,4 +1,5 @@
 use std::ops::Range;
+use std::sync::LazyLock;
 
 use bytes::Bytes;
 use bytes::BytesMut;
@@ -6,25 +7,46 @@ use bytes::BytesMut;
 use super::DecodeError;
 use super::static_table::STATIC;
 use super::table::Table;
-use super::table::entry_size;
-use crate::fields::Field;
+use crate::fields::Entry;
+use crate::fields::Name;
+use crate::fields::Section;
 use crate::huffman;
 
 /// HPACK decoder for one connection's request field blocks.
 #[derive(Debug)]
 pub struct Decoder {
-  table: Table,
+  table: Table<Entry>,
   max_table_size: usize,
   max_list_size: usize,
   /// Huffman output: strings are decoded here and split off, so they share one allocation.
   arena: BytesMut,
-  /// The strings of table entries, whose blocks only hold such strings: a small entry would
+  /// The values of table entries, whose blocks only hold such values: a small entry would
   /// otherwise keep a whole read buffer or another request's strings alive.
   table_arena: BytesMut,
+  /// Boxed so that a connection still fits the allocator's 2 KiB size class.
+  last_path: Option<Box<LastPath>>,
 }
+
+/// The `:path` last sent outside the table: clients such as nghttp2, Chrome and tonic never
+/// index one, though many repeat it.
+#[derive(Debug, Default)]
+struct LastPath {
+  /// All bytes of the field.
+  coded: Vec<u8>,
+  /// Parsed when it comes a second time, with memory of its own.
+  entry: Option<Entry>,
+}
+
+/// How a literal `:path` starts that is not to be indexed (static name index 4).
+const PATH: u8 = 0x04;
+/// A longer path is parsed each time.
+const LONGEST_PATH: usize = 128;
 
 /// String bytes one arena allocation holds.
 const ARENA_BLOCK: usize = 1024;
+
+/// [`STATIC`], parsed.
+static ENTRIES: LazyLock<Vec<Entry>> = LazyLock::new(|| Entry::parse_all(&STATIC));
 
 impl Decoder {
   /// `max_table_size` is our `SETTINGS_HEADER_TABLE_SIZE`; `max_list_size` bounds one block's
@@ -37,6 +59,7 @@ impl Decoder {
       max_list_size,
       arena: BytesMut::new(),
       table_arena: BytesMut::new(),
+      last_path: None,
     }
   }
 
@@ -48,7 +71,7 @@ impl Decoder {
     }
   }
 
-  /// Decodes one complete field block into `out`.
+  /// Decodes one complete field block into `section`.
   ///
   /// Returns `Ok(false)` when the fields exceed the header list limit. The block is still
   /// decoded to the end, so the dynamic table stays in step with the peer's encoder.
@@ -56,104 +79,109 @@ impl Decoder {
   /// # Errors
   ///
   /// Any malformed representation; the connection must then fail with `COMPRESSION_ERROR`.
-  pub fn decode(&mut self, block: &Bytes, out: &mut Vec<Field>) -> Result<bool, DecodeError> {
-    let mut pos = 0;
+  pub fn decode(&mut self, block: &Bytes, section: &mut Section) -> Result<bool, DecodeError> {
+    let limit = self.max_list_size;
     let mut list_size = 0;
-    let mut fits = true;
+    let mut add = |entry: &Entry, sensitive| {
+      list_size += entry.size;
+      if list_size <= limit {
+        section.push(&entry.field, sensitive);
+      }
+    };
+    let mut pos = 0;
     let mut fields_seen = false;
     while let Some(&byte) = block.get(pos) {
-      let field = if byte & 0x80 != 0 {
-        let (name, value) = self.entry(integer(block, &mut pos, 7)?)?;
-        Field {
-          name,
-          value,
-          sensitive: false,
-        }
-      } else if byte & 0x40 != 0 {
-        let (name, value) = self.table_literal(block, &mut pos)?;
-        self.table.insert(name.clone(), value.clone());
-        Field {
-          name,
-          value,
-          sensitive: false,
-        }
-      } else if byte & 0x20 != 0 {
+      if byte & 0xe0 == 0x20 {
         let size = integer(block, &mut pos, 5)?;
         if fields_seen || size > self.max_table_size {
           return Err(DecodeError::TableSizeUpdate);
         }
         self.table.resize(size);
         continue;
-      } else {
-        let (name, value) = self.literal(block, &mut pos, 4)?;
-        Field {
-          name,
-          value,
-          sensitive: byte & 0x10 != 0,
-        }
-      };
+      }
       fields_seen = true;
-      list_size += entry_size(&field.name, &field.value);
-      if list_size > self.max_list_size {
-        fits = false;
-      } else if fits {
-        out.push(field);
+      if byte & 0x80 != 0 {
+        add(self.entry(integer(block, &mut pos, 7)?)?, false);
+        continue;
+      }
+      let start = pos;
+      let last = self.last_path.as_deref();
+      let last = last.filter(|last| byte == PATH && block[pos..].starts_with(&last.coded));
+      let repeated = last.is_some();
+      if let Some(LastPath {
+        coded,
+        entry: Some(entry),
+      }) = last
+      {
+        pos += coded.len();
+        add(entry, false);
+        continue;
+      }
+      let indexed = byte & 0x40 != 0;
+      let name = self.name(block, &mut pos, if indexed { 6 } else { 4 })?;
+      let mut value = self.value(block, &mut pos, indexed)?;
+      if repeated {
+        value = Bytes::copy_from_slice(&value);
+      }
+      let entry = Entry::new(name, value);
+      add(&entry, byte & 0xf0 == 0x10);
+      if indexed {
+        self.table.insert(entry);
+      } else if repeated {
+        if let Some(last) = &mut self.last_path {
+          last.entry = Some(entry);
+        }
+      } else if byte == PATH {
+        self.remember_path(&block[start..pos]);
       }
     }
-    Ok(fits)
+    Ok(list_size <= limit)
   }
 
-  fn entry(&self, index: usize) -> Result<(Bytes, Bytes), DecodeError> {
-    match index {
-      0 => Err(DecodeError::InvalidIndex),
-      1..=61 => {
-        let (name, value) = STATIC[index - 1];
-        Ok((Bytes::from_static(name), Bytes::from_static(value)))
-      }
-      _ => self
-        .table
-        .get(index - 62)
-        .cloned()
-        .ok_or(DecodeError::InvalidIndex),
+  fn entry(&self, index: usize) -> Result<&Entry, DecodeError> {
+    let entry = match index {
+      0 => None,
+      1..=61 => ENTRIES.get(index - 1),
+      _ => self.table.get(index - 62),
+    };
+    entry.ok_or(DecodeError::InvalidIndex)
+  }
+
+  fn remember_path(&mut self, coded: &[u8]) {
+    if coded.len() > LONGEST_PATH {
+      self.last_path = None;
+      return;
     }
+    let last = self.last_path.get_or_insert_default();
+    last.entry = None;
+    last.coded.clear();
+    last.coded.extend_from_slice(coded);
   }
 
-  fn literal(
-    &mut self,
-    block: &Bytes,
-    pos: &mut usize,
-    prefix: u8,
-  ) -> Result<(Bytes, Bytes), DecodeError> {
-    let name = match integer(block, pos, prefix)? {
-      0 => string(block, pos, &mut self.arena)?,
-      index => self.entry(index)?.0,
-    };
-    Ok((name, string(block, pos, &mut self.arena)?))
-  }
-
-  /// A literal the table takes, with a name and value of their own.
-  fn table_literal(
-    &mut self,
-    block: &Bytes,
-    pos: &mut usize,
-  ) -> Result<(Bytes, Bytes), DecodeError> {
-    let arena = &mut self.table_arena;
-    let mut copy = |raw: &[u8], coded: bool| {
-      huffman::string(raw, coded, arena, ARENA_BLOCK).map_err(|_| DecodeError::Huffman)
-    };
-    let name = match integer(block, pos, 6)? {
+  fn name(&mut self, block: &[u8], pos: &mut usize, prefix: u8) -> Result<Name, DecodeError> {
+    match integer(block, pos, prefix)? {
       0 => {
         let (range, coded) = raw_string(block, pos)?;
-        copy(&block[range], coded)?
+        let raw = &block[range];
+        huffman::read(raw, coded, &mut self.arena, ARENA_BLOCK, Name::parse)
+          .map_err(|_| DecodeError::Huffman)
       }
-      index @ 1..=61 => Bytes::from_static(STATIC[index - 1].0),
-      index => {
-        let entry = self.table.get(index - 62);
-        copy(&entry.ok_or(DecodeError::InvalidIndex)?.0, false)?
-      }
-    };
+      index => Ok(self.entry(index)?.name()),
+    }
+  }
+
+  /// The value of a literal, `kept` if the table takes it.
+  fn value(&mut self, block: &Bytes, pos: &mut usize, kept: bool) -> Result<Bytes, DecodeError> {
     let (range, coded) = raw_string(block, pos)?;
-    Ok((name, copy(&block[range], coded)?))
+    if !coded && !kept {
+      return Ok(block.slice(range));
+    }
+    let arena = if kept {
+      &mut self.table_arena
+    } else {
+      &mut self.arena
+    };
+    huffman::string(&block[range], coded, arena, ARENA_BLOCK).map_err(|_| DecodeError::Huffman)
   }
 }
 
@@ -178,14 +206,6 @@ fn integer(block: &[u8], pos: &mut usize, prefix: u8) -> Result<usize, DecodeErr
       return Err(DecodeError::IntegerOverflow);
     }
   }
-}
-
-fn string(block: &Bytes, pos: &mut usize, arena: &mut BytesMut) -> Result<Bytes, DecodeError> {
-  let (range, coded) = raw_string(block, pos)?;
-  if !coded {
-    return Ok(block.slice(range));
-  }
-  huffman::string(&block[range], true, arena, ARENA_BLOCK).map_err(|_| DecodeError::Huffman)
 }
 
 /// Where the next string literal is in `block`, and whether it is Huffman-coded.

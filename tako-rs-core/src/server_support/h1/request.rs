@@ -8,7 +8,6 @@ use http::uri::PathAndQuery;
 use tako_rs_proto::h1;
 use tako_rs_proto::names::Name;
 
-use super::super::names;
 use crate::body::TakoBody;
 use crate::types::Request;
 
@@ -26,7 +25,7 @@ pub(super) fn build(head: &h1::RequestHead<'_>, body: TakoBody) -> Option<Reques
     // SAFETY: the parser admits the bytes HeaderValue does: HTAB, space, visible ASCII and
     // obs-text, never CR, LF or another control byte.
     let value = unsafe { HeaderValue::from_maybe_shared_unchecked(value) };
-    headers.append(names::header(name)?, value);
+    headers.append(name.header()?, value);
   }
   let mut request = Request::new(body);
   *request.method_mut() = method;
@@ -53,7 +52,7 @@ pub(super) fn trailers(fields: Vec<(Bytes, Bytes)>) -> HeaderMap {
   let mut map = HeaderMap::with_capacity(fields.len());
   for (name, value) in fields {
     if let (Some(name), Ok(value)) = (
-      names::header(Name::new(&name)),
+      Name::new(&name).header(),
       HeaderValue::from_maybe_shared(value),
     ) {
       map.append(name, value);

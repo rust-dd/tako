@@ -11,7 +11,6 @@ use super::qpack;
 use super::qpack::Decoder;
 use super::settings;
 use super::varint;
-use crate::fields::Field;
 
 mod request;
 mod uni;
@@ -62,9 +61,6 @@ pub enum Error {
   HeadTooLarge,
 }
 
-/// Emptied field lists a connection keeps, about one per concurrent request stream.
-const SPARE_FIELD_LISTS: usize = 100;
-
 #[derive(Debug)]
 pub struct Connection {
   config: Config,
@@ -78,7 +74,6 @@ pub struct Connection {
   goaway: Option<u64>,
   /// The stream ID after the highest request accepted.
   next_request: u64,
-  spare_fields: Vec<Vec<Field>>,
   closed: Option<Code>,
 }
 
@@ -94,7 +89,6 @@ impl Connection {
       peer_goaway: None,
       goaway: None,
       next_request: 0,
-      spare_fields: Vec::new(),
       closed: None,
     }
   }
@@ -147,22 +141,6 @@ impl Connection {
   #[must_use]
   pub fn peer_goaway(&self) -> Option<u64> {
     self.peer_goaway
-  }
-
-  /// Takes back a request's field list once its fields are moved out, so a later request head
-  /// is decoded without allocating one.
-  pub fn recycle_fields(&mut self, mut fields: Vec<Field>) {
-    fields.clear();
-    if self.spare_fields.len() < SPARE_FIELD_LISTS && fields.capacity() <= 64 {
-      self.spare_fields.push(fields);
-    }
-  }
-
-  fn field_list(&mut self) -> Vec<Field> {
-    self
-      .spare_fields
-      .pop()
-      .unwrap_or_else(|| Vec::with_capacity(8))
   }
 
   /// Once the connection failed, every stream reports that error.
