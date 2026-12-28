@@ -1,10 +1,10 @@
-//! Cron scheduling for [`QueueBackend`] queues.
+//! Pushes jobs to a [`Queue`] on a cron schedule.
 
 use std::error::Error;
 use std::fmt;
-use std::sync::Arc;
 use std::time::Duration;
 
+use bytes::Bytes;
 use croner::Cron;
 use croner::parser::CronParser;
 use croner::parser::Seconds;
@@ -12,15 +12,16 @@ use croner::parser::Year;
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
 
-use super::backend::PushOptions;
-use super::backend::QueueBackend;
+use super::EnqueueError;
+use super::Queue;
+use super::QueueError;
 
-/// Pushes the same payload to one queue each time a cron schedule fires.
+/// Pushes the same job each time a cron schedule fires. Every process that runs one pushes.
 pub struct CronScheduler {
   schedule: Cron,
-  queue: String,
-  payload: Arc<Vec<u8>>,
-  backend: Arc<dyn QueueBackend>,
+  name: String,
+  payload: Bytes,
+  queue: Queue,
 }
 
 /// A cron expression that [`CronScheduler::new`] could not parse.
@@ -42,11 +43,12 @@ impl Error for CronParseError {
 impl CronScheduler {
   /// Parses `sec min hour day-of-month month day-of-week [year]`, e.g. `"0 9 * * * *"`.
   /// Day-of-week 1 is Sunday; a restricted day-of-month and day-of-week must both match.
+  /// The job goes to the handler registered for `name`, with `payload` as its JSON bytes.
   pub fn new(
     expression: &str,
-    queue: impl Into<String>,
-    payload: Vec<u8>,
-    backend: Arc<dyn QueueBackend>,
+    name: impl Into<String>,
+    payload: impl Into<Bytes>,
+    queue: Queue,
   ) -> Result<Self, CronParseError> {
     let schedule = CronParser::builder()
       .seconds(Seconds::Required)
@@ -59,9 +61,9 @@ impl CronScheduler {
       .map_err(CronParseError)?;
     Ok(Self {
       schedule,
-      queue: queue.into(),
-      payload: Arc::new(payload),
-      backend,
+      name: name.into(),
+      payload: payload.into(),
+      queue,
     })
   }
 
@@ -73,7 +75,8 @@ impl CronScheduler {
       .map(|next| next.timestamp())
   }
 
-  /// Pushes at every fire time until the schedule runs out; drop the future to stop it.
+  /// Pushes at every fire time until the schedule runs out or the queue shuts down; drop the
+  /// future to stop it.
   /// Each occurrence gets one enqueue attempt. Failures are logged with the queue and
   /// scheduled time, then dropped without retry; later occurrences still run.
   /// This avoids duplicating a job when a backend error leaves its acceptance uncertain.
@@ -85,13 +88,13 @@ impl CronScheduler {
       let wait =
         Duration::try_from(next.duration_since(Timestamp::now())).unwrap_or(Duration::ZERO);
       crate::rt::sleep(wait).await;
-      if let Err(error) = self
-        .backend
-        .push(&self.queue, self.payload.as_slice(), PushOptions::default())
-        .await
-      {
+      let pushed = self.queue.push_json(&self.name, self.payload.clone()).await;
+      if let Err(EnqueueError::Queue(QueueError::Shutdown)) = pushed {
+        return;
+      }
+      if let Err(error) = pushed {
         tracing::error!(
-          queue = %self.queue,
+          queue = %self.name,
           scheduled_at = %next,
           %error,
           policy = "drop",

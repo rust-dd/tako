@@ -3,6 +3,7 @@ use std::time::Instant;
 use bytes::Bytes;
 
 use super::QueueError;
+use super::backend::JobId;
 
 /// A job as its handler receives it, with a JSON payload.
 pub struct Job {
@@ -11,7 +12,7 @@ pub struct Job {
   pub name: String,
   /// Zero for the first run.
   pub attempt: u32,
-  pub id: u64,
+  pub id: JobId,
 }
 
 impl Job {
@@ -29,7 +30,7 @@ impl Job {
 /// A job that exhausted its retries, had no handler, or never ran before shutdown.
 #[derive(Debug, Clone)]
 pub struct DeadJob {
-  pub id: u64,
+  pub id: JobId,
   pub name: String,
   pub payload: Vec<u8>,
   pub attempts: u32,

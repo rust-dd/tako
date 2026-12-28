@@ -1,5 +1,5 @@
-//! In-memory background job queue with retries, delayed and deduplicated jobs, a dead letter
-//! queue and graceful shutdown.
+//! Background job queue with retries, delayed and deduplicated jobs, a dead letter queue and
+//! graceful shutdown. Jobs are kept in memory, or in a [`QueueBackend`](backend::QueueBackend).
 //!
 //! # Examples
 //!
@@ -35,7 +35,9 @@ mod handle;
 mod job;
 mod lifecycle;
 mod limits;
+mod memory;
 mod pending;
+mod remote;
 mod retention;
 mod retry;
 mod runtime;
@@ -43,6 +45,7 @@ mod runtime;
 mod signals;
 mod worker;
 
+pub use backend::JobId;
 pub use builder::QueueBuilder;
 pub use error::QueueError;
 pub use handle::QueueHandle;

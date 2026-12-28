@@ -1,6 +1,7 @@
 use std::fmt;
 
 use super::QueueError;
+use super::backend::BackendError;
 
 /// All limits default to unbounded.
 #[derive(Debug, Clone, Copy, Default)]
@@ -64,6 +65,8 @@ impl std::error::Error for CapacityExceeded {}
 pub enum EnqueueError {
   Queue(QueueError),
   Capacity(CapacityExceeded),
+  /// The [`backend`](super::QueueBuilder::backend) did not take the job, or did not say so.
+  Backend(BackendError),
 }
 
 impl fmt::Display for EnqueueError {
@@ -71,6 +74,7 @@ impl fmt::Display for EnqueueError {
     match self {
       Self::Queue(error) => error.fmt(f),
       Self::Capacity(error) => error.fmt(f),
+      Self::Backend(error) => error.fmt(f),
     }
   }
 }
@@ -80,6 +84,7 @@ impl std::error::Error for EnqueueError {
     Some(match self {
       Self::Queue(error) => error,
       Self::Capacity(error) => error,
+      Self::Backend(error) => error,
     })
   }
 }
@@ -96,11 +101,21 @@ impl From<CapacityExceeded> for EnqueueError {
   }
 }
 
+impl From<BackendError> for EnqueueError {
+  fn from(error: BackendError) -> Self {
+    match error {
+      BackendError::Capacity(error) => Self::Capacity(error),
+      error => Self::Backend(error),
+    }
+  }
+}
+
 impl From<EnqueueError> for QueueError {
   fn from(error: EnqueueError) -> Self {
     match error {
       EnqueueError::Queue(error) => error,
       EnqueueError::Capacity(error) => Self::HandlerError(error.to_string()),
+      EnqueueError::Backend(error) => Self::HandlerError(error.to_string()),
     }
   }
 }
