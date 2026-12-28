@@ -27,4 +27,8 @@ pub(crate) fn pin_to_core(worker_id: usize) {
 }
 
 #[cfg(not(feature = "affinity"))]
-pub(crate) fn pin_to_core(_worker_id: usize) {}
+pub(crate) fn pin_to_core(worker_id: usize) {
+  if worker_id == 0 {
+    tracing::warn!("pin_to_core needs the `affinity` feature; running without affinity");
+  }
+}

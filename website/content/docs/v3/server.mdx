@@ -243,6 +243,14 @@ before any request is served. A server without any `listen` call is an error
 too. If a worker cannot start, `start` stops the others and returns its
 `WorkerError` once their addresses are free again.
 
+Once everything runs, the server logs at the `INFO` level what it serves:
+
+```text
+tako serves HTTP/1.1 and HTTP/2 over TLS on 0.0.0.0:443, HTTP/3 on 0.0.0.0:443; 8 Tokio workers, thread-per-core
+```
+
+The `ServerConfig` it runs with is logged at the `DEBUG` level.
+
 `ServerHandle` controls a running server. Dropping it leaves the server running.
 
 | Method | Kind | Does |
@@ -253,6 +261,7 @@ too. If a worker cannot start, `start` stops the others and returns its
 | `result()` | async | Like `join`, and returns the first worker failure |
 | `shutdown(timeout)` | async | `trigger`, then waits at most `timeout` or `drain_timeout`, whichever is shorter, before dropping what still runs. See [Blocking code at shutdown](#blocking-code-at-shutdown) |
 | `shutdown_on_signal()` | async | Waits for Ctrl+C, SIGTERM or a worker failure, after a signal also for `shutdown_delay`, then drains; returns the first worker failure |
+| `listeners()` | sync | Each listener in `listen` order, with its `protocol()` and `local_addr()`; one prints as it does in the log |
 | `local_addr()`, `local_addrs()` | sync | The bound TCP and UDP addresses, in `listen` order; Unix and vsock listeners have none |
 | `workers()` | sync | Each worker's `WorkerState`: `Starting`, `Running`, `Stopped` or `Failed` |
 | `drain_timeout()` | sync | `ServerConfig::drain_timeout` |

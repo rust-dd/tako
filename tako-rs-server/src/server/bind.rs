@@ -2,7 +2,6 @@
 
 #[cfg(any(feature = "http3", feature = "udp"))]
 use std::io;
-use std::net::SocketAddr;
 #[cfg(unix)]
 use std::path::PathBuf;
 #[cfg(feature = "http3")]
@@ -38,6 +37,34 @@ pub(crate) enum Serve<B: Runtime> {
   Quic(Arc<crate::quic::ConnectionConfig>, QuicHandler),
 }
 
+impl<B: Runtime> Serve<B> {
+  pub(super) fn name(&self) -> &'static str {
+    match self {
+      Self::Http(protocol) => protocol.name(),
+      #[cfg(feature = "http3")]
+      Self::H3(_) => "HTTP/3",
+      Self::Tcp(_) => "raw TCP",
+      #[cfg(feature = "udp")]
+      Self::Udp(_) => "raw UDP",
+      #[cfg(unix)]
+      Self::RawUnix(_) => "raw Unix",
+      #[cfg(feature = "http3")]
+      Self::Quic(..) => "raw QUIC",
+    }
+  }
+
+  /// Whether each of its connections has a socket of its own.
+  pub(super) fn accepts_sockets(&self) -> bool {
+    match self {
+      #[cfg(feature = "http3")]
+      Self::H3(_) | Self::Quic(..) => false,
+      #[cfg(feature = "udp")]
+      Self::Udp(_) => false,
+      _ => true,
+    }
+  }
+}
+
 /// One worker's socket for a listener.
 pub(crate) enum Socket {
   Tcp(std::net::TcpListener),
@@ -62,7 +89,7 @@ pub(crate) struct Bound<B: Runtime> {
   pub(crate) sockets: Vec<Socket>,
 }
 
-/// Binds every listener for `workers` workers and returns them with their bound addresses.
+/// Binds every listener for `workers` workers.
 pub(crate) fn bind<B: Runtime>(
   listeners: Vec<(Spec<B>, Address)>,
   workers: usize,
@@ -70,12 +97,11 @@ pub(crate) fn bind<B: Runtime>(
   backlog: i32,
   #[cfg_attr(not(feature = "http3"), allow(unused_variables))] config: &crate::ServerConfig,
   #[cfg(feature = "http3-qlog")] qlog_dir: Option<&std::path::Path>,
-) -> Result<(Vec<Bound<B>>, Vec<SocketAddr>), ServerError> {
+) -> Result<Vec<Bound<B>>, ServerError> {
   if listeners.is_empty() {
     return Err("a server needs at least one `listen` call".into());
   }
   let mut bound = Vec::with_capacity(listeners.len());
-  let mut addrs = Vec::new();
   for (spec, Address(place)) in listeners {
     let serve = serve(
       spec.0,
@@ -93,12 +119,9 @@ pub(crate) fn bind<B: Runtime>(
         .collect(),
       _ => stream_sockets(&serve, place, workers, backlog)?,
     };
-    if let Some(addr) = sockets.first().and_then(local_addr) {
-      addrs.push(addr);
-    }
     bound.push(Bound { serve, sockets });
   }
-  Ok((bound, addrs))
+  Ok(bound)
 }
 
 #[cfg_attr(not(feature = "tls"), allow(clippy::unnecessary_wraps))]
@@ -306,19 +329,4 @@ fn datagram_sockets(
   }
   sockets.insert(0, udp);
   Ok(sockets)
-}
-
-fn local_addr(socket: &Socket) -> Option<SocketAddr> {
-  match socket {
-    Socket::Tcp(listener) => listener.local_addr().ok(),
-    #[cfg(feature = "http3")]
-    Socket::Quic(socket, _) => socket.local_addr().ok(),
-    #[cfg(feature = "udp")]
-    Socket::Udp(socket) => socket.local_addr().ok(),
-    #[allow(
-      unreachable_patterns,
-      reason = "Unix and vsock exist only on some targets"
-    )]
-    _ => None,
-  }
 }

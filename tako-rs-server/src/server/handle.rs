@@ -3,6 +3,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use super::error::WorkerError;
+use super::listener::Listener;
 use super::supervisor::Supervisor;
 use super::supervisor::WorkerState;
 use crate::ServerConfig;
@@ -76,6 +77,7 @@ impl From<&'static str> for ServerError {
 /// [`ServerHandle::shutdown`], or [`ServerHandle::trigger`] and then `join`, to drain it.
 pub struct ServerHandle {
   supervisor: Arc<Supervisor>,
+  listeners: Vec<Listener>,
   addrs: Vec<SocketAddr>,
   drain_timeout: Duration,
   shutdown_delay: Duration,
@@ -85,13 +87,16 @@ pub struct ServerHandle {
 impl ServerHandle {
   pub(crate) fn new(
     supervisor: Arc<Supervisor>,
-    addrs: Vec<SocketAddr>,
+    listeners: Vec<Listener>,
     config: &ServerConfig,
     threads: Vec<std::thread::JoinHandle<()>>,
   ) -> Self {
     Self {
       supervisor,
-      addrs,
+      addrs: (listeners.iter())
+        .filter_map(Listener::local_addr)
+        .collect(),
+      listeners,
       drain_timeout: config.drain_timeout,
       shutdown_delay: config.shutdown_delay,
       threads,
@@ -139,6 +144,11 @@ impl ServerHandle {
       }
     }
     self.supervisor.result()
+  }
+
+  /// What the server listens on, in `listen` order.
+  pub fn listeners(&self) -> &[Listener] {
+    &self.listeners
   }
 
   /// The first listener's bound address, with the port a port-zero bind chose.
@@ -216,7 +226,7 @@ impl ServerHandle {
 impl std::fmt::Debug for ServerHandle {
   fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
     f.debug_struct("ServerHandle")
-      .field("addrs", &self.addrs)
+      .field("listeners", &self.listeners)
       .field("drain_timeout", &self.drain_timeout)
       .finish_non_exhaustive()
   }
