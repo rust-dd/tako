@@ -16,10 +16,11 @@ use utoipa::openapi::path::ParameterIn;
 use super::Difference;
 use super::difference::Described;
 use crate::extractors::json::Json;
-use crate::handler::Handler;
+use crate::handler::RouteHandler;
 use crate::responder::Responder;
 use crate::router::Mode;
 use crate::router::Router;
+use crate::router::Shared;
 use crate::types::Response;
 
 /// Registers one handler of [`routes!`] and records its operation and schemas in `api`.
@@ -27,7 +28,7 @@ use crate::types::Response;
 pub fn __route<P, H, T>(router: &mut Router, api: &mut openapi::OpenApi, handler: H)
 where
   P: utoipa::Path + utoipa::__dev::SchemaReferences + for<'t> utoipa::__dev::Tags<'t>,
-  H: Handler<T> + Clone + 'static,
+  H: RouteHandler<T, Shared>,
 {
   let path = P::path();
   let methods = P::methods();
