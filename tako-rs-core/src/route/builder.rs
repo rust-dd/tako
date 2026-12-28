@@ -16,6 +16,8 @@ use crate::responder::Responder;
 use crate::router::IntoBoxFuture;
 use crate::router::Mode;
 #[cfg(feature = "signals")]
+use crate::signals::Registration;
+#[cfg(feature = "signals")]
 use crate::signals::Signal;
 #[cfg(feature = "signals")]
 use crate::signals::SignalArbiter;
@@ -189,12 +191,12 @@ impl<M: Mode> Route<M> {
 
   #[cfg(feature = "signals")]
   /// Registers a handler for a named signal on this route's arbiter.
-  pub fn on_signal<F, Fut>(&self, id: impl Into<String>, handler: F)
+  pub fn on_signal<F, Fut>(&self, id: impl Into<String>, handler: F) -> Registration
   where
     F: Fn(Signal) -> Fut + Send + Sync + 'static,
     Fut: std::future::Future<Output = ()> + Send + 'static,
   {
-    self.signals.on(id, handler);
+    self.signals.on(id, handler)
   }
 
   #[cfg(feature = "signals")]

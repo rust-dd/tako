@@ -100,6 +100,25 @@ A custom `timeout_fallback` receives a metadata-only request after cancellation.
 It runs outside the expired deadline and must finish independently. The default
 timeout response needs no further asynchronous work.
 
+## Slow and failing listeners
+
+Signals tell other parts of the same process that something happened. They are
+not a message broker: what nobody takes in time is gone.
+
+| Listener | Runs | When it is slow | When it panics |
+|---|---|---|---|
+| Handler: `on`, `on_signal` | The emitter waits for it, beside the event's other handlers | Holds up what emits the event: the request, the connection, the job | It is logged, and everything else goes on |
+| Exporter: `register_exporter` | On the emitter's thread; must not block | As above | As above |
+| Subscription: `subscribe`, `subscribe_prefix`, `subscribe_all` | On its own | Loses the oldest signals past 64; `recv()` then returns `Lagged` with their number | Is dropped like any receiver |
+| `subscribe_filtered` | On its own | Loses the newest signals past 1,024, uncounted | As above |
+
+`SignalArbiter::set_global_broadcast_capacity(n)` changes the 64 for the
+subscriptions made after it.
+
+`on`, `on_signal` and `register_exporter` return a `Registration`. Its `remove()`
+takes the listener off, also from the routers that its router was merged into.
+Dropping it changes nothing.
+
 ## Observing requests without signals
 
 A signal carries strings, so a request with a listener builds them for each

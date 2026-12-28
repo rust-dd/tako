@@ -1,11 +1,15 @@
+use std::future::ready;
 use std::sync::Arc;
+use std::sync::Weak;
 
 use anyhow::Result;
 use http::Method;
+use parking_lot::Mutex;
 use tako_rs_core::plugins::TakoPlugin;
 use tako_rs_core::router::Completed;
 use tako_rs_core::router::Mode;
 use tako_rs_core::router::Router;
+use tako_rs_core::signals::Registration;
 use tako_rs_core::signals::Signal;
 use tako_rs_core::signals::app_signals;
 use tako_rs_core::signals::ids;
@@ -29,12 +33,15 @@ pub const DEFAULT_LATENCY_BUCKETS_SEC: &[f64] = &[
 
 pub struct MetricsPlugin<B: MetricsBackend> {
   backend: Arc<B>,
+  /// Shared by the clones, so that every router they are on counts a connection once.
+  connections: Arc<Mutex<Weak<Connections>>>,
 }
 
 impl<B: MetricsBackend> Clone for MetricsPlugin<B> {
   fn clone(&self) -> Self {
     Self {
       backend: Arc::clone(&self.backend),
+      connections: Arc::clone(&self.connections),
     }
   }
 }
@@ -43,7 +50,49 @@ impl<B: MetricsBackend> MetricsPlugin<B> {
   pub fn new(backend: B) -> Self {
     Self {
       backend: Arc::new(backend),
+      connections: Arc::default(),
     }
+  }
+
+  fn connections(&self) -> Arc<Connections> {
+    let mut shared = self.connections.lock();
+    if let Some(connections) = shared.upgrade() {
+      return connections;
+    }
+    let (opened, closed) = (self.backend.clone(), self.backend.clone());
+    let connections = Arc::new(Connections([
+      app_signals().on(ids::CONNECTION_OPENED, move |signal| {
+        opened.on_connection_opened(&signal);
+        ready(())
+      }),
+      app_signals().on(ids::CONNECTION_CLOSED, move |signal| {
+        closed.on_connection_closed(&signal);
+        ready(())
+      }),
+    ]));
+    *shared = Arc::downgrade(&connections);
+    connections
+  }
+}
+
+/// The handlers of the application's connection signals, which go with the last router.
+struct Connections([Registration; 2]);
+
+impl Drop for Connections {
+  fn drop(&mut self) {
+    self.0.iter().for_each(Registration::remove);
+  }
+}
+
+/// What a router with the plugin holds.
+struct Observer<B> {
+  backend: Arc<B>,
+  _connections: Arc<Connections>,
+}
+
+impl<B: MetricsBackend> Observer<B> {
+  fn completed(&self, request: &Completed<'_>) {
+    self.backend.on_request_completed(request);
   }
 }
 
@@ -53,31 +102,11 @@ impl<B: MetricsBackend, M: Mode> TakoPlugin<M> for MetricsPlugin<B> {
   }
 
   fn setup(&self, router: &Router<M>) -> Result<()> {
-    let backend = self.backend.clone();
-    router.observe(move |request| backend.on_request_completed(request));
-
-    let app_arbiter = app_signals();
-
-    let backend_conn = Arc::downgrade(&self.backend);
-    app_arbiter.on(ids::CONNECTION_OPENED, move |signal: Signal| {
-      let backend = backend_conn.upgrade();
-      async move {
-        if let Some(backend) = backend {
-          backend.on_connection_opened(&signal);
-        }
-      }
-    });
-
-    let backend_close = Arc::downgrade(&self.backend);
-    app_arbiter.on(ids::CONNECTION_CLOSED, move |signal: Signal| {
-      let backend = backend_close.upgrade();
-      async move {
-        if let Some(backend) = backend {
-          backend.on_connection_closed(&signal);
-        }
-      }
-    });
-
+    let observer = Observer {
+      backend: self.backend.clone(),
+      _connections: self.connections(),
+    };
+    router.observe(move |request| observer.completed(request));
     Ok(())
   }
 }

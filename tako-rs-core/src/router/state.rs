@@ -6,6 +6,8 @@ use super::Mode;
 use super::Router;
 use crate::router_state::RouterState;
 #[cfg(feature = "signals")]
+use crate::signals::Registration;
+#[cfg(feature = "signals")]
 use crate::signals::Signal;
 #[cfg(feature = "signals")]
 use crate::signals::SignalArbiter;
@@ -50,12 +52,12 @@ impl<M: Mode> Router<M> {
 
   #[cfg(feature = "signals")]
   /// Registers a handler for a named signal on this router's arbiter.
-  pub fn on_signal<F, Fut>(&self, id: impl Into<String>, handler: F)
+  pub fn on_signal<F, Fut>(&self, id: impl Into<String>, handler: F) -> Registration
   where
     F: Fn(Signal) -> Fut + Send + Sync + 'static,
     Fut: std::future::Future<Output = ()> + Send + 'static,
   {
-    self.signals.on(id, handler);
+    self.signals.on(id, handler)
   }
 
   #[cfg(feature = "signals")]

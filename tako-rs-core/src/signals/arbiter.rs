@@ -1,20 +1,22 @@
 use std::sync::Arc;
 use std::sync::LazyLock;
 use std::sync::atomic::AtomicBool;
-use std::sync::atomic::AtomicU64;
 use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering;
 
 use arc_swap::ArcSwap;
+use futures_util::future::BoxFuture;
 use futures_util::future::join_all;
 use tokio::sync::broadcast;
 
 use super::event::Event;
 use super::event::Heard;
+use super::listener::Exporter;
+use super::listener::Handler;
+use super::listener::Listener;
+use super::listener::Registration;
 use super::signal::RpcHandler;
 use super::signal::Signal;
-use super::signal::SignalExporter;
-use super::signal::SignalHandler;
 use crate::types::BuildHasher;
 
 #[cfg(test)]
@@ -24,19 +26,43 @@ mod merge_tests;
 
 const DEFAULT_BROADCAST_CAPACITY: usize = 64;
 static GLOBAL_BROADCAST_CAPACITY: AtomicUsize = AtomicUsize::new(DEFAULT_BROADCAST_CAPACITY);
-static EXPORTER_KEY_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 type Map<K, V> = scc::HashMap<K, V, BuildHasher>;
 
 #[derive(Default)]
 pub(crate) struct Inner {
-  handlers: Map<String, Arc<Vec<SignalHandler>>>,
+  handlers: Map<String, Arc<Vec<Arc<Handler>>>>,
   has_listeners: AtomicBool,
   heard: Heard,
   prefix_topics: ArcSwap<Vec<(String, broadcast::Sender<Signal>)>>,
   topics: Map<String, Vec<broadcast::Sender<Signal>>>,
   pub(crate) rpc: Map<String, RpcHandler>,
-  exporters: ArcSwap<Vec<(u64, SignalExporter)>>,
+  exporters: ArcSwap<Vec<Arc<Exporter>>>,
+}
+
+impl std::fmt::Debug for Inner {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    f.debug_struct("SignalArbiter").finish_non_exhaustive()
+  }
+}
+
+impl Inner {
+  /// Drops the handlers and exporters that were removed.
+  pub(super) fn sweep(&self) {
+    self.handlers.retain_sync(|_, handlers| {
+      if handlers.iter().any(|handler| handler.is_removed()) {
+        Arc::make_mut(handlers).retain(|handler| !handler.is_removed());
+      }
+      !handlers.is_empty()
+    });
+    if (self.exporters.load().iter()).any(|exporter| exporter.is_removed()) {
+      self.exporters.rcu(|current| {
+        let mut next = (**current).clone();
+        next.retain(|exporter| !exporter.is_removed());
+        next
+      });
+    }
+  }
 }
 
 /// Dispatches signals to handlers, subscribers and exporters; clones share them.
@@ -104,23 +130,22 @@ impl SignalArbiter {
     }
   }
 
-  /// Registers a handler for `id`; [`emit`](Self::emit) runs an id's handlers concurrently.
-  pub fn on<F, Fut>(&self, id: impl Into<String>, handler: F)
+  /// Registers a handler for `id`; [`emit`](Self::emit) runs an id's handlers concurrently. A
+  /// panic in one is logged and stops nothing else.
+  pub fn on<F, Fut>(&self, id: impl Into<String>, handler: F) -> Registration
   where
     F: Fn(Signal) -> Fut + Send + Sync + 'static,
     Fut: std::future::Future<Output = ()> + Send + 'static,
   {
     let id = id.into();
-    let handler: SignalHandler = Arc::new(move |signal: Signal| {
-      let fut = handler(signal);
-      Box::pin(fut)
-    });
-
+    let call = move |signal: Signal| -> BoxFuture<'static, ()> { Box::pin(handler(signal)) };
+    let (handler, registration) = Listener::new(&self.inner, call);
     {
       let mut handlers = self.inner.handlers.entry_sync(id.clone()).or_default();
       Arc::make_mut(handlers.get_mut()).push(handler);
     }
     self.listens(|known| known == id);
+    registration
   }
 
   /// Subscribes to signals with exactly `id`. Each topic lives as long as the arbiter, so keep
@@ -210,17 +235,25 @@ impl SignalArbiter {
       return;
     }
     self.broadcast(&signal);
-    for (_, exporter) in self.inner.exporters.load().iter() {
-      exporter(&signal);
+    let mut removed = false;
+    for exporter in self.inner.exporters.load().iter() {
+      exporter.run(&signal);
+      removed |= exporter.is_removed();
     }
 
     let handlers = (self.inner.handlers).read_sync(signal.id.as_ref(), |_, list| list.clone());
-    match handlers.as_ref().map(|list| list.as_slice()) {
-      None | Some([]) => {}
-      Some([handler]) => handler(signal).await,
-      Some(handlers) => {
-        join_all(handlers.iter().map(|handler| handler(signal.clone()))).await;
+    if let Some(handlers) = &handlers {
+      match handlers.as_slice() {
+        [handler] => handler.run(signal).await,
+        handlers => {
+          join_all(handlers.iter().map(|handler| handler.run(signal.clone()))).await;
+        }
       }
+      removed |= handlers.iter().any(|handler| handler.is_removed());
+    }
+    // A router that this one was merged from may have removed them.
+    if removed {
+      self.inner.sweep();
     }
   }
 
@@ -229,19 +262,21 @@ impl SignalArbiter {
     app_signals().emit(signal).await;
   }
 
-  /// Registers a callback run for every signal this arbiter emits; router merges keep it.
-  pub fn register_exporter<F>(&self, exporter: F)
+  /// Registers a callback run for every signal this arbiter emits; router merges keep it. A
+  /// panic in it is logged and stops nothing else.
+  pub fn register_exporter<F>(&self, exporter: F) -> Registration
   where
     F: Fn(&Signal) + Send + Sync + 'static,
   {
-    let key = EXPORTER_KEY_COUNTER.fetch_add(1, Ordering::Relaxed);
-    let exporter: SignalExporter = Arc::new(exporter);
+    let (exporter, registration) = Listener::new(&self.inner, exporter);
+    let exporter: Arc<Exporter> = exporter;
     self.inner.exporters.rcu(|current| {
       let mut next = (**current).clone();
-      next.push((key, exporter.clone()));
+      next.push(exporter.clone());
       next
     });
     self.listens(|_| true);
+    registration
   }
 
   /// Copies `other`'s handlers, subscriptions, RPCs and exporters into `self`; `other` wins
@@ -295,9 +330,9 @@ impl SignalArbiter {
     let exporters = other.inner.exporters.load_full();
     self.inner.exporters.rcu(|current| {
       let mut next = (**current).clone();
-      for (key, exporter) in exporters.iter() {
-        if !next.iter().any(|(existing, _)| existing == key) {
-          next.push((*key, exporter.clone()));
+      for exporter in exporters.iter() {
+        if !next.iter().any(|existing| Arc::ptr_eq(existing, exporter)) {
+          next.push(exporter.clone());
         }
       }
       next

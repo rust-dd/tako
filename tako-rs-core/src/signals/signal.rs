@@ -99,17 +99,12 @@ pub trait SignalPayload {
   fn to_metadata(&self) -> HashMap<String, String, BuildHasher>;
 }
 
-pub type SignalHandler = Arc<dyn Fn(Signal) -> BoxFuture<'static, ()> + Send + Sync>;
-
 /// Type-erased RPC handler; request and response are downcast at call time.
 pub type RpcHandler = Arc<
   dyn Fn(Arc<dyn Any + Send + Sync>) -> BoxFuture<'static, Arc<dyn Any + Send + Sync>>
     + Send
     + Sync,
 >;
-
-/// Callback run for every emitted signal.
-pub type SignalExporter = Arc<dyn Fn(&Signal) + Send + Sync>;
 
 /// Filtered subscription holding up to [`FILTERED_SUBSCRIPTION_BUFFER`] signals; new ones
 /// are dropped while it is full.
