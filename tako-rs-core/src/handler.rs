@@ -46,6 +46,7 @@ use crate::router::MaybeSend;
 use crate::router::Mode;
 use crate::router::Responding;
 use crate::router::Shared;
+use crate::router_state::StateType;
 use crate::types::Request;
 use crate::types::Response;
 
@@ -94,6 +95,10 @@ pub trait Handler<T>: Send + Sync + 'static {
   /// Framework entries the handler's extractors read.
   const ENTRIES: Entries = Entries::ALL;
 
+  /// The state each of its extractors fails without.
+  #[doc(hidden)]
+  const STATE: &'static [&'static [StateType]] = &[];
+
   /// Returns an unboxed future; `BoxHandler` erases its type without boxing small futures.
   #[cfg(not(local_router))]
   fn call(self, req: Request) -> impl Future<Output = Response> + Send + 'static;
@@ -139,7 +144,7 @@ impl<H: Handler<T> + Clone, T> RouteHandler<T, Shared> for H {
     reason = "the method's type names `T`, which would then have to be 'static"
   )]
   fn into_box_handler(self) -> BoxHandler<Shared> {
-    BoxHandler::erasing(H::ENTRIES, self, |handler, req| handler.call_send(req))
+    BoxHandler::erasing::<H, T>(self, |handler, req| handler.call_send(req))
   }
 }
 
@@ -162,6 +167,7 @@ type Erased<K> = Arc<dyn Fn(Request) -> HandlerFuture<K> + Send + Sync>;
 pub struct BoxHandler<M: Mode = Shared> {
   inner: Erased<M::Kind>,
   entries: Entries,
+  state: &'static [&'static [StateType]],
 }
 
 impl<M: Mode> Clone for BoxHandler<M> {
@@ -169,6 +175,7 @@ impl<M: Mode> Clone for BoxHandler<M> {
     Self {
       inner: Arc::clone(&self.inner),
       entries: self.entries,
+      state: self.state,
     }
   }
 }
@@ -196,13 +203,12 @@ impl<M: Mode> BoxHandler<M> {
   where
     H: SendHandler<T>,
   {
-    Self::erasing(H::ENTRIES, h, |handler, req| handler.call_send(req).retag())
+    Self::erasing::<H, T>(h, |handler, req| handler.call_send(req).retag())
   }
 
   /// The one type-erasure point. A handler with captures is cloned from its thread's copy, so a
   /// capture whose clone counts per thread, as `ServeDir`'s does, stays off other threads' lines.
-  fn erasing<H: Clone + Send + Sync + 'static>(
-    entries: Entries,
+  fn erasing<H: Handler<T> + Clone, T>(
     handler: H,
     call: impl Fn(H, Request) -> HandlerFuture<M::Kind> + Send + Sync + 'static,
   ) -> Self {
@@ -212,12 +218,21 @@ impl<M: Mode> BoxHandler<M> {
       let copies = ThreadLocal::<H>::new();
       Arc::new(move |req| call(copies.get_or(|| handler.clone()).clone(), req))
     };
-    Self { inner, entries }
+    Self {
+      inner,
+      entries: H::ENTRIES,
+      state: H::STATE,
+    }
   }
 
   /// Framework entries the handler's extractors read.
   pub(crate) fn entries(&self) -> Entries {
     self.entries
+  }
+
+  /// State the handler's extractors fail without.
+  pub(crate) fn state(&self) -> impl Iterator<Item = StateType> {
+    self.state.iter().flat_map(|types| types.iter().copied())
   }
 
   pub(crate) fn call(&self, req: Request) -> HandlerFuture<M::Kind> {
@@ -228,6 +243,7 @@ impl<M: Mode> BoxHandler<M> {
 trait Extract: Sized + MaybeSend {
   type Error: Responder;
   const ENTRIES: Entries;
+  const STATE: &'static [StateType];
   const READY: Ready;
   fn extract(req: &mut Request) -> impl Future<Output = Result<Self, Self::Error>> + Send;
 }
@@ -240,6 +256,7 @@ where
 {
   type Error = E;
   const ENTRIES: Entries = <T as FromRequest<'static>>::ENTRIES;
+  const STATE: &'static [StateType] = <T as FromRequest<'static>>::STATE;
   const READY: Ready = <T as FromRequest<'static>>::READY;
   fn extract(req: &mut Request) -> impl Future<Output = Result<Self, E>> + Send {
     T::from_request(req)
@@ -249,6 +266,7 @@ where
 trait ExtractParts: Sized + MaybeSend {
   type Error: Responder;
   const ENTRIES: Entries;
+  const STATE: &'static [StateType];
   const READY: Ready;
   fn extract(
     parts: &mut http::request::Parts,
@@ -263,6 +281,7 @@ where
 {
   type Error = E;
   const ENTRIES: Entries = <T as FromRequestParts<'static>>::ENTRIES;
+  const STATE: &'static [StateType] = <T as FromRequestParts<'static>>::STATE;
   const READY: Ready = <T as FromRequestParts<'static>>::READY;
   fn extract(parts: &mut http::request::Parts) -> impl Future<Output = Result<Self, E>> + Send {
     T::from_request_parts(parts)
@@ -328,6 +347,8 @@ macro_rules! impl_handler {
       const ENTRIES: Entries = Entries::NONE
         $(.union(<$Part as ExtractParts>::ENTRIES))*
         .union(<$Last as Extract>::ENTRIES);
+      const STATE: &'static [&'static [StateType]] =
+        &[$(<$Part as ExtractParts>::STATE,)* <$Last as Extract>::STATE];
 
       fn call(self, req: Request) -> impl Future<Output = Response> $($send)* + 'static {
         self.call_erased(req, private::Token(()))

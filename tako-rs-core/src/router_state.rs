@@ -60,6 +60,75 @@ struct Seen {
   values: Vec<(TypeId, Option<Erased>)>,
 }
 
+/// A type an extractor reads from the router's state, for its `STATE` list.
+#[derive(Clone, Copy)]
+pub struct StateType {
+  id: TypeId,
+  name: fn() -> &'static str,
+}
+
+impl StateType {
+  #[must_use]
+  pub const fn of<T: Send + Sync + 'static>() -> Self {
+    Self {
+      id: TypeId::of::<T>(),
+      name: std::any::type_name::<T>,
+    }
+  }
+
+  /// The type's name, for messages.
+  #[must_use]
+  pub fn name(&self) -> &'static str {
+    (self.name)()
+  }
+}
+
+impl std::fmt::Debug for StateType {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    f.debug_tuple("StateType").field(&self.name()).finish()
+  }
+}
+
+impl PartialEq for StateType {
+  fn eq(&self, other: &Self) -> bool {
+    self.id == other.id
+  }
+}
+
+impl Eq for StateType {}
+
+/// Routes that need state which neither their router nor one it is nested in holds. A server
+/// with such a route does not start.
+#[derive(Debug, Clone)]
+pub struct MissingRouteState {
+  pub(crate) missing: Vec<(StateType, Vec<String>)>,
+}
+
+impl MissingRouteState {
+  /// Each missing type's name, and the routes that need it, such as `GET /users`.
+  pub fn iter(&self) -> impl Iterator<Item = (&'static str, &[String])> {
+    (self.missing.iter()).map(|(missing, routes)| (missing.name(), routes.as_slice()))
+  }
+}
+
+impl std::fmt::Display for MissingRouteState {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    const NAMED: usize = 3;
+    f.write_str("the router has no state of type ")?;
+    for (index, (name, routes)) in self.iter().enumerate() {
+      let separator = if index > 0 { "; " } else { "" };
+      let named = routes[..routes.len().min(NAMED)].join(", ");
+      write!(f, "{separator}{name} for {named}")?;
+      if routes.len() > NAMED {
+        write!(f, " and {} more", routes.len() - NAMED)?;
+      }
+    }
+    f.write_str("; add it with `Router::with_state`")
+  }
+}
+
+impl std::error::Error for MissingRouteState {}
+
 impl std::fmt::Debug for RouterState {
   fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
     f.debug_struct("RouterState").finish_non_exhaustive()
@@ -120,6 +189,14 @@ impl RouterState {
       .read_sync(&TypeId::of::<T>(), |_, v| Arc::clone(v))
       .and_then(|v| v.downcast::<T>().ok())
       .or_else(|| self.parents.iter().find_map(|parent| parent.get::<T>()))
+  }
+
+  /// Whether [`Self::get`] finds a value of this type.
+  pub(crate) fn has(&self, wanted: StateType) -> bool {
+    if let Some(forward) = &self.forward {
+      return forward.target.has(wanted);
+    }
+    self.inner.contains_sync(&wanted.id) || self.parents.iter().any(|parent| parent.has(wanted))
   }
 
   /// The `T` of [`Self::get`] behind a count of this thread's; a per-thread handle keeps what

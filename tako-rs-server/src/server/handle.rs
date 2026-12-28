@@ -55,6 +55,12 @@ impl From<crate::config::ServerConfigError> for ServerError {
   }
 }
 
+impl From<tako_rs_core::router_state::MissingRouteState> for ServerError {
+  fn from(error: tako_rs_core::router_state::MissingRouteState) -> Self {
+    Self(Arc::new(error))
+  }
+}
+
 impl From<anyhow::Error> for ServerError {
   fn from(error: anyhow::Error) -> Self {
     Self(Arc::from(tako_rs_core::types::BoxError::from(error)))

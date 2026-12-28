@@ -52,8 +52,7 @@ fn main() -> Result<(), ServerError> {
 
 `with_state` writes into the router's `Arc<RouterState>`. The
 `State<T>` extractor surfaces the stored value as a `tako::state::StateRef<T>`,
-which derefs to `T`. When the router has no `T`, the request gets a `500` and the
-log names the missing type. Values must be
+which derefs to `T`. Values must be
 `Clone + Send + Sync + 'static`, on [local routers](/docs/v3/local-router) too.
 A router that has never held a value does not attach its state to requests.
 
@@ -66,6 +65,27 @@ next request on every thread. `StateRef::to_arc(&value)` returns the stored
 Prefer `State<T>` to a value captured in a handler closure: the closure is
 cloned for every request, so a captured `Arc` counts every request on every
 worker in one place.
+
+### State that is missing
+
+A server does not start while a route's handler takes a `State<T>` whose `T` is
+neither in the route's router nor in one it is nested in. The error lists the
+types and their routes, and [`TestClient::new`](/docs/v3/testing) panics with the
+same text, so a test finds the mistake first:
+
+```text
+the router has no state of type app::Db for GET /users/{id}, POST /users; add it with `Router::with_state`
+```
+
+Plugins are set up before the check, so they may bring state. A value that
+arrives only after the start needs a place that is there from the beginning, such
+as an `Arc<OnceLock<T>>`.
+
+An extractor of your own that reads `State<T>` inside takes part when it
+[lists `T`](/docs/v3/extractors#writing-an-extractor). Otherwise the first request
+without a `T` gets a `500`, and the log names the type.
+
+### Several types
 
 You can call `with_state` multiple times, once per type:
 

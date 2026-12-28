@@ -60,10 +60,14 @@ pub struct TestClient<M: Mode = Shared> {
 impl<M: Mode> TestClient<M> {
   /// # Panics
   ///
-  /// If a plugin of the router fails to set up, which also keeps a server from starting.
+  /// If a plugin of the router fails to set up, or a route needs state that no router holds.
+  /// Both also keep a server from starting.
   pub fn new(router: Router<M>) -> Self {
     #[cfg(feature = "plugins")]
     if let Err(error) = router.setup_plugins_once() {
+      panic!("{error}");
+    }
+    if let Err(error) = router.check_state() {
       panic!("{error}");
     }
     Self {
