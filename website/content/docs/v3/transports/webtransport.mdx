@@ -17,6 +17,10 @@ streams plus unreliable datagrams over one QUIC connection. It runs on the
 HTTP/3 server on either runtime, behind the `webtransport` feature, which also
 enables `http3`.
 
+It speaks draft 02 of WebTransport over HTTP/3, the version that Chrome asks for.
+Streams of both kinds and datagrams were checked with Chrome 159 on both runtimes.
+Other browsers were not checked.
+
 ```toml
 [dependencies]
 tako-rs = { git = "https://github.com/rust-dd/tako", branch = "v3", features = ["webtransport"] }

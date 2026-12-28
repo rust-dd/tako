@@ -56,7 +56,8 @@ per listener, and one worker serves all of an `H3` or `Quic` listener. Settings:
 - `.backlog(n)`: the listen backlog of every TCP socket, 1024 by default.
 - `.balance_connections(bool)`: hands a new connection to the least busy worker
   when its own is ahead, which evens out `SO_REUSEPORT` on kernels that send
-  every connection to one socket. On by default; Compio on Windows ignores it.
+  every connection to one socket. On by default, and always on for Compio on
+  Windows, where only one worker can accept.
 
 **Multi-threaded.** All listeners share one work-stealing runtime.
 `.worker_threads(n)` sizes it (Tokio's default is one thread per CPU), and

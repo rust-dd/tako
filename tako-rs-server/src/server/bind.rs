@@ -126,10 +126,13 @@ pub(crate) fn bind<B: Runtime>(
       #[cfg(feature = "http3")]
       Serve::H3(_) | Serve::Quic(..) => quic_sockets(place, quic_drivers, workers == 1, config)?,
       #[cfg(feature = "udp")]
-      Serve::Udp(_) => datagram_sockets(place, workers, None, true)?
-        .into_iter()
-        .map(Socket::Udp)
-        .collect(),
+      Serve::Udp(_) => {
+        let readers = if B::SHARES_SOCKETS { workers } else { 1 };
+        datagram_sockets(place, readers, None, true)?
+          .into_iter()
+          .map(Socket::Udp)
+          .collect()
+      }
       _ => stream_sockets(&serve, place, workers, backlog)?,
     };
     bound.push(Bound { serve, sockets });
