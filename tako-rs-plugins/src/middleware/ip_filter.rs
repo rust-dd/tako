@@ -1,5 +1,6 @@
 //! CIDR allow and deny lists matched against the transport peer IP; deny wins.
-//! `X-Forwarded-For` is ignored because clients control it.
+//! `X-Forwarded-For` is ignored because clients control it. An IPv4 client of an IPv6 listener
+//! is matched by its IPv4 address.
 
 use std::net::IpAddr;
 use std::net::SocketAddr;
@@ -15,6 +16,7 @@ use tako_rs_core::responder::Responder;
 use tako_rs_core::router::Mode;
 use tako_rs_core::types::Request;
 use tako_rs_core::types::Response;
+use tako_rs_extractors::ipaddr::within;
 
 #[derive(Clone)]
 pub struct IpFilter {
@@ -83,10 +85,10 @@ fn peer_ip(req: &Request) -> Option<IpAddr> {
   if let Some(info) = req.extensions().get::<ConnInfo>()
     && let PeerAddr::Ip(sa) = &info.peer
   {
-    return Some(sa.ip());
+    return Some(sa.ip().to_canonical());
   }
   if let Some(sa) = req.extensions().get::<SocketAddr>() {
-    return Some(sa.ip());
+    return Some(sa.ip().to_canonical());
   }
   None
 }
@@ -96,7 +98,7 @@ impl IpFilter {
     let Some(ip) = peer else {
       return self.deny_unknown || !self.allow.is_empty();
     };
-    let within = |nets: &[IpNet]| nets.iter().any(|net| net.contains(&ip));
+    let within = |nets: &[IpNet]| nets.iter().any(|net| within(net, ip));
     within(&self.deny) || !(self.allow.is_empty() || within(&self.allow))
   }
 }

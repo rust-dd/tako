@@ -38,9 +38,25 @@ impl fmt::Display for PeerAddr {
   }
 }
 
+/// Gives an IPv4 client its IPv4 address: a socket on `[::]` reports it as `::ffff:203.0.113.9`,
+/// which no filter or list of IPv4 networks matches.
 impl From<SocketAddr> for PeerAddr {
+  #[inline]
   fn from(value: SocketAddr) -> Self {
-    PeerAddr::Ip(value)
+    PeerAddr::Ip(canonical(value))
+  }
+}
+
+#[doc(hidden)]
+#[inline]
+#[must_use]
+pub fn canonical(address: SocketAddr) -> SocketAddr {
+  match address {
+    SocketAddr::V6(v6) => match v6.ip().to_ipv4_mapped() {
+      Some(ip) => SocketAddr::from((ip, v6.port())),
+      None => address,
+    },
+    SocketAddr::V4(_) => address,
   }
 }
 
@@ -85,7 +101,7 @@ impl ConnInfo {
   #[inline]
   pub fn tcp(peer: SocketAddr) -> Self {
     Self {
-      peer: PeerAddr::Ip(peer),
+      peer: peer.into(),
       transport: Transport::Http1,
       tls: None,
     }
@@ -95,7 +111,7 @@ impl ConnInfo {
   #[inline]
   pub fn h2_tls(peer: SocketAddr, tls: TlsInfo) -> Self {
     Self {
-      peer: PeerAddr::Ip(peer),
+      peer: peer.into(),
       transport: Transport::Http2,
       tls: Some(tls),
     }
@@ -105,7 +121,7 @@ impl ConnInfo {
   #[inline]
   pub fn h2c(peer: SocketAddr) -> Self {
     Self {
-      peer: PeerAddr::Ip(peer),
+      peer: peer.into(),
       transport: Transport::Http2,
       tls: None,
     }
@@ -115,7 +131,7 @@ impl ConnInfo {
   #[inline]
   pub fn h1_tls(peer: SocketAddr, tls: TlsInfo) -> Self {
     Self {
-      peer: PeerAddr::Ip(peer),
+      peer: peer.into(),
       transport: Transport::Http1,
       tls: Some(tls),
     }
@@ -125,7 +141,7 @@ impl ConnInfo {
   #[inline]
   pub fn h3(peer: SocketAddr, tls: TlsInfo) -> Self {
     Self {
-      peer: PeerAddr::Ip(peer),
+      peer: peer.into(),
       transport: Transport::Http3,
       tls: Some(tls),
     }

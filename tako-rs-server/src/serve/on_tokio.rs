@@ -64,7 +64,7 @@ impl Listener for TcpListener {
     let (stream, addr) = TcpListener::accept(self).await?;
     #[cfg(not(unix))]
     let _ = stream.set_nodelay(true);
-    Ok((stream, Peer::Tcp(addr), ()))
+    Ok((stream, Peer::tcp(addr), ()))
   }
 }
 
