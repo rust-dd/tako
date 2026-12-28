@@ -6,11 +6,9 @@ use std::task::Context;
 use std::task::Poll;
 use std::task::ready;
 
-use futures_util::future::Either;
-
 use super::sanitize_response;
 use crate::conn_info::ConnInfo;
-use crate::handler::HandlerFuture;
+use crate::middleware::Started;
 use crate::router::Dispatch;
 use crate::router::Mode;
 use crate::router::Router;
@@ -31,9 +29,11 @@ pub fn respond<M: Mode, R: Borrow<Arc<Arc<Router<M>>>>>(
   let router = router.borrow();
   let multiplexed = matches!(req.version(), http::Version::HTTP_2 | http::Version::HTTP_3);
   let pending = match router.begin_with_info(req, Some(info)) {
-    Dispatch::Handler(handler) => Either::Left(handler),
-    Dispatch::Chain(middleware) => Either::Right(middleware),
-    Dispatch::Full(req) => Either::Right(M::dispatch_boxed(Arc::clone(router), req)),
+    Dispatch::Handler(future) => Started::Handler { future },
+    Dispatch::Chain(started) => started,
+    Dispatch::Full(req) => Started::Boxed {
+      future: M::dispatch_boxed(Arc::clone(router), req),
+    },
   };
   Answer::<M> {
     pending,
@@ -45,7 +45,7 @@ pin_project_lite::pin_project! {
   /// The response to one request a connection started.
   pub struct Answer<M: Mode> {
     #[pin]
-    pending: Either<HandlerFuture<M::Kind>, M::BoxFuture>,
+    pending: Started<M>,
     multiplexed: bool,
   }
 }

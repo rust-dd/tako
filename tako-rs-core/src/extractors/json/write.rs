@@ -1,5 +1,5 @@
 //! The serializer behind the [`Json`](super::Json) responder: the bytes `serde_json::to_writer`
-//! writes, with strings scanned for escapes a word at a time.
+//! writes, a member's key as one append of constant bytes and strings scanned a word at a time.
 
 use std::fmt;
 

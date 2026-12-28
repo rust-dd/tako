@@ -16,13 +16,13 @@ use super::chain::PerThread;
 use super::chain::Version;
 use super::method_map::MethodMap;
 use crate::handler::BoxHandler;
+use crate::middleware::Step;
 #[cfg(feature = "plugins")]
 use crate::plugins::TakoPlugin;
 use crate::route::Route;
 use crate::router_state::RouterState;
 #[cfg(feature = "signals")]
 use crate::signals::SignalArbiter;
-use crate::types::BoxMiddleware;
 
 /// Matches requests by method and path, then runs them through middleware to a handler.
 ///
@@ -52,7 +52,7 @@ pub struct Router<M: Mode = Shared> {
   /// Prefix that [`Router::scope`] and [`Router::mount_all_into`] add while they run.
   pub(crate) pending_prefix: Option<String>,
   pub(crate) nested_routers: Vec<Arc<Router<M>>>,
-  pub(crate) middlewares: ArcSwap<Vec<BoxMiddleware<M>>>,
+  pub(crate) middlewares: ArcSwap<Vec<Step<M>>>,
   /// Lets dispatch skip the `ArcSwap` load while no global middleware is registered.
   pub(crate) has_global_middleware: AtomicBool,
   pub(crate) middleware_version: Version,

@@ -210,8 +210,9 @@ The router can attach these entries to a request's extensions:
 | `Entries::BODY_LIMIT` | the body size limit | `Json<T>`, `Form<T>`, `Bytes`, `String`, `Protobuf<T>`, `SimdJson<T>` |
 | `Entries::SIMD_JSON` | the route's SIMD JSON mode | `Json<T>` |
 
-A route without middleware or other per-request hooks gets only the entries its
-handler's extractors list, which saves work on every request; all other requests
-get every entry. Combine entries with `Entries::CONN.union(Entries::STATE)`.
-`ENTRIES` defaults to `Entries::ALL`, which is always correct. An extractor that
+A route without middleware, or one whose middleware are all
+[hooks](/docs/v3/middleware#hooks) that list their own entries, gets only the
+entries its handler's extractors and its hooks list, which saves work on every
+request; all other requests get every entry. Combine entries with
+`Entries::CONN.union(Entries::STATE)`. `ENTRIES` defaults to `Entries::ALL`, which is always correct. An extractor that
 reads an entry it does not list finds it missing on those routes.

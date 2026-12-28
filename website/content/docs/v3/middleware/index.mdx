@@ -1,6 +1,6 @@
 ---
 title: Middleware
-description: How Tako's middleware model works — closures and the Middleware trait, wrap and middleware, ordering, and the catalog of bundled middleware.
+description: How Tako's middleware works — closures, the Middleware and Hook traits, ordering, and the catalog of bundled middleware.
 category: middleware
 since: 2.0.0
 status: stable
@@ -10,8 +10,9 @@ status: stable
 
 Middleware in Tako wraps a handler with cross-cutting logic — auth, logging,
 rate limiting, compression — without changing the handler itself. Write it as
-a closure, or as a named type that implements the `Middleware` trait, and
-attach it to a single route or to the whole router.
+a closure, as a named type that implements the `Middleware` trait, or as a
+`Hook`, which works on the request before the handler and the response after
+it, and attach it to a single route or to the whole router.
 
 ## The model
 
@@ -143,12 +144,76 @@ router.middleware(RequestId::new().into_middleware());
 shared `Router` only. Prefer `wrap`, which works on both modes and registers
 the middleware without the extra closure.
 
+## Hooks
+
+A middleware owns the request and the rest of the chain, so the router boxes
+its future on every request. Middleware that only looks at the request on the
+way in and finishes the response on the way out (compression, response
+headers, timing) can be a `Hook<M>` instead:
+
+```rust
+pub trait Hook<M: Mode = Shared>: Send + Sync + 'static {
+  type Carry: Send + 'static;
+  const ENTRIES: Entries = Entries::ALL;
+
+  fn before(&self, req: &mut Request) -> Result<Self::Carry, Response>;
+  fn after(&self, carry: Self::Carry, response: Response) -> After<M>;
+}
+```
+
+- `before` sees the request, and may change it, before the rest of the chain.
+  It returns the `Carry` that `after` gets, or `Err(response)` to answer the
+  request itself: the rest of the chain and this hook's `after` do not run,
+  while the hooks and middleware outside it still see that response.
+- `after` returns `After::Ready(response)`, or `After::later(future)` when it
+  still has work to do, such as compressing the body. Only that future is
+  boxed.
+- `ENTRIES` lists the request entries ([`Entries`](/docs/v3/extractors#writing-an-extractor))
+  `before` reads beyond the request itself. A route whose middleware are all
+  hooks listing `Entries::NONE` attaches only the entries its handler's
+  extractors list, as a route without middleware does. The default,
+  `Entries::ALL`, is always correct.
+
+Register a hook with `Router::hook` or `Route::hook`. Hooks run in
+registration order together with closures and `Middleware` types.
+
+```rust
+use tako::middleware::{After, Hook};
+use tako::router::{Mode, Router};
+use tako::types::{Request, Response};
+
+struct Tag(&'static str);
+
+impl<M: Mode> Hook<M> for Tag {
+  type Carry = bool;
+
+  fn before(&self, req: &mut Request) -> Result<bool, Response> {
+    Ok(req.headers().contains_key("x-debug"))
+  }
+
+  fn after(&self, debug: bool, mut response: Response) -> After<M> {
+    if debug {
+      response.headers_mut().insert("x-tag", self.0.parse().unwrap());
+    }
+    After::Ready(response)
+  }
+}
+
+let router = Router::new();
+router.hook(Tag("v1"));
+```
+
+The router runs hooks inside its own future and keeps a carry of up to two
+words inline, so a hook costs no allocation per request. A larger carry is
+boxed, and a hook that directly follows another hook boxes the rest of the
+chain once. The compression plugin registers a hook.
+
 ## Ordering
 
-Middleware wraps from the outside in: a middleware registered earlier sits
-*outside* one registered later, so it sees the request first and the response
-last. Global (router-level) middleware wraps route-level middleware. Put
-request-shaping and observability concerns (request ID, body limit, security
+Middleware wraps from the outside in: a middleware or hook registered earlier
+sits *outside* one registered later, so it sees the request first and the
+response last. Global (router-level) middleware wraps route-level middleware.
+Put request-shaping and observability concerns (request ID, body limit, security
 headers) on the outside, and authorization closer to the handler.
 
 <Callout type="info">

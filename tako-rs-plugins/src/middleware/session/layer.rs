@@ -11,9 +11,9 @@ use http::HeaderValue;
 use tako_rs_core::middleware::IntoMiddleware;
 use tako_rs_core::middleware::Middleware;
 use tako_rs_core::middleware::Next;
+use tako_rs_core::middleware::Step;
 use tako_rs_core::middleware::Storable;
 use tako_rs_core::router::Mode;
-use tako_rs_core::types::BoxMiddleware;
 use tako_rs_core::types::Request;
 use tako_rs_core::types::Response;
 
@@ -157,8 +157,8 @@ impl<S: SessionStore, M: Mode> Storable<M> for SessionMiddleware<S>
 where
   SessionLayer<S>: Storable<M>,
 {
-  fn into_boxed(self) -> BoxMiddleware<M> {
-    self.prepare().into_boxed()
+  fn into_step(self) -> Step<M> {
+    self.prepare().into_step()
   }
 }
 

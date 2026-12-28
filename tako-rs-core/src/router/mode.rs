@@ -37,6 +37,12 @@ pub trait Mode: sealed::Sealed + Sized + Send + Sync + 'static {
   #[doc(hidden)]
   fn dispatch_boxed(router: Arc<Arc<Router<Self>>>, req: Request) -> Self::BoxFuture;
 
+  /// Boxes a future that is `Send`, which every mode can run.
+  #[doc(hidden)]
+  fn box_send<F>(future: F) -> Self::BoxFuture
+  where
+    F: Future<Output = Response> + Send + 'static;
+
   /// Runs a nested router's middleware ahead of the rest of the chain.
   #[doc(hidden)]
   fn nest(scope: Arc<Router<Self>>) -> BoxMiddleware<Self>;
@@ -129,6 +135,13 @@ macro_rules! impl_mode {
 
       fn dispatch_boxed(router: Arc<Arc<Router<Self>>>, req: Request) -> Self::BoxFuture {
         Box::pin(async move { router.dispatch_full(req).await })
+      }
+
+      fn box_send<F>(future: F) -> Self::BoxFuture
+      where
+        F: Future<Output = Response> + Send + 'static,
+      {
+        Box::pin(future)
       }
 
       fn nest(scope: Arc<Router<Self>>) -> BoxMiddleware<Self> {
