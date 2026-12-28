@@ -32,6 +32,9 @@ connections with Tako's signals.
 | `tako_http_response_stream_duration_seconds` | histogram | `method`, `route`, `outcome` |
 | `tako_connections_opened_total` | counter | `transport` |
 | `tako_connections_closed_total` | counter | `transport` |
+| `tako_memory_budget_held_bytes` | gauge | none |
+| `tako_memory_budget_limit_bytes` | gauge | none |
+| `tako_memory_budget_refusals_total` | counter | none |
 
 A request counts when the router is done with it. The duration ends when the
 answer is ready, not when its body is sent. A timed-out request has the status of
@@ -50,6 +53,12 @@ after compression, and without the framing of HTTP.
 Requests are labelled with method, route template and status. A request no route
 matched has the route `unmatched`, and its method is `_OTHER` unless it is a
 standard one, so clients cannot create series by making up names.
+
+The memory budget is the one that all routers of the process share. A refusal is a
+request that got `503`, or a WebSocket that closed, because the
+[budget](/docs/v3/deployment#memory-budget) was used up: alert on it, or on
+`held` near `limit`. A budget that is `off` has the largest number there is as
+its limit.
 
 Two backends ship behind feature flags, each with a config type that installs
 the plugin and wires up the export path in one call.
@@ -96,6 +105,12 @@ let meter_provider = OtelMetricsConfig::default()
 
 meter_provider.shutdown()?;
 ```
+
+The SDK exports from a thread of its own, every 60 seconds unless
+`OTEL_METRIC_EXPORT_INTERVAL` gives another number of milliseconds, so a
+collector that is slow, broken or gone does not hold up requests. `shutdown()`
+does wait for it, up to 5 seconds, and returns an error when the last export did
+not arrive. Count that into the time your platform gives a process to stop.
 
 `with_meter_name(name)` sets the meter name (default `"tako"`), and
 `with_buckets(vec)` overrides the latency histogram bucket schedule. Each thread
