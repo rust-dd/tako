@@ -27,6 +27,7 @@ pub mod types;
 pub mod upgrade;
 
 mod file_io;
+mod local_arc;
 mod recycle;
 #[doc(hidden)]
 pub mod rt;

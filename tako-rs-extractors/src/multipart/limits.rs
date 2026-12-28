@@ -100,15 +100,9 @@ impl MultipartConfig {
     if let Some(cfg) = req_ext.get::<MultipartConfig>() {
       return cfg.clone();
     }
-    if let Some(rs) = req_ext.get::<Arc<tako_rs_core::router_state::RouterState>>()
-      && let Some(arc) = rs.get::<MultipartConfig>()
-    {
-      return (*arc).clone();
-    }
-    if let Some(arc) = tako_rs_core::state::get_state::<MultipartConfig>() {
-      return arc.as_ref().clone();
-    }
-    MultipartConfig::default()
+    tako_rs_core::state::lookup::<MultipartConfig>(req_ext)
+      .map(|cfg| (*cfg).clone())
+      .unwrap_or_default()
   }
 
   pub(crate) fn content_type_ok(&self, ct: Option<&str>) -> bool {

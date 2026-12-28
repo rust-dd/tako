@@ -104,6 +104,8 @@ handle HEAD and conditional/range requests, and optionally select `.br` / `.gz`
 sidecars. `ServeDir` keeps files up to 1 MiB in memory, 64 MiB per directory by
 default (`cache_capacity` changes or disables it), and checks each cached file
 with one `stat` per request, so a replaced file is served on the next request.
+Each worker thread answers from its own copy of an entry, sharing the file's
+bytes, so a cached response takes no lock and no count other workers touch.
 Larger files stream in 64 KiB chunks. Dotfiles are denied by default. Use an explicit fallback file path
 and keep served roots read-only to untrusted processes.
 

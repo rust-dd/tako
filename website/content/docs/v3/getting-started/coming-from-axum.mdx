@@ -105,8 +105,10 @@ async fn create_user(Json(body): Json<serde_json::Value>) -> impl Responder {
 
 Three differences matter when porting:
 
-- `State<T>` holds an `Arc<T>`, and state is keyed by type. Call `with_state`
-  once per type and extract any subset in each handler; there is no `FromRef`.
+- `State<T>` holds a `StateRef<T>` that derefs to `T`, and state is keyed by
+  type. Call `with_state` once per type and extract any subset in each handler;
+  there is no `FromRef`. `T` need not be an `Arc`: each worker counts its own
+  handle to the stored value.
 - `HeaderMap` is a tuple wrapper around `http::HeaderMap`, so destructure it.
 - Buffered body extractors reject bodies over 2 MiB by default, much like Axum's
   `DefaultBodyLimit`. Change it with `router.body_limit(bytes)`.

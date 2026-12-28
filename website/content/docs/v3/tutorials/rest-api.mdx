@@ -105,8 +105,8 @@ router.with_state(AppState { default_per_page: 20 });
 router.route(Method::GET, "/users/{id}/posts", list_user_posts);
 ```
 
-`State<T>` reads from the per-router store first and surfaces the value as
-`Arc<T>`. When no caller ever invoked `with_state`, the router skips attaching
+`State<T>` reads from the per-router store first and surfaces the value as a
+`StateRef<T>` that derefs to `T`. When no caller ever invoked `with_state`, the router skips attaching
 its state to requests, so unused state costs nothing on the hot path.
 
 ## 4. A custom error type

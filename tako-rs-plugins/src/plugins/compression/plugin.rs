@@ -19,6 +19,7 @@ use tako_rs_core::router::Mode;
 use tako_rs_core::router::Router;
 use tako_rs_core::types::Request;
 use tako_rs_core::types::Response;
+use thread_local::ThreadLocal;
 
 use super::brotli_stream::stream_brotli;
 use super::config::Config;
@@ -73,7 +74,8 @@ where
 
   fn setup(&self, router: &Router<M>) -> Result<()> {
     router.wrap(CompressionLayer {
-      cfg: Arc::new(self.cfg.clone()),
+      cfg: self.cfg.clone(),
+      per_thread: ThreadLocal::new(),
     });
     Ok(())
   }
@@ -81,12 +83,14 @@ where
 
 /// The middleware a [`CompressionPlugin`] registers.
 pub struct CompressionLayer {
-  cfg: Arc<Config>,
+  cfg: Config,
+  /// Each request holds its thread's copy, so no count is shared between worker threads.
+  per_thread: ThreadLocal<Arc<Config>>,
 }
 
 impl<M: Mode> Middleware<M> for CompressionLayer {
   fn call(&self, req: Request, next: Next<M>) -> impl Future<Output = Response> + 'static {
-    let cfg = Arc::clone(&self.cfg);
+    let cfg = Arc::clone(self.per_thread.get_or(|| Arc::new(self.cfg.clone())));
     let (chosen, authenticated) = fields::request(req.headers(), &cfg);
     let response = next.run(req);
     async move {

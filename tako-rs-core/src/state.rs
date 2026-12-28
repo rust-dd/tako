@@ -27,18 +27,122 @@
 use std::any::Any;
 use std::any::TypeId;
 use std::cell::RefCell;
+use std::ops::Deref;
 use std::sync::Arc;
 use std::sync::LazyLock;
 use std::sync::OnceLock;
 
 use scc::HashMap as SccHashMap;
 
-type StateSlot = Arc<OnceLock<Arc<dyn Any + Send + Sync>>>;
+use crate::router_state::RouterState;
+
+pub(crate) type Erased = Arc<dyn Any + Send + Sync>;
+
+type StateSlot = Arc<OnceLock<Erased>>;
 
 static GLOBAL_STATE: LazyLock<SccHashMap<TypeId, StateSlot>> = LazyLock::new(SccHashMap::new);
 
 thread_local! {
   static INITIALIZING: RefCell<Vec<TypeId>> = const { RefCell::new(Vec::new()) };
+  /// This thread's handles to the global values it read; a set slot never changes.
+  static SEEN: RefCell<Vec<(TypeId, Erased)>> = const { RefCell::new(Vec::new()) };
+}
+
+/// A stored `T` behind a count of the thread that looked it up, so cloning and dropping it on a
+/// worker touch no count the other workers share, as the stored `Arc<T>` would.
+#[allow(
+  clippy::redundant_allocation,
+  reason = "the outer count is the looking-up thread's own, the inner one every thread's"
+)]
+pub struct StateRef<T>(Arc<Arc<T>>);
+
+impl<T> StateRef<T> {
+  pub(crate) fn new(value: Arc<T>) -> Self {
+    Self(Arc::new(value))
+  }
+
+  /// The stored `Arc<T>` itself; its count is the one every thread shares.
+  #[must_use]
+  pub fn to_arc(this: &Self) -> Arc<T> {
+    Arc::clone(&this.0)
+  }
+}
+
+impl<T: Send + Sync + 'static> StateRef<T> {
+  pub(crate) fn erase(value: Arc<T>) -> Erased {
+    Arc::new(value)
+  }
+
+  pub(crate) fn unerase(value: Erased) -> Option<Self> {
+    value.downcast::<Arc<T>>().ok().map(Self)
+  }
+}
+
+impl<T> Clone for StateRef<T> {
+  fn clone(&self) -> Self {
+    Self(Arc::clone(&self.0))
+  }
+}
+
+impl<T> Deref for StateRef<T> {
+  type Target = T;
+
+  fn deref(&self) -> &T {
+    &self.0
+  }
+}
+
+impl<T> AsRef<T> for StateRef<T> {
+  fn as_ref(&self) -> &T {
+    &self.0
+  }
+}
+
+impl<T: std::fmt::Debug> std::fmt::Debug for StateRef<T> {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    (**self).fmt(f)
+  }
+}
+
+impl<T: std::fmt::Display> std::fmt::Display for StateRef<T> {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    (**self).fmt(f)
+  }
+}
+
+impl<T: PartialEq> PartialEq for StateRef<T> {
+  fn eq(&self, other: &Self) -> bool {
+    **self == **other
+  }
+}
+
+/// The `T` a request reads: its router's, else the process-global one, each counted per thread.
+pub fn lookup<T: Send + Sync + 'static>(extensions: &http::Extensions) -> Option<StateRef<T>> {
+  extensions
+    .get::<Arc<RouterState>>()
+    .and_then(|state| state.get_ref::<T>())
+    .or_else(get_state_ref::<T>)
+}
+
+fn get_state_ref<T: Send + Sync + 'static>() -> Option<StateRef<T>> {
+  let id = TypeId::of::<T>();
+  let seen = SEEN.try_with(|seen| {
+    let seen = seen.borrow();
+    seen
+      .iter()
+      .find(|(seen, _)| *seen == id)
+      .map(|(_, value)| value.clone())
+  });
+  let value = match seen {
+    Ok(Some(value)) => value,
+    Ok(None) => {
+      let value = StateRef::erase(get_state::<T>()?);
+      let _ = SEEN.try_with(|seen| seen.borrow_mut().push((id, value.clone())));
+      value
+    }
+    Err(_) => return get_state::<T>().map(StateRef::new),
+  };
+  StateRef::unerase(value)
 }
 
 struct InitializationGuard;

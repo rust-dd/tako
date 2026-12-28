@@ -35,7 +35,9 @@ impl Version {
   }
 }
 
-/// What a router or a route keeps for each thread.
+/// What a router or a route keeps for each thread. `ThreadLocal` stores the slots of
+/// neighbouring threads side by side; the alignment keeps each borrow flag on its own line.
+#[repr(align(128))]
 struct Slot<M: Mode, K> {
   /// The chain and the versions it was built from.
   chain: RefCell<Option<(K, Arc<Chain<M>>)>>,

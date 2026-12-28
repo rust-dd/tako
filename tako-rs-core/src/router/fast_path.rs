@@ -331,12 +331,12 @@ pub(super) fn set_params<M: Mode>(
   for (index, (key, value)) in params.iter().enumerate() {
     if let Some((stored_key, stored_value)) = stored.get_mut(index) {
       if **stored_key != *key {
-        *stored_key = route_key(route, key);
+        *stored_key = route.parameter_key(key);
       }
       stored_value.clear();
       stored_value.push_str(value);
     } else {
-      stored.push((route_key(route, key), value.to_owned()));
+      stored.push((route.parameter_key(key), value.to_owned()));
     }
   }
 }
@@ -356,15 +356,6 @@ pub(super) fn set_matched_path<M: Mode>(extensions: &mut Extensions, route: &Rou
 pub(super) fn clear_route_entries(extensions: &mut Extensions) {
   extensions.remove::<MatchedPath>();
   extensions.remove::<PathParams>();
-}
-
-fn route_key<M: Mode>(route: &Route<M>, key: &str) -> Arc<str> {
-  route
-    .parameter_keys
-    .iter()
-    .find(|candidate| candidate.as_ref() == key)
-    .cloned()
-    .unwrap_or_else(|| Arc::from(key))
 }
 
 #[cfg(test)]

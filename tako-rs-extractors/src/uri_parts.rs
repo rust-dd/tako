@@ -33,12 +33,7 @@ fn lookup_uri_parts_cfg(ext: &http::Extensions) -> Option<UriPartsConfig> {
   if let Some(cfg) = ext.get::<UriPartsConfig>() {
     return Some(cfg.clone());
   }
-  if let Some(rs) = ext.get::<std::sync::Arc<tako_rs_core::router_state::RouterState>>()
-    && let Some(arc) = rs.get::<UriPartsConfig>()
-  {
-    return Some((*arc).clone());
-  }
-  tako_rs_core::state::get_state::<UriPartsConfig>().map(|arc| (*arc).clone())
+  tako_rs_core::state::lookup::<UriPartsConfig>(ext).map(|cfg| (*cfg).clone())
 }
 
 fn peer_is_trusted(ext: &http::Extensions) -> bool {

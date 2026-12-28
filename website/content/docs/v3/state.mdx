@@ -56,10 +56,21 @@ fn main() -> Result<(), ServerError> {
 ```
 
 `with_state` writes into the router's `Arc<RouterState>`. The
-`State<T>` extractor surfaces the stored value as `Arc<T>`; a missing
-value answers `500`. Values must be `Clone + Send + Sync + 'static`, on
-[local routers](/docs/v3/local-router) too. When no caller ever invoked
-`with_state`, the router skips attaching its state to requests.
+`State<T>` extractor surfaces the stored value as a `tako::state::StateRef<T>`,
+which derefs to `T`; a missing value answers `500`. Values must be
+`Clone + Send + Sync + 'static`, on [local routers](/docs/v3/local-router) too.
+When no caller ever invoked `with_state`, the router skips attaching its state
+to requests.
+
+Each worker thread keeps its own handle to every value it has read, so
+extracting `State<T>` takes no lock and changes no reference count that other
+workers touch. A later `with_state` or `router_state().insert(...)` reaches the
+next request on every thread. `StateRef::to_arc(&value)` returns the stored
+`Arc<T>` for code that needs one; its count is the one all threads share.
+
+Prefer `State<T>` to a value captured in a handler closure: the closure is
+cloned for every request, so a captured `Arc` counts every request on every
+worker in one place.
 
 You can call `with_state` multiple times, once per type:
 

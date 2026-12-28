@@ -24,7 +24,6 @@
 use std::net::IpAddr as StdIpAddr;
 use std::net::SocketAddr;
 use std::str::FromStr;
-use std::sync::Arc;
 
 use http::StatusCode;
 use http::request::Parts;
@@ -151,10 +150,7 @@ impl IpAddr {
   ) -> Result<Self, IpAddrError> {
     let peer = peer_ip_from_extensions(extensions);
 
-    let inherited = extensions
-      .get::<Arc<tako_rs_core::router_state::RouterState>>()
-      .and_then(|state| state.get::<IpAddrConfig>())
-      .or_else(tako_rs_core::state::get_state::<IpAddrConfig>);
+    let inherited = tako_rs_core::state::lookup::<IpAddrConfig>(extensions);
     let cfg = extensions.get::<IpAddrConfig>().or(inherited.as_deref());
     let trust_headers = match (peer.as_ref(), cfg.as_ref()) {
       (Some(p), Some(cfg)) => cfg.is_trusted(p),
