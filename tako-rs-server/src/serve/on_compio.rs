@@ -6,10 +6,10 @@ use std::io;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use compio::driver::ToSharedFd;
 use compio::io::AsyncRead;
 use compio::io::AsyncWrite;
 use compio::io::util::Splittable;
+use compio_driver::ToSharedFd;
 use futures_util::FutureExt;
 use futures_util::StreamExt;
 use futures_util::future::Either;

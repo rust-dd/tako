@@ -21,6 +21,7 @@ arc-swap = { workspace = true }
 brotli = { workspace = true, optional = true }
 bytes = { workspace = true }
 compio = { workspace = true, optional = true }
+compio-driver = { workspace = true, optional = true }
 core_affinity = { workspace = true, optional = true }
 flate2 = { workspace = true, optional = true }
 futures-util = { workspace = true }
@@ -63,7 +64,7 @@ http3 = ["tako-rs/http3", "certificate-compression", "dep:libc", "dep:quinn-prot
 http3-qlog = ["tako-rs/http3-qlog", "http3", "quinn-proto/qlog"]
 # W3C WebTransport sessions on the HTTP/3 server, on either runtime.
 webtransport = ["tako-rs/webtransport", "http3"]
-compio = ["tako-rs/compio", "dep:compio", "dep:rustix", "dep:send_wrapper", "tako-rs-core/compio"]
+compio = ["tako-rs/compio", "dep:compio", "dep:compio-driver", "dep:rustix", "dep:send_wrapper", "tako-rs-core/compio"]
 # Thread-per-core workers run `Router<Local>`; nightly only.
 local-router = ["tako-rs/local-router", "tako-rs-core/local-router"]
 # Forwarded so cfg-gated PROXY-protocol code can compile when plugins is enabled.
