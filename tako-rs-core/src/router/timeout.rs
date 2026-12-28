@@ -2,7 +2,6 @@
 
 use std::future::Future;
 use std::future::poll_fn;
-use std::pin::Pin;
 use std::pin::pin;
 use std::task::Context;
 use std::task::Poll;
@@ -24,7 +23,7 @@ impl Limit {
   /// Ready once `after` has passed since the first call.
   pub(super) fn poll(&mut self, after: Duration, cx: &mut Context<'_>) -> Poll<()> {
     let sleep = self.0.get_or_insert_with(|| crate::rt::sleep(after));
-    Pin::new(sleep).poll(cx)
+    sleep.poll_deadline(cx)
   }
 }
 

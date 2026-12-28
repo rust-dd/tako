@@ -10,6 +10,7 @@ use super::slots::Slots;
 use super::wakes::Key;
 use super::wakes::KeyWake;
 use super::wakes::Wakes;
+use crate::rt;
 use crate::server_support::guard;
 use crate::server_support::guard::internal_error;
 use crate::types::Response;
@@ -120,9 +121,15 @@ impl<F: Future<Output = Response>> Handlers<F> {
     !self.due.is_empty()
   }
 
-  /// Polls the next due handler that finishes, with its stream.
+  /// Polls the next due handler that finishes, with its stream. Once the task's budget is spent,
+  /// the others stay due, so they come before the handler that spent it in the next poll.
   pub(super) fn next_done(&mut self) -> Option<(u32, Response)> {
     while let Some(&index) = self.due.get(self.next) {
+      if rt::is_spent() {
+        self.due.drain(..self.next);
+        self.next = 0;
+        return None;
+      }
       self.next += 1;
       let Some(slot) = self
         .slots

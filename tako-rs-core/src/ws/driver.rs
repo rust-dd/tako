@@ -11,6 +11,7 @@ use super::runtime::Sleep;
 use super::runtime::sleep;
 use super::socket::Core;
 use crate::router::Locality;
+use crate::rt;
 use crate::server_support::Watch;
 use crate::server_support::guard;
 
@@ -67,7 +68,7 @@ impl<L: Locality, F: Future<Output = ()>> Driver<L, F> {
     self
       .lifetime
       .as_mut()
-      .is_some_and(|lifetime| Pin::new(lifetime).poll(cx).is_ready())
+      .is_some_and(|lifetime| lifetime.poll_deadline(cx).is_ready())
       || self
         .shutdown
         .as_mut()
@@ -84,7 +85,7 @@ impl<L: Locality, F: Future<Output = ()>> Driver<L, F> {
     {
       let mut core = L::lock(&self.shared);
       core.owner.leave();
-      let _ = core.poll_write_out(cx);
+      let _ = rt::poll_past_budget(rt::is_spent(), cx, |cx| core.poll_write_out(cx));
     }
     match result {
       Poll::Pending => return Poll::Pending,
@@ -113,7 +114,7 @@ impl<L: Locality, F: Future<Output = ()>> Driver<L, F> {
     if self
       .close_timer
       .as_mut()
-      .is_none_or(|timer| Pin::new(timer).poll(cx).is_ready())
+      .is_none_or(|timer| timer.poll_deadline(cx).is_ready())
     {
       self.phase = Phase::Done;
       return Poll::Ready(());

@@ -16,6 +16,7 @@ use super::wakes::Key;
 use super::wakes::KeyWake;
 use super::wakes::Wakes;
 use crate::body::TakoBody;
+use crate::rt;
 use crate::server_support::guard;
 
 const BODY: &str = "HTTP/2 response body";
@@ -49,6 +50,8 @@ pub(super) struct Bodies {
   blocked: Vec<u32>,
   /// [`Connection::credited`] when `blocked` was last looked at.
   credited: u32,
+  /// Handlers spent the budget of the last poll while bodies were due, so these go first.
+  pub(super) first: bool,
 }
 
 impl Bodies {
@@ -108,8 +111,8 @@ impl Bodies {
     self.slots.release(index);
   }
 
-  /// Takes one frame from each due body in turn, up to `TURN_FRAMES` or until `backlog` bytes wait
-  /// for the socket.
+  /// Takes one frame from each due body in turn, up to `TURN_FRAMES`, until `backlog` bytes wait
+  /// for the socket or the task's budget is spent.
   pub(super) fn poll(&mut self, engine: &mut Connection, stream_buffer: usize, backlog: usize) {
     if self.credited != engine.credited() {
       self.credited = engine.credited();
@@ -120,8 +123,9 @@ impl Bodies {
         }
       }
     }
+    let mut spent = rt::is_spent();
     for _ in 0..TURN_FRAMES {
-      if engine.backlog() >= backlog {
+      if spent || engine.backlog() >= backlog {
         return;
       }
       let Some(index) = self.due.pop_front() else {
@@ -134,7 +138,7 @@ impl Bodies {
       match slot.state {
         State::Due => self.due.push_back(index),
         State::Blocked => self.blocked.push(index),
-        State::Waiting => {}
+        State::Waiting => spent = rt::is_spent(),
         State::Idle => {
           let stream_id = slot.stream_id;
           if slot.body.take().is_some() {
