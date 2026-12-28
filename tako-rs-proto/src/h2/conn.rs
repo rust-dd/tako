@@ -255,7 +255,9 @@ impl Connection {
         }
         Err(frame::FrameError::Connection(reason)) => return Err(self.fail(reason)),
         Err(frame::FrameError::Stream { stream_id, reason }) => {
-          self.reset_stream(stream_id, reason, events);
+          if let Err(reason) = self.reset_stream(stream_id, reason, events) {
+            return Err(self.fail(reason));
+          }
         }
       }
     }

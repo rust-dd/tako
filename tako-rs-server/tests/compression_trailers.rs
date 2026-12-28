@@ -44,6 +44,7 @@ async fn client(address: SocketAddr) {
       .send_request(
         http::Request::builder()
           .uri("/")
+          .header("host", "localhost")
           .header("accept-encoding", encoding)
           .header("connection", "te")
           .header("te", "trailers")
@@ -71,6 +72,7 @@ async fn client(address: SocketAddr) {
       .send_request(
         http::Request::builder()
           .uri("/plain")
+          .header("host", "localhost")
           .header("accept-encoding", encoding)
           .body(TakoBody::empty())
           .unwrap(),

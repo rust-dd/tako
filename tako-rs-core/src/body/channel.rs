@@ -6,10 +6,15 @@ use std::task::Poll;
 use std::task::Waker;
 
 use bytes::Bytes;
+use bytes::BytesMut;
 use http_body::Frame;
 use parking_lot::Mutex;
 
 use crate::types::BoxError;
+
+/// Pieces shorter than this are copied together: kept apart, each would cost a queue entry and
+/// pin the receive buffer it was cut from, many times its own size.
+const COALESCE: usize = 4 << 10;
 
 /// Feeds a request body from the connection that received it.
 #[derive(Debug)]
@@ -26,6 +31,8 @@ pub(crate) struct Receiver {
 #[derive(Debug, Default)]
 struct State {
   chunks: VecDeque<Bytes>,
+  /// Short pieces sent after the last chunk, not handed out yet.
+  tail: BytesMut,
   trailers: Option<http::HeaderMap>,
   finished: bool,
   aborted: bool,
@@ -64,7 +71,16 @@ impl BodySender {
       state.consumed += data.len();
       return;
     }
-    state.chunks.push_back(data);
+    if data.len() < COALESCE {
+      // Whole blocks, so pieces trickling in one at a time share an allocation.
+      if state.tail.capacity() - state.tail.len() < data.len() {
+        state.tail.reserve(COALESCE);
+      }
+      state.tail.extend_from_slice(&data);
+    } else {
+      state.flush_tail();
+      state.chunks.push_back(data);
+    }
     wake(&mut state.reader);
   }
 
@@ -112,6 +128,9 @@ impl Receiver {
     cx: &mut Context<'_>,
   ) -> Poll<Option<Result<Frame<Bytes>, BoxError>>> {
     let mut state = self.shared.lock();
+    if state.chunks.is_empty() {
+      state.flush_tail();
+    }
     if let Some(chunk) = state.chunks.pop_front() {
       state.consumed += chunk.len();
       wake(&mut state.connection);
@@ -138,7 +157,7 @@ impl Receiver {
 
   pub(crate) fn is_end_stream(&self) -> bool {
     let state = self.shared.lock();
-    state.finished && state.chunks.is_empty() && state.trailers.is_none()
+    state.finished && state.chunks.is_empty() && state.tail.is_empty() && state.trailers.is_none()
   }
 }
 
@@ -146,6 +165,7 @@ impl Drop for Receiver {
   fn drop(&mut self) {
     let mut state = self.shared.lock();
     state.abandoned = true;
+    state.flush_tail();
     let unread = state
       .chunks
       .drain(..)
@@ -153,6 +173,15 @@ impl Drop for Receiver {
       .sum::<usize>();
     state.consumed += unread;
     wake(&mut state.connection);
+  }
+}
+
+impl State {
+  fn flush_tail(&mut self) {
+    if !self.tail.is_empty() {
+      let piece = self.tail.split().freeze();
+      self.chunks.push_back(piece);
+    }
   }
 }
 

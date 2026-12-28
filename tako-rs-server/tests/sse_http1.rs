@@ -29,6 +29,7 @@ async fn client(address: SocketAddr) {
       .send_request(
         http::Request::builder()
           .uri("/")
+          .header("host", "localhost")
           .body(TakoBody::empty())
           .unwrap(),
       )
