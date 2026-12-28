@@ -101,6 +101,24 @@ struct Block {
   end_stream: bool,
 }
 
+/// PING that goes with the first GOAWAY of a shutdown: its ACK says the peer read both.
+const LEAVE: [u8; 8] = *b"tako-bye";
+/// The highest stream ID there is, which a first GOAWAY names so that it refuses nothing.
+const MAX_ID: u32 = (1 << 31) - 1;
+
+/// How far a graceful shutdown got.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Leaving {
+  No,
+  /// The peer was told; streams it opened before it heard are still served.
+  Told,
+  /// It answered. Clients send that ahead of requests they already had, often in one write, so
+  /// the input at hand still counts.
+  Heard,
+  /// Streams above this ID are ignored.
+  Past(u32),
+}
+
 /// Abuse counters behind `ENHANCE_YOUR_CALM`.
 #[derive(Debug, Default)]
 struct Calm {
@@ -133,8 +151,7 @@ pub struct Connection {
   credited: u32,
   block: Option<Block>,
   calm: Calm,
-  /// Highest stream ID still served after our GOAWAY.
-  going_away: Option<u32>,
+  leaving: Leaving,
   /// Payload of our PING still waiting for its ACK.
   ping: Option<[u8; 8]>,
 }
@@ -166,7 +183,7 @@ impl Connection {
       credited: 0,
       block: None,
       calm: Calm::default(),
-      going_away: None,
+      leaving: Leaving::No,
       ping: None,
     };
     let local = Settings {
@@ -277,6 +294,9 @@ impl Connection {
         }
       }
     }
+    if self.leaving == Leaving::Heard {
+      self.finish_shutdown();
+    }
     self.flush_connection_window();
     Ok(())
   }
@@ -322,22 +342,34 @@ impl Connection {
     true
   }
 
-  /// A GOAWAY went out, by [`Self::shutdown`] or after a connection error.
+  /// No new stream is served any more: a shutdown got that far, or the connection failed.
   #[must_use]
   pub fn is_going_away(&self) -> bool {
-    self.going_away.is_some() || matches!(self.phase, Phase::Closed(_))
+    matches!(self.leaving, Leaving::Past(_)) || matches!(self.phase, Phase::Closed(_))
   }
 
-  /// Starts a graceful shutdown: no new streams, the open ones finish.
+  /// A shutdown started, and the peer has not said yet that it knows.
+  #[must_use]
+  pub fn is_leaving(&self) -> bool {
+    self.leaving == Leaving::Told && !matches!(self.phase, Phase::Closed(_))
+  }
+
+  /// Starts a graceful shutdown: asks the peer for no new streams. Those it opened before it
+  /// heard are served, as RFC 9113, section 6.8 has it; its answer ends that.
   pub fn shutdown(&mut self) {
-    if self.going_away.is_none() && !matches!(self.phase, Phase::Closed(_)) {
-      self.going_away = Some(self.last_stream_id);
-      frame::goaway(
-        self.output.buf(),
-        self.last_stream_id,
-        Reason::NO_ERROR,
-        b"",
-      );
+    if self.leaving == Leaving::No && !matches!(self.phase, Phase::Closed(_)) {
+      self.leaving = Leaving::Told;
+      frame::goaway(self.output.buf(), MAX_ID, Reason::NO_ERROR, b"");
+      frame::ping(self.output.buf(), false, LEAVE);
+    }
+  }
+
+  /// Ends a started shutdown's wait for the peer: only the streams seen so far finish.
+  pub fn finish_shutdown(&mut self) {
+    if matches!(self.leaving, Leaving::Told | Leaving::Heard) {
+      let last = self.last_stream_id;
+      self.leaving = Leaving::Past(last);
+      frame::goaway(self.output.buf(), last, Reason::NO_ERROR, b"");
     }
   }
 

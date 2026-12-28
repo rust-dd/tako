@@ -4,6 +4,8 @@ use bytes::BytesMut;
 use super::Block;
 use super::Connection;
 use super::Event;
+use super::LEAVE;
+use super::Leaving;
 use super::Phase;
 use super::pool::take_streams;
 use super::stream::Recv;
@@ -48,6 +50,8 @@ impl Connection {
       Frame::Ping { ack: true, payload } => {
         if self.ping == Some(payload) {
           self.ping = None;
+        } else if payload == LEAVE && self.leaving == Leaving::Told {
+          self.leaving = Leaving::Heard;
         }
         Ok(())
       }
@@ -253,7 +257,7 @@ impl Connection {
     if id != self.last_stream_id || self.recent_resets.contains(id) {
       return Ok(());
     }
-    if self.going_away.is_some_and(|last| id > last) {
+    if matches!(self.leaving, Leaving::Past(last) if id > last) {
       return Ok(());
     }
     if self.streams.len() >= self.config.max_concurrent_streams as usize {

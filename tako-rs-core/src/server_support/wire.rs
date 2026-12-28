@@ -268,7 +268,7 @@ impl PollDate {
 const LINGER_QUIET: Duration = Duration::from_millis(200);
 const LINGER_MAX: Duration = Duration::from_secs(2);
 /// The same for a peer that owes an answer, which takes it a round trip.
-const ANSWER_QUIET: Duration = Duration::from_secs(1);
+pub(crate) const ANSWER_QUIET: Duration = Duration::from_secs(1);
 const ANSWER_MAX: Duration = Duration::from_secs(5);
 /// Input a connection closing on a protocol error drops at most: a peer that keeps sending past
 /// it is flooding, and reading on at full speed only grows its receive buffer.

@@ -512,7 +512,7 @@ impl<A: App, S: Socket, St: Future<Output = ()>, L: Locality> Driver<A, S, St, L
     });
     for (key, slot) in self.conns.iter_mut().enumerate() {
       if let Some(slot) = slot {
-        slot.conn.go_away();
+        slot.conn.go_away(now);
         mark(&mut self.dirty, key, slot);
       }
     }
