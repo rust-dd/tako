@@ -33,7 +33,7 @@ async fn welcome(
   }
 }
 
-#[tokio::main]
+#[tokio::main(flavor = "current_thread")]
 async fn main() -> anyhow::Result<()> {
   tracing_subscriber::fmt::init();
 
@@ -58,18 +58,12 @@ async fn main() -> anyhow::Result<()> {
   router.route(Method::POST, "/welcome/{user}", welcome);
 
   let server = Server::builder()
-    .multi_threaded(Backend::Tokio)
-    .on_current_runtime()
+    .thread_per_core(Backend::Tokio)
     .listen(Http1, "127.0.0.1:8080")
     .start(router)?;
 
-  tokio::select! {
-    result = server.result() => result?,
-    signal = tako::shutdown_signal() => {
-      signal?;
-      server.shutdown(Duration::from_secs(5)).await;
-    }
-  }
+  let served = server.shutdown_on_signal().await;
   workers.shutdown(Duration::from_secs(30)).await?;
+  served?;
   Ok(())
 }
