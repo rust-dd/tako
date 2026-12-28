@@ -1,4 +1,6 @@
 use std::task::Waker;
+use std::time::Duration;
+use std::time::Instant;
 
 use bytes::Bytes;
 use futures_util::future::AbortHandle;
@@ -32,11 +34,15 @@ mod connect;
 /// and QUIC flow control holds the client back.
 const UPLOAD_WINDOW: usize = 64 << 10;
 
+/// How long a client may take to end a request that already has its response.
+pub(super) const ENDING: Duration = Duration::from_secs(1);
+
 /// One request stream: the request coming in and the response going out.
 pub(super) struct Exchange {
   recv: RequestStream,
   /// More request bytes may arrive.
   reading: bool,
+  ending: Option<Ending>,
   upload: Option<Upload>,
   handler: Option<AbortHandle>,
   out: Option<Out>,
@@ -47,6 +53,13 @@ pub(super) struct Exchange {
   waker: Option<Waker>,
   #[cfg(feature = "webtransport")]
   wt: connect::Wt,
+}
+
+/// The rest of a request that has its response: read and dropped for a while, as clients that
+/// have yet to end it would take `STOP_SENDING` for a failure.
+struct Ending {
+  until: Instant,
+  room: usize,
 }
 
 struct Upload {
@@ -66,6 +79,7 @@ impl Exchange {
     Self {
       recv,
       reading: true,
+      ending: None,
       upload: None,
       handler: None,
       out: None,
@@ -113,6 +127,10 @@ impl Exchange {
     if !self.reading {
       return Ok(());
     }
+    if self.ending.is_some() {
+      self.skip(core, id);
+      return Ok(());
+    }
     let mut room = usize::MAX;
     if let Some(upload) = &mut self.upload {
       let waker = self.waker.as_ref().expect("an upload has a waker");
@@ -122,7 +140,7 @@ impl Exchange {
       // An upload nobody reads is drained until the response is complete, so clients that fail
       // a request on STOP_SENDING before its response get the response first.
       if upload.sender.is_abandoned() && self.responded {
-        self.stop_reading(core, id, Code::H3_NO_ERROR);
+        self.await_end(core, id, ctx.now);
         return Ok(());
       }
       room = UPLOAD_WINDOW.saturating_sub(upload.unread);
@@ -367,10 +385,68 @@ impl Exchange {
             .as_ref()
             .is_none_or(|upload| upload.sender.is_abandoned())
         {
-          self.stop_reading(core, id, Code::H3_NO_ERROR);
+          self.await_end(core, id, ctx.now);
         }
       }
     }
+  }
+
+  /// Has the client end the request, which nobody reads anymore.
+  fn await_end<M: Mode>(&mut self, core: &mut Core<M>, id: StreamId, now: Instant) {
+    self.upload = None;
+    if self.reading {
+      let until = now + ENDING;
+      self.ending = Some(Ending {
+        until,
+        room: UPLOAD_WINDOW,
+      });
+      core.ending.get_or_insert(until);
+      self.skip(core, id);
+    }
+  }
+
+  /// Drops what came of a request nobody reads.
+  fn skip<M: Mode>(&mut self, core: &mut Core<M>, id: StreamId) {
+    let Some(ending) = &mut self.ending else {
+      return;
+    };
+    let mut skipped = 0;
+    let mut open = true;
+    if let Ok(mut chunks) = core.quic.recv_stream(id).read(true) {
+      while open && skipped <= ending.room {
+        match chunks.next(usize::MAX) {
+          Ok(Some(chunk)) => skipped += chunk.bytes.len(),
+          Err(ReadError::Blocked) => break,
+          Ok(None) | Err(ReadError::Reset(_)) => open = false,
+        }
+      }
+      let _ = chunks.finalize();
+    } else {
+      open = false;
+    }
+    core.quic.read(skipped);
+    if !open {
+      self.reading = false;
+    } else if skipped > ending.room {
+      self.stop_reading(core, id, Code::H3_NO_ERROR);
+    } else {
+      ending.room -= skipped;
+    }
+  }
+
+  /// Stops a request whose client did not end it in time; else, when that will be.
+  pub(super) fn ending<M: Mode>(
+    &mut self,
+    core: &mut Core<M>,
+    id: StreamId,
+    now: Instant,
+  ) -> Option<Instant> {
+    let until = self.ending.as_ref().filter(|_| self.reading)?.until;
+    if until > now {
+      return Some(until);
+    }
+    self.stop_reading(core, id, Code::H3_NO_ERROR);
+    None
   }
 
   /// The peer sent `STOP_SENDING`, which reset our side of the stream.

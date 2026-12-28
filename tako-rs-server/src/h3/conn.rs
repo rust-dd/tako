@@ -44,6 +44,8 @@ pub(super) struct Core<M: Mode> {
   )]
   pub(super) router: Arc<Arc<Router<M>>>,
   pub(super) info: ConnInfo,
+  /// When to look for answered requests that their clients did not end.
+  pub(super) ending: Option<Instant>,
   /// A WebTransport session was offered to the router or runs.
   #[cfg(feature = "webtransport")]
   pub(super) offered: bool,
@@ -139,6 +141,7 @@ impl<M: Mode> Conn<M> {
         h3: Engine::new(app.engine),
         router: connection_router(&app.router),
         info: info(peer, None),
+        ending: None,
         #[cfg(feature = "webtransport")]
         offered: false,
       },
@@ -331,6 +334,20 @@ impl<M: Mode> Conn<M> {
     self.uni.clear();
   }
 
+  /// Stops the requests that were answered a while ago and that their clients left open.
+  fn stop_unended(&mut self, now: Instant) {
+    let core = &mut self.core;
+    core.ending = None;
+    self.streams.retain(|&id, stream| {
+      let Some(exchange) = stream.request() else {
+        return true;
+      };
+      let until = exchange.ending(core, id, now);
+      core.ending = core.ending.into_iter().chain(until).min();
+      !exchange.is_done()
+    });
+  }
+
   #[cfg(feature = "signals")]
   fn signal(&mut self, opened: bool, tasks: &mut dyn Tasks) {
     let peer = self.core.quic.remote_address();
@@ -349,6 +366,9 @@ impl<M: Mode> crate::quic::Conn<Http3<M>> for Conn<M> {
       if let Err(code) = self.event(event, &mut ctx) {
         self.close(code, ctx.now);
       }
+    }
+    if self.core.ending.is_some_and(|at| at <= ctx.now) {
+      self.stop_unended(ctx.now);
     }
     #[cfg(feature = "webtransport")]
     self.drive_session(&mut ctx);
@@ -382,12 +402,13 @@ impl<M: Mode> crate::quic::Conn<Http3<M>> for Conn<M> {
     });
   }
 
-  /// That of a session's end.
+  /// That of a session's end or of a request's.
   fn deadline(&mut self) -> Option<Instant> {
     #[cfg(feature = "webtransport")]
-    return self.session.as_ref().and_then(super::wt::Session::deadline);
+    let session = self.session.as_ref().and_then(super::wt::Session::deadline);
     #[cfg(not(feature = "webtransport"))]
-    None
+    let session = None;
+    session.into_iter().chain(self.core.ending).min()
   }
 
   fn is_running(&self) -> bool {

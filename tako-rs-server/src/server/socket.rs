@@ -100,8 +100,9 @@ fn bind_udp(
   buffer: Option<usize>,
 ) -> io::Result<std::net::UdpSocket> {
   let socket = Socket::new(Domain::for_address(addr), Type::DGRAM, Some(Protocol::UDP))?;
+  // For port 0, Linux may pick a port that another socket with the option already has.
   #[cfg(unix)]
-  if reuse_port {
+  if reuse_port && addr.port() != 0 {
     socket.set_reuse_port(true)?;
   }
   #[cfg(not(unix))]
@@ -113,6 +114,10 @@ fn bind_udp(
   }
   socket.set_nonblocking(true)?;
   socket.bind(&addr.into())?;
+  #[cfg(unix)]
+  if reuse_port && addr.port() == 0 {
+    socket.set_reuse_port(true)?;
+  }
   Ok(socket.into())
 }
 
