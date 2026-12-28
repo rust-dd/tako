@@ -3702,6 +3702,7 @@ dependencies = [
  "brotli",
  "bytes",
  "compio",
+ "compio-driver",
  "core_affinity",
  "flate2",
  "futures-util",

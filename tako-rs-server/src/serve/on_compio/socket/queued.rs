@@ -26,7 +26,7 @@ pub(super) struct Writer<W> {
 }
 
 #[cfg(not(unix))]
-impl<W: compio::driver::ToSharedFd<socket2::Socket>> Writer<W> {
+impl<W: compio_driver::ToSharedFd<socket2::Socket>> Writer<W> {
   pub(super) fn reset_on_drop(&self) {
     // An operation in flight keeps the half, and its socket closes as usual.
     if let Some(half) = &self.half {

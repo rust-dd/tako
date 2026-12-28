@@ -7,10 +7,10 @@ use std::task::Context;
 use std::task::Poll;
 use std::task::ready;
 
-use compio::driver::ToSharedFd;
 use compio::io::AsyncWrite;
 use compio::runtime::Runtime;
 use compio::runtime::fd::PollFd;
+use compio_driver::ToSharedFd;
 use rustix::net::SendAncillaryBuffer;
 use rustix::net::SendFlags;
 use socket2::SockRef;

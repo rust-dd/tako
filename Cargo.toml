@@ -37,6 +37,8 @@ base64 = "0.23.1"
 brotli = "8.0.1"
 bytes = "1.10.1"
 compio = { version = "0.19.2", features = ["macros", "time", "fs", "net"] }
+# Before 0.12.6, on macOS, a listener could stop accepting for good when clients left early.
+compio-driver = { version = "0.12.6", default-features = false }
 cookie = { version = "0.18.4", features = ["signed"] }
 core_affinity = { version = "0.8" }
 crc32c = "0.6"
