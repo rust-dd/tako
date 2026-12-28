@@ -175,6 +175,22 @@ building one; see
 gRPC, SSE, GraphQL subscriptions and the `timeout::Timeout` middleware run on
 both runtimes. Only vsock listeners are Tokio-only.
 
+## Operating systems
+
+tako runs on Linux, macOS and Windows. CI tests every feature on Linux, and on macOS
+and Windows every transport that exists there, on both runtimes.
+
+| | Linux | macOS | Windows |
+| --- | --- | --- | --- |
+| Compio's driver | io_uring, or epoll as [a fallback](/docs/v3/deployment#compio-in-a-container) | kqueue | IOCP |
+| TCP, thread-per-core | the kernel spreads connections over the workers | one worker accepts and hands connections to the others | the workers share one socket; with Compio one accepts and hands over |
+| HTTP/3 and QUIC | spread over the workers | one worker serves them all | one worker serves them all |
+| Unix sockets | yes, also abstract ones | yes | no |
+| vsock | with the `vsock` feature, on Tokio | no | no |
+| [`sendfile`](/docs/v3/streams) | cleartext HTTP/1.1 on Tokio | no | no |
+
+tako's performance is measured and tuned on Linux.
+
 ## `!Send` futures
 
 A route handler on a shared router returns a `Send` future on either runtime.
