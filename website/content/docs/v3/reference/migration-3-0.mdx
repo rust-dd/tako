@@ -651,9 +651,10 @@ not change these limits.
 
 Requests are answered one at a time, in order. The responses to pipelined
 requests already in the read buffer, up to 64 at a time, are written together.
-No further pipelined request is read while 4 KiB of responses wait for the
-socket, and a streamed response body is not polled while 256 KiB do. The read
-buffer of a head grows with it up to the 64 KiB limit, never past it.
+No further pipelined request is read while 24 KiB of responses wait for the
+socket, or 4 KiB once clients that do not read hold 16 MiB in the whole process.
+A streamed response body is not polled while 256 KiB wait. The read buffer of a
+head grows with it up to the 64 KiB limit, never past it.
 
 Responses carry `Content-Length` when the handler set one or the body's length
 is known. Otherwise HTTP/1.1 sends the body chunked, which also carries
