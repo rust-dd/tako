@@ -21,17 +21,25 @@ git clone --branch v3 https://github.com/rust-dd/tako
 cargo build --workspace
 ```
 
-Run all three workspace test profiles:
+Run the workspace test profiles:
 
 ```bash
 scripts/check-workspace.sh test default
+scripts/check-workspace.sh test transports
+scripts/check-workspace.sh test compio
 scripts/check-workspace.sh test tokio-rich
 scripts/check-workspace.sh test all-features
 ```
 
-`default` uses the workspace's default features. `tokio-rich` enables the full
-Tokio transport, extractor, and plugin profile. `all-features` adds Compio, so
-it builds and tests both runtimes in one build. CI and
+| Profile | Features | CI tests it on |
+| --- | --- | --- |
+| `default` | the default ones | Linux, macOS, Windows |
+| `transports` | every transport that works on all three systems, on Tokio | macOS, Windows |
+| `compio` | the same, on Compio | macOS, Windows |
+| `tokio-rich` | all transports, extractors and plugins, on Tokio | Linux |
+| `all-features` | both runtimes in one build | Linux |
+
+CI and
 `publish.sh` use the same profiles and feature list from
 `scripts/check-workspace.sh`. See the [feature reference](/docs/v3/reference/features).
 

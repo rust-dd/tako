@@ -85,6 +85,19 @@ jobs:
           - os: ubuntu-latest
             toolchain: stable
             label: all-features
+          # Sockets, timers and Compio's drivers differ between systems.
+          - os: macos-latest
+            toolchain: stable
+            label: transports
+          - os: macos-latest
+            toolchain: stable
+            label: compio
+          - os: windows-latest
+            toolchain: stable
+            label: transports
+          - os: windows-latest
+            toolchain: stable
+            label: compio
           # Beta toolchain — early-warning for nightly→stable regressions
           # picked up by upstream crates.
           - os: ubuntu-latest
