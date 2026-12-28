@@ -163,6 +163,9 @@ longer match. Such writes are repeated and in the end refused, never lost. Bulk
 revocation must be atomic with rotation too. A backend error answers a generic
 `503`.
 
+`tako::stores::contract::session_store(&store)` checks all of this in a test. See
+[State and stores](/docs/v3/middleware#state-and-stores).
+
 <Callout type="info">
   The default store is in-process and not shared across instances. For a
   clustered deployment, back sessions with a shared store via the

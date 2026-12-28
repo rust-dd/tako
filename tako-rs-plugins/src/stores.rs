@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 
+pub mod contract;
 pub mod memory;
 pub(crate) mod quota;
 pub(crate) mod runtime;
