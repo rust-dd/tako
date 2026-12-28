@@ -1,12 +1,14 @@
 //! Serving one accepted connection, whichever runtime accepted it; the runtimes' accept loops
 //! live in the submodules.
 
+use std::future::Future;
 use std::io;
 use std::net::SocketAddr;
 use std::sync::Arc;
 #[cfg(any(feature = "proxy-protocol", feature = "tls"))]
 use std::time::Duration;
 
+use futures_util::future::Either;
 use tako_rs_core::conn_info::ConnInfo;
 use tako_rs_core::conn_info::PeerAddr;
 use tako_rs_core::conn_info::TlsInfo;
@@ -190,6 +192,27 @@ impl Annotation {
   }
 }
 
+/// A router under a count of its own, so the clones made through it do not contend on the
+/// router's.
+#[allow(
+  clippy::redundant_allocation,
+  reason = "the outer count is the handle's, the inner one the router's"
+)]
+pub(crate) type RouterHandle<M> = Arc<Arc<Router<M>>>;
+
+/// The router handle a connection holds: the listener's own on a thread-per-core worker, where no
+/// other thread touches its count, or one of the connection's own on a shared runtime.
+pub(crate) fn connection_handle<M: Mode>(
+  listener: &RouterHandle<M>,
+  local: bool,
+) -> RouterHandle<M> {
+  if local {
+    Arc::clone(listener)
+  } else {
+    connection_router(listener)
+  }
+}
+
 /// What one HTTP listener serves: the router, its protocol, the `Alt-Svc` its TLS responses
 /// carry, and the supervisor of its upgraded connections.
 pub(crate) struct Service<M: Mode> {
@@ -229,7 +252,7 @@ impl Settings {
       h1: H1Options {
         keep_alive: config.keep_alive,
         idle_timeout,
-        upgrades: Some(upgrades),
+        upgrades: Some(upgrades.worker_handle()),
         ..H1Options::default()
       },
       #[cfg(feature = "http2")]
@@ -294,15 +317,16 @@ where
   sniffed.ok()
 }
 
-/// Serves HTTP on an accepted, handshaken connection.
-pub(crate) async fn serve_http<S, M: Mode>(
+/// Serves HTTP on an accepted, handshaken connection; a plain function, so the connection's task
+/// does not keep its arguments next to the future they moved into.
+pub(crate) fn serve_http<S, M: Mode>(
   io: S,
   wire: Wire,
   peer: Peer,
   tls: Option<TlsInfo>,
-  router: &Arc<Router<M>>,
+  router: RouterHandle<M>,
   settings: &Settings,
-) -> io::Result<()>
+) -> impl Future<Output = io::Result<()>> + use<S, M>
 where
   S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
@@ -313,11 +337,10 @@ where
     #[cfg(feature = "http2")]
     Wire::H2 => Http::Http2(settings.h2),
   };
-  let router = connection_router(router);
   let annotation = peer.annotation();
   if annotation.is_none() && settings.alt_svc.is_none() {
     let start = move |req| respond(&router, req, &info);
-    return serve_connection(io, http, stopping, start).await;
+    return Either::Left(serve_connection(io, http, stopping, start));
   }
 
   let alt_svc = settings.alt_svc.clone();
@@ -338,5 +361,5 @@ where
       response
     }
   };
-  serve_connection(io, http, stopping, start).await
+  Either::Right(serve_connection(io, http, stopping, start))
 }

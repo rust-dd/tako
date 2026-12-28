@@ -56,6 +56,7 @@ impl crate::serve::on_tokio::Listener for Balanced {
       tokio::select! {
         accepted = self.listener.accept() => {
           let (stream, peer) = accepted?;
+          #[cfg(not(unix))]
           let _ = stream.set_nodelay(true);
           if let Some(kept) = self.balance.keep_or_hand_off(stream, peer) {
             return Ok(kept);

@@ -340,6 +340,10 @@ pub fn build_rustls_server_config(
   };
 
   config.alpn_protocols = alpn;
+  // Session tickets resume on any worker; rustls' default keeps sessions in one locked cache of
+  // 256 that every full handshake on every worker writes two of.
+  config.ticketer = rustls::crypto::aws_lc_rs::Ticketer::new()
+    .map_err(|e| anyhow::anyhow!("rustls ticketer: {e}"))?;
   // Nothing protects requests from 0-RTT replay, so an h3 config never accepts early data.
   if config.alpn_protocols.iter().any(|p| p.as_slice() == b"h3") {
     config.max_early_data_size = 0;

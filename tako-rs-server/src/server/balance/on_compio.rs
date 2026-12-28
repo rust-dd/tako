@@ -81,6 +81,7 @@ impl crate::serve::on_compio::Listener for Balanced {
         Either::Left(accepted) => {
           self.accepting = None;
           let (stream, peer) = accepted?;
+          #[cfg(not(unix))]
           let _ = stream.set_nodelay(true);
           self.balance.keep_or_hand_off(stream, peer)
         }

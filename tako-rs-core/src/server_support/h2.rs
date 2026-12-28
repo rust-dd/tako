@@ -71,19 +71,19 @@ impl Default for H2Options {
 }
 
 /// Serves one HTTP/2 connection on tako's engine with `start` answering each request.
-pub(super) async fn serve<S, M, F>(
+pub(super) fn serve<S, M, F>(
   io: S,
   options: H2Options,
   stopping: Arc<ShutdownSignal>,
   start: M,
-) -> io::Result<()>
+) -> impl Future<Output = io::Result<()>>
 where
   S: AsyncRead + AsyncWrite + Unpin,
   M: FnMut(Request) -> F + Unpin,
   F: Future<Output = Response>,
 {
   let driver = Driver::new(io, options, start);
-  Graceful::new(driver, Driver::graceful_shutdown, stopping).await
+  Graceful::new(driver, Driver::graceful_shutdown, stopping)
 }
 
 /// Streams by ID, as `StreamMap` keys them.
@@ -193,12 +193,23 @@ where
     }
   }
 
+  /// Frees the read buffer of a connection without streams, which the next read allocates again.
+  fn release_input(&mut self) {
+    if self.engine.active_streams() > 0 {
+      return;
+    }
+    let input = self.engine.input();
+    if input.is_empty() && input.capacity() > 0 {
+      *input = bytes::BytesMut::new();
+    }
+  }
+
   fn graceful_shutdown(self: Pin<&mut Self>) {
     self.get_mut().engine.shutdown();
   }
 
   fn poll_read(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-    if ready!(poll_read(&mut self.io, cx, self.engine.input()))? == 0 {
+    if ready!(poll_read(&mut self.io, cx, self.engine.input(), 16 << 10))? == 0 {
       self.read_closed = true;
       self.uploads.clear();
     }
@@ -489,6 +500,7 @@ where
         return this.linger.insert(Linger::default()).poll(&mut this.io, cx);
       }
       if !progress {
+        this.release_input();
         return Poll::Pending;
       }
     }

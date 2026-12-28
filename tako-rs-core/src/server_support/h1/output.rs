@@ -12,6 +12,7 @@ use http::HeaderMap;
 use tako_rs_proto::h1::BodyEncoder;
 use tokio::io::AsyncWrite;
 
+use super::super::buffers;
 use super::super::wire::Writer;
 
 /// Body pieces up to this size are copied next to the head instead of written on their own.
@@ -29,7 +30,7 @@ pub(super) struct Output {
 impl Output {
   pub(super) fn new() -> Self {
     Self {
-      buf: BytesMut::with_capacity(8 << 10),
+      buf: BytesMut::new(),
       writer: Writer::default(),
       unflushed: false,
     }
@@ -37,10 +38,19 @@ impl Output {
 
   /// Where the next head or framing goes.
   pub(super) fn buf(&mut self) -> &mut BytesMut {
-    if self.buf.capacity() - self.buf.len() < 1024 {
+    if self.buf.capacity() == 0 {
+      self.buf = buffers::take();
+    } else if self.buf.capacity() - self.buf.len() < 1024 {
       self.buf.reserve(4096);
     }
     &mut self.buf
+  }
+
+  /// Gives the buffer back once everything in it has been written.
+  pub(super) fn release(&mut self) {
+    if self.is_idle() {
+      buffers::give_back(&mut self.buf);
+    }
   }
 
   /// Bytes not yet taken by the socket.
