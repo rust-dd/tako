@@ -1,3 +1,6 @@
+#[cfg(feature = "certificate-compression")]
+mod compress;
+
 #[cfg(feature = "tls")]
 use std::sync::Arc;
 
@@ -340,6 +343,11 @@ pub fn build_rustls_server_config(
   };
 
   config.alpn_protocols = alpn;
+  #[cfg(feature = "certificate-compression")]
+  {
+    config.cert_compressors = compress::COMPRESSORS.to_vec();
+    config.cert_compression_cache = Arc::new(rustls::compress::CompressionCache::Disabled);
+  }
   // Session tickets resume on any worker; rustls' default keeps sessions in one locked cache of
   // 256 that every full handshake on every worker writes two of.
   config.ticketer = rustls::crypto::aws_lc_rs::Ticketer::new()

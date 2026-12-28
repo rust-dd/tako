@@ -42,6 +42,7 @@ signals = ["tako-rs-core/signals", "tako-rs-server/signals", "tako-rs-plugins/si
 
 # Server transports
 tls = ["tako-rs-server/tls", "tako-rs-core/tls"]
+certificate-compression = ["tls", "tako-rs-server/certificate-compression"]
 http2 = ["tako-rs-server/http2", "tako-rs-core/http2"]
 http3 = ["tako-rs-server/http3", "tako-rs-core/http3"]
 http3-qlog = ["http3", "tako-rs-server/http3-qlog"]

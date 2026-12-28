@@ -4924,10 +4924,12 @@ version = "2.8.1"
 dependencies = [
  "anyhow",
  "arc-swap",
+ "brotli",
  "bytes",
  "compio",
  "core_affinity",
  "crc32c",
+ "flate2",
  "futures-util",
  "h3",
  "h3-quinn",
