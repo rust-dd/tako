@@ -76,6 +76,8 @@ guides first, up to [2.6](/docs/v2/reference/migration-2-6), then the
 | `TakoMultipart`, `TakoTypedMultipart<T, F>` | a lifetime parameter; read with `from_request` | no lifetime; handler arguments |
 | A form's parts | `multer::Field` | `tako::extractors::multipart::Field` |
 | A form field over `per_part_size_limit` | `400` | `413` |
+| `setup` of a route's plugin | on the route's first request; an error answers `500` | when the server starts; an error stops it |
+| `ServerHandle::shutdown_on_signal` | `io::Result<()>`; waits for a signal | `Result<(), ServerError>`; a worker failure ends it too |
 | `State<T>` without a `T` in the router | reads the process-global `T` | `500`; the log names the type |
 | `State<T>`'s field | `Arc<T>` | `StateRef<T>`, which derefs to `T` |
 

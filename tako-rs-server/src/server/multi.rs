@@ -183,14 +183,7 @@ impl ServerBuilder<CurrentRuntime<Tokio>> {
   ///
   /// A startup error, a signal handler that could not install, or the first listener failure.
   pub async fn serve(self, router: Router) -> Result<(), ServerError> {
-    let handle = self.start(router)?;
-    let signalled = tokio::select! {
-      () = handle.join() => Ok(()),
-      signal = tako_rs_core::server_support::shutdown_signal() => signal.map_err(ServerError::from),
-    };
-    handle.trigger();
-    let result = handle.result().await;
-    signalled.and(result)
+    self.start(router)?.shutdown_on_signal().await
   }
 }
 
