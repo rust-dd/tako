@@ -13,6 +13,7 @@ use http::StatusCode;
 use http::header;
 
 use super::GraphQLWebSocket;
+use super::websocket::OperationLimits;
 use crate::body::TakoBody;
 use crate::extractors::body::Terms;
 use crate::responder::Responder;
@@ -41,6 +42,7 @@ where
   on_connection_init: OnConnInit,
   on_ping: OnPing,
   keepalive_timeout: Option<Duration>,
+  limits: OperationLimits,
 }
 
 impl<E> GraphQLSubscription<E, DefaultOnConnInitType, DefaultOnPingType>
@@ -55,6 +57,7 @@ where
       on_connection_init: default_on_connection_init,
       on_ping: default_on_ping,
       keepalive_timeout: None,
+      limits: OperationLimits::default(),
     }
   }
 }
@@ -73,6 +76,15 @@ where
     self
   }
 
+  /// See [`GraphQLWebSocket::operation_limits`].
+  pub fn operation_limits(mut self, max_operations: usize, max_bytes: usize) -> Self {
+    self.limits = OperationLimits {
+      operations: max_operations,
+      bytes: max_bytes,
+    };
+    self
+  }
+
   pub fn on_connection_init<F, Fut>(self, f: F) -> GraphQLSubscription<E, F, OnPing>
   where
     F: FnOnce(serde_json::Value) -> Fut + Send + 'static,
@@ -85,6 +97,7 @@ where
       on_connection_init: f,
       on_ping: self.on_ping,
       keepalive_timeout: self.keepalive_timeout,
+      limits: self.limits,
     }
   }
 
@@ -100,6 +113,7 @@ where
       on_connection_init: self.on_connection_init,
       on_ping: f,
       keepalive_timeout: self.keepalive_timeout,
+      limits: self.limits,
     }
   }
 }
@@ -140,6 +154,7 @@ where
       on_connection_init,
       on_ping,
       keepalive_timeout,
+      limits,
     } = self;
     if let Some(on_upgrade) = crate::upgrade::on(&mut request) {
       let lease = match request
@@ -160,6 +175,7 @@ where
           .on_connection_init(on_connection_init)
           .on_ping(on_ping)
           .keepalive_timeout(keepalive_timeout)
+          .limits(limits)
           .serve()
       });
     }

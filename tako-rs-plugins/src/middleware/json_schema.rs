@@ -8,6 +8,7 @@ use http::HeaderValue;
 use http::StatusCode;
 use http::header::CONTENT_TYPE;
 use http_body_util::BodyExt;
+use jsonschema::ValidationError;
 use jsonschema::Validator;
 use serde_json::Value;
 use tako_rs_core::body::TakoBody;
@@ -34,20 +35,18 @@ pub struct JsonSchema {
 // Cold startup constructors; boxing the error would only burden callers.
 #[allow(clippy::result_large_err)]
 impl JsonSchema {
-  /// Invalid or non-conforming JSON bodies get 400 before the handler runs.
-  pub fn for_request(schema: Value) -> Result<Self, jsonschema::ValidationError<'static>> {
+  /// Invalid or non-conforming JSON bodies get 400 before the handler runs. The answer lists up
+  /// to 32 violations, or only the first one when the body is over 64 KiB.
+  pub fn for_request(schema: Value) -> Result<Self, ValidationError<'static>> {
     Self::new(schema, ValidateTarget::Request)
   }
 
   /// Non-conforming JSON responses become 500; unparsable ones pass through unchanged.
-  pub fn for_response(schema: Value) -> Result<Self, jsonschema::ValidationError<'static>> {
+  pub fn for_response(schema: Value) -> Result<Self, ValidationError<'static>> {
     Self::new(schema, ValidateTarget::Response)
   }
 
-  fn new(
-    schema: Value,
-    target: ValidateTarget,
-  ) -> Result<Self, jsonschema::ValidationError<'static>> {
+  fn new(schema: Value, target: ValidateTarget) -> Result<Self, ValidationError<'static>> {
     let validator = jsonschema::validator_for(&schema)?;
     Ok(Self {
       validator: Arc::new(validator),
@@ -65,9 +64,41 @@ impl JsonSchema {
 
 fn is_json(content_type: Option<&HeaderValue>) -> bool {
   content_type
-    .and_then(|v| v.to_str().ok())
-    .map(str::to_ascii_lowercase)
-    .is_some_and(|s| s.contains("json"))
+    .filter(|value| value.to_str().is_ok())
+    .is_some_and(|value| {
+      let mut names = value.as_bytes().windows(4);
+      names.any(|name| name.eq_ignore_ascii_case(b"json"))
+    })
+}
+
+/// Violations one answer lists.
+const MAX_LISTED: usize = 32;
+/// The validator collects every violation to list them, at many times the size of a body that is
+/// wrong throughout; past this size it stops at the first.
+const MAX_LISTED_BODY: usize = 64 * 1024;
+/// A longer message leaves out the value it is about.
+const MAX_MESSAGE: usize = 1024;
+
+/// What is wrong with `value`, which a body of `len` bytes held.
+fn violations(validator: &Validator, value: &Value, len: usize) -> Vec<String> {
+  if validator.is_valid(value) {
+    Vec::new()
+  } else if len > MAX_LISTED_BODY {
+    let first = validator.validate(value).err();
+    first.iter().map(message).collect()
+  } else {
+    let errors = validator.iter_errors(value).take(MAX_LISTED);
+    errors.map(|error| message(&error)).collect()
+  }
+}
+
+fn message(error: &ValidationError<'_>) -> String {
+  let mut text = error.to_string();
+  if text.len() > MAX_MESSAGE {
+    text = error.masked().to_string();
+    text.truncate(text.floor_char_boundary(MAX_MESSAGE));
+  }
+  text
 }
 
 fn problem(status: StatusCode, errors: &[String]) -> Response {
@@ -107,10 +138,7 @@ impl<M: Mode> Middleware<M> for JsonSchema {
           };
           match serde_json::from_slice::<Value>(&collected) {
             Ok(value) => {
-              let errors: Vec<String> = validator
-                .iter_errors(&value)
-                .map(|e| e.to_string())
-                .collect();
+              let errors = violations(&validator, &value, collected.len());
               if !errors.is_empty() {
                 return problem(StatusCode::BAD_REQUEST, &errors);
               }
@@ -134,10 +162,7 @@ impl<M: Mode> Middleware<M> for JsonSchema {
           let trailers = collected.trailers().cloned();
           let bytes = collected.to_bytes();
           if let Ok(value) = serde_json::from_slice::<Value>(&bytes) {
-            let errors = validator
-              .iter_errors(&value)
-              .map(|e| e.to_string())
-              .collect::<Vec<_>>();
+            let errors = violations(&validator, &value, bytes.len());
             if !errors.is_empty() {
               return problem(StatusCode::INTERNAL_SERVER_ERROR, &errors);
             }

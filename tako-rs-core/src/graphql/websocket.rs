@@ -1,4 +1,7 @@
+mod operations;
+
 use std::future::Future;
+use std::sync::Arc;
 use std::time::Duration;
 
 use async_graphql::Data;
@@ -14,6 +17,10 @@ use async_graphql::http::default_on_ping;
 use futures_util::Sink;
 use futures_util::Stream;
 use futures_util::StreamExt as _;
+use operations::Admitted;
+use operations::Answers;
+pub(super) use operations::OperationLimits;
+use operations::Operations;
 
 use crate::ws::CloseCode;
 use crate::ws::CloseFrame;
@@ -33,6 +40,7 @@ where
   on_ping: OnPing,
   protocol: WebSocketProtocols,
   keepalive_timeout: Option<Duration>,
+  limits: OperationLimits,
 }
 
 impl<S, E>
@@ -77,6 +85,7 @@ where
       on_ping: default_on_ping,
       protocol,
       keepalive_timeout: None,
+      limits: OperationLimits::default(),
     }
   }
 }
@@ -96,6 +105,19 @@ where
       keepalive_timeout: timeout.into(),
       ..self
     }
+  }
+
+  /// How many operations run on the connection at a time, 100 by default, and the size of their
+  /// messages together, 1 MiB by default. An operation over a limit gets an error.
+  pub fn operation_limits(self, max_operations: usize, max_bytes: usize) -> Self {
+    self.limits(OperationLimits {
+      operations: max_operations,
+      bytes: max_bytes,
+    })
+  }
+
+  pub(super) fn limits(self, limits: OperationLimits) -> Self {
+    Self { limits, ..self }
   }
 }
 
@@ -127,6 +149,7 @@ where
       on_ping: self.on_ping,
       protocol: self.protocol,
       keepalive_timeout: self.keepalive_timeout,
+      limits: self.limits,
     }
   }
 
@@ -144,6 +167,7 @@ where
       on_ping: callback,
       protocol: self.protocol,
       keepalive_timeout: self.keepalive_timeout,
+      limits: self.limits,
     }
   }
 
@@ -158,7 +182,9 @@ where
       on_ping,
       protocol,
       keepalive_timeout,
+      limits,
     } = self;
+    let operations = Operations::new(limits);
     let input = stream
       .take_while(|message| futures_util::future::ready(message.is_ok()))
       .filter_map(|message| {
@@ -167,20 +193,29 @@ where
           _ => None,
         })
       });
-    let output = GqlWebSocket::new(executor, input, protocol)
+    let input = Admitted {
+      stream: input,
+      operations: Arc::clone(&operations),
+    };
+    let stream = GqlWebSocket::from_message_stream(executor, input, protocol)
       .connection_data(data)
       .on_connection_init(on_connection_init)
       .on_ping(on_ping)
-      .keepalive_timeout(keepalive_timeout)
-      .map(|message| {
-        Ok::<_, SinkT::Error>(match message {
-          WsMessage::Text(text) => Message::text(text),
-          WsMessage::Close(code, reason) => Message::Close(Some(CloseFrame {
-            code: CloseCode::new(code),
-            reason: reason.into(),
-          })),
-        })
-      });
+      .keepalive_timeout(keepalive_timeout);
+    let output = Answers {
+      stream,
+      operations,
+      protocol,
+    };
+    let output = output.map(|message| {
+      Ok::<_, SinkT::Error>(match message {
+        WsMessage::Text(text) => Message::text(text),
+        WsMessage::Close(code, reason) => Message::Close(Some(CloseFrame {
+          code: CloseCode::new(code),
+          reason: reason.into(),
+        })),
+      })
+    });
     let _ = output.forward(sink).await;
   }
 }
