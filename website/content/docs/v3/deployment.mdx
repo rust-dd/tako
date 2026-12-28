@@ -170,6 +170,17 @@ drain until its timeout.
 - Under systemd, `Restart=on-failure` restarts a server whose worker failed, and
   `KillSignal=SIGTERM` (the default) triggers the drain.
 
+### Open files
+
+Each HTTP/1.1, HTTP/2 or raw TCP connection takes one file of the process, and so
+does each file it is sending. Many Linux systems allow 1,024 by default. At the limit
+the server keeps running, but new connections wait until others close, with a
+warning in the log. Raise the limit with `LimitNOFILE=` in a systemd unit,
+`--ulimit nofile=` in Docker, or `ulimit -n` in a shell.
+
+On Linux, the server also warns at start when `max_connections` allows more
+connections in all than the process may have files.
+
 ### Memory budget
 
 Unfinished request bodies, WebSocket messages and the buffers of QUIC connections

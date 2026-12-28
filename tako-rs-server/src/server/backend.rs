@@ -47,6 +47,8 @@ pub(crate) mod sealed {
     #[cfg(feature = "udp")]
     type UdpSocket: 'static;
 
+    const NAME: &'static str;
+
     /// Whether a worker can hand an accepted connection to another one.
     const MOVES_CONNECTIONS: bool;
 

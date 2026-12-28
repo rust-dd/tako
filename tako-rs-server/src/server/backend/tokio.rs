@@ -38,6 +38,7 @@ impl super::sealed::Sealed for Tokio {
   #[cfg(feature = "udp")]
   type UdpSocket = tokio::net::UdpSocket;
 
+  const NAME: &'static str = "Tokio";
   const MOVES_CONNECTIONS: bool = true;
 
   #[cfg(all(target_os = "linux", feature = "vsock"))]

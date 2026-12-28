@@ -65,7 +65,7 @@ vespera_core = { workspace = true, optional = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 libc = { workspace = true }
-rustix = { workspace = true, features = ["fs", "param"] }
+rustix = { workspace = true, features = ["fs", "param", "process"] }
 
 [features]
 async-graphql = ["tako-rs/async-graphql", "dep:async-graphql", "dep:sha2"]

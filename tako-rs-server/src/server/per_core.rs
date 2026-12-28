@@ -152,7 +152,7 @@ impl<B: Runtime> ServerBuilder<ThreadPerCore<B>> {
       super::Prepared {
         ctx,
         bound,
-        addrs,
+        listeners,
         notices,
       },
     ) = self.into_parts(router)?;
@@ -163,20 +163,20 @@ impl<B: Runtime> ServerBuilder<ThreadPerCore<B>> {
     let supervisor = Supervisor::new(mode.workers, notices, ctx.config.drain_timeout);
     let config = Arc::clone(&ctx.config);
     let mut threads = Vec::with_capacity(mode.workers);
-    for (id, listeners) in workers.drain(..).enumerate() {
+    for (id, sockets) in workers.drain(..).enumerate() {
       let (ctx, worker_supervisor) = (ctx.clone(), Arc::clone(&supervisor));
       let pin = mode.pin_to_core;
       let run = move || {
         if pin {
           super::affinity::pin_to_core(id);
         }
-        B::run_worker(id, listeners, ctx, &worker_supervisor)
+        B::run_worker(id, sockets, ctx, &worker_supervisor)
       };
       threads.extend(spawn_worker(id, run, &supervisor));
     }
-    let handle = ServerHandle::new(supervisor, addrs, &config, threads).started()?;
-    let addrs = handle.local_addrs();
-    tracing::info!("tako listening on {addrs:?} with {} workers", mode.workers);
+    let handle = ServerHandle::new(supervisor, listeners, &config, threads).started()?;
+    let on = format_args!("{} {} workers, thread-per-core", mode.workers, B::NAME);
+    super::listener::announce(handle.listeners(), on);
     Ok(handle)
   }
 }

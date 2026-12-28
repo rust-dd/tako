@@ -99,13 +99,17 @@ impl Protocol {
     match self {
       Self::Http1 => "HTTP/1.1",
       #[cfg(feature = "http2")]
-      Self::H2c => "h2c",
+      Self::H2c => "HTTP/2",
       #[cfg(feature = "http2")]
-      Self::Http => "HTTP/1.1 and h2c",
+      Self::Http => "HTTP/1.1 and HTTP/2",
       #[cfg(feature = "tls")]
-      Self::Tls(_) => "TLS",
+      Self::Tls(config) if config.alpn_protocols.iter().any(|id| id == b"h2") => {
+        "HTTP/1.1 and HTTP/2 over TLS"
+      }
+      #[cfg(feature = "tls")]
+      Self::Tls(_) => "HTTP/1.1 over TLS",
       #[cfg(feature = "proxy-protocol")]
-      Self::ProxyHttp1 => "PROXY protocol HTTP/1.1",
+      Self::ProxyHttp1 => "HTTP/1.1 behind the PROXY protocol",
     }
   }
 

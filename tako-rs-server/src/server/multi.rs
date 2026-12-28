@@ -103,18 +103,18 @@ impl ServerBuilder<MultiThreaded<Tokio>> {
       let error = io::Error::new(io::ErrorKind::InvalidInput, "backlog must be positive");
       return Err(error.into());
     }
-    let listeners = std::mem::take(&mut mode.listeners);
+    let listen = std::mem::take(&mut mode.listeners);
     let threads = mode
       .worker_threads
       .unwrap_or_else(|| std::thread::available_parallelism().map_or(1, std::num::NonZero::get));
     let super::Prepared {
       ctx,
       bound,
-      addrs,
+      listeners,
       notices,
     } = super::prepare(
       common,
-      listeners,
+      listen,
       1,
       quic_drivers(threads),
       mode.backlog,
@@ -139,11 +139,9 @@ impl ServerBuilder<MultiThreaded<Tokio>> {
         drop(runtime);
         reporter.finished(0, outcome);
       })?;
-    let handle = ServerHandle::new(supervisor, addrs, &config, vec![thread]).started()?;
-    tracing::info!(
-      "tako listening on {:?}, multi-threaded",
-      handle.local_addrs()
-    );
+    let handle = ServerHandle::new(supervisor, listeners, &config, vec![thread]).started()?;
+    let on = format_args!("{threads} Tokio workers, multi-threaded");
+    super::listener::announce(handle.listeners(), on);
     Ok(handle)
   }
 
@@ -168,17 +166,17 @@ impl ServerBuilder<CurrentRuntime<Tokio>> {
     let runtime = tokio::runtime::Handle::try_current()
       .map_err(|_| ServerError::from("`on_current_runtime` needs a running Tokio runtime"))?;
     let Self { mut mode, common } = self;
-    let listeners = std::mem::take(&mut mode.inner.listeners);
+    let listen = std::mem::take(&mut mode.inner.listeners);
     let threads = quic_drivers(runtime.metrics().num_workers());
     let super::Prepared {
       ctx,
       bound,
-      addrs,
+      listeners,
       notices,
-    } = super::prepare(common, listeners, 1, threads, mode.inner.backlog, router)?;
+    } = super::prepare(common, listen, 1, threads, mode.inner.backlog, router)?;
     let supervisor = Supervisor::new(1, notices, ctx.config.drain_timeout);
     let config = Arc::clone(&ctx.config);
-    tracing::info!("tako listening on {addrs:?} on the current runtime");
+    super::listener::announce(&listeners, format_args!("on the current Tokio runtime"));
     let reporter = Arc::clone(&supervisor);
     runtime.spawn(async move {
       let served = std::panic::AssertUnwindSafe(run(bound, ctx, Arc::clone(&reporter)));
@@ -188,7 +186,12 @@ impl ServerBuilder<CurrentRuntime<Tokio>> {
         .unwrap_or_else(|payload| Err(WorkerError::panic(0, payload.as_ref())));
       reporter.finished(0, outcome);
     });
-    Ok(ServerHandle::new(supervisor, addrs, &config, Vec::new()))
+    Ok(ServerHandle::new(
+      supervisor,
+      listeners,
+      &config,
+      Vec::new(),
+    ))
   }
 
   /// [`Self::start`], then waits for Ctrl+C, SIGTERM or a failure, and drains.

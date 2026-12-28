@@ -33,6 +33,7 @@ mod error;
 mod handle;
 pub(crate) mod handler;
 mod listen;
+mod listener;
 mod multi;
 mod per_core;
 mod run;
@@ -74,6 +75,7 @@ pub use listen::Udp;
 pub use listen::Unix;
 #[cfg(all(target_os = "linux", feature = "vsock"))]
 pub use listen::Vsock;
+pub use listener::Listener;
 pub use multi::CurrentRuntime;
 pub use multi::MultiThreaded;
 pub use per_core::ThreadPerCore;
@@ -211,7 +213,7 @@ fn prepare<B: Runtime, M: ServeMode>(
   tako_rs_core::tracing::init_tracing();
   #[cfg(feature = "plugins")]
   router.setup_plugins_once()?;
-  let (bound, addrs) = bind::bind(
+  let bound = bind::bind(
     listeners,
     workers,
     quic_drivers,
@@ -227,10 +229,14 @@ fn prepare<B: Runtime, M: ServeMode>(
     alt_svc: alt_svc(&bound),
   };
   tracing::debug!(config = ?ctx.config, "server configuration");
+  listener::check_file_limit(&bound, ctx.config.max_connections);
+  let listeners = (bound.iter())
+    .map(|bound| Listener::new(&bound.serve, bound.sockets.first()))
+    .collect();
   Ok(Prepared {
     ctx,
     bound,
-    addrs,
+    listeners,
     notices: common.notices,
   })
 }
@@ -250,11 +256,11 @@ fn alt_svc<B: Runtime>(bound: &[Bound<B>]) -> Option<http::HeaderValue> {
   None
 }
 
-/// A server ready to start: its shared context, bound listeners, and their addresses.
+/// A server ready to start: its shared context and bound listeners, and what they are.
 struct Prepared<B: Runtime, M: tako_rs_core::router::Mode> {
   ctx: Context<M>,
   bound: Vec<Bound<B>>,
-  addrs: Vec<std::net::SocketAddr>,
+  listeners: Vec<Listener>,
   notices: supervisor::Notices,
 }
 

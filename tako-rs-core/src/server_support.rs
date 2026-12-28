@@ -52,6 +52,15 @@ use crate::router::Mode;
 use crate::router::Router;
 pub use crate::router::is_bodiless;
 
+/// How many files the process may have open, sockets included; known on Linux only.
+pub fn open_file_limit() -> Option<u64> {
+  #[cfg(target_os = "linux")]
+  let limit = rustix::process::getrlimit(rustix::process::Resource::Nofile).current;
+  #[cfg(not(target_os = "linux"))]
+  let limit = None;
+  limit
+}
+
 /// What a connection speaks, with its settings.
 #[derive(Clone)]
 pub enum Http {

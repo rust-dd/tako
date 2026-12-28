@@ -37,6 +37,7 @@ impl super::sealed::Sealed for Compio {
   type UdpSocket = compio::net::UdpSocket;
 
   // On Windows a socket stays on the completion port of the worker that accepted it.
+  const NAME: &'static str = "Compio";
   const MOVES_CONNECTIONS: bool = cfg!(unix);
 
   #[cfg(all(target_os = "linux", feature = "vsock"))]
