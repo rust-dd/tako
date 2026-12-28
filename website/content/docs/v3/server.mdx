@@ -47,8 +47,9 @@ blocks until Ctrl+C or SIGTERM, then drains open connections.
 
 **Thread-per-core.** Each worker thread runs its own runtime and gets its own
 `SO_REUSEPORT` socket for every listener, so a connection stays on the core that
-accepted it. Windows has no such option, so there the workers share one socket
-per listener, and one worker serves all of an `H3` or `Quic` listener. Settings:
+accepted it. Windows has no such option. There the first worker accepts every TCP
+connection and hands it to the least busy worker, and it serves all of an `H3` or
+`Quic` listener. Settings:
 
 - `.workers(n)`: the number of workers, the number of logical CPUs by default.
 - `.pin_to_core(true)`: pins worker N to the Nth CPU the process may use. Off by
@@ -56,8 +57,8 @@ per listener, and one worker serves all of an `H3` or `Quic` listener. Settings:
 - `.backlog(n)`: the listen backlog of every TCP socket, 1024 by default.
 - `.balance_connections(bool)`: hands a new connection to the least busy worker
   when its own is ahead, which evens out `SO_REUSEPORT` on kernels that send
-  every connection to one socket. On by default, and always on for Compio on
-  Windows, where only one worker can accept.
+  every connection to one socket. On by default, and always on in Windows, where
+  one worker accepts for all.
 
 **Multi-threaded.** All listeners share one work-stealing runtime.
 `.worker_threads(n)` sizes it (Tokio's default is one thread per CPU), and

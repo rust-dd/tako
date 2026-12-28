@@ -127,7 +127,7 @@ pub(crate) fn bind<B: Runtime>(
       Serve::H3(_) | Serve::Quic(..) => quic_sockets(place, quic_drivers, workers == 1, config)?,
       #[cfg(feature = "udp")]
       Serve::Udp(_) => {
-        let readers = if B::SHARES_SOCKETS { workers } else { 1 };
+        let readers = if B::SHARES_UDP { workers } else { 1 };
         datagram_sockets(place, readers, None, true)?
           .into_iter()
           .map(Socket::Udp)

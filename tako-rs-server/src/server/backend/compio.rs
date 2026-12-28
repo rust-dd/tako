@@ -38,7 +38,8 @@ impl super::sealed::Sealed for Compio {
 
   const NAME: &'static str = "Compio";
   // Windows binds a socket, with all its copies, to one completion port for good.
-  const SHARES_SOCKETS: bool = cfg!(unix);
+  #[cfg(feature = "udp")]
+  const SHARES_UDP: bool = cfg!(unix);
 
   #[cfg(all(target_os = "linux", feature = "vsock"))]
   const VSOCK: bool = false;
