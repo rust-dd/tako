@@ -175,7 +175,7 @@ async fn feed(_: Request) -> impl Responder {
     SseEvent::data("user joined").event("presence"),
     SseEvent::data("hello").event("message"),
   ]);
-  Sse::events(events)
+  Sse::new(events)
 }
 ```
 

@@ -59,8 +59,7 @@ async fn json_ticks(_: Request) -> impl Responder {
 async fn ticker(_: Request) -> impl Responder {
   let s = stream::unfold(0u64, |i| async move {
     tokio::time::sleep(std::time::Duration::from_secs(1)).await;
-    let msg = format!("tick: {i}");
-    Some((msg.into(), i + 1))
+    Some((format!("tick: {i}"), i + 1))
   });
 
   Sse::new(s)

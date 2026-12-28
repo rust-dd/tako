@@ -1,5 +1,4 @@
 use anyhow::Result;
-use bytes::Bytes;
 use futures_util::StreamExt;
 use futures_util::stream;
 use tako::Backend;
@@ -14,8 +13,7 @@ use tako::sse::Sse;
 async fn ticker() -> impl Responder {
   let s = stream::unfold(0u64, |i| async move {
     tokio::time::sleep(std::time::Duration::from_secs(1)).await;
-    let msg = format!("tick: {i}");
-    Some((Bytes::from(msg), i + 1))
+    Some((format!("tick: {i}"), i + 1))
   });
 
   Sse::new(s)
@@ -24,7 +22,7 @@ async fn ticker() -> impl Responder {
 async fn counter() -> impl Responder {
   let s = stream::iter(0u8..=5).then(|n| async move {
     tokio::time::sleep(std::time::Duration::from_millis(500)).await;
-    Bytes::from(format!("count: {n}"))
+    format!("count: {n}")
   });
 
   Sse::new(s)

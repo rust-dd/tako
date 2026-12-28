@@ -47,6 +47,9 @@ guides first, up to [2.6](/docs/v2/reference/migration-2-6), then the
 | The `compio` feature | replaces the Tokio server | adds Compio; `Backend::Tokio` and `multi_threaded` stay |
 | Thread-per-core server | `tako-rs-server-pt`, `per-thread` feature | always built into `tako-rs-server` |
 | SSE, file streaming, static files | `tako-rs-streams` | `tako-rs-core` |
+| `Sse::events(events)` | a constructor of its own, returns `SseEvents` | `Sse::new(events)` |
+| `Sse::new` with line breaks in an item | sent as they are, so the rest of the item was lost or became fields | one `data:` field per line; `SseFrame::encoded` sends your own frames |
+| `SseEvent` data with a lone CR | the CR is dropped | the CR ends a line, as it does for the client |
 | `file_stream::FileByteStream` | an alias of a boxed stream | a type of its own that implements `Stream` |
 | Timers on either runtime | none | `tako::time` |
 | `!Send` handler futures | not possible | `Router::local()` on nightly, with the `local-router` feature |

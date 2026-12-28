@@ -34,6 +34,7 @@ httpdate = { workspace = true }
 jiff = { workspace = true, optional = true }
 linkme = { workspace = true }
 matchit = { workspace = true }
+memchr = { workspace = true, optional = true }
 mime = { workspace = true }
 mime_guess = { workspace = true }
 parking_lot = { workspace = true }
@@ -83,7 +84,7 @@ multipart = ["tako-rs/multipart"]
 plugins = ["tako-rs/plugins"]
 protobuf = ["tako-rs/protobuf", "dep:prost"]
 signals = ["tako-rs/signals"]
-sse = ["tako-rs/sse"]
+sse = ["tako-rs/sse", "dep:memchr"]
 # Both SIMD JSON backends; the split features below skip the unused parser.
 simd = ["tako-rs/simd", "simd-sonic", "simd-json-impl"]
 # The `sonic-rs` fast path of `Json<T>`, which otherwise uses `serde_json`.
