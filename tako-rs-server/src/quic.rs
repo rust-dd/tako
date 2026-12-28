@@ -2,6 +2,7 @@
 //! the endpoint and its connections and runs the application on them, with no task per connection.
 
 mod app;
+mod closing;
 mod config;
 mod driver;
 mod fair;

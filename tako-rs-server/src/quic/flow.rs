@@ -12,11 +12,14 @@ use bytes::Bytes;
 use quinn_proto::Event;
 use quinn_proto::StreamEvent;
 use quinn_proto::StreamId;
+use quinn_proto::Transmit;
 use quinn_proto::VarInt;
 use quinn_proto::WriteError;
 use quinn_proto::Written;
 use tako_rs_core::budget::Budget;
 use tako_rs_core::budget::MemoryPool;
+
+use super::closing;
 
 /// What a connection buffers each way without a reservation: a first flight fits.
 const START: usize = 64 << 10;
@@ -293,6 +296,19 @@ impl Quic {
   /// Every stream that ends has ended, with all its bytes acknowledged.
   pub(crate) fn is_delivered(&mut self) -> bool {
     self.inner.streams().send_streams() <= usize::from(self.control.is_some())
+  }
+
+  pub(super) fn poll_transmit(
+    &mut self,
+    now: Instant,
+    max_datagrams: usize,
+    out: &mut Vec<u8>,
+  ) -> Option<Transmit> {
+    if self.inner.is_closed() {
+      closing::with_room(|| self.inner.poll_transmit(now, max_datagrams, out))
+    } else {
+      self.inner.poll_transmit(now, max_datagrams, out)
+    }
   }
 
   /// Fits the windows to what the last events showed; `true` when streams that had no room to

@@ -221,10 +221,9 @@ at most half of the budget, so the other half stays free for bodies. When that
 half is used up, connections keep the windows they have, and new ones stay at
 64 KiB: they are slower over long distances, but nothing is refused.
 
-Some memory is not counted, so leave room for it besides the budget: the first
-128 KiB of each QUIC connection, and what a handler leaves unread of a request
-body, which is about 256 KiB for an HTTP/1.1 request, 64 KiB for an HTTP/3 request
-and 1 MiB for all requests of an HTTP/2 connection.
+Some memory is not counted, so leave room for it besides the budget:
+[what each connection can hold](#planning-for-overload) in request heads, in
+bodies that no handler reads, and in responses that its client does not take.
 
 Each process has a budget of its own. When several share one machine or
 container, set the variable so that their budgets fit together.
@@ -260,6 +259,40 @@ shows one that draws on the process pool. It decides about bodies and messages;
 QUIC windows always count in the process pool. The body limits and the pace that
 clients must keep are described under
 [Body extractors](/docs/v3/extractors/body#memory-budget).
+
+### Planning for overload
+
+Past a limit, a client waits, gets an answer it can act on, or is refused before any
+handler runs:
+
+| Limit | Past it |
+| --- | --- |
+| `max_connections` | A TCP connection waits in the kernel's queue until another one closes; a QUIC connection is refused |
+| `h2_max_concurrent_streams` | The request is refused with `REFUSED_STREAM`, which is safe to retry |
+| `h3_max_concurrent_bidi_streams` | The client waits until a request has ended |
+| Request head: 64 KiB and 100 fields over HTTP/1.1, `h2_max_header_list_size`, 16 KiB over HTTP/3 | `431` |
+| [`body_limit`](/docs/v3/extractors/body#buffering-limits) | `413` |
+| [Memory budget](#memory-budget) | `503` with `Retry-After`, or `413` when a retry cannot help |
+| [`body_pace`](/docs/v3/extractors/body#memory-budget) | `408` |
+| Body bytes that no handler has read | The client waits until the handler reads |
+| `Router::timeout` | `504` |
+| [`h2_max_stalled_bytes`](/docs/v3/transports/http#peers-that-stop-reading) | New requests of the connections that stopped reading are refused with `REFUSED_STREAM` |
+
+This is the most that one connection holds outside the memory budget, with the default
+limits and a client that does its worst:
+
+| Connection | Request heads | Bodies no handler reads | Responses not taken |
+| --- | --- | --- | --- |
+| HTTP/1.1, one request at a time | 64 KiB | 330 KiB | 330 KiB |
+| HTTP/2, 100 requests | 1.7 MiB | 1 MiB | 400 KiB |
+| HTTP/3, 100 requests | 1.7 MiB | 2.6 MiB | 128 KiB |
+
+A streamed response also holds the piece it waits to send, and a handler what it has
+allocated itself. An HTTP/2 connection can therefore reach about 3 MiB, and
+10,000 of them 30 GiB. Set `max_connections` to what the machine can hold in that
+case, or allow fewer requests per connection. Ordinary clients take a small part of
+it: an idle connection holds 7 KiB over HTTP/1.1, 10 KiB over HTTP/2 and 30 KiB over
+HTTP/3, and TLS adds its own to the first two.
 
 ### Socket activation
 
