@@ -2,14 +2,21 @@
 //! without one get 400.
 
 use std::future::Future;
-use std::sync::Arc;
+use std::pin::Pin;
 
+use futures_util::FutureExt;
 use http::HeaderName;
 use http::StatusCode;
 use tako_rs_core::body::TakoBody;
+use tako_rs_core::extractors::Entries;
 use tako_rs_core::extractors::FromRequest;
-use tako_rs_core::middleware::Middleware;
+use tako_rs_core::middleware::After;
+use tako_rs_core::middleware::Hook;
+use tako_rs_core::middleware::IntoMiddleware;
 use tako_rs_core::middleware::Next;
+use tako_rs_core::middleware::Step;
+use tako_rs_core::middleware::Storable;
+use tako_rs_core::middleware::from_hook;
 use tako_rs_core::router::Mode;
 use tako_rs_core::types::Request;
 use tako_rs_core::types::Response;
@@ -19,7 +26,6 @@ use tako_rs_extractors::uri_parts::Host;
 #[derive(Debug, Clone)]
 pub struct Tenant(pub String);
 
-#[derive(Clone)]
 enum TenantStrategy {
   Header(HeaderName),
   Subdomain,
@@ -29,7 +35,7 @@ enum TenantStrategy {
 }
 
 /// Closure that extracts a tenant identifier from the request.
-pub type TenantCustomFn = Arc<dyn Fn(&Request) -> Option<String> + Send + Sync + 'static>;
+pub type TenantCustomFn = Box<dyn Fn(&Request) -> Option<String> + Send + Sync + 'static>;
 
 pub struct TenantMiddleware {
   strategy: TenantStrategy,
@@ -67,7 +73,7 @@ impl TenantMiddleware {
     F: Fn(&Request) -> Option<String> + Send + Sync + 'static,
   {
     Self {
-      strategy: TenantStrategy::Custom(Arc::new(f)),
+      strategy: TenantStrategy::Custom(Box::new(f)),
       required: false,
     }
   }
@@ -121,40 +127,67 @@ fn is_valid_tenant_id(id: &str) -> bool {
     .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
 }
 
-impl<M: Mode> Middleware<M> for TenantMiddleware {
-  fn call(&self, mut req: Request, next: Next<M>) -> impl Future<Output = Response> + 'static {
-    let strategy = self.strategy.clone();
-    let required = self.required;
-    async move {
-      let tenant = match &strategy {
-        TenantStrategy::Header(h) => req
-          .headers()
-          .get(h)
-          .and_then(|v| v.to_str().ok())
-          .map(str::trim)
-          .filter(|s| !s.is_empty())
-          .map(str::to_string),
-        TenantStrategy::Subdomain => Host::from_request(&mut req)
-          .await
-          .ok()
-          .and_then(|Host(host)| extract_subdomain(&host)),
-        TenantStrategy::PathPrefix(idx) => extract_path_segment(req.uri().path(), *idx),
-        TenantStrategy::Custom(f) => f(&req),
-      };
+/// The middleware as a hook, which needs request entries only for a host, whose trusted proxies
+/// are state, or a closure (`ANY`).
+struct Layer<const ANY: bool>(TenantMiddleware);
 
-      let tenant = tenant.filter(|t| is_valid_tenant_id(t));
-
-      match tenant {
-        Some(t) => {
-          req.extensions_mut().insert(Tenant(t));
-          next.run(req).await
-        }
-        None if required => http::Response::builder()
-          .status(StatusCode::BAD_REQUEST)
-          .body(TakoBody::from("missing tenant identifier"))
-          .expect("valid response"),
-        None => next.run(req).await,
+impl<const ANY: bool> Layer<ANY> {
+  fn tenant(&self, req: &mut Request) -> Option<String> {
+    let id = match &self.0.strategy {
+      TenantStrategy::Header(name) => {
+        let id = req.headers().get(name)?.to_str().ok()?.trim();
+        return is_valid_tenant_id(id).then(|| id.to_owned());
       }
+      // `Host` is ready on its first poll.
+      TenantStrategy::Subdomain => {
+        let Host(host) = Host::from_request(req).now_or_never()?.ok()?;
+        extract_subdomain(&host)
+      }
+      TenantStrategy::PathPrefix(index) => extract_path_segment(req.uri().path(), *index),
+      TenantStrategy::Custom(tenant) => tenant(req),
+    };
+    id.filter(|id| is_valid_tenant_id(id))
+  }
+}
+
+impl<M: Mode, const ANY: bool> Hook<M> for Layer<ANY> {
+  type Carry = ();
+
+  const ENTRIES: Entries = if ANY { Entries::ALL } else { Entries::NONE };
+
+  fn before(&self, req: &mut Request) -> Result<(), Response> {
+    if let Some(tenant) = self.tenant(req) {
+      req.extensions_mut().insert(Tenant(tenant));
+    } else if self.0.required {
+      let mut response = Response::new(TakoBody::from("missing tenant identifier"));
+      *response.status_mut() = StatusCode::BAD_REQUEST;
+      return Err(response);
     }
+    Ok(())
+  }
+
+  fn after(&self, (): (), response: Response) -> After<M> {
+    After::Ready(response)
+  }
+}
+
+impl<M: Mode> Storable<M> for TenantMiddleware {
+  fn into_step(self) -> Step<M> {
+    match self.strategy {
+      TenantStrategy::Header(_) | TenantStrategy::PathPrefix(_) => Step::hook(Layer::<false>(self)),
+      TenantStrategy::Subdomain | TenantStrategy::Custom(_) => Step::hook(Layer::<true>(self)),
+    }
+  }
+}
+
+impl IntoMiddleware for TenantMiddleware {
+  fn into_middleware(
+    self,
+  ) -> impl Fn(Request, Next) -> Pin<Box<dyn Future<Output = Response> + Send + 'static>>
+  + Clone
+  + Send
+  + Sync
+  + 'static {
+    from_hook(Layer::<true>(self))
   }
 }

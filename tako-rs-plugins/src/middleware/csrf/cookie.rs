@@ -1,9 +1,9 @@
 use http::HeaderValue;
 use tako_rs_core::types::Response;
 
+use super::config::Csrf;
 use super::token::build_cookie;
 use super::token::generate_csrf_token;
-use crate::middleware::session::SameSite;
 use crate::middleware::session::Session;
 
 /// A handler pins the next CSRF token (e.g. at login) with a `__csrf_seed` Set-Cookie;
@@ -33,28 +33,24 @@ fn set_cookie_name(line: &str) -> &str {
 }
 
 pub(crate) fn strip_csrf_seed_cookie(resp: &mut Response) {
+  let is_seed = |v: &HeaderValue| set_cookie_name(v.to_str().unwrap_or("")) == "__csrf_seed";
   let headers = resp.headers_mut();
-  let kept: Vec<http::HeaderValue> = headers
-    .get_all(http::header::SET_COOKIE)
-    .iter()
-    .filter(|v| set_cookie_name(v.to_str().unwrap_or("")) != "__csrf_seed")
-    .cloned()
-    .collect();
+  let cookies = headers.get_all(http::header::SET_COOKIE);
+  if !cookies.iter().any(is_seed) {
+    return;
+  }
+  let kept = (cookies.iter().filter(|v| !is_seed(v)).cloned()).collect::<Vec<_>>();
   headers.remove(http::header::SET_COOKIE);
   for v in kept {
     headers.append(http::header::SET_COOKIE, v);
   }
 }
 
-#[allow(clippy::too_many_arguments)]
+/// Sends a cookie with `token`, or with a new one, unless the handler set the cookie itself.
 pub(crate) fn ensure_csrf_cookie(
   resp: &mut Response,
-  cookie_name: &str,
-  secure: bool,
-  same_site: SameSite,
-  session_key: &str,
-  bind_to_session: bool,
-  preferred_token: Option<&String>,
+  config: &Csrf,
+  token: Option<String>,
   session: Option<&Session>,
 ) {
   strip_csrf_seed_cookie(resp);
@@ -63,20 +59,23 @@ pub(crate) fn ensure_csrf_cookie(
     .get_all(http::header::SET_COOKIE)
     .iter()
     .filter_map(|v| v.to_str().ok())
-    .any(|s| set_cookie_name(s) == cookie_name);
+    .any(|s| set_cookie_name(s) == config.cookie_name);
   if already_set {
     return;
   }
-  let token = preferred_token.cloned().unwrap_or_else(generate_csrf_token);
-  if bind_to_session && let Some(session) = session {
-    session.set_relaxed(session_key, token.clone());
+  let token = token.unwrap_or_else(generate_csrf_token);
+  let cookie = build_cookie(&config.cookie_name, &token, config.secure, config.same_site);
+  let cookie = HeaderValue::try_from(cookie);
+  let session = session.filter(|_| config.bind_to_session);
+  if let Some(session) = session {
+    session.set_relaxed(&config.session_key, token);
   }
-  let cookie = build_cookie(cookie_name, &token, secure, same_site);
-  if let Ok(v) = HeaderValue::from_str(&cookie) {
-    if bind_to_session && let Some(session) = session {
-      session.defer_cookie(session_key, v);
-    } else {
-      resp.headers_mut().append(http::header::SET_COOKIE, v);
-    }
+  let Ok(cookie) = cookie else {
+    return;
+  };
+  if let Some(session) = session {
+    session.defer_cookie(&config.session_key, cookie);
+  } else {
+    (resp.headers_mut()).append(http::header::SET_COOKIE, cookie);
   }
 }

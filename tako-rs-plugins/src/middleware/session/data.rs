@@ -39,12 +39,7 @@ impl Session {
 
   /// `None` when the key is missing or does not deserialize as `T`.
   pub fn get<T: DeserializeOwned>(&self, key: &str) -> Option<T> {
-    self
-      .state
-      .lock()
-      .values
-      .get(key)
-      .and_then(|v| serde_json::from_value(v.clone()).ok())
+    T::deserialize(self.state.lock().values.get(key)?).ok()
   }
 
   /// A value that fails to serialize is dropped.

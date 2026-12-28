@@ -2,7 +2,6 @@
 //! `request_id` is set only when [`RequestId`](super::request_id::RequestId) runs first.
 
 use std::future::Future;
-use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -14,11 +13,6 @@ use tako_rs_core::conn_info::PeerAddr;
 use tako_rs_core::extractors::Entries;
 use tako_rs_core::middleware::After;
 use tako_rs_core::middleware::Hook;
-use tako_rs_core::middleware::IntoMiddleware;
-use tako_rs_core::middleware::Next;
-use tako_rs_core::middleware::Step;
-use tako_rs_core::middleware::Storable;
-use tako_rs_core::middleware::from_hook;
 use tako_rs_core::router::Mode;
 use tako_rs_core::types::Request;
 use tako_rs_core::types::Response;
@@ -142,20 +136,4 @@ impl<M: Mode> Hook<M> for AccessLog {
   }
 }
 
-impl<M: Mode> Storable<M> for AccessLog {
-  fn into_step(self) -> Step<M> {
-    Step::hook(self)
-  }
-}
-
-impl IntoMiddleware for AccessLog {
-  fn into_middleware(
-    self,
-  ) -> impl Fn(Request, Next) -> Pin<Box<dyn Future<Output = Response> + Send + 'static>>
-  + Clone
-  + Send
-  + Sync
-  + 'static {
-    from_hook(self)
-  }
-}
+install_hook!(AccessLog);

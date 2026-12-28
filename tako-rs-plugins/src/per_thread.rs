@@ -25,3 +25,9 @@ impl PerThreadValue {
     self.copies.get_or(copy).clone()
   }
 }
+
+impl Clone for PerThreadValue {
+  fn clone(&self) -> Self {
+    Self::new(self.value.clone())
+  }
+}

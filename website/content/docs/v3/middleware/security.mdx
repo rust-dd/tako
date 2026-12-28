@@ -12,8 +12,7 @@ status: stable
 `tako-rs-plugins` bundles the hardening middleware most services need: CSRF
 protection, a curated set of security response headers, request body limits,
 and cookie sessions. Each is a builder; configure it and register it with
-`router.wrap(..)` or `route.wrap(..)`. `Csrf` and `SessionMiddleware` are
-configurations that `wrap` prepares into a `CsrfLayer` and a `SessionLayer`.
+`router.wrap(..)` or `route.wrap(..)`.
 
 ## CSRF
 
