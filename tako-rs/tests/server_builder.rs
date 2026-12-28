@@ -12,6 +12,7 @@ use tako::Server;
 use tako::ServerConfig;
 use tako::ServerHandle;
 use tako::router::Router;
+use tako::server::CurrentRuntime;
 use tako::server::Http1;
 use tako::server::Listen;
 use tako::server::Tokio;
@@ -24,7 +25,7 @@ async fn hello(_req: Request) -> &'static str {
   "ok"
 }
 
-fn start(protocol: impl Listen<Tokio>, router: Router) -> ServerHandle {
+fn start(protocol: impl Listen<CurrentRuntime<Tokio>>, router: Router) -> ServerHandle {
   Server::builder()
     .multi_threaded(Backend::Tokio)
     .on_current_runtime()

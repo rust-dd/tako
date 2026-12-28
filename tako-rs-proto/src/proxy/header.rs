@@ -1,6 +1,10 @@
 //! PROXY protocol address/header value types and TLV expansion.
 
 use std::net::SocketAddr;
+use std::ops::Deref;
+use std::sync::Arc;
+
+use super::Error;
 
 /// PROXY protocol version.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -17,7 +21,7 @@ pub enum ProxyTransport {
   Unknown,
 }
 
-/// Raw PROXY v2 TLV, kept for custom types; known ones also fill typed [`ProxyHeader`] fields.
+/// Raw PROXY v2 TLV, kept for custom types; known ones also fill typed [`ProxyFields`].
 #[derive(Debug, Clone)]
 pub struct ProxyTlv {
   /// `PP2_TYPE_*` identifier byte.
@@ -63,10 +67,29 @@ const PP2_SUBTYPE_SSL_KEY_ALG: u8 = 0x25;
 const PP2_TYPE_NETNS: u8 = 0x30;
 const PP2_TYPE_AWS_VPC_ENDPOINT_ID: u8 = 0xEA;
 
-/// Parsed PROXY protocol header: the real client (`source`), the address it connected to, and the
-/// v2 TLVs as typed fields where they map cleanly.
+/// Parsed PROXY protocol header, whose fields are those of [`ProxyFields`]. Every request of a
+/// connection carries a clone, which shares them.
 #[derive(Debug, Clone)]
-pub struct ProxyHeader {
+pub struct ProxyHeader(Arc<ProxyFields>);
+
+impl Deref for ProxyHeader {
+  type Target = ProxyFields;
+
+  fn deref(&self) -> &ProxyFields {
+    &self.0
+  }
+}
+
+impl From<ProxyFields> for ProxyHeader {
+  fn from(fields: ProxyFields) -> Self {
+    Self(Arc::new(fields))
+  }
+}
+
+/// The real client (`source`), the address it connected to, and the v2 TLVs as typed fields
+/// where they map cleanly.
+#[derive(Debug, Clone)]
+pub struct ProxyFields {
   /// Protocol version (v1 text or v2 binary).
   pub version: ProxyVersion,
   /// Transport protocol.
@@ -96,7 +119,7 @@ pub struct ProxyHeader {
   pub crc32c_verified: bool,
 }
 
-impl ProxyHeader {
+impl ProxyFields {
   pub(crate) fn empty(version: ProxyVersion, transport: ProxyTransport) -> Self {
     Self {
       version,
@@ -116,15 +139,23 @@ impl ProxyHeader {
   }
 }
 
-/// Walks a PROXY v2 TLV byte stream and applies each entry to a [`ProxyHeader`].
-pub(crate) fn apply_tlvs(header: &mut ProxyHeader, mut buf: &[u8]) {
-  while buf.len() >= 3 {
-    let kind = buf[0];
-    let len = u16::from_be_bytes([buf[1], buf[2]]) as usize;
-    if buf.len() < 3 + len {
-      break;
-    }
-    let value = &buf[3..3 + len];
+/// Splits the TLV at the front of `buf` into its type, value and the bytes after it.
+pub(super) fn next_tlv(buf: &[u8]) -> Result<(u8, &[u8], &[u8]), Error> {
+  let [kind, high, low, rest @ ..] = buf else {
+    return Err(Error::V2Tlv);
+  };
+  let len = u16::from_be_bytes([*high, *low]) as usize;
+  if rest.len() < len {
+    return Err(Error::V2Tlv);
+  }
+  let (value, rest) = rest.split_at(len);
+  Ok((*kind, value, rest))
+}
+
+/// Walks a PROXY v2 TLV byte stream and applies each entry to `header`.
+pub(crate) fn apply_tlvs(header: &mut ProxyFields, mut buf: &[u8]) -> Result<(), Error> {
+  while !buf.is_empty() {
+    let (kind, value, rest) = next_tlv(buf)?;
     match kind {
       PP2_TYPE_ALPN => header.alpn = Some(value.to_vec()),
       PP2_TYPE_AUTHORITY => {
@@ -147,13 +178,8 @@ pub(crate) fn apply_tlvs(header: &mut ProxyHeader, mut buf: &[u8]) {
             ..Default::default()
           };
           let mut sub = &value[5..];
-          while sub.len() >= 3 {
-            let sk = sub[0];
-            let slen = u16::from_be_bytes([sub[1], sub[2]]) as usize;
-            if sub.len() < 3 + slen {
-              break;
-            }
-            let sval = &sub[3..3 + slen];
+          while !sub.is_empty() {
+            let (sk, sval, rest) = next_tlv(sub)?;
             match sk {
               PP2_SUBTYPE_SSL_VERSION => {
                 tls.version = std::str::from_utf8(sval).ok().map(str::to_string);
@@ -172,7 +198,7 @@ pub(crate) fn apply_tlvs(header: &mut ProxyHeader, mut buf: &[u8]) {
               }
               _ => {}
             }
-            sub = &sub[3 + slen..];
+            sub = rest;
           }
           header.tls = Some(tls);
         }
@@ -185,6 +211,7 @@ pub(crate) fn apply_tlvs(header: &mut ProxyHeader, mut buf: &[u8]) {
       kind,
       value: value.to_vec(),
     });
-    buf = &buf[3 + len..];
+    buf = rest;
   }
+  Ok(())
 }

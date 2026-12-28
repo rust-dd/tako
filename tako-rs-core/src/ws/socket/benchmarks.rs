@@ -7,10 +7,10 @@ use bytes::Bytes;
 use super::Config;
 use super::Core;
 use super::WebSocket;
-use crate::ws::runtime::lock;
-use crate::ws::runtime::shared;
 use crate::ws::testing::BINARY;
 use crate::ws::testing::client_frame;
+use crate::ws::testing::lock;
+use crate::ws::testing::shared;
 use crate::ws::testing::upgraded_pair;
 
 #[cfg_attr(not(feature = "compio"), tokio::test)]
@@ -19,7 +19,7 @@ use crate::ws::testing::upgraded_pair;
 async fn buffered_echo_throughput() {
   let (upgraded, _client, _) = upgraded_pair(1 << 20).await;
   let core = shared(Core::new(upgraded, Config::default()));
-  let mut ws = WebSocket::new(core.clone());
+  let mut ws = WebSocket::<crate::router::Shared>::new(core.clone());
   crate::ws::testing::spawn(async move {
     lock(&core).owner.enter();
     for (payload_len, messages) in [(5, 4096), (64, 512), (1024, 32)] {

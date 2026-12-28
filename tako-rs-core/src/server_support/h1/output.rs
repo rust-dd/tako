@@ -1,7 +1,10 @@
 use std::io;
+use std::pin::Pin;
 use std::task::Context;
 use std::task::Poll;
+use std::task::ready;
 
+use bytes::Buf;
 use bytes::BufMut;
 use bytes::Bytes;
 use bytes::BytesMut;
@@ -9,7 +12,9 @@ use http::HeaderMap;
 use tako_rs_proto::h1::BodyEncoder;
 use tokio::io::AsyncWrite;
 
+use super::super::buffers;
 use super::super::wire::Writer;
+use super::batch::Held;
 
 /// Body pieces up to this size are copied next to the head instead of written on their own.
 const COPY_LIMIT: usize = 2048;
@@ -19,22 +24,38 @@ const COPY_LIMIT: usize = 2048;
 pub(super) struct Output {
   buf: BytesMut,
   writer: Writer,
+  /// Bytes went out of `buf` itself since the socket was last flushed.
+  unflushed: bool,
+  held: Held,
 }
 
 impl Output {
   pub(super) fn new() -> Self {
     Self {
-      buf: BytesMut::with_capacity(8 << 10),
+      buf: BytesMut::new(),
       writer: Writer::default(),
+      unflushed: false,
+      held: Held::default(),
     }
   }
 
   /// Where the next head or framing goes.
   pub(super) fn buf(&mut self) -> &mut BytesMut {
-    if self.buf.capacity() - self.buf.len() < 1024 {
-      self.buf.reserve(4096);
+    if self.buf.capacity() == 0 {
+      self.buf = buffers::take();
+    } else if self.buf.capacity() - self.buf.len() < 1024 {
+      buffers::reserve(&mut self.buf, 4096);
     }
     &mut self.buf
+  }
+
+  /// Before the connection waits: gives the buffer back once everything in it has been written,
+  /// even while queued body chunks still wait for the socket.
+  pub(super) fn release(&mut self) {
+    self.held.set(self.backlog());
+    if self.buf.is_empty() {
+      buffers::give_back(&mut self.buf);
+    }
   }
 
   /// Bytes not yet taken by the socket.
@@ -42,12 +63,21 @@ impl Output {
     self.writer.backlog() + self.buf.len()
   }
 
+  /// Enough is ready to be written before the next pipelined request is answered.
+  pub(super) fn is_batch(&self) -> bool {
+    self.backlog() >= Held::batch()
+  }
+
   pub(super) fn is_idle(&self) -> bool {
-    self.buf.is_empty() && self.writer.is_idle()
+    self.buf.is_empty() && !self.unflushed && self.writer.is_idle()
   }
 
   /// Writes one piece of body; `false` when it ran past the declared length.
   pub(super) fn body(&mut self, encoder: &mut BodyEncoder, data: Bytes) -> bool {
+    // A large piece is queued as it is, so it needs no pooled buffer.
+    if self.buf.capacity() == 0 && data.len() <= COPY_LIMIT {
+      self.buf = buffers::take();
+    }
     let piece = encoder.encode(&mut self.buf, data);
     self.emit(piece.data);
     self.buf.put_slice(piece.suffix);
@@ -76,8 +106,31 @@ impl Output {
     io: &mut S,
     cx: &mut Context<'_>,
   ) -> Poll<io::Result<bool>> {
-    self.flush();
-    self.writer.poll_write(io, cx)
+    if !self.writer.is_idle() {
+      self.flush();
+      return self.writer.poll_write(io, cx);
+    }
+    // With nothing queued the buffer goes out in place: splitting it off would share it, and
+    // every later response would pay for the reference count.
+    let mut wrote = false;
+    while !self.buf.is_empty() {
+      let written = match Pin::new(&mut *io).poll_write(cx, &self.buf) {
+        Poll::Ready(result) => result?,
+        Poll::Pending if wrote => return Poll::Ready(Ok(true)),
+        Poll::Pending => return Poll::Pending,
+      };
+      if written == 0 {
+        return Poll::Ready(Err(io::ErrorKind::WriteZero.into()));
+      }
+      self.buf.advance(written);
+      wrote = true;
+      self.unflushed = true;
+    }
+    if self.unflushed {
+      ready!(Pin::new(io).poll_flush(cx))?;
+      self.unflushed = false;
+    }
+    Poll::Ready(Ok(wrote))
   }
 
   fn emit(&mut self, data: Bytes) {

@@ -7,6 +7,7 @@ use tako_rs_core::extractors::Entries;
 use tako_rs_core::extractors::FromRequest;
 use tako_rs_core::extractors::Ready;
 use tako_rs_core::responder::Responder;
+use tako_rs_core::router_state::StateType;
 use tako_rs_core::types::Request;
 
 /// Rejects a declared `Content-Length` above `N` with 413 before reading, then runs `T` on a
@@ -23,6 +24,28 @@ pub enum ContentLengthLimitError<E> {
   /// The `Content-Length` header is not a number; responds 400.
   Malformed,
   Inner(E),
+}
+
+impl<E: std::fmt::Display> std::fmt::Display for ContentLengthLimitError<E> {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    match self {
+      Self::TooLarge { declared, limit } => write!(
+        f,
+        "payload too large: declared {declared} bytes, limit {limit} bytes"
+      ),
+      Self::Malformed => f.write_str("malformed Content-Length header"),
+      Self::Inner(error) => error.fmt(f),
+    }
+  }
+}
+
+impl<E: std::error::Error + 'static> std::error::Error for ContentLengthLimitError<E> {
+  fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+    match self {
+      Self::Inner(error) => Some(error),
+      _ => None,
+    }
+  }
 }
 
 impl<E> Responder for ContentLengthLimitError<E>
@@ -66,6 +89,7 @@ where
 {
   type Error = ContentLengthLimitError<T::Error>;
   const ENTRIES: Entries = <T as FromRequest<'a>>::ENTRIES;
+  const STATE: &'static [StateType] = <T as FromRequest<'a>>::STATE;
   const READY: Ready = <T as FromRequest<'a>>::READY;
 
   fn from_request(

@@ -6,6 +6,7 @@ mod response;
 
 pub use body::BodyDecoder;
 pub use body::Decoded;
+pub use request::FieldList;
 pub use request::RequestHead;
 pub use response::BodyEncoder;
 pub use response::Piece;

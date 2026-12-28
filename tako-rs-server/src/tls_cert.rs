@@ -1,3 +1,6 @@
+#[cfg(feature = "certificate-compression")]
+mod compress;
+
 #[cfg(feature = "tls")]
 use std::sync::Arc;
 
@@ -171,16 +174,10 @@ impl TlsCert {
 ///
 /// let resolver = Arc::new(ReloadableResolver::from_pem("cert.pem", "key.pem")?);
 /// let cert = TlsCert::resolver(resolver.clone());
-/// # #[cfg(not(feature = "compio"))]
 /// let _server = Server::builder()
 ///   .thread_per_core(Backend::Tokio)
 ///   .listen(Tls(cert), "0.0.0.0:8443")
 ///   .start(Router::new())?;
-/// # #[cfg(feature = "compio")]
-/// # let _server = Server::builder()
-/// #   .thread_per_core(Backend::Compio)
-/// #   .listen(Tls(cert), "0.0.0.0:8443")
-/// #   .start(Router::new())?;
 /// // Later, after a cert rotation:
 /// resolver.reload_from_pem("cert.pem", "key.pem")?;
 /// # Ok(())
@@ -346,6 +343,15 @@ pub fn build_rustls_server_config(
   };
 
   config.alpn_protocols = alpn;
+  #[cfg(feature = "certificate-compression")]
+  {
+    config.cert_compressors = compress::COMPRESSORS.to_vec();
+    config.cert_compression_cache = Arc::new(rustls::compress::CompressionCache::Disabled);
+  }
+  // Session tickets resume on any worker; rustls' default keeps sessions in one locked cache of
+  // 256 that every full handshake on every worker writes two of.
+  config.ticketer = rustls::crypto::aws_lc_rs::Ticketer::new()
+    .map_err(|e| anyhow::anyhow!("rustls ticketer: {e}"))?;
   // Nothing protects requests from 0-RTT replay, so an h3 config never accepts early data.
   if config.alpn_protocols.iter().any(|p| p.as_slice() == b"h3") {
     config.max_early_data_size = 0;

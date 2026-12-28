@@ -51,7 +51,8 @@ impl<M: Mode> Router<M> {
     self
   }
 
-  /// Sets up nested routers' plugins, then this router's, once; later calls return that result.
+  /// Sets up the plugins of nested routers, of this router and of every route, once; later calls
+  /// return that result.
   #[cfg(feature = "plugins")]
   #[cfg_attr(docsrs, doc(cfg(feature = "plugins")))]
   #[doc(hidden)]
@@ -59,21 +60,36 @@ impl<M: Mode> Router<M> {
     self
       .plugins_initialized
       .get_or_init(|| {
-        for child in &self.nested_routers {
-          child.setup_plugins_once()?;
-          #[cfg(feature = "signals")]
-          self.signals.merge_from(&child.signals);
-        }
-        for plugin in &self.plugins {
-          plugin.setup(self).map_err(|error| {
-            let message = format!("plugin {}: {error:#}", plugin.name());
-            tracing::error!(error = %message, "router plugin initialization failed");
-            message
-          })?;
+        self.setup_router_plugins()?;
+        // Nesting copied the routes of nested routers into this one.
+        for (_, routes) in self.routes.iter() {
+          for route in routes.iter().filter_map(std::sync::Weak::upgrade) {
+            route.setup_plugins_once()?;
+          }
         }
         Ok(())
       })
       .clone()
+  }
+
+  #[cfg(feature = "plugins")]
+  fn setup_router_plugins(&self) -> Result<(), String> {
+    for child in &self.nested_routers {
+      (child.plugins_initialized)
+        .get_or_init(|| child.setup_router_plugins())
+        .clone()?;
+      #[cfg(feature = "signals")]
+      self.signals.merge_from(&child.signals);
+      self.observers.merge_from(&child.observers);
+    }
+    for plugin in &self.plugins {
+      plugin.setup(self).map_err(|error| {
+        let message = format!("plugin {}: {error:#}", plugin.name());
+        tracing::error!(error = %message, "router plugin initialization failed");
+        message
+      })?;
+    }
+    Ok(())
   }
 
   /// `(method, path, metadata)` for every route that has `OpenAPI` metadata attached.
@@ -101,6 +117,7 @@ impl<M: Mode> Router<M> {
       for weak in weak_vec {
         if let Some(route) = weak.upgrade()
           && let Some(openapi) = route.openapi_metadata()
+          && !openapi.hidden
         {
           result.push((method.clone(), route.path.to_string(), openapi));
         }

@@ -1,6 +1,6 @@
 ---
 title: Middleware
-description: How Tako's middleware model works — closures and the Middleware trait, wrap and middleware, ordering, and the catalog of bundled middleware.
+description: How Tako's middleware works — closures, the Middleware and Hook traits, ordering, and the catalog of bundled middleware.
 category: middleware
 since: 2.0.0
 status: stable
@@ -10,8 +10,9 @@ status: stable
 
 Middleware in Tako wraps a handler with cross-cutting logic — auth, logging,
 rate limiting, compression — without changing the handler itself. Write it as
-a closure, or as a named type that implements the `Middleware` trait, and
-attach it to a single route or to the whole router.
+a closure, as a named type that implements the `Middleware` trait, or as a
+`Hook`, which works on the request before the handler and the response after
+it, and attach it to a single route or to the whole router.
 
 ## The model
 
@@ -118,16 +119,21 @@ let router = Router::new();
 router.wrap(Tag("v1"));
 ```
 
-`wrap` takes any `Storable<M>`: a `Middleware<M>`, or a configuration that
-builds one. `Csrf`, `JwtAuth`, `SessionMiddleware` and `IdempotencyPlugin` are
-such configurations; `wrap` prepares them once into `CsrfLayer`, `JwtLayer`,
-`SessionLayer` and `IdempotencyLayer`, which hold what each request needs.
-Every other bundled middleware implements `Middleware<M>` directly.
+`wrap` takes any `Storable<M>`: a `Middleware<M>`, a [hook](#hooks), or a
+configuration, which it prepares once into the layer that runs. Most bundled
+middleware are hooks. The exceptions are those a request may have to wait for:
+`Timeout`, `HmacSignature`, `JsonSchema`, `Csrf` with a token store,
+`SessionMiddleware` with a store other than `MemorySessionStore`, `JwtAuth` with
+a key provider or an introspection, and `Healthcheck` with probes.
+
+A setting that can never work, such as an empty API key, a cookie name with a space
+or a CORS origin with a path, panics in the call that makes it, so the application
+does not start with it. The documentation of each method says what it refuses.
 
 ### `IntoMiddleware`
 
-The 2.x registration still compiles. Every shared-router `Middleware`, and
-each of those four configurations, implements `IntoMiddleware`, so
+The 2.x registration still compiles. Every bundled middleware and every
+shared-router `Middleware` implement `IntoMiddleware`, so
 `router.middleware(x.into_middleware())` registers it as a closure:
 
 ```rust
@@ -141,14 +147,106 @@ router.middleware(RequestId::new().into_middleware());
 
 `IntoMiddleware` yields a closure over the shared `Next`, so it works on the
 shared `Router` only. Prefer `wrap`, which works on both modes and registers
-the middleware without the extra closure.
+the middleware without the extra closure, and a hook without a future.
+
+## Reading the request body
+
+A body can be read once. `buffer_body` reads it whole and leaves it in the request, with
+its trailers, for the layers and the handler that come next:
+
+```rust
+use tako::extractors::body::buffer_body;
+use tako::responder::Responder;
+
+router.middleware(|mut req, next| async move {
+  let body = match buffer_body(&mut req, Some(64 * 1024)).await {
+    Ok(body) => body,
+    Err(rejection) => return rejection.into_response(),
+  };
+  tracing::debug!(bytes = body.len(), "request body");
+  next.run(req).await
+});
+```
+
+The second argument is the most it reads. A larger body gets `413`, and one that breaks off
+`400`. A handler that streams its uploads gets nothing from such a middleware until the
+whole body has arrived, so register it only on the routes that need it.
+
+## Hooks
+
+A middleware owns the request and the rest of the chain, so the router boxes
+its future on every request. Middleware that only looks at the request on the
+way in and finishes the response on the way out (compression, response
+headers, timing) can be a `Hook<M>` instead:
+
+```rust
+pub trait Hook<M: Mode = Shared>: Send + Sync + 'static {
+  type Carry: Send + 'static;
+  const ENTRIES: Entries = Entries::ALL;
+
+  fn before(&self, req: &mut Request) -> Result<Self::Carry, Response>;
+  fn after(&self, carry: Self::Carry, response: Response) -> After<M>;
+  fn abandoned(&self, carry: Self::Carry) {}
+}
+```
+
+- `before` sees the request, and may change it, before the rest of the chain.
+  It returns the `Carry` that `after` gets, or `Err(response)` to answer the
+  request itself: the rest of the chain and this hook's `after` do not run,
+  while the hooks and middleware outside it still see that response.
+- `after` returns `After::Ready(response)`, or `After::later(future)` when it
+  still has work to do, such as compressing the body. Only that future is
+  boxed.
+- `abandoned` runs instead of `after` when no response comes: the request was
+  dropped, for example because its client left, or its handler panicked, which
+  `std::thread::panicking()` tells. The default drops the carry.
+- `ENTRIES` lists the request entries ([`Entries`](/docs/v3/extractors#writing-an-extractor))
+  `before` reads beyond the request itself. A route whose middleware are all
+  hooks listing `Entries::NONE` attaches only the entries its handler's
+  extractors list, as a route without middleware does. The default,
+  `Entries::ALL`, is always correct.
+
+Register a hook with `Router::hook` or `Route::hook`. Hooks run in
+registration order together with closures and `Middleware` types.
+
+```rust
+use tako::middleware::{After, Hook};
+use tako::router::{Mode, Router};
+use tako::types::{Request, Response};
+
+struct Tag(&'static str);
+
+impl<M: Mode> Hook<M> for Tag {
+  type Carry = bool;
+
+  fn before(&self, req: &mut Request) -> Result<bool, Response> {
+    Ok(req.headers().contains_key("x-debug"))
+  }
+
+  fn after(&self, debug: bool, mut response: Response) -> After<M> {
+    if debug {
+      response.headers_mut().insert("x-tag", self.0.parse().unwrap());
+    }
+    After::Ready(response)
+  }
+}
+
+let router = Router::new();
+router.hook(Tag("v1"));
+```
+
+The router runs hooks inside its own future and keeps a carry of up to two
+words inline, so a hook costs no allocation per request. A larger carry is
+boxed, and so is the rest of the chain after every fourth hook in a row.
+Most bundled middleware are hooks, and so are the CORS and compression plugins
+and the rate limiter unless it uses a shared store.
 
 ## Ordering
 
-Middleware wraps from the outside in: a middleware registered earlier sits
-*outside* one registered later, so it sees the request first and the response
-last. Global (router-level) middleware wraps route-level middleware. Put
-request-shaping and observability concerns (request ID, body limit, security
+Middleware wraps from the outside in: a middleware or hook registered earlier
+sits *outside* one registered later, so it sees the request first and the
+response last. Global (router-level) middleware wraps route-level middleware.
+Put request-shaping and observability concerns (request ID, body limit, security
 headers) on the outside, and authorization closer to the handler.
 
 <Callout type="info">
@@ -164,6 +262,33 @@ Stateful middleware — sessions, rate limiting, idempotency, JWKS rotation,
 CSRF — keep their persistence behind the `tako_rs_plugins::stores` traits. The
 in-process default is backed by `scc::HashMap`; companion crates can implement
 the same traits to swap in Redis or Postgres without touching handler code.
+
+A store that answers wrongly under load lets two requests share a session or a
+quota, which the tests of an application rarely show. `tako::stores::contract` has
+the checks for it: each function runs a store through its operations, several at the
+same time, and panics at the first promise it breaks.
+
+```rust
+use tako::stores::contract;
+
+#[tokio::test]
+async fn sessions_in_redis_keep_the_contract() {
+  let store = RedisSessions::connect("redis://127.0.0.1").await.unwrap();
+  contract::session_store(&store).await;
+}
+```
+
+| Function | Checks |
+|---|---|
+| `session_store` | that a write applies only to the current version, in one step, and that versions never repeat |
+| `idempotency_store` | that a key has one owner at a time, and that a stored response comes back unchanged |
+| `rate_limit_store` | that requests at the same time get the whole quota and no more, and that a refusal is free |
+| `csrf_token_store` | that a token belongs to one session, and that a single use is a single one |
+| `queue_backend` | that a [job](/docs/v3/queue#a-store-of-your-own) is with one worker at a time and keeps its contents, and that a deduplication key counts for as long as it should |
+
+All of them also check that expired entries are gone and that keys are compared
+exactly: a database column that ignores case or trailing spaces fails. They use new
+random keys, so the database may hold other data, and take a few seconds.
 
 ## Catalog
 
@@ -213,9 +338,6 @@ Beyond the grouped catalog, `tako-rs-plugins` ships several more middleware:
 `timeout::Timeout`, `tenant::TenantMiddleware`, `circuit_breaker::CircuitBreaker`,
 `problem_json::ProblemJson`, `healthcheck::Healthcheck`, plus the feature-gated
 `ip_filter::IpFilter` (`ip-filter`), `hmac_signature::HmacSignature`
-(`hmac-signature`), and `json_schema::JsonSchema` (`json-schema`).
-
-<Callout type="warn">
-  `timeout::Timeout` is not built with the `compio` feature. Use
-  `Router::timeout` or `Route::timeout`, which run on either runtime.
-</Callout>
+(`hmac-signature`), and `json_schema::JsonSchema` (`json-schema`), whose answer
+to a wrong body lists up to 32 violations, or the first one if the body is over
+64 KiB.

@@ -1,9 +1,6 @@
 use async_graphql::BatchResponse as GqlBatchResponse;
-use http::HeaderValue;
-use http::StatusCode;
-use http::header;
 
-use crate::body::TakoBody;
+use crate::extractors::json::Json;
 use crate::responder::Responder;
 use crate::types::Response;
 
@@ -18,17 +15,7 @@ impl From<async_graphql::Response> for GraphQLResponse {
 
 impl Responder for GraphQLResponse {
   fn into_response(self) -> Response {
-    match serde_json::to_vec(&self.0) {
-      Ok(buf) => {
-        let mut res = Response::new(TakoBody::from(buf));
-        res.headers_mut().insert(
-          header::CONTENT_TYPE,
-          HeaderValue::from_static(mime::APPLICATION_JSON.as_ref()),
-        );
-        res
-      }
-      Err(err) => (StatusCode::INTERNAL_SERVER_ERROR, err.to_string()).into_response(),
-    }
+    Json(self.0).into_response()
   }
 }
 
@@ -43,16 +30,6 @@ impl From<GqlBatchResponse> for GraphQLBatchResponse {
 
 impl Responder for GraphQLBatchResponse {
   fn into_response(self) -> Response {
-    match serde_json::to_vec(&self.0) {
-      Ok(buf) => {
-        let mut res = Response::new(TakoBody::from(buf));
-        res.headers_mut().insert(
-          header::CONTENT_TYPE,
-          HeaderValue::from_static(mime::APPLICATION_JSON.as_ref()),
-        );
-        res
-      }
-      Err(err) => (StatusCode::INTERNAL_SERVER_ERROR, err.to_string()).into_response(),
-    }
+    Json(self.0).into_response()
   }
 }

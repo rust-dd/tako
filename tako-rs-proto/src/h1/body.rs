@@ -51,6 +51,71 @@ impl BodyDecoder {
     self.state == State::Done
   }
 
+  /// Body bytes still to come when the framing says how many; `None` for a chunked body.
+  #[must_use]
+  pub fn remaining(&self) -> Option<u64> {
+    match self.state {
+      State::Length(left) => Some(left),
+      State::Done => Some(0),
+      _ => None,
+    }
+  }
+
+  /// Takes the whole body off `buf` when all of it is there, a chunked one without trailers,
+  /// and it holds at most `max` bytes; `None` leaves `buf` and the decoder as they were.
+  pub fn decode_buffered(&mut self, buf: &mut BytesMut, max: usize) -> Option<Bytes> {
+    match self.state {
+      State::Length(left) if left <= max as u64 && buf.len() as u64 >= left => {
+        self.state = State::Done;
+        Some(buf.split_to(left as usize).freeze())
+      }
+      State::ChunkSize => {
+        let whole = self.buffered_chunks(buf, max)?;
+        self.state = State::Done;
+        let block = buf.split_to(whole.encoded).freeze();
+        if let Some((start, len)) = whole.only {
+          return Some(block.slice(start..start + len));
+        }
+        let mut data = BytesMut::with_capacity(whole.size);
+        let mut at = 0;
+        while let Some((start, len)) =
+          next_chunk(&block, at, usize::MAX).filter(|&(_, len)| len > 0)
+        {
+          data.extend_from_slice(&block[start..start + len]);
+          at = start + len + 2;
+        }
+        Some(data.freeze())
+      }
+      _ => None,
+    }
+  }
+
+  /// Where a complete chunked body in `buf` ends; `None` when it is not all there, has trailer
+  /// fields, holds more than `max` bytes or is not well formed.
+  fn buffered_chunks(&self, buf: &[u8], max: usize) -> Option<Whole> {
+    let mut whole = Whole {
+      encoded: 0,
+      size: 0,
+      only: None,
+    };
+    let mut chunks = 0;
+    loop {
+      let (start, len) = next_chunk(buf, whole.encoded, self.limits.max_chunk_line)?;
+      if len == 0 {
+        // No trailer fields: the empty line ends the body.
+        whole.encoded = start + 2;
+        return (buf.get(start..whole.encoded)? == b"\r\n").then_some(whole);
+      }
+      whole.size = whole.size.checked_add(len)?;
+      if whole.size > max || buf.get(start + len..start + len + 2)? != b"\r\n" {
+        return None;
+      }
+      chunks += 1;
+      whole.only = (chunks == 1).then_some((start, len));
+      whole.encoded = start + len + 2;
+    }
+  }
+
   /// Takes the next piece of body off `buf`. Data comes out as slices of the buffer.
   ///
   /// # Errors
@@ -84,7 +149,8 @@ impl BodyDecoder {
           let Some(line) = self.line(buf)? else {
             return Ok(Decoded::NeedMore);
           };
-          let size = chunk_size(&line)?;
+          let size = chunk_size(&buf[..line])?;
+          buf.advance(line + 2);
           self.state = if size == 0 {
             State::Trailers
           } else {
@@ -106,8 +172,8 @@ impl BodyDecoder {
     }
   }
 
-  /// One CRLF-terminated line, without its terminator; a bare LF is rejected.
-  fn line(&self, buf: &mut BytesMut) -> Result<Option<Bytes>, Error> {
+  /// The length of the line `buf` starts with, without its CRLF; a bare LF is rejected.
+  fn line(&self, buf: &[u8]) -> Result<Option<usize>, Error> {
     let Some(end) = buf.iter().position(|&byte| byte == b'\n') else {
       return if buf.len() > self.limits.max_chunk_line {
         Err(Error::TooLarge)
@@ -121,8 +187,7 @@ impl BodyDecoder {
     if end == 0 || buf[end - 1] != b'\r' {
       return Err(Error::Malformed);
     }
-    let line = buf.split_to(end + 1).freeze();
-    Ok(Some(line.slice(..end - 1)))
+    Ok(Some(end - 1))
   }
 
   fn trailers(&mut self, buf: &mut BytesMut) -> Result<Decoded, Error> {
@@ -157,6 +222,28 @@ impl BodyDecoder {
     self.state = State::Done;
     Ok(Decoded::Trailers(fields))
   }
+}
+
+/// A complete chunked body found in the receive buffer.
+struct Whole {
+  /// Its length on the wire, last chunk and empty line included.
+  encoded: usize,
+  /// The data it carries.
+  size: usize,
+  /// Where the data of its one chunk is, when it has exactly one.
+  only: Option<(usize, usize)>,
+}
+
+/// The data start and length of the chunk whose size line starts at `at`; `None` when the line
+/// is not all there, longer than `max_line` or not valid, which the decoder then reports.
+fn next_chunk(buf: &[u8], at: usize, max_line: usize) -> Option<(usize, usize)> {
+  let rest = buf.get(at..)?;
+  let end = rest.iter().position(|&byte| byte == b'\n')?;
+  if end > max_line || end == 0 || rest[end - 1] != b'\r' {
+    return None;
+  }
+  let size = usize::try_from(chunk_size(&rest[..end - 1]).ok()?).ok()?;
+  Some((at + end + 1, size))
 }
 
 fn take_len(left: u64, available: usize) -> usize {

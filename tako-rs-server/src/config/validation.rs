@@ -39,9 +39,10 @@ impl From<ServerConfigError> for std::io::Error {
 }
 
 impl ServerConfig {
-  /// Validates limits and deadlines before startup.
+  /// Validates limits and deadlines before startup, and the size in `TAKO_MEMORY_BUDGET`.
   ///
-  /// Zero shutdown and handshake deadlines expire immediately; zero disables HTTP/3 idle timeout.
+  /// Zero shutdown, half-close and handshake deadlines expire immediately; zero disables HTTP/3
+  /// idle timeout.
   /// Protocol stream, header, and send-buffer limits may also be zero.
   pub fn validate(&self) -> Result<(), ServerConfigError> {
     if let Some(limit) = self.max_connections
@@ -60,6 +61,28 @@ impl ServerConfig {
       ));
     }
 
+    if let Some(size) = self.h3_socket_buffer
+      && (size == 0 || i32::try_from(size).is_err())
+    {
+      return Err(ServerConfigError::new(
+        "h3_socket_buffer",
+        "must be between 1 and i32::MAX",
+      ));
+    }
+
+    for (field, window) in [
+      ("h3_send_window", self.h3_send_window),
+      ("h3_receive_window", self.h3_receive_window),
+      ("h3_stream_receive_window", self.h3_stream_receive_window),
+    ] {
+      if window == 0 || window as u64 > (1 << 62) - 1 {
+        return Err(ServerConfigError::new(
+          field,
+          "must be between 1 and 2^62 - 1, the largest QUIC integer",
+        ));
+      }
+    }
+
     if let Some(timeout) = self.h3_max_idle_timeout
       && timeout.as_millis() > (1_u128 << 62) - 1
     {
@@ -69,10 +92,15 @@ impl ServerConfig {
       ));
     }
 
+    tako_rs_core::budget::check_env()
+      .map_err(|reason| ServerConfigError::new(tako_rs_core::budget::MEMORY_BUDGET_ENV, reason))?;
+
     let now = Instant::now();
     for (field, timeout) in [
       ("drain_timeout", Some(self.drain_timeout)),
+      ("shutdown_delay", Some(self.shutdown_delay)),
       ("header_read_timeout", self.header_read_timeout),
+      ("half_close_timeout", self.half_close_timeout),
       ("h2_keep_alive_interval", self.h2_keep_alive_interval),
       ("h3_max_idle_timeout", self.h3_max_idle_timeout),
       ("h3_goaway_grace", Some(self.h3_goaway_grace)),

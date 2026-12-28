@@ -54,6 +54,7 @@ pub struct RawPath(pub String);
 
 impl<'a> FromRequest<'a> for RawPath {
   type Error = Infallible;
+  const ENTRIES: Entries = Entries::NONE;
   const READY: Ready = Ready::Always;
 
   fn from_request(
@@ -65,6 +66,7 @@ impl<'a> FromRequest<'a> for RawPath {
 
 impl<'a> FromRequestParts<'a> for RawPath {
   type Error = Infallible;
+  const ENTRIES: Entries = Entries::NONE;
   const READY: Ready = Ready::Always;
 
   fn from_request_parts(
@@ -97,6 +99,8 @@ impl<'a> FromRequestParts<'a> for RawPath {
 /// ```
 #[doc(alias = "path")]
 pub struct Path<T>(pub T);
+
+tako_rs_core::validate_inner!(Path<T>, 0);
 
 impl<'a, T> FromRequest<'a> for Path<T>
 where

@@ -23,21 +23,19 @@
 //! let dynamic = BearerAuth::with_verify(|token| token.starts_with("user_"));
 //! ```
 
-use std::future::Future;
-use std::sync::Arc;
-
 use http::HeaderValue;
-use http::StatusCode;
 use http::header;
 use tako_rs_core::body::TakoBody;
-use tako_rs_core::middleware::Middleware;
-use tako_rs_core::middleware::Next;
-use tako_rs_core::responder::Responder;
+use tako_rs_core::extractors::Entries;
+use tako_rs_core::middleware::After;
+use tako_rs_core::middleware::Hook;
 use tako_rs_core::router::Mode;
 use tako_rs_core::types::Request;
 use tako_rs_core::types::Response;
 
 use super::api_key_auth::constant_time_contains;
+use super::api_key_auth::unauthorized;
+use crate::check;
 
 /// Custom verification closure for [`BearerAuth`].
 pub type BearerAuthVerifyFn = Box<dyn Fn(&str) -> bool + Send + Sync + 'static>;
@@ -49,31 +47,30 @@ pub type BearerAuthVerifyFn = Box<dyn Fn(&str) -> bool + Send + Sync + 'static>;
 /// let auth = BearerAuth::with_verify(|token| token == "valid-token");
 /// ```
 pub struct BearerAuth {
-  tokens: Option<Arc<Vec<Vec<u8>>>>,
-  verify: Option<Arc<BearerAuthVerifyFn>>,
+  tokens: Vec<Vec<u8>>,
+  verify: Option<BearerAuthVerifyFn>,
 }
 
 impl BearerAuth {
+  /// Panics on an empty token, or one with white space around it.
+  #[track_caller]
   pub fn static_token(token: impl Into<String>) -> Self {
-    let token: String = token.into();
-    Self {
-      tokens: Some(Arc::new(vec![token.into_bytes()])),
-      verify: None,
-    }
+    Self::static_tokens([token])
   }
 
+  /// Panics on an empty token, or one with white space around it.
+  #[track_caller]
   pub fn static_tokens<I>(tokens: I) -> Self
   where
     I: IntoIterator,
     I::Item: Into<String>,
   {
+    let mut known = Vec::new();
+    for token in tokens {
+      known.push(check::secret("bearer token", token.into()).into_bytes());
+    }
     Self {
-      tokens: Some(Arc::new(
-        tokens
-          .into_iter()
-          .map(|t| Into::<String>::into(t).into_bytes())
-          .collect(),
-      )),
+      tokens: known,
       verify: None,
     }
   }
@@ -83,11 +80,13 @@ impl BearerAuth {
     F: Fn(&str) -> bool + Send + Sync + 'static,
   {
     Self {
-      tokens: None,
-      verify: Some(Arc::new(Box::new(f))),
+      tokens: Vec::new(),
+      verify: Some(Box::new(f)),
     }
   }
 
+  /// Panics on an empty token, or one with white space around it.
+  #[track_caller]
   pub fn static_tokens_with_verify<I, F>(tokens: I, f: F) -> Self
   where
     I: IntoIterator,
@@ -95,63 +94,42 @@ impl BearerAuth {
     F: Fn(&str) -> bool + Send + Sync + 'static,
   {
     Self {
-      tokens: Some(Arc::new(
-        tokens
-          .into_iter()
-          .map(|t| Into::<String>::into(t).into_bytes())
-          .collect(),
-      )),
-      verify: Some(Arc::new(Box::new(f))),
+      verify: Some(Box::new(f)),
+      ..Self::static_tokens(tokens)
     }
+  }
+
+  fn accepts(&self, token: &str) -> bool {
+    constant_time_contains(token.as_bytes(), &self.tokens)
+      || self.verify.as_ref().is_some_and(|verify| verify(token))
   }
 }
 
-impl<M: Mode> Middleware<M> for BearerAuth {
-  fn call(&self, req: Request, next: Next<M>) -> impl Future<Output = Response> + 'static {
-    let tokens = self.tokens.clone();
-    let verify = self.verify.clone();
-    let bearer_authenticate = HeaderValue::from_static("Bearer");
-    async move {
-      // RFC 7235 §2.1: the auth-scheme token is case-insensitive.
-      let tok = req
-        .headers()
-        .get(header::AUTHORIZATION)
-        .and_then(|h| h.to_str().ok())
-        .and_then(|h| {
-          let (scheme, rest) = h.trim_start().split_once(' ')?;
-          scheme.eq_ignore_ascii_case("Bearer").then(|| rest.trim())
-        });
+/// The credentials a request sent for `scheme`, whose name is case-insensitive (RFC 7235 §2.1).
+pub(super) fn credentials<'a>(req: &'a Request, scheme: &str) -> Option<&'a str> {
+  let value = req.headers().get(header::AUTHORIZATION)?.to_str().ok()?;
+  let (sent, credentials) = value.trim_start().split_once(' ')?;
+  (sent.eq_ignore_ascii_case(scheme)).then(|| credentials.trim())
+}
 
-      match tok {
-        None => {
-          // RFC 6750 §3: a missing credential gets a 401 challenge so the client can retry.
-          return http::Response::builder()
-            .status(StatusCode::UNAUTHORIZED)
-            .header(header::WWW_AUTHENTICATE, bearer_authenticate.clone())
-            .body(TakoBody::from("Token is missing"))
-            .unwrap()
-            .into_response();
-        }
-        Some(t) => {
-          if let Some(set) = &tokens
-            && constant_time_contains(t.as_bytes(), set)
-          {
-            return next.run(req).await.into_response();
-          }
-          if let Some(v) = verify.as_ref()
-            && v(t)
-          {
-            return next.run(req).await.into_response();
-          }
-        }
-      }
+impl<M: Mode> Hook<M> for BearerAuth {
+  type Carry = ();
 
-      http::Response::builder()
-        .status(StatusCode::UNAUTHORIZED)
-        .header(header::WWW_AUTHENTICATE, bearer_authenticate)
-        .body(TakoBody::empty())
-        .unwrap()
-        .into_response()
-    }
+  const ENTRIES: Entries = Entries::NONE;
+
+  fn before(&self, req: &mut Request) -> Result<(), Response> {
+    let body = match credentials(req, "Bearer") {
+      None => TakoBody::from("Token is missing"),
+      Some(token) if self.accepts(token) => return Ok(()),
+      Some(_) => TakoBody::empty(),
+    };
+    // RFC 6750 §3: a missing credential gets a challenge too, so the client can retry.
+    Err(unauthorized(HeaderValue::from_static("Bearer"), body))
+  }
+
+  fn after(&self, (): (), response: Response) -> After<M> {
+    After::Ready(response)
   }
 }
+
+install_hook!(BearerAuth);

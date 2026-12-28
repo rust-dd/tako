@@ -17,6 +17,10 @@ streams plus unreliable datagrams over one QUIC connection. It runs on the
 HTTP/3 server on either runtime, behind the `webtransport` feature, which also
 enables `http3`.
 
+It speaks draft 02 of WebTransport over HTTP/3, the version that Chrome asks for.
+Streams of both kinds and datagrams were checked with Chrome 159 on both runtimes.
+Other browsers were not checked.
+
 ```toml
 [dependencies]
 tako-rs = { git = "https://github.com/rust-dd/tako", branch = "v3", features = ["webtransport"] }
@@ -83,13 +87,14 @@ const stream = await transport.createBidirectionalStream();
 | `accept_uni()` | The next unidirectional stream the client opens |
 | `open_bi()` / `open_uni()` | A stream opened by the server |
 | `read_datagram()` | The next datagram of the session |
-| `send_datagram(bytes)` | Sends an unreliable datagram |
+| `send_datagram(bytes)` | Queues an unreliable datagram; past 1 MiB of unsent ones the oldest go |
 | `remote_address()` / `session_id()` | The client and the session |
 
-`BidiStream`, `SendStream`, and `RecvStream` implement `AsyncRead` and
-`AsyncWrite` from both `tokio::io` and `futures::io`. `BidiStream::split` returns
-separate sending and receiving sides; shutting down the sending side finishes the
-stream.
+The streams are `tako::server::{BidiStream, SendStream, RecvStream}`, the same
+QUIC stream types [raw QUIC sessions](#raw-quic-sessions) use. They implement
+`AsyncRead` and `AsyncWrite` from both `tokio::io` and `futures::io`.
+`BidiStream::split` returns separate sending and receiving sides; shutting down
+the sending side finishes the stream.
 
 `WebTransportSession` is `Clone`, so one task can read datagrams while another
 accepts streams. Each QUIC connection carries one session. Other HTTP/3 requests
@@ -104,13 +109,16 @@ A session ends when:
 
 - the browser calls `transport.close({ closeCode, reason })` or goes away;
 - the server calls `session.close(code, reason).await`;
-- the handler returns, which closes the session with code 0;
+- the handler returns, or panics, which closes the session with code 0;
 - the server shuts down.
 
 After that, `accept_bi`, `accept_uni`, and `read_datagram` return `Ok(None)`, so
 accept loops end on their own. `session.closed().await` resolves with a
 `WebTransportClose { code, reason }` from whichever side closed first, and the
 browser reads the server's code and reason from `transport.closed`.
+
+While the server shuts down, it answers a request for a new session with `503`, also
+when the route had accepted it.
 
 ## Runtimes
 
@@ -124,8 +132,7 @@ The session and its streams are `Send`, so the example above hands each stream t
 <Tab value="Compio">
 
 Serve the same router with `.thread_per_core(Backend::Compio)` and the `compio`
-feature. The session and its streams are `!Send` and stay on the connection's
-thread, so the session callback may be `!Send`; spawn per-stream work with
+feature. The session and its streams are `Send`; spawn per-stream work with
 `compio::runtime::spawn` and use the `futures::io` traits:
 
 ```rust
@@ -149,6 +156,30 @@ async fn echo(wt: WebTransport) -> Response {
 
 </Tab>
 </Tabs>
+
+## Handlers that are not `Send`
+
+`on_session` needs a `Send` future. A session that holds an `Rc` or another
+`!Send` value takes `on_session_local` instead. Its future runs on the
+thread-per-core worker that serves the connection, on Tokio and on Compio; the
+closure itself must still be `Send`. A multi-threaded server answers the
+CONNECT with `500` and logs an error.
+
+```rust
+use std::cell::Cell;
+use std::rc::Rc;
+use tako::types::Response;
+use tako::webtransport::{WebTransport, WebTransportSession};
+
+async fn count(wt: WebTransport) -> Response {
+  wt.on_session_local(|session: WebTransportSession| async move {
+    let streams = Rc::new(Cell::new(0u64));
+    while let Ok(Some(_stream)) = session.accept_bi().await {
+      streams.set(streams.get() + 1);
+    }
+  })
+}
+```
 
 ## Certificates for local development
 
@@ -196,9 +227,11 @@ fn main() -> Result<(), ServerError> {
 }
 ```
 
-The handler is an `Fn(RawQuicSession)` returning a future of `()`; on Tokio the
-future must be `Send`, on Compio it need not be. A `Quic` listener can sit next
-to HTTP listeners on the same server, sharing its shutdown and limits.
+The handler is a `Send + Sync` `Fn(RawQuicSession)` returning a future of `()`.
+On a thread-per-core server, Tokio or Compio, that future need not be `Send`
+and runs on the worker whose driver serves the connection; on a multi-threaded
+server it must be `Send`. A `Quic` listener can sit next to HTTP listeners on the
+same server, sharing its shutdown and limits.
 
 <RustExample path="examples/raw-quic/src/main.rs" />
 
@@ -207,27 +240,36 @@ to HTTP listeners on the same server, sharing its shutdown and limits.
 | Method | Purpose |
 |---|---|
 | `remote_address()` | Peer socket address. |
-| `accept_bi()` | Accept an incoming bidirectional stream, as a send and a receive half. |
-| `accept_uni()` | Accept an incoming unidirectional stream. |
-| `open_bi()` | Open a new bidirectional stream once the peer's stream limit allows one. |
-| `open_uni()` | Open a new unidirectional stream once the peer's stream limit allows one. |
-| `read_datagram()` | Read an unreliable datagram. |
-| `send_datagram(bytes)` | Send an unreliable datagram. |
-| `close(code, reason)` | Close the session with a QUIC error code. |
-| `connection()` | Borrow the underlying QUIC connection for advanced use. |
+| `accept_bi()` | The next bidirectional stream the peer opens, as a `BidiStream`. |
+| `accept_uni()` | The next unidirectional stream the peer opens, as a `RecvStream`. |
+| `open_bi()` | Opens a `BidiStream` once the peer's stream limit allows one. |
+| `open_uni()` | Opens a `SendStream` once the peer's stream limit allows one. |
+| `read_datagram()` | The next datagram; of 64 unread ones, the oldest goes when another arrives. |
+| `send_datagram(bytes)` | Queues an unreliable datagram, or returns a `DatagramError`; past 1 MiB of unsent ones the oldest go. |
+| `close(code, reason)` | Closes the connection at once with an application error code. |
+| `closed()` | Resolves once the session ends, with the `QuicError` saying why. |
 
-The stream, error and connection types come from the runtime's QUIC
-implementation, so they differ between Tokio and Compio; code that uses
-`connection()` or names those types is runtime-specific, and those types may
-still change before 3.0 ships.
+The session and its streams are tako's own types, the same on Tokio and Compio,
+and the streams are those of WebTransport sessions: `AsyncRead` and `AsyncWrite`
+from both `tokio::io` and `futures::io`. Once the connection ends, the methods
+return a `QuicError`: `Closed { code, reason }` when the peer closed it,
+`LocallyClosed`, `TimedOut`, `Reset` or `Transport`. `RawQuicSession` is
+`Clone`, so one task can read datagrams while another accepts streams.
 
-The listener shares the server's shutdown: it stops accepting, gives open
-sessions `ServerConfig::drain_timeout` to end, then closes the rest. Its QUIC
-limits come from the `h3_*` fields of `ServerConfig`, datagrams are always on,
-and a session holds a `max_connections` slot until its handler returns. It
-advertises the `h3` ALPN protocol and accepts no 0-RTT data, unless the
-certificate is a `TlsCert::rustls(config)`, whose ALPN list and early-data
-setting it keeps.
+Every UDP socket of the listener has one driver, which runs each session's
+handler as a task of its own, so a connection costs no Tokio or Compio task. A
+handler that panics ends only its session. When the handler returns, the session
+ends and the connection closes with code 0 once the data written to its streams
+is delivered, or after `ServerConfig::h3_goaway_grace`.
+
+The listener shares the server's shutdown: new connections are refused, open
+sessions get `ServerConfig::drain_timeout` to end, and the rest are closed with
+the reason `server shutting down`. Its QUIC limits come from the `h3_*` fields
+of `ServerConfig`, datagrams are always on, and a session holds a
+`max_connections` slot until its handler returns; a connection beyond the limit
+is refused at once. It advertises the `h3` ALPN protocol and accepts no 0-RTT
+data, unless the certificate is a `TlsCert::rustls(config)`, whose ALPN list and
+early-data setting it keeps.
 
 ## Related
 

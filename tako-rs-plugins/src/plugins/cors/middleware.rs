@@ -1,3 +1,5 @@
+use http::HeaderMap;
+use http::HeaderName;
 use http::HeaderValue;
 use http::Method;
 use http::StatusCode;
@@ -10,160 +12,170 @@ use http::header::ACCESS_CONTROL_REQUEST_HEADERS;
 use http::header::ACCESS_CONTROL_REQUEST_METHOD;
 use http::header::ORIGIN;
 use http::header::VARY;
-use tako_rs_core::body::TakoBody;
-use tako_rs_core::middleware::Next;
+use tako_rs_core::extractors::Entries;
+use tako_rs_core::middleware::After;
+use tako_rs_core::middleware::Hook;
+use tako_rs_core::responder::Responder;
 use tako_rs_core::router::Mode;
 use tako_rs_core::types::Request;
 use tako_rs_core::types::Response;
 
 use super::config::Config;
+use crate::per_thread::PerThreadValue;
 
-pub(crate) async fn handle_cors<M: Mode>(req: Request, next: Next<M>, cfg: &Config) -> Response {
-  let origin = req.headers().get(ORIGIN).cloned();
-  let request_headers = req.headers().get(ACCESS_CONTROL_REQUEST_HEADERS).cloned();
-  let pna_request = req
-    .headers()
-    .get("access-control-request-private-network")
-    .and_then(|v| v.to_str().ok())
-    .is_some_and(|v| v.eq_ignore_ascii_case("true"));
+const REQUEST_PRIVATE_NETWORK: HeaderName =
+  HeaderName::from_static("access-control-request-private-network");
+const ALLOW_PRIVATE_NETWORK: HeaderName =
+  HeaderName::from_static("access-control-allow-private-network");
 
-  // Only a real preflight (`Origin` plus `Access-Control-Request-Method`) is answered here;
-  // other OPTIONS requests reach their handlers.
-  let is_preflight = req.method() == Method::OPTIONS
-    && origin.is_some()
-    && req.headers().contains_key(ACCESS_CONTROL_REQUEST_METHOD);
-  if is_preflight {
-    let mut resp = http::Response::builder()
-      .status(StatusCode::NO_CONTENT)
-      .body(TakoBody::empty())
-      .expect("valid CORS preflight response");
-    add_cors_headers(
-      cfg,
-      origin,
-      request_headers.as_ref(),
-      pna_request,
-      &mut resp,
-    );
-    return resp;
-  }
-
-  let mut resp = next.run(req).await;
-  add_cors_headers(cfg, origin, request_headers.as_ref(), false, &mut resp);
-  resp
+/// The hook a [`CorsPlugin`](super::CorsPlugin) registers.
+pub struct CorsLayer {
+  cfg: Config,
+  /// The exact origins a request can send.
+  origins: Vec<PerThreadValue>,
+  methods: Option<HeaderValue>,
+  /// `None` reflects the headers a preflight asks for.
+  headers: Option<HeaderValue>,
+  max_age: Option<HeaderValue>,
 }
 
-fn add_cors_headers(
-  cfg: &Config,
-  origin: Option<HeaderValue>,
-  request_headers: Option<&HeaderValue>,
-  pna_request: bool,
-  resp: &mut Response,
-) {
-  // `Config::validate` keeps `*` away from credentials. A non-ASCII Origin, or a reflected
-  // value that is not a valid header, adds no CORS headers instead of panicking.
-  let allow_anything = cfg.origins.is_empty() && cfg.origin_matchers.is_empty();
-  let (allow_origin, mirrored_origin) = if allow_anything {
-    ("*".to_string(), false)
-  } else if let Some(o) = &origin {
-    let Ok(s) = o.to_str() else {
-      return;
-    };
-    if cfg.origin_allowed(s) {
-      (s.to_string(), true)
-    } else {
-      return;
-    }
-  } else {
-    return;
-  };
+/// The `Access-Control-Allow-Origin` a request gets.
+pub enum Origin {
+  Refused,
+  Any,
+  /// An index into the exact origins.
+  Listed(usize),
+  Matched(Box<HeaderValue>),
+}
 
-  let Ok(value) = HeaderValue::from_str(&allow_origin) else {
-    return;
-  };
-  resp
-    .headers_mut()
-    .insert(ACCESS_CONTROL_ALLOW_ORIGIN, value);
+fn joined<'a>(parts: impl Iterator<Item = &'a str>) -> Option<HeaderValue> {
+  HeaderValue::from_str(&parts.collect::<Vec<_>>().join(",")).ok()
+}
 
-  // A mirrored origin varies the response, so shared caches must key on it.
-  if mirrored_origin {
-    resp
-      .headers_mut()
-      .append(VARY, HeaderValue::from_static("Origin"));
-  }
-
-  let methods = if cfg.methods.is_empty() {
-    None
-  } else {
-    Some(
-      cfg
-        .methods
-        .iter()
-        .map(http::Method::as_str)
-        .collect::<Vec<_>>()
-        .join(","),
-    )
-  };
-  if let Some(v) = methods
-    && let Ok(hv) = HeaderValue::from_str(&v)
-  {
-    resp.headers_mut().insert(ACCESS_CONTROL_ALLOW_METHODS, hv);
-  }
-
-  // `*` is invalid alongside credentials, so credentialed responses without an explicit list
-  // reflect `Access-Control-Request-Headers` instead.
-  if cfg.headers.is_empty() {
-    if cfg.allow_credentials {
+impl CorsLayer {
+  pub(super) fn new(cfg: Config) -> Self {
+    let headers = if !cfg.headers.is_empty() {
+      joined(cfg.headers.iter().map(HeaderName::as_str))
+    } else if cfg.allow_credentials {
       // Reflection lets a compromised origin probe any header on a credentialed endpoint.
-      static WARNED: std::sync::OnceLock<()> = std::sync::OnceLock::new();
-      let () = WARNED.get_or_init(|| {
-        tracing::warn!(
-          "CORS reflects `Access-Control-Request-Headers` while `allow_credentials=true` and no explicit `headers(...)` list is configured — set an explicit allow-list to harden the preflight policy",
-        );
-      });
-      if let Some(req_h) = request_headers {
-        resp
-          .headers_mut()
-          .insert(ACCESS_CONTROL_ALLOW_HEADERS, req_h.clone());
-        resp.headers_mut().append(
-          VARY,
-          HeaderValue::from_static("Access-Control-Request-Headers"),
-        );
-      }
+      tracing::warn!(
+        "CORS reflects `Access-Control-Request-Headers` while `allow_credentials=true` and no explicit `headers(...)` list is configured — set an explicit allow-list to harden the preflight policy",
+      );
+      None
     } else {
-      resp
-        .headers_mut()
-        .insert(ACCESS_CONTROL_ALLOW_HEADERS, HeaderValue::from_static("*"));
+      Some(HeaderValue::from_static("*"))
+    };
+    Self {
+      origins: (cfg.origins.iter())
+        .map(|origin| origin.parse().expect("a prepared origin is ASCII"))
+        .map(PerThreadValue::new)
+        .collect(),
+      methods: (!cfg.methods.is_empty())
+        .then(|| joined(cfg.methods.iter().map(Method::as_str)))
+        .flatten(),
+      headers,
+      max_age: cfg.max_age_secs.map(HeaderValue::from),
+      cfg,
     }
-  } else {
-    let h = cfg
-      .headers
-      .iter()
-      .map(http::HeaderName::as_str)
-      .collect::<Vec<_>>()
-      .join(",");
-    if let Ok(hv) = HeaderValue::from_str(&h) {
-      resp.headers_mut().insert(ACCESS_CONTROL_ALLOW_HEADERS, hv);
+  }
+
+  fn origin(&self, headers: &HeaderMap) -> Origin {
+    if self.cfg.origins.is_empty() && self.cfg.origin_matchers.is_empty() {
+      return Origin::Any;
+    }
+    let Some(origin) = headers.get(ORIGIN) else {
+      return Origin::Refused;
+    };
+    let listed = (self.origins.iter()).position(|listed| listed.value() == origin);
+    if let Some(index) = listed {
+      return Origin::Listed(index);
+    }
+    // A non-ASCII origin matches nothing.
+    match origin.to_str() {
+      Ok(text) if self.cfg.origin_matchers.iter().any(|m| m.matches(text)) => {
+        Origin::Matched(Box::new(origin.clone()))
+      }
+      _ => Origin::Refused,
     }
   }
 
-  if cfg.allow_credentials {
-    resp.headers_mut().insert(
-      ACCESS_CONTROL_ALLOW_CREDENTIALS,
-      HeaderValue::from_static("true"),
-    );
+  /// Allows `origin`; `false` when it is refused, whose response gets no CORS headers.
+  fn allow(&self, origin: Origin, headers: &mut HeaderMap) -> bool {
+    let value = match origin {
+      Origin::Refused => return false,
+      // `Config::validate` keeps `*` away from credentials.
+      Origin::Any => {
+        headers.insert(ACCESS_CONTROL_ALLOW_ORIGIN, HeaderValue::from_static("*"));
+        return true;
+      }
+      Origin::Listed(index) => self.origins[index].get(),
+      Origin::Matched(origin) => *origin,
+    };
+    headers.insert(ACCESS_CONTROL_ALLOW_ORIGIN, value);
+    // A mirrored origin varies the response, so shared caches must key on it.
+    headers.append(VARY, HeaderValue::from_static("Origin"));
+    true
   }
 
-  if let Some(secs) = cfg.max_age_secs
-    && let Ok(hv) = HeaderValue::from_str(&secs.to_string())
-  {
-    resp.headers_mut().insert(ACCESS_CONTROL_MAX_AGE, hv);
+  fn allow_credentials(&self, headers: &mut HeaderMap) {
+    if self.cfg.allow_credentials {
+      let allowed = HeaderValue::from_static("true");
+      headers.insert(ACCESS_CONTROL_ALLOW_CREDENTIALS, allowed);
+    }
   }
 
-  // Private Network Access answers belong only on preflights that asked for them.
-  if cfg.allow_private_network && pna_request {
-    resp.headers_mut().insert(
-      "access-control-allow-private-network",
-      HeaderValue::from_static("true"),
-    );
+  fn preflight(&self, request: &HeaderMap) -> Response {
+    let mut response = StatusCode::NO_CONTENT.into_response();
+    let headers = response.headers_mut();
+    if !self.allow(self.origin(request), headers) {
+      return response;
+    }
+    if let Some(methods) = &self.methods {
+      headers.insert(ACCESS_CONTROL_ALLOW_METHODS, methods.clone());
+    }
+    if let Some(allowed) = &self.headers {
+      headers.insert(ACCESS_CONTROL_ALLOW_HEADERS, allowed.clone());
+    } else if let Some(asked) = request.get(ACCESS_CONTROL_REQUEST_HEADERS) {
+      headers.insert(ACCESS_CONTROL_ALLOW_HEADERS, asked.clone());
+      let varies = HeaderValue::from_static("Access-Control-Request-Headers");
+      headers.append(VARY, varies);
+    }
+    self.allow_credentials(headers);
+    if let Some(max_age) = &self.max_age {
+      headers.insert(ACCESS_CONTROL_MAX_AGE, max_age.clone());
+    }
+    let private_network = (request.get(REQUEST_PRIVATE_NETWORK))
+      .is_some_and(|value| value.as_bytes().eq_ignore_ascii_case(b"true"));
+    if self.cfg.allow_private_network && private_network {
+      headers.insert(ALLOW_PRIVATE_NETWORK, HeaderValue::from_static("true"));
+    }
+    response
+  }
+}
+
+impl<M: Mode> Hook<M> for CorsLayer {
+  type Carry = Origin;
+
+  const ENTRIES: Entries = Entries::NONE;
+
+  fn before(&self, req: &mut Request) -> Result<Origin, Response> {
+    let headers = req.headers();
+    // Only a real preflight (`Origin` plus `Access-Control-Request-Method`) is answered here;
+    // other OPTIONS requests reach their handlers.
+    if req.method() == Method::OPTIONS
+      && headers.contains_key(ORIGIN)
+      && headers.contains_key(ACCESS_CONTROL_REQUEST_METHOD)
+    {
+      return Err(self.preflight(headers));
+    }
+    Ok(self.origin(headers))
+  }
+
+  fn after(&self, origin: Origin, mut response: Response) -> After<M> {
+    let headers = response.headers_mut();
+    if self.allow(origin, headers) {
+      self.allow_credentials(headers);
+    }
+    After::Ready(response)
   }
 }

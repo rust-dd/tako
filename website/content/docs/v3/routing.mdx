@@ -45,6 +45,21 @@ chaining `.middleware(closure)` or `.wrap(middleware)` on the returned route.
 `Router::middleware` and `Router::wrap` on the router itself add *global*
 middleware that runs on every request. See [Middleware](/docs/v3/middleware).
 
+### Routes that conflict
+
+Two routes of one method must not match the same requests, so the names of their
+parameters do not tell them apart. The second one panics, at the line that
+registers or nests it:
+
+```text
+thread 'main' panicked at src/main.rs:12:10:
+cannot register GET /users/{name}: it matches the same requests as /users/{id}
+```
+
+A fixed segment wins over a parameter, and a parameter over a catch-all, in
+whatever order they are registered: `/users/me`, `/users/{id}` and `/{*rest}` go
+together.
+
 ## Dynamic path parameters
 
 ```rust
@@ -117,6 +132,35 @@ under a prefix use `mount_all_into("/api/v1")`. Both exist on the shared
 `Router` only. See
 [`examples/typed-routes`](https://github.com/rust-dd/tako/tree/v3/examples/typed-routes).
 
+## When a handler does not compile
+
+A handler is an `async fn`, or a closure that returns a future, whose arguments are
+[extractors](/docs/v3/extractors) and whose result implements `Responder`. When one
+of these does not hold, `router.get(..)` can only say that the function is not a
+handler. Put `#[tako::handler]` on it, and the compiler points at the part that is
+wrong:
+
+```text
+error[E0277]: `Json<User>` does not extract from the head of a request
+ --> src/main.rs:9:23
+  |
+9 | async fn create(user: Json<User>, page: Query<Page>) -> String {
+  |                       ^^^^^^^^^^ not a `FromRequestParts` extractor
+  |
+  = note: every argument of a handler but the last implements `FromRequestParts`
+  = note: an extractor that reads the body, such as `Json`, must be the last argument
+```
+
+For a future that is not `Send`, it names the value that is held across an `.await`.
+On a [local router](/docs/v3/local-router), where that is allowed, write
+`#[tako::handler(local)]`.
+
+The attribute adds nothing to the program. `#[tako::get]` and the other route macros
+make the same checks. A generic function is not checked.
+
+The macros refer to the crate as `tako`. If your `Cargo.toml` gives the dependency
+another name, such as `web`, add `extern crate web as tako;` to the crate root.
+
 ## Sub-routing: `nest` and `scope`
 
 Both attach a prefix to a group of routes. They differ in *when* the
@@ -150,6 +194,9 @@ root.scope("/admin", |r| {
   r.get("/", dashboard);
 });
 ```
+
+A path or a prefix without its leading slash gets one, so `r.get("users", h)` in
+`scope("api", …)` serves `/api/users`.
 
 `nest` copies each child route under the prefix. The child keeps its global
 middleware, which runs ahead of each nested route's own middleware, and its
@@ -211,6 +258,126 @@ included. Responses tako builds itself — the router's 404, 405, 505 and timeou
 answers and the rejections of built-in extractors — carry the
 `FrameworkGenerated` extension, so a hook can leave handler-built errors alone.
 `use_problem_json()` is a convenience preset.
+
+### An error type of your own
+
+A handler can return `Result<T, E>` when both implement `Responder`. An error type then
+decides in one place what a client gets to see, and `?` works in the handlers:
+
+```rust
+use tako::StatusCode;
+use tako::problem::Problem;
+use tako::responder::Responder;
+use tako::types::Response;
+
+enum OrderError {
+  Unknown,
+  Storage(std::io::Error),
+}
+
+impl From<std::io::Error> for OrderError {
+  fn from(error: std::io::Error) -> Self {
+    Self::Storage(error)
+  }
+}
+
+impl Responder for OrderError {
+  fn into_response(self) -> Response {
+    let problem = match self {
+      Self::Unknown => Problem::from_status(StatusCode::NOT_FOUND).with_detail("no such order"),
+      Self::Storage(error) => {
+        tracing::error!(%error, "cannot read the orders");
+        Problem::from_status(StatusCode::INTERNAL_SERVER_ERROR)
+      }
+    };
+    problem.into_response()
+  }
+}
+
+async fn orders() -> Result<String, OrderError> {
+  let orders = std::fs::read_to_string("orders.csv")?;
+  if orders.is_empty() { Err(OrderError::Unknown) } else { Ok(orders) }
+}
+```
+
+## Timeouts
+
+`router.timeout(duration)` limits every request without a limit of its own, and
+`route.timeout(duration)` replaces it for one route. A nested router's timeout
+applies to its routes, ahead of the outer one.
+
+```rust
+use std::time::Duration;
+use http::StatusCode;
+
+router.timeout(Duration::from_secs(30));
+router.timeout_status(StatusCode::SERVICE_UNAVAILABLE); // default: 504
+router.post("/reports", build_report).timeout(Duration::from_secs(120));
+```
+
+The clock starts when the request first has to wait, for its body, a database or
+a lock, so a request that never waits needs no timer. When the time is up, the
+handler is dropped at the point where it waits, and `timeout_fallback` or
+`timeout_status` answers. A handler that computes without an `.await` cannot be
+interrupted; move such work to `tokio::task::spawn_blocking`.
+
+## OpenAPI
+
+With the `utoipa` feature, `routes!` registers handlers under the method and path of
+their `#[utoipa::path]` and returns the document for them:
+
+```rust
+use tako::openapi::ui::Scalar;
+use tako::openapi::utoipa::{OpenApiJson, routes};
+use tako::router::Router;
+
+#[utoipa::path(get, path = "/users/{id}", params(("id" = u64, Path)), responses((status = 200)))]
+async fn user() -> &'static str {
+  "user"
+}
+
+pub fn app() -> Router {
+  let mut router = Router::new();
+  let api = routes!(&mut router, user);
+
+  router
+    .get("/openapi.json", move || {
+      let api = api.clone();
+      async move { OpenApiJson(api) }
+    })
+    .hidden();
+  router
+    .get("/docs", || async { Scalar::new("/openapi.json") })
+    .hidden();
+  router
+}
+```
+
+`merge` adds such a document to one from `#[derive(OpenApi)]` with a title, servers or
+security schemes. Inside a `scope`, the document has the paths with their prefix. A
+nested router does not know its prefix yet, so nest its document along with it:
+`api.nest("/v1", users_api)`.
+
+With the `vespera` feature, the document comes from the routes. Describe them where they
+are registered, and `generate_openapi_from_routes` collects those with a description:
+
+```rust
+use tako::openapi::vespera::{Info, OpenApi, generate_openapi_from_routes};
+use tako::router::Router;
+
+fn document(router: &mut Router) -> OpenApi {
+  router
+    .get("/users/{id}", || async { "user" })
+    .summary("Get a user")
+    .tag("users")
+    .response(200, "The user");
+  generate_openapi_from_routes(router, Info::default())
+}
+```
+
+A path parameter without a description of its own is a string there. `hidden()` keeps a
+route out of the document. A test can
+[compare a document with the router](/docs/v3/testing#the-openapi-document).
 
 ## Router modes
 

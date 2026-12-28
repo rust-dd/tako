@@ -8,6 +8,7 @@ use http::StatusCode;
 use http::Uri;
 use http::request::Parts;
 use http::uri::Authority;
+use tako_rs_core::extractors::Entries;
 use tako_rs_core::extractors::FromRequest;
 use tako_rs_core::extractors::FromRequestParts;
 use tako_rs_core::extractors::Ready;
@@ -15,7 +16,7 @@ use tako_rs_core::responder::Responder;
 use tako_rs_core::types::Request;
 
 /// Proxies whose forwarding headers `Host` and `Scheme` honor; read from a request extension,
-/// then `Router::with_state`, then a process-global value from `get_or_init_state`.
+/// else from `Router::with_state`.
 #[derive(Debug, Clone, Default)]
 pub struct UriPartsConfig {
   /// Direct-peer IPs; empty trusts no forwarding headers.
@@ -29,35 +30,16 @@ impl UriPartsConfig {
   }
 }
 
-fn lookup_uri_parts_cfg(ext: &http::Extensions) -> Option<UriPartsConfig> {
-  if let Some(cfg) = ext.get::<UriPartsConfig>() {
-    return Some(cfg.clone());
-  }
-  if let Some(rs) = ext.get::<std::sync::Arc<tako_rs_core::router_state::RouterState>>()
-    && let Some(arc) = rs.get::<UriPartsConfig>()
-  {
-    return Some((*arc).clone());
-  }
-  tako_rs_core::state::get_state::<UriPartsConfig>().map(|arc| (*arc).clone())
-}
-
 fn peer_is_trusted(ext: &http::Extensions) -> bool {
-  let Some(cfg) = lookup_uri_parts_cfg(ext) else {
+  let peer = ext.get::<tako_rs_core::conn_info::ConnInfo>();
+  let Some(tako_rs_core::conn_info::PeerAddr::Ip(peer)) = peer.map(|info| &info.peer) else {
     return false;
   };
-  if cfg.trusted_proxies.is_empty() {
-    return false;
-  }
-  let peer_ip = ext
-    .get::<tako_rs_core::conn_info::ConnInfo>()
-    .and_then(|info| match &info.peer {
-      tako_rs_core::conn_info::PeerAddr::Ip(sa) => Some(sa.ip()),
-      _ => None,
-    });
-  match peer_ip {
-    Some(ip) => cfg.trusted_proxies.contains(&ip),
-    None => false,
-  }
+  tako_rs_core::state::configured(ext, |cfg: &UriPartsConfig| {
+    let peer = peer.ip().to_canonical();
+    (cfg.trusted_proxies.iter()).any(|proxy| proxy.to_canonical() == peer)
+  })
+  .unwrap_or(false)
 }
 
 pub use tako_rs_core::router_state::OriginalUriMarker;
@@ -104,14 +86,22 @@ pub struct Host(pub String);
 #[derive(Debug)]
 pub struct HostMissing;
 
+impl HostMissing {
+  const MESSAGE: &'static str = "request has no valid, unambiguous host";
+}
+
+impl std::fmt::Display for HostMissing {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    f.write_str(Self::MESSAGE)
+  }
+}
+
+impl std::error::Error for HostMissing {}
+
 impl Responder for HostMissing {
   fn into_response(self) -> tako_rs_core::types::Response {
     tako_rs_core::responder::FrameworkGenerated::mark(
-      (
-        StatusCode::BAD_REQUEST,
-        "request has no valid, unambiguous host",
-      )
-        .into_response(),
+      (StatusCode::BAD_REQUEST, Self::MESSAGE).into_response(),
     )
   }
 }
@@ -218,6 +208,7 @@ fn valid_authority(value: &str) -> Option<Authority> {
 
 impl<'a> FromRequest<'a> for Host {
   type Error = HostMissing;
+  const ENTRIES: Entries = Entries::CONN.union(Entries::STATE);
   const READY: Ready = Ready::Always;
 
   fn from_request(
@@ -234,6 +225,7 @@ impl<'a> FromRequest<'a> for Host {
 
 impl<'a> FromRequestParts<'a> for Host {
   type Error = HostMissing;
+  const ENTRIES: Entries = Entries::CONN.union(Entries::STATE);
   const READY: Ready = Ready::Always;
 
   fn from_request_parts(
@@ -281,6 +273,7 @@ fn extract_scheme(
 
 impl<'a> FromRequest<'a> for Scheme {
   type Error = std::convert::Infallible;
+  const ENTRIES: Entries = Entries::CONN.union(Entries::STATE);
   const READY: Ready = Ready::Always;
 
   fn from_request(
@@ -294,6 +287,7 @@ impl<'a> FromRequest<'a> for Scheme {
 
 impl<'a> FromRequestParts<'a> for Scheme {
   type Error = std::convert::Infallible;
+  const ENTRIES: Entries = Entries::CONN.union(Entries::STATE);
   const READY: Ready = Ready::Always;
 
   fn from_request_parts(

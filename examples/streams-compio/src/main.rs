@@ -1,6 +1,6 @@
 //! Streaming / SSE example using compio runtime.
 //!
-//! Run with: cargo run --manifest-path examples/Cargo.toml -p streams-compio --features compio
+//! Run with: cargo run --manifest-path examples/Cargo.toml -p streams-compio
 
 use std::convert::Infallible;
 
@@ -58,10 +58,7 @@ async fn json_ticks(_: Request) -> impl Responder {
 
 /// SSE-formatted ticker
 async fn ticker(_: Request) -> impl Responder {
-  let s = stream::iter(0u64..10).map(|i| {
-    let msg = format!("tick: {i}");
-    Bytes::from(msg)
-  });
+  let s = stream::iter(0u64..10).map(|i| format!("tick: {i}"));
 
   Sse::new(s)
 }

@@ -73,7 +73,9 @@ impl TryFrom<Bytes> for Utf8Bytes {
   type Error = std::str::Utf8Error;
 
   fn try_from(bytes: Bytes) -> Result<Self, Self::Error> {
-    std::str::from_utf8(&bytes)?;
+    if simdutf8::basic::from_utf8(&bytes).is_err() {
+      std::str::from_utf8(&bytes)?;
+    }
     Ok(Self(bytes))
   }
 }
@@ -119,6 +121,8 @@ impl CloseCode {
   pub const EXTENSION: Self = Self(1010);
   /// 1011: the server hit an unexpected condition.
   pub const INTERNAL: Self = Self(1011);
+  /// 1013: the server is overloaded; the client may try again later.
+  pub const TRY_AGAIN_LATER: Self = Self(1013);
 
   pub const fn new(code: u16) -> Self {
     Self(code)

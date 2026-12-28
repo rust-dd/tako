@@ -139,14 +139,15 @@ with its own reference page.
 
 | Extractor | Description |
 |---|---|
-| [`State<T>`](/docs/v3/state) | Shared application state, as `Arc<T>` |
+| [`State<T>`](/docs/v3/state) | Shared application state, as a `StateRef<T>` that derefs to `T` |
 
 ## Beyond the catalog
 
 The crate also bundles `QueryMulti<T>` (repeated keys), `RawPath` /
 `RawQuery`, `MatchedPath`, `OriginalUri`, `Host`, `Scheme`,
 `TypedHeader<H>`, `Extension<T>`, `ConnectInfo<T>`, `ContentLengthLimit<T, N>`,
-and `Validated<T>` (behind the `validator` / `garde` features). The
+and [`Validated<T>`](/docs/v3/extractors/body#validation) (behind the `validator` /
+`garde` features). The
 `zero-copy-extractors` feature enables borrowing variants of the body and
 header extractors for hot-path handlers. See the
 [crate rustdoc](https://docs.rs/tako-rs/latest/tako/extractors/) for the
@@ -192,12 +193,40 @@ A type that also implements `FromRequest` by hand skips `FromRequestViaParts`.
 Both traits return a `Send` future, on [local routers](/docs/v3/local-router)
 too; the extracted value itself may be `!Send` there.
 
+The `Error` of every built-in extractor implements `std::error::Error`, so an
+extractor that wraps one can log it, or return it with `?` as an
+`anyhow::Error`. If the request body was too large, too slow, or over the
+memory budget, a `BodyReadError` is in its `source()` chain.
+
 `READY` says when the future completes on its first poll: `Ready::Always`, as
 for this one, which never awaits; `Ready::IfBuffered`, once the whole request
 body has arrived, as for the body extractors; or `Ready::Never`, the default.
 When every extractor of a handler is ready for the request at hand, the handler
 extracts its arguments at once and its future is not boxed. An extractor that
 claims to be ready and then returns `Pending` gets a 500.
+
+An extractor that reads router state lists the types in `STATE`, and then a server
+[does not start](/docs/v3/state#state-that-is-missing) while one of its routes has
+none:
+
+```rust
+use tako::extractors::state::State;
+use tako::router_state::StateType;
+
+struct User(String);
+
+impl<'a> FromRequestParts<'a> for User {
+  type Error = StatusCode;
+  const STATE: &'static [StateType] = &[StateType::of::<Sessions>()];
+
+  async fn from_request_parts(parts: &'a mut Parts) -> Result<Self, Self::Error> {
+    let State(sessions) = State::<Sessions>::from_request_parts(parts)
+      .await
+      .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    sessions.user(&parts.headers).map(User).ok_or(StatusCode::UNAUTHORIZED)
+  }
+}
+```
 
 The router can attach these entries to a request's extensions:
 
@@ -210,8 +239,9 @@ The router can attach these entries to a request's extensions:
 | `Entries::BODY_LIMIT` | the body size limit | `Json<T>`, `Form<T>`, `Bytes`, `String`, `Protobuf<T>`, `SimdJson<T>` |
 | `Entries::SIMD_JSON` | the route's SIMD JSON mode | `Json<T>` |
 
-A route without middleware or other per-request hooks gets only the entries its
-handler's extractors list, which saves work on every request; all other requests
-get every entry. Combine entries with `Entries::CONN.union(Entries::STATE)`.
-`ENTRIES` defaults to `Entries::ALL`, which is always correct. An extractor that
+A route without middleware, or one whose middleware are all
+[hooks](/docs/v3/middleware#hooks) that list their own entries, gets only the
+entries its handler's extractors and its hooks list, which saves work on every
+request; all other requests get every entry. Combine entries with
+`Entries::CONN.union(Entries::STATE)`. `ENTRIES` defaults to `Entries::ALL`, which is always correct. An extractor that
 reads an entry it does not list finds it missing on those routes.

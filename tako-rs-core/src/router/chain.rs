@@ -10,14 +10,28 @@ use std::sync::atomic::Ordering;
 use thread_local::ThreadLocal;
 
 use super::Mode;
+use crate::extractors::Entries;
 use crate::handler::BoxHandler;
+use crate::middleware::Step;
 use crate::router_state::RouterState;
-use crate::types::BoxMiddleware;
 
 /// The middleware a request runs through, in order, then the endpoint, if the chain has one.
 pub(crate) struct Chain<M: Mode> {
-  pub(crate) middlewares: Vec<BoxMiddleware<M>>,
+  pub(crate) steps: Vec<Step<M>>,
   pub(crate) endpoint: Option<BoxHandler<M>>,
+  /// The request entries any step reads.
+  pub(crate) entries: Entries,
+}
+
+impl<M: Mode> Chain<M> {
+  pub(crate) fn new(steps: Vec<Step<M>>, endpoint: Option<BoxHandler<M>>) -> Self {
+    let entries = (steps.iter()).fold(Entries::NONE, |all, step| all.union(step.entries()));
+    Self {
+      steps,
+      endpoint,
+      entries,
+    }
+  }
 }
 
 /// Counts changes to a middleware list, so per-thread copies know when they are stale.
@@ -35,7 +49,9 @@ impl Version {
   }
 }
 
-/// What a router or a route keeps for each thread.
+/// What a router or a route keeps for each thread. `ThreadLocal` stores the slots of
+/// neighbouring threads side by side; the alignment keeps each borrow flag on its own line.
+#[repr(align(128))]
 struct Slot<M: Mode, K> {
   /// The chain and the versions it was built from.
   chain: RefCell<Option<(K, Arc<Chain<M>>)>>,

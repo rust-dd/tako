@@ -16,6 +16,8 @@ use super::receiver::Receiver;
 
 const MAX_CONTROL_PAYLOAD: usize = 125;
 const MAX_CLOSE_REASON: usize = MAX_CONTROL_PAYLOAD - 2;
+/// Up to this size, copying a payload costs less than writing it from a buffer of its own.
+const COPY_LIMIT: usize = 4 << 10;
 
 #[cfg(test)]
 mod regression_tests;
@@ -28,12 +30,24 @@ pub(crate) enum State {
   Closed,
 }
 
+/// What the input has in front of the next message.
+pub(crate) enum Front {
+  /// No whole frame yet.
+  Nothing,
+  /// The message itself.
+  Data,
+  Close(Message),
+}
+
 /// Connection-level protocol: close handshake, automatic replies and frame encoding.
 pub(crate) struct Protocol {
   receiver: Receiver,
   state: State,
   pending_pong: Option<Bytes>,
   pending_close: Option<Bytes>,
+  /// The peer sent Close, after which it may send nothing.
+  peer_closed: bool,
+  failed: bool,
 }
 
 impl Protocol {
@@ -43,6 +57,8 @@ impl Protocol {
       state: State::Open,
       pending_pong: None,
       pending_close: None,
+      peer_closed: false,
+      failed: false,
     }
   }
 
@@ -52,6 +68,39 @@ impl Protocol {
 
   pub(crate) fn wanted(&self, buf: &BytesMut) -> usize {
     self.receiver.wanted(buf)
+  }
+
+  pub(crate) fn held(&self) -> usize {
+    self.receiver.held()
+  }
+
+  pub(crate) fn peer_closed(&self) -> bool {
+    self.peer_closed
+  }
+
+  pub(crate) fn failed(&self) -> bool {
+    self.failed
+  }
+
+  /// Takes the control frames in front of `buf`, answered as in [`decode`](Self::decode).
+  pub(crate) fn control(&mut self, buf: &mut BytesMut) -> Result<Front, ProtocolError> {
+    loop {
+      match self.receiver.next(buf)? {
+        None => return Ok(Front::Nothing),
+        Some(kind) if !kind.is_control() => return Ok(Front::Data),
+        Some(_) => {}
+      }
+      match self.decode(buf)? {
+        None => return Ok(Front::Nothing),
+        Some(close @ Message::Close(_)) => return Ok(Front::Close(close)),
+        Some(_) => {}
+      }
+    }
+  }
+
+  /// An automatic Pong or Close waits to be written.
+  pub(crate) fn has_reply(&self) -> bool {
+    self.pending_pong.is_some() || self.pending_close.is_some()
   }
 
   /// Next message for the user; queues the automatic Pong and Close replies.
@@ -76,18 +125,23 @@ impl Protocol {
     }))
   }
 
-  /// Encodes a user message; a Close starts the closing handshake.
-  pub(crate) fn encode(&mut self, message: Message, out: &mut BytesMut) -> Result<(), Error> {
+  /// Encodes a user message; a Close starts the closing handshake. A large payload is returned
+  /// instead of copied: it goes out after what `out` holds.
+  pub(crate) fn encode(
+    &mut self,
+    message: Message,
+    out: &mut BytesMut,
+  ) -> Result<Option<Bytes>, Error> {
     if self.state != State::Open {
       return if message.is_close() {
-        Ok(())
+        Ok(None)
       } else {
         Err(Error::Closed)
       };
     }
     match message {
-      Message::Text(text) => put_frame(out, OpCode::Text, text.as_bytes()),
-      Message::Binary(data) => put_frame(out, OpCode::Binary, &data),
+      Message::Text(text) => return Ok(put_data(out, OpCode::Text, text.into())),
+      Message::Binary(data) => return Ok(put_data(out, OpCode::Binary, data)),
       Message::Ping(data) => put_frame(out, OpCode::Ping, control_payload(&data)?),
       Message::Pong(data) => put_frame(out, OpCode::Pong, control_payload(&data)?),
       Message::Close(frame) => {
@@ -104,7 +158,7 @@ impl Protocol {
         self.state = State::CloseSent;
       }
     }
-    Ok(())
+    Ok(None)
   }
 
   pub(crate) fn drain_pong(&mut self, out: &mut BytesMut) {
@@ -124,10 +178,12 @@ impl Protocol {
 
   /// Queues Close with the error's code and stops the connection.
   pub(crate) fn fail(&mut self, error: ProtocolError) {
+    self.receiver.clear();
     if self.state == State::Open {
       self.pending_close = Some(encoded_close(error.close_code()));
     }
     self.pending_pong = None;
+    self.failed = true;
     self.state = State::Closed;
   }
 
@@ -150,6 +206,7 @@ impl Protocol {
 
   fn peer_close(&mut self, close: Option<CloseFrame>) -> Message {
     self.pending_pong = None;
+    self.peer_closed = true;
     if self.state == State::CloseSent {
       self.state = State::Closed;
       return Message::Close(close);
@@ -170,6 +227,15 @@ impl Protocol {
     self.state = State::CloseReceived;
     Message::Close(close)
   }
+}
+
+fn put_data(out: &mut BytesMut, opcode: OpCode, payload: Bytes) -> Option<Bytes> {
+  if payload.len() > COPY_LIMIT {
+    encode_header(out, opcode, payload.len());
+    return Some(payload);
+  }
+  put_frame(out, opcode, &payload);
+  None
 }
 
 fn put_frame(out: &mut BytesMut, opcode: OpCode, payload: &[u8]) {

@@ -3,6 +3,7 @@ use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
+use http::HeaderName;
 use http::StatusCode;
 use http::header;
 use tako_rs_core::middleware::Next;
@@ -27,7 +28,7 @@ use crate::stores::runtime;
 pub(crate) struct StoredCsrf {
   backend: Arc<dyn CsrfTokenStore>,
   cookie_name: String,
-  header_name: String,
+  header_name: HeaderName,
   session_key: String,
   identity_key: String,
   exempt_paths: Vec<String>,
@@ -41,8 +42,10 @@ pub(crate) struct StoredCsrf {
 
 impl StoredCsrf {
   pub(crate) fn from_config(config: &Csrf) -> Option<Self> {
+    let backend = config.store.clone()?;
+    config.check();
     Some(Self {
-      backend: config.store.clone()?,
+      backend,
       cookie_name: config.cookie_name.clone(),
       header_name: config.header_name.clone(),
       session_key: config.session_key.clone(),
@@ -76,29 +79,24 @@ impl StoredCsrf {
         Box::pin(async move { backend.sweep().await })
       });
     }
-    let mut identity = session
-      .get::<String>(&self.identity_key)
-      .unwrap_or_else(|| {
-        let identity = uuid::Uuid::new_v4().simple().to_string();
-        session.set(&self.identity_key, &identity);
-        identity
-      });
+    let identity = session.get::<String>(&self.identity_key);
     let exempt = path_is_exempt(request.uri().path(), &self.exempt_paths);
     if is_unsafe_method(request.method()) && !exempt {
       let candidate = request
         .headers()
-        .get(self.header_name.as_str())
+        .get(&self.header_name)
         .and_then(|value| value.to_str().ok());
       let cookie = extract_cookie_value(&request, &self.cookie_name);
-      let verified = if let Some(candidate) =
-        candidate.filter(|candidate| !candidate.is_empty() && Some(*candidate) == cookie)
-      {
-        self
-          .backend
-          .validate(&identity, candidate, self.single_use)
-          .await?
-      } else {
-        false
+      let candidate =
+        candidate.filter(|candidate| !candidate.is_empty() && Some(*candidate) == cookie);
+      let verified = match (&identity, candidate) {
+        (Some(identity), Some(candidate)) => {
+          let backend = &self.backend;
+          backend
+            .validate(identity, candidate, self.single_use)
+            .await?
+        }
+        _ => false,
       };
       if !verified && !origin_trusted(&request, &self.origins) {
         return Ok((StatusCode::FORBIDDEN, "CSRF token invalid").into_response());
@@ -109,19 +107,18 @@ impl StoredCsrf {
     if session.is_destroyed() {
       return Ok(response);
     }
-    if session.rotation_requested() {
-      identity = uuid::Uuid::new_v4().simple().to_string();
-      session.set(&self.identity_key, &identity);
-      session.remove(&self.session_key);
-    }
-    let token = if let Some(token) = session.get::<String>(&self.session_key)
-      && self.backend.validate(&identity, &token, false).await?
-    {
-      token
-    } else {
-      self.backend.issue(&identity, self.ttl).await?
+    // An identity and its first token are stored together, so requests that both start one
+    // cannot mix them.
+    let (identity, current) = match identity.filter(|_| !session.rotation_requested()) {
+      Some(identity) => (identity, session.get::<String>(&self.session_key)),
+      None => (uuid::Uuid::new_v4().simple().to_string(), None),
     };
-    session.set(&self.session_key, &token);
+    let token = match current {
+      Some(token) if self.backend.validate(&identity, &token, false).await? => token,
+      _ => self.backend.issue(&identity, self.ttl).await?,
+    };
+    session.set_relaxed(&self.identity_key, &identity);
+    session.set_relaxed(&self.session_key, &token);
     let retained = response
       .headers()
       .get_all(header::SET_COOKIE)
@@ -140,7 +137,7 @@ impl StoredCsrf {
       response.headers_mut().append(header::SET_COOKIE, value);
     }
     let cookie = build_cookie(&self.cookie_name, &token, self.secure, self.same_site);
-    session.defer_cookie(cookie.parse()?);
+    session.defer_cookie(&self.session_key, cookie.parse()?);
     Ok(response)
   }
 }

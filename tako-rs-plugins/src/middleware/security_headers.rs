@@ -2,14 +2,18 @@
 //! cross-origin policies are opt-in. `X-XSS-Protection` is omitted: browsers ignore it.
 
 use std::future::Future;
-use std::sync::Arc;
 
+use http::HeaderName;
 use http::HeaderValue;
-use tako_rs_core::middleware::Middleware;
-use tako_rs_core::middleware::Next;
+use http::header;
+use tako_rs_core::extractors::Entries;
+use tako_rs_core::middleware::After;
+use tako_rs_core::middleware::Hook;
 use tako_rs_core::router::Mode;
 use tako_rs_core::types::Request;
 use tako_rs_core::types::Response;
+
+use crate::per_thread::PerThreadValue;
 
 /// Per-request nonce inserted into request extensions by [`SecurityHeaders::csp_with_nonce`]
 /// and [`SecurityHeaders::csp_report_only`].
@@ -21,7 +25,6 @@ use tako_rs_core::types::Response;
 #[derive(Debug, Clone)]
 pub struct CspNonce(pub String);
 
-#[derive(Clone)]
 enum CspMode {
   Static(HeaderValue),
   WithNonce { template: String, report_only: bool },
@@ -35,9 +38,9 @@ pub struct SecurityHeaders {
   hsts_include_subdomains: bool,
   hsts_preload: bool,
   /// The `Strict-Transport-Security` value the four `hsts` settings make.
-  hsts_value: Option<HeaderValue>,
+  hsts_value: Option<PerThreadValue>,
   referrer_policy: HeaderValue,
-  csp: Arc<Option<CspMode>>,
+  csp: Option<CspMode>,
   coop: Option<HeaderValue>,
   coep: Option<HeaderValue>,
   corp: Option<HeaderValue>,
@@ -60,7 +63,7 @@ impl SecurityHeaders {
       hsts_preload: false,
       hsts_value: None,
       referrer_policy: HeaderValue::from_static("strict-origin-when-cross-origin"),
-      csp: Arc::new(None),
+      csp: None,
       coop: None,
       coep: None,
       corp: None,
@@ -111,26 +114,33 @@ impl SecurityHeaders {
 
   /// Emits a static `Content-Security-Policy` header.
   pub fn csp(mut self, value: &'static str) -> Self {
-    self.csp = Arc::new(Some(CspMode::Static(HeaderValue::from_static(value))));
+    self.csp = Some(CspMode::Static(HeaderValue::from_static(value)));
     self
   }
 
   /// Replaces `{nonce}` in `template` with a fresh nonce per request, also exposed as
-  /// [`CspNonce`]; a result that is not a valid header value is not sent.
-  pub fn csp_with_nonce(mut self, template: impl Into<String>) -> Self {
-    self.csp = Arc::new(Some(CspMode::WithNonce {
-      template: template.into(),
-      report_only: false,
-    }));
-    self
+  /// [`CspNonce`]. Panics on a control character such as a line break.
+  #[track_caller]
+  pub fn csp_with_nonce(self, template: impl Into<String>) -> Self {
+    self.nonce_policy(template.into(), false)
   }
 
   /// Same as [`Self::csp_with_nonce`], but emit `Content-Security-Policy-Report-Only`.
-  pub fn csp_report_only(mut self, template: impl Into<String>) -> Self {
-    self.csp = Arc::new(Some(CspMode::WithNonce {
-      template: template.into(),
-      report_only: true,
-    }));
+  #[track_caller]
+  pub fn csp_report_only(self, template: impl Into<String>) -> Self {
+    self.nonce_policy(template.into(), true)
+  }
+
+  #[track_caller]
+  fn nonce_policy(mut self, template: String, report_only: bool) -> Self {
+    assert!(
+      HeaderValue::from_str(&template).is_ok(),
+      "the policy {template:?} contains a control character"
+    );
+    self.csp = Some(CspMode::WithNonce {
+      template,
+      report_only,
+    });
     self
   }
 
@@ -163,7 +173,7 @@ impl SecurityHeaders {
       if self.hsts_preload {
         buf.push_str("; preload");
       }
-      HeaderValue::from_str(&buf).expect("valid HSTS header")
+      PerThreadValue::new(HeaderValue::from_str(&buf).expect("valid HSTS header"))
     });
   }
 }
@@ -180,71 +190,64 @@ fn rand_nonce() -> String {
   base64::engine::general_purpose::STANDARD_NO_PAD.encode(buf)
 }
 
-impl<M: Mode> Middleware<M> for SecurityHeaders {
-  fn call(&self, mut req: Request, next: Next<M>) -> impl Future<Output = Response> + 'static {
-    let frame_options = self.frame_options.clone();
-    let hsts_value = self.hsts_value.clone();
-    let referrer_policy = self.referrer_policy.clone();
-    let csp = self.csp.clone();
-    let coop = self.coop.clone();
-    let coep = self.coep.clone();
-    let corp = self.corp.clone();
-    let permissions_policy = self.permissions_policy.clone();
-    async move {
-      // Before `next`, so the handler can read the nonce from request extensions.
-      let prepared_csp: Option<(HeaderValue, bool)> = match csp.as_ref() {
-        None => None,
-        Some(CspMode::Static(v)) => Some((v.clone(), false)),
-        Some(CspMode::WithNonce {
-          template,
-          report_only,
-        }) => {
-          let nonce = rand_nonce();
-          let value = template.replace("{nonce}", &nonce);
-          req.extensions_mut().insert(CspNonce(nonce));
-          HeaderValue::from_str(&value)
-            .ok()
-            .map(|hv| (hv, *report_only))
-        }
-      };
+const COOP: HeaderName = HeaderName::from_static("cross-origin-opener-policy");
+const COEP: HeaderName = HeaderName::from_static("cross-origin-embedder-policy");
+const CORP: HeaderName = HeaderName::from_static("cross-origin-resource-policy");
+const PERMISSIONS: HeaderName = HeaderName::from_static("permissions-policy");
 
-      let mut resp = next.run(req).await;
-      let headers = resp.headers_mut();
+impl<M: Mode> Hook<M> for SecurityHeaders {
+  /// The policy with this request's nonce.
+  type Carry = Option<Box<HeaderValue>>;
 
-      headers.insert(
-        "x-content-type-options",
-        HeaderValue::from_static("nosniff"),
-      );
-      headers.insert("x-frame-options", frame_options);
-      headers.insert("referrer-policy", referrer_policy);
+  const ENTRIES: Entries = Entries::NONE;
 
-      if let Some(hsts) = hsts_value {
-        headers.insert("strict-transport-security", hsts);
-      }
+  fn before(&self, req: &mut Request) -> Result<Self::Carry, Response> {
+    let Some(CspMode::WithNonce { template, .. }) = &self.csp else {
+      return Ok(None);
+    };
+    let nonce = rand_nonce();
+    let value = template.replace("{nonce}", &nonce);
+    req.extensions_mut().insert(CspNonce(nonce));
+    Ok(HeaderValue::from_str(&value).ok().map(Box::new))
+  }
 
-      if let Some((v, report_only)) = prepared_csp {
-        let key = if report_only {
-          "content-security-policy-report-only"
-        } else {
-          "content-security-policy"
-        };
-        headers.insert(key, v);
-      }
-
-      if let Some(v) = coop {
-        headers.insert("cross-origin-opener-policy", v);
-      }
-      if let Some(v) = coep {
-        headers.insert("cross-origin-embedder-policy", v);
-      }
-      if let Some(v) = corp {
-        headers.insert("cross-origin-resource-policy", v);
-      }
-      if let Some(v) = permissions_policy {
-        headers.insert("permissions-policy", v);
-      }
-
-      resp
+  fn after(&self, nonce_policy: Self::Carry, mut response: Response) -> After<M> {
+    let headers = response.headers_mut();
+    headers.insert(
+      header::X_CONTENT_TYPE_OPTIONS,
+      HeaderValue::from_static("nosniff"),
+    );
+    headers.insert(header::X_FRAME_OPTIONS, self.frame_options.clone());
+    headers.insert(header::REFERRER_POLICY, self.referrer_policy.clone());
+    if let Some(hsts) = &self.hsts_value {
+      headers.insert(header::STRICT_TRANSPORT_SECURITY, hsts.get());
     }
+    match (&self.csp, nonce_policy) {
+      (Some(CspMode::Static(policy)), _) => {
+        headers.insert(header::CONTENT_SECURITY_POLICY, policy.clone());
+      }
+      (Some(CspMode::WithNonce { report_only, .. }), Some(policy)) => {
+        let name = if *report_only {
+          header::CONTENT_SECURITY_POLICY_REPORT_ONLY
+        } else {
+          header::CONTENT_SECURITY_POLICY
+        };
+        headers.insert(name, *policy);
+      }
+      _ => {}
+    }
+    for (name, value) in [
+      (COOP, &self.coop),
+      (COEP, &self.coep),
+      (CORP, &self.corp),
+      (PERMISSIONS, &self.permissions_policy),
+    ] {
+      if let Some(value) = value {
+        headers.insert(name, value.clone());
+      }
+    }
+    After::Ready(response)
   }
 }
+
+install_hook!(SecurityHeaders);

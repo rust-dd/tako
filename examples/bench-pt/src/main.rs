@@ -60,7 +60,6 @@ fn main() {
   spawn_reporter();
 
   match mode.as_str() {
-    #[cfg(not(feature = "compio"))]
     "multi" => {
       Server::builder()
         .multi_threaded(Backend::Tokio)
@@ -68,7 +67,6 @@ fn main() {
         .serve(build_router())
         .expect("HTTP server failed");
     }
-    #[cfg(not(feature = "compio"))]
     "pt-tokio" => {
       Server::builder()
         .thread_per_core(Backend::Tokio)
@@ -79,7 +77,6 @@ fn main() {
         .serve(build_router())
         .expect("HTTP server failed");
     }
-    #[cfg(feature = "compio")]
     "pt-compio" => {
       Server::builder()
         .thread_per_core(Backend::Compio)
@@ -92,7 +89,7 @@ fn main() {
     }
     _ => {
       eprintln!(
-        "unsupported mode {mode:?}; default build: multi | pt-tokio; --features compio: pt-compio"
+        "unsupported mode {mode:?}: multi | pt-tokio | pt-compio"
       );
       std::process::exit(2);
     }

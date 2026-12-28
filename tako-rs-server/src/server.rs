@@ -1,7 +1,6 @@
 //! One server builder for every runtime, worker model and protocol.
 //!
 //! ```no_run
-//! # #[cfg(not(feature = "compio"))]
 //! # fn main() -> Result<(), tako_rs_server::ServerError> {
 //! use tako_rs_core::router::Router;
 //! use tako_rs_server::{Backend, Http1, Server};
@@ -13,8 +12,6 @@
 //!   .listen(Http1, "0.0.0.0:8080")
 //!   .serve(router)
 //! # }
-//! # #[cfg(feature = "compio")]
-//! # fn main() {}
 //! ```
 
 #[cfg(feature = "http3-qlog")]
@@ -31,27 +28,29 @@ mod affinity;
 pub(crate) mod backend;
 mod balance;
 mod bind;
+mod drain;
 mod error;
 mod handle;
+pub(crate) mod handler;
 mod listen;
-#[cfg(not(feature = "compio"))]
+mod listener;
 mod multi;
 mod per_core;
 mod run;
 mod socket;
+mod supervisor;
 
 pub use backend::Backend;
 #[cfg(feature = "compio")]
 pub use backend::Compio;
 pub use backend::Runtime;
-#[cfg(not(feature = "compio"))]
 pub use backend::Tokio;
 pub use backend::WorkStealing;
+pub use drain::DrainSignal;
 pub use error::WorkerError;
 pub use error::WorkerErrorKind;
 pub use handle::ServerError;
 pub use handle::ServerHandle;
-pub use handle::WorkerState;
 pub use listen::Address;
 #[cfg(feature = "http2")]
 pub use listen::H2c;
@@ -76,11 +75,11 @@ pub use listen::Udp;
 pub use listen::Unix;
 #[cfg(all(target_os = "linux", feature = "vsock"))]
 pub use listen::Vsock;
-#[cfg(not(feature = "compio"))]
+pub use listener::Listener;
 pub use multi::CurrentRuntime;
-#[cfg(not(feature = "compio"))]
 pub use multi::MultiThreaded;
 pub use per_core::ThreadPerCore;
+pub use supervisor::WorkerState;
 #[cfg(unix)]
 pub use tako_rs_core::conn_info::UnixPeerAddr;
 
@@ -111,6 +110,7 @@ pub struct ServerBuilder<M> {
 #[derive(Default)]
 struct Common {
   config: ServerConfig,
+  notices: supervisor::Notices,
   #[cfg(feature = "http3-qlog")]
   qlog_dir: Option<PathBuf>,
 }
@@ -126,6 +126,9 @@ mod mode {
   pub trait Sealed {
     #[doc(hidden)]
     type Runtime: super::Runtime;
+    /// Whether its raw handlers' futures stay on the worker that started them.
+    #[doc(hidden)]
+    type Locality: tako_rs_core::router::Locality;
     #[doc(hidden)]
     fn listeners(&mut self) -> &mut Vec<(super::Spec<Self::Runtime>, super::listen::Address)>;
   }
@@ -143,7 +146,6 @@ impl ServerBuilder<Unset> {
 
   /// One work-stealing runtime whose threads share every listener; it runs on its own threads
   /// unless [`ServerBuilder::on_current_runtime`] picks the caller's.
-  #[cfg(not(feature = "compio"))]
   pub fn multi_threaded<B: WorkStealing>(self, backend: B) -> ServerBuilder<MultiThreaded<B>> {
     ServerBuilder {
       mode: MultiThreaded::new(backend),
@@ -160,6 +162,21 @@ impl<M> ServerBuilder<M> {
     self
   }
 
+  /// Runs `hook` once when shutdown begins, before the server stops accepting: after a signal,
+  /// [`ServerHandle::trigger`] or a worker failure. It must not block.
+  pub fn on_shutdown(mut self, hook: impl FnOnce() + Send + 'static) -> Self {
+    self.common.notices.hooks.push(Box::new(hook));
+    self
+  }
+
+  /// Begins `signal` when the server stops accepting, which is after
+  /// [`ServerConfig::shutdown_delay`]. A signal may belong to several servers, and begins with
+  /// the first.
+  pub fn drain_signal(mut self, signal: DrainSignal) -> Self {
+    self.common.notices.drains.push(signal);
+    self
+  }
+
   /// Writes a qlog file per HTTP/3 connection into an existing directory.
   #[cfg(feature = "http3-qlog")]
   pub fn h3_qlog_dir(mut self, directory: impl Into<PathBuf>) -> Self {
@@ -171,7 +188,7 @@ impl<M> ServerBuilder<M> {
 impl<M: Mode> ServerBuilder<M> {
   /// Adds a listener that speaks `protocol` on `address`. Every listener shares the router and
   /// the shutdown.
-  pub fn listen<P: Listen<M::Runtime>>(mut self, protocol: P, address: impl IntoAddress) -> Self {
+  pub fn listen<P: Listen<M>>(mut self, protocol: P, address: impl IntoAddress) -> Self {
     let entry = (
       listen::sealed::IntoSpec::into_spec(protocol),
       address.into_address(),
@@ -181,30 +198,26 @@ impl<M: Mode> ServerBuilder<M> {
   }
 }
 
-/// Validates the configuration, sets up the router, and binds every listener for `workers`.
+/// Validates the configuration, sets up the router, and binds every listener for `workers`,
+/// an HTTP/3 or QUIC listener for `quic_drivers`.
 fn prepare<B: Runtime, M: ServeMode>(
   common: Common,
   listeners: Vec<(Spec<B>, listen::Address)>,
   workers: usize,
+  quic_drivers: usize,
   backlog: i32,
   router: Router<M>,
 ) -> Result<Prepared<B, M>, ServerError> {
   common.config.validate()?;
-  #[cfg(feature = "http3")]
-  if !M::SHARED
-    && listeners
-      .iter()
-      .any(|(spec, _)| matches!(spec.0, listen::Kind::H3(_)))
-  {
-    return Err(ServerError::from(run::local_h3()));
-  }
   #[cfg(feature = "tako-tracing")]
   tako_rs_core::tracing::init_tracing();
   #[cfg(feature = "plugins")]
   router.setup_plugins_once()?;
-  let (bound, addrs) = bind::bind(
+  router.check_state()?;
+  let bound = bind::bind(
     listeners,
     workers,
+    quic_drivers,
     backlog,
     &common.config,
     #[cfg(feature = "http3-qlog")]
@@ -216,14 +229,29 @@ fn prepare<B: Runtime, M: ServeMode>(
     upgrades: UpgradeRegistry::default(),
     alt_svc: alt_svc(&bound),
   };
-  Ok(Prepared { ctx, bound, addrs })
+  tracing::debug!(config = ?ctx.config, "server configuration");
+  #[cfg(feature = "http3-qlog")]
+  let qlog = common.qlog_dir.is_some();
+  #[cfg(not(feature = "http3-qlog"))]
+  let qlog = false;
+  listener::check_settings(&bound, &ctx.config, qlog);
+  listener::check_file_limit(&bound, ctx.config.max_connections);
+  let listeners = (bound.iter())
+    .map(|bound| Listener::new(&bound.serve, bound.sockets.first()))
+    .collect();
+  Ok(Prepared {
+    ctx,
+    bound,
+    listeners,
+    notices: common.notices,
+  })
 }
 
 /// The `Alt-Svc` value that points clients at the first HTTP/3 listener, if there is one.
 fn alt_svc<B: Runtime>(bound: &[Bound<B>]) -> Option<http::HeaderValue> {
   #[cfg(feature = "http3")]
   for listener in bound {
-    if let (bind::Serve::H3(_), Some(bind::Socket::Udp(socket))) =
+    if let (bind::Serve::H3(_), Some(bind::Socket::Quic(socket, _))) =
       (&listener.serve, listener.sockets.first())
     {
       let port = socket.local_addr().ok()?.port();
@@ -234,11 +262,12 @@ fn alt_svc<B: Runtime>(bound: &[Bound<B>]) -> Option<http::HeaderValue> {
   None
 }
 
-/// A server ready to start: its shared context, bound listeners, and their addresses.
+/// A server ready to start: its shared context and bound listeners, and what they are.
 struct Prepared<B: Runtime, M: tako_rs_core::router::Mode> {
   ctx: Context<M>,
   bound: Vec<Bound<B>>,
-  addrs: Vec<std::net::SocketAddr>,
+  listeners: Vec<Listener>,
+  notices: supervisor::Notices,
 }
 
 /// Blocks until Ctrl+C, SIGTERM or the server's end, then drains it and returns its result.
@@ -247,14 +276,7 @@ fn serve_until_signal(handle: ServerHandle) -> Result<(), ServerError> {
     .enable_all()
     .build()
     .map_err(ServerError::from)
-    .and_then(|runtime| {
-      runtime.block_on(async {
-        tokio::select! {
-          () = handle.join() => Ok(()),
-          signal = tako_rs_core::server_support::shutdown_signal() => signal.map_err(ServerError::from),
-        }
-      })
-    });
+    .and_then(|runtime| runtime.block_on(handle.signalled()));
   handle.trigger();
   let result = handle.wait();
   signalled.and(result)

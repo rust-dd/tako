@@ -4,6 +4,7 @@ use anyhow::Result;
 use http::HeaderName;
 use http::Method;
 
+use super::origin;
 use super::origin::OriginMatcher;
 
 /// With no origins or matchers, every origin is allowed and `*` is sent.
@@ -25,7 +26,7 @@ use super::origin::OriginMatcher;
 /// ```
 #[derive(Clone)]
 pub struct Config {
-  /// Exact matches against the `Origin` header value.
+  /// Such as `https://app.example.com`; `null` is the origin of sandboxed documents.
   pub origins: Vec<String>,
   /// Checked in addition to `origins`.
   pub origin_matchers: Vec<OriginMatcher>,
@@ -63,25 +64,36 @@ impl Default for Config {
 }
 
 impl Config {
-  /// Rejects header combinations browsers refuse, such as credentials with a `*` origin.
+  /// Rejects origins that no request can have, and header combinations browsers refuse, such
+  /// as credentials with a `*` origin.
   pub fn validate(&self) -> Result<(), CorsConfigError> {
+    self.clone().prepared().map(drop)
+  }
+
+  /// The configuration with every origin in the form in which browsers send it.
+  pub(crate) fn prepared(mut self) -> Result<Self, CorsConfigError> {
     if self.allow_credentials && self.origins.is_empty() && self.origin_matchers.is_empty() {
       return Err(CorsConfigError::CredentialsWithWildcardOrigin);
     }
-    Ok(())
-  }
-
-  pub(crate) fn origin_allowed(&self, origin: &str) -> bool {
-    self.origins.iter().any(|p| p == origin)
-      || self.origin_matchers.iter().any(|m| m.matches(origin))
+    let (origins, matchers) = (self.origins.into_iter(), self.origin_matchers.into_iter());
+    self.origins = origins.map(origin::exact).collect::<Result<_, _>>()?;
+    self.origin_matchers = matchers
+      .map(OriginMatcher::prepared)
+      .collect::<Result<_, _>>()?;
+    Ok(self)
   }
 }
 
 /// Errors produced when constructing an invalid [`CorsPlugin`](super::CorsPlugin) configuration.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum CorsConfigError {
   /// Credentials without an explicit origin would pair them with `*`, which browsers reject.
   CredentialsWithWildcardOrigin,
+  /// Not `scheme://host[:port]`, so it equals no request's origin.
+  InvalidOrigin(String),
+  /// Not a host name, so no origin ends with it.
+  InvalidSuffix(String),
 }
 
 impl fmt::Display for CorsConfigError {
@@ -91,6 +103,14 @@ impl fmt::Display for CorsConfigError {
         "CORS misconfiguration: allow_credentials = true requires at least one explicit \
          allowed origin; reflecting `*` together with credentials is rejected by browsers",
       ),
+      Self::InvalidOrigin(origin) => write!(
+        f,
+        "{origin:?} is not an origin such as https://app.example.com; without any origin, every \
+         one is allowed"
+      ),
+      Self::InvalidSuffix(suffix) => {
+        write!(f, "{suffix:?} is not a host name such as example.com")
+      }
     }
   }
 }

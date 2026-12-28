@@ -1,29 +1,27 @@
-use std::future::Future;
 use std::sync::Arc;
 
 use anyhow::Result;
 use bytes::Bytes;
 use http::HeaderValue;
-use http::StatusCode;
-use http::header::ACCEPT_ENCODING;
 use http::header::ACCEPT_RANGES;
 use http::header::CONTENT_ENCODING;
 use http::header::CONTENT_LENGTH;
-use http::header::CONTENT_RANGE;
-use http::header::CONTENT_TYPE;
+use http::header::ETAG;
 use http::header::VARY;
 use http_body::Body;
 use http_body::Frame;
 use tako_rs_core::body::TakoBody;
-use tako_rs_core::middleware::Middleware;
-use tako_rs_core::middleware::Next;
-use tako_rs_core::middleware::Storable;
+use tako_rs_core::extractors::Entries;
+use tako_rs_core::middleware::After;
+use tako_rs_core::middleware::Hook;
 use tako_rs_core::plugins::TakoPlugin;
 use tako_rs_core::router::Mode;
 use tako_rs_core::router::Router;
 use tako_rs_core::types::Request;
 use tako_rs_core::types::Response;
+use thread_local::ThreadLocal;
 
+use super::brotli_stream;
 use super::brotli_stream::stream_brotli;
 use super::config::Config;
 use super::deflate_stream::stream_deflate;
@@ -33,8 +31,10 @@ use super::encoder::compress_gzip;
 #[cfg(feature = "zstd")]
 use super::encoder::compress_zstd;
 use super::encoding::Encoding;
+use super::fields;
 use super::gzip_stream::stream_gzip;
-use super::negotiate::choose_encoding;
+#[cfg(feature = "zstd")]
+use super::zstd_stream;
 #[cfg(feature = "zstd")]
 use super::zstd_stream::stream_zstd;
 
@@ -67,61 +67,116 @@ pub struct CompressionPlugin {
   pub(crate) cfg: Config,
 }
 
-impl<M: Mode> TakoPlugin<M> for CompressionPlugin
-where
-  CompressionLayer: Storable<M>,
-{
+impl<M: Mode> TakoPlugin<M> for CompressionPlugin {
   fn name(&self) -> &'static str {
     "CompressionPlugin"
   }
 
   fn setup(&self, router: &Router<M>) -> Result<()> {
-    router.wrap(CompressionLayer {
-      cfg: Arc::new(self.cfg.clone()),
+    router.hook(CompressionLayer {
+      cfg: self.cfg.clone(),
+      per_thread: ThreadLocal::new(),
     });
     Ok(())
   }
 }
 
-/// The middleware a [`CompressionPlugin`] registers.
+/// The hook a [`CompressionPlugin`] registers.
 pub struct CompressionLayer {
-  cfg: Arc<Config>,
+  cfg: Config,
+  /// A compressing response holds its thread's copy, so no count is shared between threads.
+  per_thread: ThreadLocal<Arc<Config>>,
 }
 
-impl<M: Mode> Middleware<M> for CompressionLayer {
-  fn call(&self, req: Request, next: Next<M>) -> impl Future<Output = Response> + 'static {
-    let cfg = self.cfg.clone();
-    async move {
-      if cfg.stream {
-        compress_stream_middleware(req, next, cfg).await
-      } else {
-        compress_middleware(req, next, cfg).await
+impl<M: Mode> Hook<M> for CompressionLayer {
+  /// The coding the request accepts, and whether it carries credentials.
+  type Carry = (Option<Encoding>, bool);
+
+  const ENTRIES: Entries = Entries::NONE;
+
+  fn before(&self, req: &mut Request) -> Result<Self::Carry, Response> {
+    Ok(fields::request(req.headers(), &self.cfg))
+  }
+
+  fn after(&self, (chosen, authenticated): Self::Carry, mut resp: Response) -> After<M> {
+    let Some(plan) = plan(&mut resp, &self.cfg, chosen, authenticated) else {
+      return After::Ready(resp);
+    };
+    let enc = plan.encoding;
+    if (plan.len).is_some_and(|len| len < self.cfg.blocking_threshold as u64) {
+      match std::mem::take(resp.body_mut()).into_owned() {
+        Ok(data) => return After::Ready(compress_in_memory(resp, data, enc, &self.cfg)),
+        Err(mut body) => match body.take_buffered() {
+          Some(data) => return After::Ready(compress_in_memory(resp, data, enc, &self.cfg)),
+          None => *resp.body_mut() = body,
+        },
       }
     }
+    if self.cfg.stream {
+      let body = compress_stream(std::mem::take(resp.body_mut()), &plan, &self.cfg);
+      encoded(&mut resp, body, enc);
+      return After::Ready(resp);
+    }
+    let cfg = Arc::clone(self.per_thread.get_or(|| Arc::new(self.cfg.clone())));
+    After::later(compress_buffered(resp, enc, cfg))
   }
 }
 
-async fn compress_middleware<M: Mode>(req: Request, next: Next<M>, cfg: Arc<Config>) -> Response {
-  let chosen = negotiate(&req, &cfg);
-  let request_is_authenticated = cfg.protect_sensitive && request_carries_credentials(&req);
+/// How to compress a response.
+struct Plan {
+  encoding: Encoding,
+  /// The length of the body, if it is known.
+  len: Option<u64>,
+  event_stream: bool,
+}
 
-  let mut resp = next.run(req).await;
-  if !eligible(&resp, &cfg, request_is_authenticated) || is_event_stream(&resp) {
-    return resp;
-  }
-
+/// Marks a `resp` that may be compressed as varying by `Accept-Encoding`, and says how to compress
+/// it unless it stays as it is.
+fn plan(
+  resp: &mut Response,
+  cfg: &Config,
+  chosen: Option<Encoding>,
+  authenticated: bool,
+) -> Option<Plan> {
+  let verdict = fields::response(resp, cfg, authenticated)?;
+  let len = resp.body().size_hint().exact();
   // Open-ended bodies must keep yielding frames without waiting for stream completion.
-  if resp.body().size_hint().exact().is_none() {
-    return resp;
+  if !cfg.stream && (verdict.event_stream || len.is_none()) {
+    return None;
   }
-
   // Eligible from here on, so caches must key on `Accept-Encoding` even when none applies.
-  ensure_vary_accept_encoding(resp.headers_mut());
+  if !verdict.varies {
+    vary_by_accept_encoding(resp);
+  }
+  let encoding = chosen?;
+  let declared = len.or_else(|| declared_len(resp));
+  if declared.is_some_and(|len| len < cfg.min_size as u64) {
+    return None;
+  }
+  Some(Plan {
+    encoding,
+    len,
+    event_stream: verdict.event_stream,
+  })
+}
 
-  let Some(enc) = chosen else {
-    return resp;
-  };
+fn declared_len(resp: &Response) -> Option<u64> {
+  let value = resp.headers().get(CONTENT_LENGTH)?;
+  value.to_str().ok()?.parse::<u64>().ok()
+}
 
+fn compress_in_memory<B>(mut resp: Response, data: B, enc: Encoding, cfg: &Config) -> Response
+where
+  B: AsRef<[u8]> + Into<TakoBody>,
+{
+  match compress_buffer(data.as_ref(), enc, cfg) {
+    Some(compressed) => encoded(&mut resp, TakoBody::from(compressed), enc),
+    None => unencoded(&mut resp, data.into(), enc),
+  }
+  resp
+}
+
+async fn compress_buffered(mut resp: Response, enc: Encoding, cfg: Arc<Config>) -> Response {
   let body = std::mem::replace(resp.body_mut(), TakoBody::empty());
   let (body_bytes, trailers) = match super::frames::collect_buffered(body).await {
     Ok(collected) => collected,
@@ -152,26 +207,46 @@ async fn compress_middleware<M: Mode>(req: Request, next: Next<M>, cfg: Arc<Conf
   } else {
     compress_buffer(&body_bytes, enc, &cfg)
   };
-  if let Some(buf) = compressed {
-    *resp.body_mut() = super::frames::buffered(Bytes::from(buf), trailers);
-    resp
-      .headers_mut()
-      .insert(CONTENT_ENCODING, HeaderValue::from_static(enc.as_str()));
-    resp.headers_mut().remove(CONTENT_LENGTH);
-    resp.headers_mut().remove(ACCEPT_RANGES);
-  } else {
-    tracing::warn!(
-      encoding = enc.as_str(),
-      "compression failed; serving identity"
-    );
-    *resp.body_mut() = super::frames::buffered(body_bytes, trailers);
-    resp.headers_mut().remove(CONTENT_ENCODING);
+  match compressed {
+    Some(buf) => encoded(
+      &mut resp,
+      super::frames::buffered(Bytes::from(buf), trailers),
+      enc,
+    ),
+    None => unencoded(
+      &mut resp,
+      super::frames::buffered(body_bytes, trailers),
+      enc,
+    ),
   }
-
   resp
 }
 
-fn compress_buffer(body: &Bytes, encoding: Encoding, cfg: &Config) -> Option<Vec<u8>> {
+fn encoded(resp: &mut Response, body: TakoBody, enc: Encoding) {
+  *resp.body_mut() = body;
+  let headers = resp.headers_mut();
+  headers.insert(CONTENT_ENCODING, HeaderValue::from_static(enc.as_str()));
+  headers.remove(CONTENT_LENGTH);
+  headers.remove(ACCEPT_RANGES);
+  // A strong tag names the bytes, which are not those of the other codings.
+  if let Some(tag) = headers.get_mut(ETAG)
+    && tag.as_bytes().starts_with(b"\"")
+  {
+    *tag = HeaderValue::from_bytes(&[b"W/", tag.as_bytes()].concat()).expect("was valid before");
+  }
+}
+
+/// Gives the response back the `body` it had, as compressing that failed.
+fn unencoded(resp: &mut Response, body: TakoBody, enc: Encoding) {
+  tracing::warn!(
+    encoding = enc.as_str(),
+    "compression failed; serving identity"
+  );
+  *resp.body_mut() = body;
+  resp.headers_mut().remove(CONTENT_ENCODING);
+}
+
+fn compress_buffer(body: &[u8], encoding: Encoding, cfg: &Config) -> Option<Vec<u8>> {
   match encoding {
     Encoding::Gzip => compress_gzip(body, cfg.gzip_level).ok(),
     Encoding::Brotli => compress_brotli(body, cfg.brotli_level).ok(),
@@ -181,105 +256,21 @@ fn compress_buffer(body: &Bytes, encoding: Encoding, cfg: &Config) -> Option<Vec
   }
 }
 
-async fn compress_stream_middleware<M: Mode>(
-  req: Request,
-  next: Next<M>,
-  cfg: Arc<Config>,
-) -> Response {
-  let chosen = negotiate(&req, &cfg);
-  let request_is_authenticated = cfg.protect_sensitive && request_carries_credentials(&req);
-
-  let mut resp = next.run(req).await;
-  if !eligible(&resp, &cfg, request_is_authenticated) {
-    return resp;
+fn compress_stream(body: TakoBody, plan: &Plan, cfg: &Config) -> TakoBody {
+  match plan.encoding {
+    Encoding::Gzip => stream_gzip(body, cfg.gzip_level),
+    Encoding::Deflate => stream_deflate(body, cfg.deflate_level),
+    Encoding::Brotli if plan.event_stream => brotli_stream::stream_events(body, cfg.brotli_level),
+    Encoding::Brotli => stream_brotli(body, cfg.brotli_level),
+    #[cfg(feature = "zstd")]
+    Encoding::Zstd if plan.event_stream => zstd_stream::stream_events(body, cfg.zstd_level),
+    #[cfg(feature = "zstd")]
+    Encoding::Zstd => stream_zstd(body, cfg.zstd_level),
   }
+}
 
-  ensure_vary_accept_encoding(resp.headers_mut());
-
-  if let Some(len) = resp
-    .headers()
-    .get(CONTENT_LENGTH)
-    .and_then(|v| v.to_str().ok())
-    .and_then(|v| v.parse::<usize>().ok())
-    && len < cfg.min_size
-  {
-    return resp;
-  }
-
-  if let Some(enc) = chosen {
-    let body = std::mem::replace(resp.body_mut(), TakoBody::empty());
-    let new_body = match enc {
-      Encoding::Gzip => stream_gzip(body, cfg.gzip_level),
-      Encoding::Brotli => stream_brotli(body, cfg.brotli_level),
-      Encoding::Deflate => stream_deflate(body, cfg.deflate_level),
-      #[cfg(feature = "zstd")]
-      Encoding::Zstd => stream_zstd(body, cfg.zstd_level),
-    };
-    *resp.body_mut() = new_body;
-    resp
-      .headers_mut()
-      .insert(CONTENT_ENCODING, HeaderValue::from_static(enc.as_str()));
-    resp.headers_mut().remove(CONTENT_LENGTH);
-    resp.headers_mut().remove(ACCEPT_RANGES);
-  }
-
+fn vary_by_accept_encoding(resp: &mut Response) {
   resp
-}
-
-fn negotiate(req: &Request, cfg: &Config) -> Option<Encoding> {
-  let accepted = req
-    .headers()
-    .get(ACCEPT_ENCODING)
-    .and_then(|v| v.to_str().ok())
-    .unwrap_or("");
-  choose_encoding(accepted, &cfg.enabled)
-}
-
-fn eligible(resp: &Response, cfg: &Config, request_is_authenticated: bool) -> bool {
-  let status = resp.status();
-  let headers = resp.headers();
-  status.is_success()
-    && !matches!(
-      status,
-      StatusCode::NO_CONTENT | StatusCode::RESET_CONTENT | StatusCode::PARTIAL_CONTENT
-    )
-    && !headers.contains_key(CONTENT_RANGE)
-    && !headers.contains_key(CONTENT_ENCODING)
-    // CRIME/BREACH: compressing secrets beside attacker-controlled content leaks them
-    // through the compressed length.
-    && !(cfg.protect_sensitive
-      && (request_is_authenticated || headers.contains_key(http::header::SET_COOKIE)))
-    && headers
-      .get(CONTENT_TYPE)
-      .is_none_or(|ct| cfg.content_types.matches(ct.to_str().unwrap_or("")))
-}
-
-fn is_event_stream(resp: &Response) -> bool {
-  resp
-    .headers()
-    .get(CONTENT_TYPE)
-    .and_then(|ct| ct.to_str().ok())
-    .and_then(|ct| ct.split(';').next())
-    .is_some_and(|mime| mime.trim().eq_ignore_ascii_case("text/event-stream"))
-}
-
-/// Deliberately broad: any auth header or cookie marks the response as a CRIME/BREACH target.
-fn request_carries_credentials(req: &Request) -> bool {
-  req.headers().contains_key(http::header::AUTHORIZATION)
-    || req
-      .headers()
-      .contains_key(http::header::PROXY_AUTHORIZATION)
-    || req.headers().contains_key(http::header::COOKIE)
-}
-
-fn ensure_vary_accept_encoding(headers: &mut http::HeaderMap) {
-  let already_present = headers.get_all(VARY).iter().any(|v| {
-    v.to_str().is_ok_and(|s| {
-      s.split(',')
-        .any(|tok| tok.trim().eq_ignore_ascii_case("Accept-Encoding"))
-    })
-  });
-  if !already_present {
-    headers.append(VARY, HeaderValue::from_static("Accept-Encoding"));
-  }
+    .headers_mut()
+    .append(VARY, HeaderValue::from_static("Accept-Encoding"));
 }

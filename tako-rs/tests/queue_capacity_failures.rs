@@ -40,7 +40,7 @@ async fn oversized_serialization_stops_before_building_the_whole_payload() {
     .limits(QueueLimits::new().max_payload_bytes(64))
     .build();
   let serialized = Arc::new(AtomicUsize::new(0));
-  let result = queue.try_push("q", &LargePayload(serialized.clone())).await;
+  let result = queue.push("q", &LargePayload(serialized.clone())).await;
   assert!(matches!(
     result,
     Err(EnqueueError::Capacity(CapacityExceeded::PayloadBytes {
@@ -50,7 +50,7 @@ async fn oversized_serialization_stops_before_building_the_whole_payload() {
   assert!(serialized.load(Ordering::SeqCst) < 1_000);
   assert_eq!(queue.outstanding_count(), 0);
   assert_eq!(queue.outstanding_payload_bytes(), 0);
-  queue.try_push("q", &1).await.unwrap();
+  queue.push("q", &1).await.unwrap();
 }
 
 #[cfg_attr(feature = "compio", compio::test)]
@@ -60,10 +60,10 @@ async fn serialization_errors_do_not_consume_capacity() {
     .limits(QueueLimits::new().max_jobs(1).max_payload_bytes(8))
     .build();
   assert!(matches!(
-    queue.try_push("q", &InvalidPayload).await,
+    queue.push("q", &InvalidPayload).await,
     Err(EnqueueError::Queue(QueueError::SerializeError(_)))
   ));
-  queue.try_push("q", &1).await.unwrap();
+  queue.push("q", &1).await.unwrap();
   assert_eq!(queue.outstanding_count(), 1);
   assert_eq!(queue.outstanding_payload_bytes(), 1);
 }
@@ -81,7 +81,7 @@ async fn concurrent_producers_cannot_oversubscribe_capacity() {
     let barrier = barrier.clone();
     producers.push(tokio::spawn(async move {
       barrier.wait().await;
-      queue.try_push("q", &1).await
+      queue.push("q", &1).await
     }));
   }
   barrier.wait().await;
@@ -119,7 +119,7 @@ async fn cancelled_running_jobs_release_capacity_after_workers_exit() {
       std::future::pending().await
     }
   });
-  let id = queue.try_push("blocked", &1).await.unwrap();
+  let id = queue.push("blocked", &1).await.unwrap();
   let handle = queue.spawn();
   started.notified().await;
   assert_eq!(queue.outstanding_count(), 1);

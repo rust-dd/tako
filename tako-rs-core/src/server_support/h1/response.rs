@@ -32,6 +32,8 @@ impl Exchange {
   ) -> (BodyEncoder, bool) {
     let code = status.as_u16();
     let bodiless = code < 200 || code == 204;
+    // Unlike the others, a 205 says that it is empty.
+    let reset = code == 205;
     let reason = status.canonical_reason().unwrap_or("");
     let mut head = ResponseHead::new(out, self.version, code, reason);
     // One pass finds the fields the framing depends on, sparing a map lookup for each.
@@ -41,7 +43,7 @@ impl Exchange {
     for (name, value) in headers {
       if name == CONTENT_LENGTH {
         length.get_or_insert(value);
-        if bodiless {
+        if bodiless || reset {
           continue;
         }
       } else if name == CONNECTION {
@@ -54,7 +56,7 @@ impl Exchange {
       head.field(name.as_str().as_bytes(), value.as_bytes());
     }
     let declared = length.and_then(parse_length);
-    let encoder = if bodiless || code == 304 || self.head_request {
+    let encoder = if bodiless || reset || code == 304 || self.head_request {
       BodyEncoder::None
     } else if let Some(len) = declared.or(exact) {
       BodyEncoder::Length(len)
@@ -66,7 +68,9 @@ impl Exchange {
     let keep_alive = self.keep_alive
       && encoder != BodyEncoder::Close
       && !connection.is_some_and(|value| has_token(value.as_bytes(), b"close"));
-    if declared.is_none() && !bodiless && code != 304 {
+    if reset {
+      head.content_length(0);
+    } else if declared.is_none() && !bodiless && code != 304 {
       match encoder {
         BodyEncoder::Length(len) => head.content_length(len),
         BodyEncoder::Chunked => head.field(b"transfer-encoding", b"chunked"),
@@ -80,7 +84,7 @@ impl Exchange {
       }
     }
     if !dated {
-      head.field(b"date", date.get().as_bytes());
+      head.date(date.get());
     }
     if connection.is_none() {
       match (self.version, keep_alive) {
@@ -95,13 +99,13 @@ impl Exchange {
 }
 
 /// The answer to a head that cannot be served; the connection closes after it.
-pub(super) fn rejection(out: &mut BytesMut, error: h1::Error, date: &HeaderValue) {
+pub(super) fn rejection(out: &mut BytesMut, error: h1::Error, date: &[u8; 29]) {
   let status = StatusCode::from_u16(error.status()).unwrap_or(StatusCode::BAD_REQUEST);
   let reason = status.canonical_reason().unwrap_or("");
   let mut head = ResponseHead::new(out, h1::Version::Http11, status.as_u16(), reason);
   head.field(b"content-length", b"0");
   head.field(b"connection", b"close");
-  head.field(b"date", date.as_bytes());
+  head.date(date);
   head.finish();
 }
 

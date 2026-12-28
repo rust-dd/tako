@@ -1,21 +1,24 @@
+use std::future::poll_fn;
 use std::path::PathBuf;
 
 use serde::Deserialize;
 use serde::Serialize;
+use tako_rs_core::extractors::body::Parts;
 
+use super::Field;
+use super::MultipartConfig;
 pub use super::cleanup::TempFileCleanup;
+use super::content::with_whole_data;
 use super::runtime;
-use super::writer::UploadWriter;
-use crate::multipart::MultipartConfig;
+use super::writer::Upload;
 
 /// A type built from one multipart file field.
 ///
 /// # Examples
 ///
 /// ```rust
-/// use tako::extractors::multipart::FromMultipartField;
+/// use tako::extractors::multipart::{Field, FromMultipartField};
 /// use serde::{Serialize, Deserialize};
-/// use multer::Field;
 ///
 /// #[derive(Serialize, Deserialize)]
 /// struct CustomFile {
@@ -35,17 +38,14 @@ use crate::multipart::MultipartConfig;
 /// }
 /// ```
 pub trait FromMultipartField: Serialize + Sized {
-  /// An error rejects the request with 400.
-  fn from_field(
-    field: multer::Field<'_>,
-  ) -> impl std::future::Future<Output = anyhow::Result<Self>> + Send;
+  /// An error rejects the request with 400. [`Field::config`] has the request's limits.
+  fn from_field(field: Field<'_>)
+  -> impl std::future::Future<Output = anyhow::Result<Self>> + Send;
 
-  /// What the typed extractor calls, with the request's resolved config; defaults to `from_field`.
-  fn from_field_with(
-    field: multer::Field<'_>,
-    _config: &MultipartConfig,
-  ) -> impl std::future::Future<Output = anyhow::Result<Self>> + Send {
-    Self::from_field(field)
+  /// The most bytes of one field kept in memory, which count toward the
+  /// [memory budget](tako_rs_core::budget); a field past it is written to disk whole.
+  fn memory_limit(_config: &MultipartConfig) -> u64 {
+    u64::MAX
   }
 
   /// Transfers a temp-file guard through typed deserialization. Custom wrappers around
@@ -94,6 +94,20 @@ impl<'de> Deserialize<'de> for UploadedFile {
 }
 
 impl UploadedFile {
+  /// Writes what is left of `field` to a file, behind the data in `upload`.
+  async fn write(mut field: Field<'_>, mut upload: Upload) -> anyhow::Result<Self> {
+    poll_fn(|cx| upload.poll_receive(&mut field, cx)).await?;
+    let (path, size, cleanup) = upload.finish().await?;
+    let (file_name, content_type) = field.take_file();
+    Ok(Self {
+      file_name,
+      content_type,
+      path,
+      size,
+      cleanup,
+    })
+  }
+
   /// Keeps the temp file on drop, for when the caller already moved it.
   pub fn disarm_cleanup(&mut self) {
     self.cleanup.disarm();
@@ -113,25 +127,16 @@ impl UploadedFile {
 }
 
 impl FromMultipartField for UploadedFile {
+  fn memory_limit(_config: &MultipartConfig) -> u64 {
+    0
+  }
+
   fn take_cleanup(&mut self) -> TempFileCleanup {
     std::mem::take(&mut self.cleanup)
   }
 
-  async fn from_field(mut field: multer::Field<'_>) -> anyhow::Result<Self> {
-    let original = field.file_name().map(std::borrow::ToOwned::to_owned);
-    let content_type = field.content_type().map(std::string::ToString::to_string);
-    let mut outfile = UploadWriter::create().await?;
-    while let Some(chunk) = field.chunk().await? {
-      outfile = outfile.write(chunk).await?;
-    }
-    let (path, size, cleanup) = outfile.finish().await?;
-    Ok(UploadedFile {
-      file_name: original,
-      content_type,
-      path,
-      size,
-      cleanup,
-    })
+  async fn from_field(field: Field<'_>) -> anyhow::Result<Self> {
+    Self::write(field, Upload::default()).await
   }
 }
 
@@ -148,12 +153,10 @@ pub struct InMemoryFile {
 }
 
 impl FromMultipartField for InMemoryFile {
-  async fn from_field(field: multer::Field<'_>) -> anyhow::Result<Self> {
-    let file_name = field.file_name().map(std::borrow::ToOwned::to_owned);
-    let content_type = field.content_type().map(std::string::ToString::to_string);
-    let data = field.bytes().await?.to_vec();
-
-    Ok(InMemoryFile {
+  async fn from_field(mut field: Field<'_>) -> anyhow::Result<Self> {
+    let (file_name, content_type) = field.take_file();
+    let data = field.bytes().await?.into();
+    Ok(Self {
       file_name,
       content_type,
       data,
@@ -161,16 +164,39 @@ impl FromMultipartField for InMemoryFile {
   }
 }
 
-/// A file field kept in memory, or spilled to disk past the config's `disk_spill_threshold`;
-/// called directly through `from_field`, it reads the process-global [`MultipartConfig`].
-#[derive(Debug, Serialize, Deserialize)]
+/// A file field kept in memory, or spilled to disk past the config's `disk_spill_threshold`.
+#[derive(Debug, Serialize)]
 #[serde(untagged)]
 pub enum BufferedUploadedFile {
   Memory(InMemoryFile),
   Disk(UploadedFile),
 }
 
+impl<'de> Deserialize<'de> for BufferedUploadedFile {
+  fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+    mod untagged {
+      #[derive(serde::Deserialize)]
+      #[serde(untagged)]
+      pub(super) enum BufferedUploadedFile {
+        Memory(super::InMemoryFile),
+        Disk(super::UploadedFile),
+      }
+    }
+
+    with_whole_data(|| untagged::BufferedUploadedFile::deserialize(deserializer)).map(|file| {
+      match file {
+        untagged::BufferedUploadedFile::Memory(file) => Self::Memory(file),
+        untagged::BufferedUploadedFile::Disk(file) => Self::Disk(file),
+      }
+    })
+  }
+}
+
 impl FromMultipartField for BufferedUploadedFile {
+  fn memory_limit(config: &MultipartConfig) -> u64 {
+    config.disk_spill_threshold.unwrap_or(u64::MAX)
+  }
+
   fn take_cleanup(&mut self) -> TempFileCleanup {
     match self {
       Self::Memory(_) => TempFileCleanup::default(),
@@ -178,64 +204,24 @@ impl FromMultipartField for BufferedUploadedFile {
     }
   }
 
-  fn from_field(
-    field: multer::Field<'_>,
-  ) -> impl std::future::Future<Output = anyhow::Result<Self>> + Send {
-    let threshold =
-      tako_rs_core::state::get_state::<MultipartConfig>().and_then(|cfg| cfg.disk_spill_threshold);
-    buffer_or_spill(field, threshold)
-  }
-
-  fn from_field_with(
-    field: multer::Field<'_>,
-    config: &MultipartConfig,
-  ) -> impl std::future::Future<Output = anyhow::Result<Self>> + Send {
-    buffer_or_spill(field, config.disk_spill_threshold)
-  }
-}
-
-async fn buffer_or_spill(
-  mut field: multer::Field<'_>,
-  threshold: Option<u64>,
-) -> anyhow::Result<BufferedUploadedFile> {
-  let file_name = field.file_name().map(std::borrow::ToOwned::to_owned);
-  let content_type = field.content_type().map(std::string::ToString::to_string);
-
-  let mut buffer = Vec::new();
-  let mut spilled = None::<UploadWriter>;
-
-  while let Some(chunk) = field.chunk().await? {
-    if let Some(file) = spilled.take() {
-      spilled = Some(file.write(chunk).await?);
-    } else {
-      // An allocation failure becomes an error instead of aborting the process.
-      buffer
-        .try_reserve(chunk.len())
-        .map_err(|e| anyhow::anyhow!("multipart buffer alloc failed: {e}"))?;
-      buffer.extend_from_slice(&chunk);
-      if let Some(t) = threshold
-        && (buffer.len() as u64) > t
-      {
-        let file = UploadWriter::create().await?;
-        spilled = Some(file.write(std::mem::take(&mut buffer).into()).await?);
+  async fn from_field(mut field: Field<'_>) -> anyhow::Result<Self> {
+    let threshold = (field.config().disk_spill_threshold).map_or(usize::MAX, |bytes| {
+      usize::try_from(bytes).unwrap_or(usize::MAX)
+    });
+    let mut parts = Parts::new(field.left().min(threshold));
+    while let Some(data) = field.chunk().await? {
+      parts.push(data);
+      if parts.len() > threshold {
+        let mut upload = Upload::default();
+        upload.push(parts.finish());
+        return Ok(Self::Disk(UploadedFile::write(field, upload).await?));
       }
     }
-  }
-
-  if let Some(file) = spilled {
-    let (path, size, cleanup) = file.finish().await?;
-    Ok(BufferedUploadedFile::Disk(UploadedFile {
+    let (file_name, content_type) = field.take_file();
+    Ok(Self::Memory(InMemoryFile {
       file_name,
       content_type,
-      path,
-      size,
-      cleanup,
-    }))
-  } else {
-    Ok(BufferedUploadedFile::Memory(InMemoryFile {
-      file_name,
-      content_type,
-      data: buffer,
+      data: parts.finish().into(),
     }))
   }
 }

@@ -1,3 +1,7 @@
+mod budget;
+mod jobs;
+mod requests;
+
 use std::sync::Arc;
 
 use prometheus::Encoder;
@@ -8,28 +12,31 @@ use tako_rs_core::responder::Responder;
 use tako_rs_core::router::Router;
 use tako_rs_extractors::state::State;
 
+pub use self::jobs::PrometheusQueueMetrics;
 use crate::plugins::metrics::DEFAULT_LATENCY_BUCKETS_SEC;
 use crate::plugins::metrics::MetricsPlugin;
 
 pub mod prometheus_backend {
   use std::sync::Arc;
 
-  use prometheus::HistogramOpts;
-  use prometheus::HistogramVec;
   use prometheus::IntCounterVec;
   use prometheus::Opts;
   use prometheus::Registry;
   use prometheus::core::Collector;
+  use tako_rs_core::Method;
+  use tako_rs_core::router::Completed;
+  use tako_rs_core::router::EndedStream;
   use tako_rs_core::signals::Signal;
 
-  use super::super::recorder::route_label;
   use super::super::recorder::transport_label;
+  use super::budget::Budget;
+  use super::requests::Requests;
   use crate::plugins::metrics::DEFAULT_LATENCY_BUCKETS_SEC;
   use crate::plugins::metrics::MetricsBackend;
 
   /// `AlreadyReg` only warns, so a second install keeps the first metrics; other errors are
   /// misconfiguration and panic.
-  fn register_metric<C: Collector + Clone + 'static>(
+  pub(super) fn register_metric<C: Collector + Clone + 'static>(
     registry: &Registry,
     collector: &C,
     name: &str,
@@ -49,9 +56,7 @@ pub mod prometheus_backend {
 
   pub struct PrometheusMetricsBackend {
     registry: Registry,
-    http_requests_total: IntCounterVec,
-    http_route_requests_total: IntCounterVec,
-    http_request_duration: HistogramVec,
+    requests: Requests,
     connections_opened_total: IntCounterVec,
     connections_closed_total: IntCounterVec,
   }
@@ -62,32 +67,10 @@ pub mod prometheus_backend {
       Self::with_buckets(registry, DEFAULT_LATENCY_BUCKETS_SEC.to_vec())
     }
 
-    /// Panics if registration fails for any reason other than the metric already existing.
+    /// Panics if the buckets are not ascending, or if registration fails for any reason other
+    /// than the metric already existing.
     pub fn with_buckets(registry: Registry, buckets: Vec<f64>) -> Self {
-      let http_requests_total = IntCounterVec::new(
-        Opts::new("tako_http_requests_total", "Total HTTP requests completed"),
-        &["method", "route", "status"],
-      )
-      .expect("failed to create http_requests_total metric");
-
-      let http_route_requests_total = IntCounterVec::new(
-        Opts::new(
-          "tako_route_requests_total",
-          "Total route-level HTTP requests completed",
-        ),
-        &["method", "route", "status"],
-      )
-      .expect("failed to create route_requests_total metric");
-
-      let http_request_duration = HistogramVec::new(
-        HistogramOpts::new(
-          "tako_http_request_duration_seconds",
-          "End-to-end HTTP request duration",
-        )
-        .buckets(buckets),
-        &["method", "route", "status"],
-      )
-      .expect("failed to create http_request_duration metric");
+      let requests = Requests::new(buckets);
 
       let connections_opened_total = IntCounterVec::new(
         Opts::new("tako_connections_opened_total", "Total connections opened"),
@@ -101,13 +84,8 @@ pub mod prometheus_backend {
       )
       .expect("failed to create connections_closed_total metric");
 
-      register_metric(&registry, &http_requests_total, "http_requests_total");
-      register_metric(
-        &registry,
-        &http_route_requests_total,
-        "http_route_requests_total",
-      );
-      register_metric(&registry, &http_request_duration, "http_request_duration");
+      register_metric(&registry, &requests, "http_requests");
+      register_metric(&registry, &Budget::new(), "memory_budget");
       register_metric(
         &registry,
         &connections_opened_total,
@@ -121,9 +99,7 @@ pub mod prometheus_backend {
 
       Self {
         registry,
-        http_requests_total,
-        http_route_requests_total,
-        http_request_duration,
+        requests,
         connections_opened_total,
         connections_closed_total,
       }
@@ -135,35 +111,16 @@ pub mod prometheus_backend {
   }
 
   impl MetricsBackend for Arc<PrometheusMetricsBackend> {
-    fn on_request_completed(&self, signal: &Signal) {
-      let method = signal.metadata.get("method").map_or("", String::as_str);
-      let route = route_label(signal);
-      let status = signal.metadata.get("status").map_or("", String::as_str);
-      self
-        .http_requests_total
-        .with_label_values(&[method, route, status])
-        .inc();
-      // `duration_us` is present only when latency tracking is on; Prometheus wants seconds.
-      if let Some(d_us) = signal
-        .metadata
-        .get("duration_us")
-        .and_then(|s| s.parse::<u64>().ok())
-      {
-        self
-          .http_request_duration
-          .with_label_values(&[method, route, status])
-          .observe((d_us as f64) / 1_000_000.0);
-      }
+    fn on_request_started(&self, _method: &Method, _route: Option<&str>) {
+      self.requests.start();
     }
 
-    fn on_route_request_completed(&self, signal: &Signal) {
-      let method = signal.metadata.get("method").map_or("", String::as_str);
-      let route = route_label(signal);
-      let status = signal.metadata.get("status").map_or("", String::as_str);
-      self
-        .http_route_requests_total
-        .with_label_values(&[method, route, status])
-        .inc();
+    fn on_request_completed(&self, request: &Completed<'_>) {
+      self.requests.record(request);
+    }
+
+    fn on_stream_ended(&self, stream: &EndedStream<'_>) {
+      self.requests.record_stream(stream);
     }
 
     fn on_connection_opened(&self, signal: &Signal) {

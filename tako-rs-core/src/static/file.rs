@@ -54,17 +54,7 @@ impl ServeFile {
     if let Some(response) = response::method_error(&parts) {
       return response;
     }
-    #[cfg(not(feature = "compio"))]
-    let file = {
-      let path = self.path.clone();
-      tokio::task::spawn_blocking(move || OpenFile::open_blocking(&path))
-        .await
-        .ok()
-        .and_then(Result::ok)
-    };
-    #[cfg(feature = "compio")]
-    let file = OpenFile::open(&self.path).await.ok();
-    let Some(file) = file else {
+    let Some(file) = OpenFile::open_static(&self.path).await else {
       return StatusCode::NOT_FOUND.into_response();
     };
     response::serve(
@@ -75,7 +65,6 @@ impl ServeFile {
       self.cache_control.as_ref(),
       &parts,
     )
-    .await
     .unwrap_or_else(|error| {
       tracing::debug!(%error, "could not stream static file");
       StatusCode::INTERNAL_SERVER_ERROR.into_response()

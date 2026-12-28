@@ -15,7 +15,7 @@ use tako_rs_extractors::multipart::MultipartConfig;
 use tako_rs_extractors::multipart::TakoMultipart;
 use tako_rs_extractors::multipart::TakoTypedMultipart;
 
-type Form<'a> = TakoTypedMultipart<'a, serde_json::Value, InMemoryFile>;
+type Form = TakoTypedMultipart<serde_json::Value, InMemoryFile>;
 
 fn body(field_size: usize, count: usize) -> Vec<Bytes> {
   let mut parts = (0..count)

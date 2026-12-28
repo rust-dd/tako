@@ -1,0 +1,10 @@
+[package]
+name = "report-service"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+futures-util = { workspace = true }
+prost = { workspace = true }
+tako-rs = { workspace = true, features = ["grpc", "http2"] }
+tokio = { workspace = true }

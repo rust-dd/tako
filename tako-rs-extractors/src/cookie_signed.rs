@@ -27,7 +27,8 @@
 mod error;
 mod extract;
 mod jar;
-mod key;
+pub(crate) mod key;
+mod sign;
 
 pub use error::CookieSignedError;
 pub use jar::CookieSigned;

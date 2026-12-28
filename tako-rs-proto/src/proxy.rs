@@ -10,6 +10,7 @@ mod header;
 mod v1;
 mod v2;
 
+pub use header::ProxyFields;
 pub use header::ProxyHeader;
 pub use header::ProxyTlsInfo;
 pub use header::ProxyTlv;
@@ -17,10 +18,6 @@ pub use header::ProxyTransport;
 pub use header::ProxyVersion;
 
 /// What [`parse`] makes of the bytes a connection has sent so far.
-#[allow(
-  clippy::large_enum_variant,
-  reason = "a connection parses one header, and the caller moves it out at once"
-)]
 #[derive(Debug, Clone)]
 pub enum Parsed {
   /// At least `needed` more bytes are required; reading no more than that never takes bytes
@@ -61,6 +58,8 @@ pub enum Error {
   },
   /// A `PP2_TYPE_CRC32C` TLV whose checksum does not match the header.
   V2Checksum,
+  /// A v2 TLV, or an SSL sub-TLV, whose length runs past the end of what holds it.
+  V2Tlv,
 }
 
 impl fmt::Display for Error {
@@ -84,6 +83,7 @@ impl fmt::Display for Error {
         )
       }
       Self::V2Checksum => f.write_str("PROXY v2 CRC32C checksum mismatch"),
+      Self::V2Tlv => f.write_str("PROXY v2 TLV runs past the end of the header"),
     }
   }
 }

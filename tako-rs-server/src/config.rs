@@ -2,13 +2,15 @@
 
 use std::time::Duration;
 
+mod unused;
 mod validation;
+pub(crate) use unused::Spoken;
 pub use validation::ServerConfigError;
 
-/// QUIC congestion controller for HTTP/3, from `quinn::congestion` without a quinn dependency.
+/// QUIC congestion controller of HTTP/3 and raw QUIC connections.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum H3Congestion {
-  /// CUBIC — quinn's default and the most widely deployed.
+  /// CUBIC — the default and the most widely deployed.
   #[default]
   Cubic,
   /// `NewReno` — older, conservative.
@@ -22,9 +24,15 @@ pub enum H3Congestion {
 pub struct ServerConfig {
   /// How long shutdown waits for in-flight connections before aborting them, 30 s by default.
   pub drain_timeout: Duration,
-  /// Idle deadline of HTTP/1.1 and HTTP/2 connections with no request in flight, partial heads
-  /// included: they close after 1 to 1.5 times this (30 s; `None` or zero disables it).
+  /// How long the server still accepts connections after Ctrl+C or SIGTERM, so that load
+  /// balancers see it fail its health checks first. A second signal ends the wait.
+  pub shutdown_delay: Duration,
+  /// How long an HTTP/1.1 or HTTP/2 connection may have no request in flight and take no response
+  /// bytes; it closes after 1 to 1.5 times this (30 s; `None` or zero disables it).
   pub header_read_timeout: Option<Duration>,
+  /// How long an HTTP/1.1 request goes on without a response byte once its client closed its
+  /// side, 30 s by default; `None` waits forever, zero drops the request at once.
+  pub half_close_timeout: Option<Duration>,
   /// HTTP/1 keep-alive (default `true`).
   pub keep_alive: bool,
 
@@ -34,16 +42,29 @@ pub struct ServerConfig {
   pub h2_max_header_list_size: u32,
   /// HTTP/2 send-buffer cap per stream (bytes).
   pub h2_max_send_buf_size: usize,
-  /// HTTP/2 keep-alive ping interval. `None` or zero disables.
+  /// HTTP/2 keep-alive PING interval; a client silent from one PING to the next loses its
+  /// connection. `None` or zero disables.
   pub h2_keep_alive_interval: Option<Duration>,
-  /// HTTP/3 cap on concurrent client-initiated bidirectional streams. Maps to
-  /// `quinn::TransportConfig::max_concurrent_bidi_streams`.
+  /// HTTP/2 response bytes waiting for a window or a socket, process-wide, past which a stalled
+  /// connection's new streams get `REFUSED_STREAM` before their handler (64 MiB; `None` disables).
+  pub h2_max_stalled_bytes: Option<usize>,
+  /// Cap on concurrent client-initiated bidirectional QUIC streams: HTTP/3 requests and
+  /// WebTransport streams.
   pub h3_max_concurrent_bidi_streams: u32,
-  /// HTTP/3 cap on concurrent client-initiated unidirectional streams. Maps to
-  /// `quinn::TransportConfig::max_concurrent_uni_streams`.
+  /// Cap on concurrent client-initiated unidirectional QUIC streams; HTTP/3 listeners allow at
+  /// least 3, for the client's control and QPACK streams.
   pub h3_max_concurrent_uni_streams: u32,
-  /// HTTP/3 idle timeout without QUIC packets in either direction; `None` keeps quinn's default.
+  /// Idle timeout without QUIC packets in either direction, 30 s by default; zero disables it
+  /// and `None` also means 30 s.
   pub h3_max_idle_timeout: Option<Duration>,
+  /// Most bytes one QUIC connection holds until the client acknowledges them, 4 MiB by default:
+  /// 335 Mbit/s at 100 ms. It gets more than 64 KiB when it needs it and the memory budget allows.
+  pub h3_send_window: usize,
+  /// Most received bytes one QUIC connection holds until they are read, 8 MiB by default: 670
+  /// Mbit/s at 100 ms. It gets more than 64 KiB as `h3_send_window` does.
+  pub h3_receive_window: usize,
+  /// What one stream may take of `h3_receive_window`, 1 MiB by default: 84 Mbit/s at 100 ms.
+  pub h3_stream_receive_window: usize,
   /// HTTP/3 congestion controller, CUBIC by default.
   pub h3_congestion: H3Congestion,
   /// QUIC datagrams (RFC 9221) on HTTP/3 connections; always on with `webtransport`, whose
@@ -52,12 +73,15 @@ pub struct ServerConfig {
   /// Sends a QUIC Retry to every unvalidated client address, which stops spoofed-source
   /// amplification at the cost of one round-trip per new client.
   pub h3_use_retry: bool,
-  /// How long in-flight HTTP/3 streams may finish after a connection's GOAWAY; capped at
-  /// `drain_timeout`.
+  /// How long in-flight HTTP/3 streams may finish after a connection's GOAWAY, and a session's
+  /// streams after its WebTransport or raw QUIC handler returns; capped at `drain_timeout`.
   pub h3_goaway_grace: Duration,
+  /// `SO_RCVBUF` and `SO_SNDBUF` of HTTP/3 and raw QUIC sockets, 2 MiB by default; `None` keeps
+  /// the kernel's. Linux caps them at `net.core.rmem_max` and `wmem_max`, and the server warns.
+  pub h3_socket_buffer: Option<usize>,
   /// Cap on concurrent connections, `None` for none; an upgraded connection such as a WebSocket
   /// counts until its socket closes. Raw TCP, Unix and QUIC connections count until their
-  /// handler returns.
+  /// handler returns. Holds for each listener and, thread-per-core, for each worker.
   /// On raw UDP, caps active datagram handlers; excess datagrams are dropped without queuing.
   /// A configured limit must be positive and at most [`tokio::sync::Semaphore::MAX_PERMITS`].
   pub max_connections: Option<usize>,
@@ -75,19 +99,26 @@ impl Default for ServerConfig {
   fn default() -> Self {
     Self {
       drain_timeout: Duration::from_secs(30),
+      shutdown_delay: Duration::ZERO,
       header_read_timeout: Some(Duration::from_secs(30)),
+      half_close_timeout: Some(Duration::from_secs(30)),
       keep_alive: true,
       h2_max_concurrent_streams: 100,
       h2_max_header_list_size: 16 * 1024,
       h2_max_send_buf_size: 1024 * 1024,
       h2_keep_alive_interval: None,
+      h2_max_stalled_bytes: Some(64 << 20),
       h3_max_concurrent_bidi_streams: 100,
       h3_max_concurrent_uni_streams: 8,
       h3_max_idle_timeout: Some(Duration::from_secs(30)),
+      h3_send_window: 4 << 20,
+      h3_receive_window: 8 << 20,
+      h3_stream_receive_window: 1 << 20,
       h3_congestion: H3Congestion::default(),
       h3_enable_datagrams: false,
       h3_use_retry: false,
       h3_goaway_grace: Duration::from_secs(10),
+      h3_socket_buffer: Some(2 << 20),
       max_connections: None,
       proxy_read_timeout: Duration::from_secs(10),
       tls_handshake_timeout: Duration::from_secs(10),
@@ -126,14 +157,14 @@ impl AcceptBackoff {
     self.current = Duration::from_millis(5);
   }
 
-  /// Sleeps for the current backoff on Tokio's timer and doubles it up to the cap.
+  /// Sleeps for the current backoff on the caller's runtime and doubles it up to the cap.
   pub async fn sleep_and_grow(&mut self) {
     let d = self.current_and_grow();
-    tokio::time::sleep(d).await;
+    tako_rs_core::rt::sleep(d).await;
   }
 
-  /// Returns the current backoff and doubles it up to the cap, for loops that sleep on another
-  /// timer such as `compio::time::sleep`.
+  /// Returns the current backoff and doubles it up to the cap, for loops that sleep on a timer
+  /// of their own.
   pub fn current_and_grow(&mut self) -> Duration {
     let d = self.current;
     self.current = (self.current * 2).min(self.max);

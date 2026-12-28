@@ -20,6 +20,7 @@
 use std::convert::Infallible;
 
 use tako_rs_core::body::TakoBody;
+use tako_rs_core::extractors::Entries;
 use tako_rs_core::extractors::FromRequest;
 use tako_rs_core::extractors::Ready;
 use tako_rs_core::types::Request;
@@ -31,6 +32,7 @@ pub struct Bytes<'a>(pub &'a mut TakoBody);
 
 impl<'a> FromRequest<'a> for Bytes<'a> {
   type Error = Infallible;
+  const ENTRIES: Entries = Entries::NONE;
   const READY: Ready = Ready::Always;
 
   fn from_request(

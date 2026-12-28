@@ -46,7 +46,7 @@ stops accepting and drains open connections for up to `drain_timeout`.
 `thread_per_core(Backend::Tokio)` runs one current-thread Tokio runtime per
 worker, and `thread_per_core(Backend::Compio)` one Compio runtime, on
 `io_uring` (Linux), IOCP (Windows) or kqueue (macOS), with the `compio`
-feature. Each worker binds its own `SO_REUSEPORT` socket for every listener,
+feature. Many containers [refuse io_uring](#compio-in-a-container). Each worker binds its own `SO_REUSEPORT` socket for every listener,
 so the kernel spreads connections across workers, and a connection never
 leaves the worker that accepted it. This is the shape to start with.
 
@@ -54,7 +54,7 @@ leaves the worker that accepted it. This is the shape to start with.
 | --- | --- | --- |
 | `.workers(n)` | The number of logical CPUs | Leave cores to other processes on a shared machine, or match a container's CPU quota |
 | `.pin_to_core(true)` | Off | When the server has the machine to itself; worker N then stays on the Nth CPU the process may use, which keeps its caches warm |
-| `.balance_connections(false)` | On, Tokio only | Rarely; balancing hands a new connection to the least busy worker when the kernel sends too many to one socket |
+| `.balance_connections(false)` | On | Rarely; balancing hands a new connection to the least busy worker when the kernel sends too many to one socket |
 | `.backlog(n)` | 1024 | Bursty accept rates; also raise `net.core.somaxconn` |
 
 `std::thread::available_parallelism` counts the CPUs the process may use, which
@@ -63,8 +63,7 @@ because a pinned worker cannot leave a core that another process keeps busy.
 
 Kernel load balancing with `SO_REUSEPORT` is meant for Linux. On macOS, where
 the kernel sends every connection to one socket, workers still share the load
-through `balance_connections` on both runtimes. Compio on Windows cannot move a
-socket to another worker, so run it with one worker there. See
+through `balance_connections` on both runtimes. See
 [Thread-per-core](/docs/v3/concepts/runtimes#thread-per-core) for how the model
 differs from the multi-threaded one.
 
@@ -123,24 +122,204 @@ fn main() -> Result<(), ServerError> {
 
 `trigger` stops accepting and starts the drain; `wait` blocks until every
 worker stopped and returns the first worker failure. Connections still open
-after `drain_timeout` are dropped. HTTP/2 connections get `GOAWAY` and finish
-their open streams; HTTP/1.1 connections finish the request in flight, and
-HTTP/3 streams get `h3_goaway_grace`. A worker that fails stops the whole
-server, so a supervisor such as systemd or Kubernetes can restart it.
+after `drain_timeout` are dropped, and handlers that
+[block their thread](/docs/v3/server#blocking-code-at-shutdown) are left behind
+five seconds later. A worker that fails stops the whole server, so a supervisor
+such as systemd or Kubernetes can restart it.
+
+What an open connection does depends on its protocol:
+
+- **HTTP/1.1** finishes the request in flight. A request that a client sends on
+  an idle connection just as the server closes it is lost, as with any server;
+  clients repeat it on a new connection if its method allows that.
+- **HTTP/2 and HTTP/3** ask the client with `GOAWAY` for no more requests. Those
+  it sent before it heard are still served, and then the open streams finish,
+  over HTTP/3 within `h3_goaway_grace`. An idle client, or one that is still
+  connecting over HTTP/3, has at most one second to hear of it.
 
 `start` returns only once every worker runs, so there is no separate readiness
 state: a server that `start` returned is ready. `ServerHandle::workers()`
 reports each worker as `Starting`, `Running`, `Stopped` or `Failed`.
 
+### Leaving a load balancer
+
+A load balancer keeps sending requests until it sees a health check fail, and
+Kubernetes sends SIGTERM while it is still taking the pod out of its services. A
+server that stops accepting at once refuses those requests. Let it fail its
+readiness check first and go on for a while:
+
+<RustExample path="examples/health/src/main.rs" />
+
+After SIGTERM, `/ready` answers `503` while every other request is served as
+before. Once `shutdown_delay` is over, the server stops accepting and drains.
+Event streams without an end should
+[stop at that moment](/docs/v3/transports/sse#ending-at-shutdown), or they hold the
+drain until its timeout.
+
+- Make `shutdown_delay` longer than the load balancer takes to notice: its check
+  interval times the failures it needs. In Kubernetes, a few seconds are enough.
+- Keep `shutdown_delay` and `drain_timeout` together at least five seconds below
+  the pod's `terminationGracePeriodSeconds`.
+- Point the liveness probe at `/live`, which checks nothing but the server. A
+  liveness probe that asks a database has every instance restarted when the
+  database is down. Readiness probes may ask it.
+- A worker failure and `trigger` run the hook too, but do not wait.
+- For gRPC, call [`HealthRegistry::shutdown`](/docs/v3/transports/grpc#health-checks)
+  in the hook.
+
 ## Containers and systemd
 
 - Run one server process per container and let the orchestrator restart it.
-  Kubernetes sends SIGTERM before killing a pod; keep `drain_timeout` below the
-  pod's `terminationGracePeriodSeconds`.
+  Kubernetes sends SIGTERM before killing a pod; see
+  [Leaving a load balancer](#leaving-a-load-balancer).
 - Set `.workers(n)` to the CPU limit when the runtime reports more CPUs than
   the container may use.
 - Under systemd, `Restart=on-failure` restarts a server whose worker failed, and
   `KillSignal=SIGTERM` (the default) triggers the drain.
+
+### Compio in a container
+
+Docker's default seccomp profile refuses io_uring, and so do some hosts, for
+example with the `kernel.io_uring_disabled` setting. A Compio server then fails to
+start and says so. Two ways out:
+
+- Let Compio fall back to epoll. Add it to your own dependencies with its `polling`
+  feature, in the version that tako uses:
+
+  ```toml
+  [dependencies]
+  compio = { version = "0.19", features = ["polling"] }
+  ```
+
+  The server still takes io_uring wherever it may, and logs a line at start where it
+  may not.
+- Run the container with a seccomp profile that allows `io_uring_setup`,
+  `io_uring_enter` and `io_uring_register`. Docker blocks them because kernel bugs in
+  io_uring have let programs out of their container, so weigh that first.
+
+A server on `Backend::Tokio` needs neither.
+
+Since Linux 6.14 io_uring also needs locked memory, about 100 KiB for each worker,
+and the limit holds for all processes of a user together. The usual 8 MiB is enough
+for about 75 workers. If a server fails to start with "Cannot allocate memory",
+raise the limit with `ulimit -l`, `LimitMEMLOCK=` in systemd or
+`--ulimit memlock=-1` for Docker, or start fewer workers.
+
+### Open files
+
+Each HTTP/1.1, HTTP/2 or raw TCP connection takes one file of the process, and so
+does each file it is sending. Many Linux systems allow 1,024 by default. At the limit
+the server keeps running, but new connections wait until others close, with a
+warning in the log. Raise the limit with `LimitNOFILE=` in a systemd unit,
+`--ulimit nofile=` in Docker, or `ulimit -n` in a shell.
+
+On Linux, the server also warns at start when `max_connections` allows more
+connections in all than the process may have files.
+
+### Memory budget
+
+Unfinished request bodies, WebSocket messages and the buffers of QUIC connections
+share a memory budget, so many clients that each send a little and then stall
+cannot fill the server. It is on by default and holds 25% of the memory the
+process may use: the cgroup limit of the container, or the machine's memory
+without one. On systems other than Linux that memory is taken as 4 GiB.
+
+`TAKO_MEMORY_BUDGET` changes it without a rebuild:
+
+| Value | Budget |
+| --- | --- |
+| `25%` | That share of the memory the process may use |
+| `512MiB`, `2Gi`, `500MB` | That size |
+| `536870912` | That many bytes |
+| `off` | No budget |
+
+A value it cannot read fails the start of the server. Code comes before the
+variable: `MemoryPool::process().resize(bytes)` changes the size at run time, and
+`router.memory_budget(..)` gives a router another budget altogether.
+
+The budget counts the bytes received. The buffers behind an HTTP/1.1 body usually
+take up to 20% more, and about twice as much for a chunked body cut to waste
+them.
+
+HTTP/3, WebTransport and raw QUIC connections count with the
+[windows](/docs/v3/transports/http3#flow-control-windows) they have beyond the
+first 64 KiB each way, whether the client fills them or not. Together these take
+at most half of the budget, so the other half stays free for bodies. When that
+half is used up, connections keep the windows they have, and new ones stay at
+64 KiB: they are slower over long distances, but nothing is refused.
+
+Some memory is not counted, so leave room for it besides the budget:
+[what each connection can hold](#planning-for-overload) in request heads, in
+bodies that no handler reads, and in responses that its client does not take.
+
+Each process has a budget of its own. When several share one machine or
+container, set the variable so that their budgets fit together.
+
+A refused body gets `503` with `Retry-After: 1` at once, so a load balancer that
+retries on 503 sends the request to another instance. An instance can also step
+out of rotation before it has to refuse:
+
+```rust
+use tako::StatusCode;
+use tako::budget::MemoryPool;
+use tako::router::Router;
+
+fn main() {
+  let mut router = Router::new();
+  router.get("/ready", || async {
+    let pool = MemoryPool::process();
+    if pool.held() < pool.limit() / 4 * 3 {
+      StatusCode::OK
+    } else {
+      StatusCode::SERVICE_UNAVAILABLE
+    }
+  });
+}
+```
+
+`held()`, `limit()` and `refused()` also make good gauges. `held()` includes the
+windows of QUIC connections, and `refused()` does not count a window that could
+not grow. For a policy of your own, such as a share for each tenant, implement
+`tako::budget::Budget`; its
+[documentation](https://docs.rs/tako-rs/latest/tako/budget/trait.Budget.html)
+shows one that draws on the process pool. It decides about bodies and messages;
+QUIC windows always count in the process pool. The body limits and the pace that
+clients must keep are described under
+[Body extractors](/docs/v3/extractors/body#memory-budget).
+
+### Planning for overload
+
+Past a limit, a client waits, gets an answer it can act on, or is refused before any
+handler runs:
+
+| Limit | Past it |
+| --- | --- |
+| `max_connections` | A TCP connection waits in the kernel's queue until another one closes; a QUIC connection is refused |
+| `h2_max_concurrent_streams` | The request is refused with `REFUSED_STREAM`, which is safe to retry |
+| `h3_max_concurrent_bidi_streams` | The client waits until a request has ended |
+| Request head: 64 KiB and 100 fields over HTTP/1.1, `h2_max_header_list_size`, 16 KiB over HTTP/3 | `431` |
+| [`body_limit`](/docs/v3/extractors/body#buffering-limits) | `413` |
+| [Memory budget](#memory-budget) | `503` with `Retry-After`, or `413` when a retry cannot help |
+| [`body_pace`](/docs/v3/extractors/body#memory-budget) | `408` |
+| Body bytes that no handler has read | The client waits until the handler reads |
+| `Router::timeout` | `504` |
+| [`h2_max_stalled_bytes`](/docs/v3/transports/http#peers-that-stop-reading) | New requests of the connections that stopped reading are refused with `REFUSED_STREAM` |
+
+This is the most that one connection holds outside the memory budget, with the default
+limits and a client that does its worst:
+
+| Connection | Request heads | Bodies no handler reads | Responses not taken |
+| --- | --- | --- | --- |
+| HTTP/1.1, one request at a time | 64 KiB | 330 KiB | 330 KiB |
+| HTTP/2, 100 requests | 1.7 MiB | 1 MiB | 400 KiB |
+| HTTP/3, 100 requests | 1.7 MiB | 2.6 MiB | 128 KiB |
+
+A streamed response also holds the piece it waits to send, and a handler what it has
+allocated itself. An HTTP/2 connection can therefore reach about 3 MiB, and
+10,000 of them 30 GiB. Set `max_connections` to what the machine can hold in that
+case, or allow fewer requests per connection. Ordinary clients take a small part of
+it: an idle connection holds 7 KiB over HTTP/1.1, 10 KiB over HTTP/2 and 30 KiB over
+HTTP/3, and TLS adds its own to the first two.
 
 ### Socket activation
 
@@ -180,8 +359,9 @@ WantedBy=sockets.target
 ```
 
 Every worker accepts from the inherited socket. `unix_listener(i)` takes an
-inherited Unix socket the same way. HTTP/3, QUIC and UDP listeners bind their
-own address; see [Socket activation](/docs/v3/server#socket-activation).
+inherited Unix socket the same way, and `udp_socket(i)` a UDP socket for an `H3`,
+`Quic` or `Udp` listener; one worker serves an inherited HTTP/3 or QUIC socket.
+See [Socket activation](/docs/v3/server#socket-activation).
 
 ## Behind a load balancer
 
@@ -210,6 +390,28 @@ fn main() -> Result<(), ServerError> {
     .serve(Router::new())
 }
 ```
+
+### HTTP/3 with several processes
+
+A QUIC client keeps its connection when its address changes, and the packets that
+follow must reach the process that has the connection. Within one process tako
+[sees to that](/docs/v3/transports/http3#clients-that-change-address); between
+processes and machines it cannot.
+
+- **Behind a load balancer** that picks a server by address, a client whose
+  address changes reaches another server, and its connection ends after the idle
+  timeout. Browsers then connect again. tako's connection IDs do not carry a
+  server number that a load balancer could read.
+- **On one port**, a new server can start beside the old one on Linux when both
+  have several workers, as they bind with `SO_REUSEPORT`. New connections go to
+  either server until the old one stops, and connections of the old one stay with
+  it while it drains.
+- **From the second such restart on**, about half of the old server's connections
+  are lost when the new one starts. The socket filter is what keeps them, and the
+  kernel has one for each port: a server that started beside another runs without
+  it. The same goes for a sandbox that forbids the filter. To restart often without
+  losing connections, let the old server finish first or give the new one another
+  address behind a load balancer.
 
 ## Router ownership
 

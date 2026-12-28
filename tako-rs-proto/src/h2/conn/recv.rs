@@ -4,10 +4,13 @@ use bytes::BytesMut;
 use super::Block;
 use super::Connection;
 use super::Event;
+use super::LEAVE;
+use super::Leaving;
 use super::Phase;
+use super::pool::take_streams;
 use super::stream::Recv;
 use super::stream::Stream;
-use crate::fields;
+use crate::fields::Section;
 use crate::h2::Reason;
 use crate::h2::frame;
 use crate::h2::frame::Data;
@@ -47,6 +50,8 @@ impl Connection {
       Frame::Ping { ack: true, payload } => {
         if self.ping == Some(payload) {
           self.ping = None;
+        } else if payload == LEAVE && self.leaving == Leaving::Told {
+          self.leaving = Leaving::Heard;
         }
         Ok(())
       }
@@ -129,12 +134,7 @@ impl Connection {
     }
     if discarding {
       self.unreleased += data.flow_len;
-      if stream.recv != Recv::Closed && stream.recv_window <= 0 {
-        self.streams.remove(&id);
-        self.send_reset(id, Reason::NO_ERROR);
-      } else {
-        self.finish_if_done(id);
-      }
+      self.finish_if_done(id);
       return Ok(());
     }
     let padding = data.flow_len as usize - data.payload.len();
@@ -190,8 +190,15 @@ impl Connection {
     let Some(block) = self.block.as_mut() else {
       return Err(Reason::PROTOCOL_ERROR);
     };
-    if block.buf.len() + fragment.len() > limit {
+    let needed = block.buf.len() + fragment.len();
+    if needed > limit {
       return Err(Reason::ENHANCE_YOUR_CALM);
+    }
+    if block.buf.capacity() < needed {
+      // Doubling, but never past the limit, as a flood of fragments fills every block to it.
+      let mut grown = BytesMut::with_capacity((block.buf.capacity() * 2).clamp(needed, limit));
+      grown.extend_from_slice(&block.buf);
+      block.buf = grown;
     }
     block.buf.extend_from_slice(fragment);
     if !end_headers {
@@ -215,27 +222,25 @@ impl Connection {
     end_stream: bool,
     events: &mut Vec<Event>,
   ) -> Result<(), Reason> {
-    let mut fields = self.field_list();
+    let mut section = Section::default();
     let fits = self
       .decoder
-      .decode(block, &mut fields)
+      .decode(block, &mut section)
       .map_err(|_| Reason::COMPRESSION_ERROR)?;
     if let Some(stream) = self.streams.get_mut(&id) {
       let complete = stream
         .expected_len
         .is_none_or(|expected| expected == stream.received);
-      let reason = if stream.recv == Recv::Closed {
-        Some(Reason::STREAM_CLOSED)
-      } else if !end_stream || !complete || fields::trailers(&fields).is_err() {
-        Some(Reason::PROTOCOL_ERROR)
-      } else if !fits {
-        Some(Reason::ENHANCE_YOUR_CALM)
-      } else {
-        None
+      let trailers = match section.into_trailers() {
+        _ if stream.recv == Recv::Closed => Err(Reason::STREAM_CLOSED),
+        Ok(_) if end_stream && complete && !fits => Err(Reason::ENHANCE_YOUR_CALM),
+        Ok(fields) if end_stream && complete => Ok(fields),
+        _ => Err(Reason::PROTOCOL_ERROR),
       };
-      if let Some(reason) = reason {
-        return self.reset_stream(id, reason, events);
-      }
+      let fields = match trailers {
+        Ok(fields) => fields,
+        Err(reason) => return self.reset_stream(id, reason, events),
+      };
       let discarding = stream.recv == Recv::Discarding;
       stream.recv = Recv::Closed;
       if discarding {
@@ -252,7 +257,7 @@ impl Connection {
     if id != self.last_stream_id || self.recent_resets.contains(id) {
       return Ok(());
     }
-    if self.going_away.is_some_and(|last| id > last) {
+    if matches!(self.leaving, Leaving::Past(last) if id > last) {
       return Ok(());
     }
     if self.streams.len() >= self.config.max_concurrent_streams as usize {
@@ -263,8 +268,7 @@ impl Connection {
       self.reject(id, 431, end_stream);
       return Ok(());
     }
-    let Ok((head, expected_len)) = fields::request(fields, self.config.enable_connect_protocol)
-    else {
+    let Ok((head, expected_len)) = section.into_request(self.config.enable_connect_protocol) else {
       return self.stream_error(id, Reason::PROTOCOL_ERROR);
     };
     if end_stream && expected_len.is_some_and(|len| len > 0) {
@@ -276,6 +280,9 @@ impl Connection {
     );
     stream.expected_len = expected_len;
     stream.recv = if end_stream { Recv::Closed } else { Recv::Open };
+    if self.streams.capacity() == 0 {
+      self.streams = take_streams();
+    }
     self.streams.insert(id, stream);
     events.push(Event::Request {
       stream_id: id,
@@ -290,7 +297,7 @@ impl Connection {
       return Err(Reason::PROTOCOL_ERROR);
     }
     self.peer_resets.insert(id);
-    if let Some(stream) = self.streams.remove(&id) {
+    if let Some(stream) = self.remove_stream(id) {
       if stream.send_open || !stream.pending.is_empty() {
         self.count_reset()?;
       }
@@ -335,7 +342,7 @@ impl Connection {
       if self.send_window > i64::from(MAX_WINDOW_SIZE) {
         return Err(Reason::FLOW_CONTROL_ERROR);
       }
-      self.flush();
+      self.flush_credit();
       return Ok(());
     }
     if id > self.last_stream_id {
@@ -352,7 +359,7 @@ impl Connection {
       stream.ready = true;
       self.ready.push_back(id);
     }
-    self.flush();
+    self.flush_credit();
     Ok(())
   }
 
@@ -363,7 +370,7 @@ impl Connection {
     reason: Reason,
     events: &mut Vec<Event>,
   ) -> Result<(), Reason> {
-    if self.streams.remove(&id).is_some() {
+    if self.remove_stream(id).is_some() {
       events.push(Event::Reset {
         stream_id: id,
         reason,
@@ -404,7 +411,7 @@ impl Connection {
   fn block_limit(&self) -> usize {
     (self.config.max_header_list_size as usize)
       .saturating_mul(2)
-      .max(64 << 10)
+      .max(16 << 10)
   }
 
   /// Streams whose own window opened through a SETTINGS change rejoin the send queue.
@@ -415,6 +422,6 @@ impl Connection {
         self.ready.push_back(id);
       }
     }
-    self.flush();
+    self.flush_credit();
   }
 }

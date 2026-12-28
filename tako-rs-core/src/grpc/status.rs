@@ -1,8 +1,14 @@
 use http::HeaderMap;
+use http::HeaderName;
+use http::HeaderValue;
+use prost::Message;
+use prost_types::Any;
 
-use crate::body::TakoBody;
+use super::metadata;
 use crate::responder::Responder;
 use crate::types::Response;
+
+pub(super) const GRPC_CONTENT_TYPE: HeaderValue = HeaderValue::from_static("application/grpc");
 
 /// gRPC status codes, see <https://grpc.github.io/grpc/core/md_doc_statuscodes.html>.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -29,11 +35,11 @@ pub enum GrpcStatusCode {
 
 impl GrpcStatusCode {
   /// The decimal `grpc-status` value, without formatting or allocating.
-  fn header_value(self) -> http::HeaderValue {
+  fn header_value(self) -> HeaderValue {
     const CODES: [&str; 17] = [
       "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16",
     ];
-    http::HeaderValue::from_static(CODES[self as usize])
+    HeaderValue::from_static(CODES[self as usize])
   }
 }
 
@@ -62,31 +68,35 @@ fn hex_upper(n: u8) -> char {
   }
 }
 
-const GRPC_STATUS: http::HeaderName = http::HeaderName::from_static("grpc-status");
-const GRPC_MESSAGE: http::HeaderName = http::HeaderName::from_static("grpc-message");
+const GRPC_STATUS: HeaderName = HeaderName::from_static("grpc-status");
+const GRPC_MESSAGE: HeaderName = HeaderName::from_static("grpc-message");
+const GRPC_STATUS_DETAILS: HeaderName = HeaderName::from_static("grpc-status-details-bin");
 
-pub(crate) fn build_grpc_error_response(status: GrpcStatusCode, message: &str) -> Response {
-  let mut resp = Response::new(TakoBody::empty());
-  resp.headers_mut().insert(
-    http::header::CONTENT_TYPE,
-    http::HeaderValue::from_static("application/grpc"),
-  );
-  resp
-    .headers_mut()
-    .insert(GRPC_STATUS, status.header_value());
-  if !message.is_empty()
-    && let Ok(val) = http::HeaderValue::from_str(&percent_encode_grpc_message(message))
-  {
-    resp.headers_mut().insert(GRPC_MESSAGE, val);
-  }
-  resp
-}
-
-/// A `grpc-status` code and optional `grpc-message`, sent as trailers.
+/// How a call ends: a `grpc-status` code with an optional `grpc-message`, error details and
+/// trailing metadata.
 #[derive(Debug, Clone)]
 pub struct GrpcStatus {
   pub code: GrpcStatusCode,
   pub message: Option<String>,
+  /// Boxed to keep a stream's `Result<T, GrpcStatus>` small.
+  extras: Option<Box<Extras>>,
+}
+
+#[derive(Debug, Clone, Default)]
+struct Extras {
+  details: Vec<Any>,
+  trailers: HeaderMap,
+}
+
+/// `google.rpc.Status`, the content of `grpc-status-details-bin`.
+#[derive(Clone, PartialEq, Message)]
+struct RpcStatus {
+  #[prost(int32, tag = "1")]
+  code: i32,
+  #[prost(string, tag = "2")]
+  message: String,
+  #[prost(message, repeated, tag = "3")]
+  details: Vec<Any>,
 }
 
 impl GrpcStatus {
@@ -94,6 +104,7 @@ impl GrpcStatus {
     Self {
       code: GrpcStatusCode::Ok,
       message: None,
+      extras: None,
     }
   }
 
@@ -101,28 +112,77 @@ impl GrpcStatus {
     Self {
       code,
       message: Some(message.into()),
+      extras: None,
     }
+  }
+
+  /// Adds a message that says more about the error, such as a `google.rpc.BadRequest`.
+  /// `type_name` is its full Protobuf name. Clients read it from `grpc-status-details-bin`.
+  pub fn with_detail(mut self, type_name: &str, detail: &impl Message) -> Self {
+    self.extras().details.push(Any {
+      type_url: format!("type.googleapis.com/{type_name}"),
+      value: detail.encode_to_vec(),
+    });
+    self
+  }
+
+  /// Trailing metadata, sent with the status. Names the protocol sets itself are left out.
+  pub fn with_trailers(mut self, trailers: HeaderMap) -> Self {
+    self.extras().trailers = metadata::custom(trailers);
+    self
   }
 
   pub(crate) fn deadline_exceeded() -> Self {
     Self::error(GrpcStatusCode::DeadlineExceeded, "deadline exceeded")
   }
 
-  pub(crate) fn write_trailers(&self) -> HeaderMap {
-    let mut t = HeaderMap::new();
-    t.insert(GRPC_STATUS, self.code.header_value());
-    if let Some(msg) = self.message.as_deref()
-      && let Ok(v) = http::HeaderValue::from_str(&percent_encode_grpc_message(msg))
+  /// For a request in a compression the server cannot read: names the ones it can.
+  pub(super) fn accepting_identity(mut self) -> Self {
+    let name = HeaderName::from_static("grpc-accept-encoding");
+    (self.extras().trailers).insert(name, HeaderValue::from_static("identity"));
+    self
+  }
+
+  fn extras(&mut self) -> &mut Extras {
+    self.extras.get_or_insert_default()
+  }
+
+  pub(crate) fn into_trailers(self) -> HeaderMap {
+    let mut trailers = crate::recycle::take_headers();
+    self.write(&mut trailers);
+    trailers
+  }
+
+  fn write(self, headers: &mut HeaderMap) {
+    headers.insert(GRPC_STATUS, self.code.header_value());
+    if let Some(message) = self.message.as_deref()
+      && !message.is_empty()
+      && let Ok(value) = HeaderValue::from_str(&percent_encode_grpc_message(message))
     {
-      t.insert(GRPC_MESSAGE, v);
+      headers.insert(GRPC_MESSAGE, value);
     }
-    t
+    if let Some(extras) = self.extras {
+      metadata::append(headers, extras.trailers);
+      if !extras.details.is_empty() {
+        let status = RpcStatus {
+          code: self.code as i32,
+          message: self.message.unwrap_or_default(),
+          details: extras.details,
+        };
+        let value = metadata::encode_bin(status.encode_to_vec());
+        headers.insert(GRPC_STATUS_DETAILS, value);
+      }
+    }
   }
 }
 
 /// Ends the call before any message, e.g. from `Result<GrpcServerStream<..>, GrpcStatus>`.
 impl Responder for GrpcStatus {
   fn into_response(self) -> Response {
-    build_grpc_error_response(self.code, self.message.as_deref().unwrap_or(""))
+    let mut response = ().into_response();
+    let headers = response.headers_mut();
+    headers.insert(http::header::CONTENT_TYPE, GRPC_CONTENT_TYPE);
+    self.write(headers);
+    response
   }
 }

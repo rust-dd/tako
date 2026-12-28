@@ -1,4 +1,4 @@
-//! `application/x-www-form-urlencoded` bodies deserialized with `serde_urlencoded`.
+//! `application/x-www-form-urlencoded` bodies as a type that implements `Deserialize`.
 //!
 //! # Examples
 //!
@@ -27,6 +27,8 @@ use tako_rs_core::extractors::body::collect_body;
 use tako_rs_core::responder::Responder;
 use tako_rs_core::types::Request;
 
+use crate::urlencoded;
+
 /// A form body as `T`; the route's body limit applies.
 ///
 /// # Examples
@@ -49,6 +51,8 @@ use tako_rs_core::types::Request;
 /// ```
 #[doc(alias = "form")]
 pub struct Form<T>(pub T);
+
+tako_rs_core::validate_inner!(Form<T>, 0);
 
 /// Rejection of [`Form`]; a body read error keeps its own status, everything else is 400.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -76,7 +80,14 @@ impl std::fmt::Display for FormError {
   }
 }
 
-impl std::error::Error for FormError {}
+impl std::error::Error for FormError {
+  fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+    match self {
+      Self::BodyReadError(error) => Some(error),
+      _ => None,
+    }
+  }
+}
 
 impl Responder for FormError {
   /// # Examples
@@ -101,9 +112,7 @@ impl Responder for FormError {
         "Invalid content type; expected application/x-www-form-urlencoded",
       )
         .into_response(),
-      FormError::BodyReadError(err) => {
-        (err.status(), format!("Failed to read request body: {err}")).into_response()
-      }
+      FormError::BodyReadError(err) => err.respond(format!("Failed to read request body: {err}")),
       FormError::InvalidUtf8 => (
         StatusCode::BAD_REQUEST,
         "Request body contains invalid UTF-8",
@@ -143,7 +152,7 @@ where
 
       let body_bytes = collect_body(req).await.map_err(FormError::BodyReadError)?;
       let body_str = std::str::from_utf8(&body_bytes).map_err(|_| FormError::InvalidUtf8)?;
-      let form_data = serde_urlencoded::from_str::<T>(body_str)
+      let form_data = urlencoded::from_str::<T>(body_str)
         .map_err(|e| FormError::DeserializationError(e.to_string()))?;
 
       Ok(Form(form_data))

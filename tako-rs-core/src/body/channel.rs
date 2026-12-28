@@ -67,19 +67,17 @@ pub(crate) fn channel() -> (BodySender, Receiver) {
 impl BodySender {
   pub fn send(&self, data: Bytes) {
     let mut state = self.shared.lock();
-    if state.abandoned {
-      state.consumed += data.len();
-      return;
-    }
-    if data.len() < COALESCE {
-      // Whole blocks, so pieces trickling in one at a time share an allocation.
-      if state.tail.capacity() - state.tail.len() < data.len() {
-        state.tail.reserve(COALESCE);
-      }
-      state.tail.extend_from_slice(&data);
-    } else {
-      state.flush_tail();
+    if !state.absorb(&data) {
       state.chunks.push_back(data);
+    }
+    wake(&mut state.reader);
+  }
+
+  /// [`send`](Self::send) for bytes in a buffer the body must not pin: copies them once.
+  pub fn send_copy(&self, data: &[u8]) {
+    let mut state = self.shared.lock();
+    if !state.absorb(data) {
+      state.chunks.push_back(Bytes::copy_from_slice(data));
     }
     wake(&mut state.reader);
   }
@@ -103,6 +101,14 @@ impl BodySender {
       state.connection = Some(waker.clone());
     }
     std::mem::take(&mut state.consumed)
+  }
+
+  /// Bytes not yet returned to flow control, read or not, for a stream that will not report
+  /// them any more.
+  pub fn take_outstanding(&self) -> usize {
+    let mut state = self.shared.lock();
+    let unread = state.tail.len() + state.chunks.iter().map(Bytes::len).sum::<usize>();
+    std::mem::take(&mut state.consumed) + unread
   }
 
   /// The handler dropped the body without reading it to the end.
@@ -177,6 +183,25 @@ impl Drop for Receiver {
 }
 
 impl State {
+  /// Copies a short piece into the tail, or drops any whose reader is gone. `false` leaves the
+  /// piece to be queued as a chunk, behind the tail.
+  fn absorb(&mut self, data: &[u8]) -> bool {
+    if self.abandoned {
+      self.consumed += data.len();
+      return true;
+    }
+    if data.len() >= COALESCE {
+      self.flush_tail();
+      return false;
+    }
+    // Whole blocks, so pieces trickling in one at a time share an allocation.
+    if self.tail.capacity() - self.tail.len() < data.len() {
+      self.tail.reserve(COALESCE);
+    }
+    self.tail.extend_from_slice(data);
+    true
+  }
+
   fn flush_tail(&mut self) {
     if !self.tail.is_empty() {
       let piece = self.tail.split().freeze();

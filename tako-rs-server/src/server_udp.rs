@@ -1,29 +1,19 @@
-//! Raw UDP loops that hand each datagram to a `Udp` listener's handler, on Tokio or compio.
+//! Raw UDP loops that hand each datagram to a `Udp` listener's handler, one per runtime.
 
 use std::future::Future;
-use std::net::SocketAddr;
-use std::pin::Pin;
 use std::sync::Arc;
 
-#[cfg(feature = "compio")]
-use futures_util::FutureExt;
-#[cfg(feature = "compio")]
-use futures_util::StreamExt;
-
 use crate::ServerConfig;
+use crate::server::handler::UdpHandler;
 
-#[cfg(not(feature = "compio"))]
-pub(crate) async fn run_socket<F, S>(
+/// Runs a task per datagram; a thread-per-core worker's stay on its `LocalSet`.
+pub(crate) async fn run_socket<S>(
   socket: tokio::net::UdpSocket,
-  handler: F,
+  handler: UdpHandler<crate::Tokio>,
   signal: S,
   config: ServerConfig,
 ) -> std::io::Result<()>
 where
-  F: Fn(Vec<u8>, SocketAddr, Arc<tokio::net::UdpSocket>) -> Pin<Box<dyn Future<Output = ()> + Send>>
-    + Send
-    + Sync
-    + 'static,
   S: Future<Output = ()> + Send + 'static,
 {
   config.validate()?;
@@ -41,7 +31,6 @@ where
   )
   .await;
 
-  let handler = Arc::new(handler);
   let mut buf = vec![0u8; 65535];
   let mut backoff = config.accept_backoff;
 
@@ -77,12 +66,7 @@ where
         }
 
         let data = buf[..len].to_vec();
-        let socket = Arc::clone(&socket);
-        let handler = Arc::clone(&handler);
-
-        tasks.spawn(async move {
-          handler(data, peer, socket).await;
-        });
+        handler.spawn(&mut tasks, (data, peer, Arc::clone(&socket)), drop);
       }
     }
   }
@@ -93,6 +77,11 @@ where
   .await
   .is_err()
   {
+    tracing::warn!(
+      "{local}: drain timeout ({:?}) exceeded, dropping {} datagram handlers",
+      config.drain_timeout,
+      tasks.len()
+    );
     tasks.shutdown().await;
   }
 
@@ -107,19 +96,18 @@ where
 }
 
 #[cfg(feature = "compio")]
-pub(crate) async fn run_socket<F, S>(
+pub(crate) async fn run_socket_compio<S>(
   socket: compio::net::UdpSocket,
-  handler: F,
+  handler: UdpHandler<crate::Compio>,
   signal: S,
   config: ServerConfig,
 ) -> std::io::Result<()>
 where
-  F: Fn(Vec<u8>, SocketAddr, Arc<compio::net::UdpSocket>) -> Pin<Box<dyn Future<Output = ()>>>
-    + Send
-    + Sync
-    + 'static,
   S: Future<Output = ()> + 'static,
 {
+  use futures_util::FutureExt;
+  use futures_util::StreamExt;
+
   config.validate()?;
 
   // compio is thread-per-core; the Arc<UdpSocket> never crosses threads.
@@ -138,20 +126,20 @@ where
   )
   .await;
 
-  let handler = Arc::new(handler);
   let signal = std::pin::pin!(signal);
   let mut signal = signal;
   let mut backoff = config.accept_backoff;
+  let mut buf = Vec::with_capacity(65535);
 
   loop {
     while tasks.next().now_or_never().flatten().is_some() {}
 
-    let buf = vec![0u8; 65535];
-    let recv_fut = socket.recv_from(buf);
+    let recv_fut = socket.recv_from(std::mem::take(&mut buf));
     let recv_fut = std::pin::pin!(recv_fut);
 
     match futures_util::future::select(&mut signal, recv_fut).await {
-      futures_util::future::Either::Right((compio::BufResult(result, buf_out), _)) => {
+      futures_util::future::Either::Right((compio::BufResult(result, received), _)) => {
+        buf = received;
         let (len, peer) = match result {
           Ok(received) => {
             backoff.reset();
@@ -161,7 +149,7 @@ where
           Err(err) if socket.local_addr().is_err() => return Err(err),
           Err(err) => {
             tracing::warn!("UDP receive on {local} failed: {err}; backing off");
-            let sleep = std::pin::pin!(compio::time::sleep(backoff.current_and_grow()));
+            let sleep = std::pin::pin!(backoff.sleep_and_grow());
             match futures_util::future::select(sleep, &mut signal).await {
               futures_util::future::Either::Left(_) => continue,
               futures_util::future::Either::Right(_) => break,
@@ -174,13 +162,11 @@ where
           continue;
         }
 
-        let mut buf = buf_out;
-        buf.truncate(len);
+        let data = buf[..len].to_vec();
         let socket = Arc::clone(&socket);
-        let handler = Arc::clone(&handler);
-
+        let handler = handler.clone();
         tasks.push(compio::runtime::spawn(async move {
-          handler(buf, peer, socket).await;
+          handler.call_local((data, peer, socket)).await;
         }));
       }
       futures_util::future::Either::Left(_) => {
@@ -196,6 +182,11 @@ where
   .await
   .is_err()
   {
+    tracing::warn!(
+      "{local}: drain timeout ({:?}) exceeded, dropping {} datagram handlers",
+      config.drain_timeout,
+      tasks.len()
+    );
     for task in tasks {
       task.cancel().await;
     }

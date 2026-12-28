@@ -80,20 +80,28 @@ pub enum RangeError {
   ParseError,
 }
 
+impl RangeError {
+  fn message(&self) -> &'static str {
+    match self {
+      Self::InvalidFormat => "Invalid Range format. Expected: bytes=start-end[,start-end...]",
+      Self::ParseError => "Failed to parse numeric values from Range",
+    }
+  }
+}
+
+impl std::fmt::Display for RangeError {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    f.write_str(self.message())
+  }
+}
+
+impl std::error::Error for RangeError {}
+
 impl Responder for RangeError {
   fn into_response(self) -> crate::types::Response {
-    crate::responder::FrameworkGenerated::mark(match self {
-      RangeError::InvalidFormat => (
-        StatusCode::RANGE_NOT_SATISFIABLE,
-        "Invalid Range format. Expected: bytes=start-end[,start-end...]",
-      )
-        .into_response(),
-      RangeError::ParseError => (
-        StatusCode::RANGE_NOT_SATISFIABLE,
-        "Failed to parse numeric values from Range",
-      )
-        .into_response(),
-    })
+    crate::responder::FrameworkGenerated::mark(
+      (StatusCode::RANGE_NOT_SATISFIABLE, self.message()).into_response(),
+    )
   }
 }
 

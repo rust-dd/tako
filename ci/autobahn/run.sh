@@ -13,13 +13,8 @@ TARGET_DIR="${CARGO_TARGET_DIR:-${ROOT_DIR}/examples/target}"
 
 cd "${ROOT_DIR}"
 
-FEATURES=()
-if [[ "${EXAMPLE}" == *-compio ]]; then
-  FEATURES=(--features compio)
-fi
-
 echo "==> Building ${EXAMPLE} example (release)"
-cargo build --release --manifest-path examples/Cargo.toml -p "${EXAMPLE}" ${FEATURES[@]+"${FEATURES[@]}"}
+cargo build --release --manifest-path examples/Cargo.toml -p "${EXAMPLE}"
 
 echo "==> Starting ${EXAMPLE} on 127.0.0.1:9001"
 "${TARGET_DIR}/release/${EXAMPLE}" &

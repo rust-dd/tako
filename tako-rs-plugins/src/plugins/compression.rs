@@ -48,12 +48,15 @@ mod config;
 pub mod deflate_stream;
 mod encoder;
 mod encoding;
+mod fast;
+mod fields;
 mod frames;
 pub mod gzip_stream;
 mod negotiate;
 #[cfg(test)]
 mod negotiation_tests;
 mod plugin;
+mod stream;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]

@@ -7,12 +7,17 @@ use std::time::Duration;
 use super::IntoBoxFuture;
 use super::Mode;
 use super::Router;
+use crate::budget::Budget;
+use crate::budget::MemoryBudget;
+use crate::extractors::body::BodyLimit;
+use crate::extractors::body::BodyPace;
 use crate::handler::BoxHandler;
 use crate::handler::RouteHandler;
+use crate::middleware::Hook;
 use crate::middleware::Next;
+use crate::middleware::Step;
 use crate::middleware::Storable;
 use crate::responder::Responder;
-use crate::types::BoxMiddleware;
 use crate::types::Request;
 use crate::types::Response;
 
@@ -37,13 +42,26 @@ impl<M: Mode> Router<M> {
   /// Sets the aggregate body cap for buffered extractors, including unary gRPC,
   /// GraphQL and typed multipart (default: 2 MiB). Protocol-specific caps still apply.
   pub fn body_limit(&mut self, bytes: usize) -> &mut Self {
-    self.body_limit = Some(crate::extractors::body::BodyLimit(Some(bytes)));
+    self.buffering.limit = Some(BodyLimit(Some(bytes)));
     self
   }
 
   /// Disables the shared buffering cap; extractor-specific and streaming limits remain.
   pub fn disable_body_limit(&mut self) -> &mut Self {
-    self.body_limit = Some(crate::extractors::body::BodyLimit(None));
+    self.buffering.limit = Some(BodyLimit(None));
+    self
+  }
+
+  /// Puts `budget` in place of [`MemoryPool::process`](crate::budget::MemoryPool::process) for
+  /// the bodies and WebSocket messages of this router's routes.
+  pub fn memory_budget(&mut self, budget: impl Budget) -> &mut Self {
+    self.buffering.set_budget(MemoryBudget::new(budget));
+    self
+  }
+
+  /// Sets how slowly clients may send the bodies that extractors buffer.
+  pub fn body_pace(&mut self, pace: BodyPace) -> &mut Self {
+    self.buffering.pace = Some(pace);
     self
   }
 
@@ -98,16 +116,21 @@ impl<M: Mode> Router<M> {
     Fut: std::future::Future<Output = R> + IntoBoxFuture<M>,
     R: Responder + 'static,
   {
-    self.push_middleware(Arc::new(move |req, next| f(req, next).into_box()))
+    self.push_middleware(Step::closure(f))
   }
 
   /// Adds a named [`Middleware`](crate::middleware::Middleware), as [`Router::middleware`]
   /// adds a closure.
   pub fn wrap<W: Storable<M>>(&self, middleware: W) -> &Self {
-    self.push_middleware(middleware.into_boxed())
+    self.push_middleware(middleware.into_step())
   }
 
-  fn push_middleware(&self, mw: BoxMiddleware<M>) -> &Self {
+  /// Adds a [`Hook`], which runs in the order middleware does, without a boxed future.
+  pub fn hook<H: Hook<M>>(&self, hook: H) -> &Self {
+    self.push_middleware(Step::hook(hook))
+  }
+
+  fn push_middleware(&self, mw: Step<M>) -> &Self {
     // `rcu` retries on a concurrent update, so no registration is lost.
     self.middlewares.rcu(move |current| {
       let mut next = Vec::with_capacity(current.len() + 1);
@@ -169,8 +192,8 @@ impl<M: Mode> Router<M> {
     self
   }
 
-  /// Timeout for routes without their own [`Route::timeout`](crate::route::Route::timeout);
-  /// late requests get the [`Router::timeout_fallback`] or [`Router::timeout_status`].
+  /// Timeout for routes without their own [`Route::timeout`](crate::route::Route::timeout),
+  /// counted from a request's first wait; [`Router::timeout_status`] answers late ones.
   ///
   /// # Examples
   ///

@@ -6,7 +6,9 @@ use std::time::Duration;
 
 use super::Route;
 use crate::extractors::json::SimdJsonMode;
+use crate::middleware::Hook;
 use crate::middleware::Next;
+use crate::middleware::Step;
 use crate::middleware::Storable;
 #[cfg(feature = "plugins")]
 use crate::plugins::TakoPlugin;
@@ -14,10 +16,11 @@ use crate::responder::Responder;
 use crate::router::IntoBoxFuture;
 use crate::router::Mode;
 #[cfg(feature = "signals")]
+use crate::signals::Registration;
+#[cfg(feature = "signals")]
 use crate::signals::Signal;
 #[cfg(feature = "signals")]
 use crate::signals::SignalArbiter;
-use crate::types::BoxMiddleware;
 use crate::types::Request;
 
 impl<M: Mode> Route<M> {
@@ -28,16 +31,21 @@ impl<M: Mode> Route<M> {
     Fut: std::future::Future<Output = R> + IntoBoxFuture<M>,
     R: Responder + 'static,
   {
-    self.push_middleware(Arc::new(move |req, next| f(req, next).into_box()))
+    self.push_middleware(Step::closure(f))
   }
 
   /// Adds a named [`Middleware`](crate::middleware::Middleware), as [`Route::middleware`] adds
   /// a closure.
   pub fn wrap<W: Storable<M>>(&self, middleware: W) -> &Self {
-    self.push_middleware(middleware.into_boxed())
+    self.push_middleware(middleware.into_step())
   }
 
-  fn push_middleware(&self, mw: BoxMiddleware<M>) -> &Self {
+  /// Adds a [`Hook`], which runs in the order middleware does, without a boxed future.
+  pub fn hook<H: Hook<M>>(&self, hook: H) -> &Self {
+    self.push_middleware(Step::hook(hook))
+  }
+
+  fn push_middleware(&self, mw: Step<M>) -> &Self {
     // `rcu` retries on a concurrent update, so no registration is lost.
     self.middlewares.rcu(move |current| {
       let mut next = Vec::with_capacity(current.len() + 1);
@@ -87,25 +95,34 @@ impl<M: Mode> Route<M> {
     self
   }
 
-  /// Runs the plugins' `setup` once against a scratch router and prepends the middleware
-  /// they register.
+  /// Runs the plugins' `setup` once against a scratch router, prepends the middleware they
+  /// register and takes over their signal handlers.
   #[cfg(feature = "plugins")]
   pub(crate) fn setup_plugins_once(&self) -> Result<(), String> {
     self
       .plugins_initialized
       .get_or_init(|| {
-        let mini_router = crate::router::Router::<M>::empty();
+        let scratch = crate::router::Router::<M>::empty();
 
         let plugins = self.plugins.read();
         for plugin in plugins.iter() {
-          plugin.setup(&mini_router).map_err(|error| {
+          let setup = plugin.setup(&scratch).and_then(|()| {
+            anyhow::ensure!(
+              !scratch.observers.any() && !scratch.router_state.used(),
+              "it observes requests or adds state, so it needs `Router::plugin`"
+            );
+            Ok(())
+          });
+          setup.map_err(|error| {
             let message = format!("plugin {}: {error:#}", plugin.name());
             tracing::error!(error = %message, "route plugin initialization failed");
             message
           })?;
         }
 
-        let plugin_middlewares = mini_router.middlewares.load_full();
+        #[cfg(feature = "signals")]
+        self.signals.merge_from(&scratch.signals);
+        let plugin_middlewares = scratch.middlewares.load_full();
         if !plugin_middlewares.is_empty() {
           self.middlewares.rcu(|existing| {
             let mut merged = Vec::with_capacity(plugin_middlewares.len() + existing.len());
@@ -174,12 +191,12 @@ impl<M: Mode> Route<M> {
 
   #[cfg(feature = "signals")]
   /// Registers a handler for a named signal on this route's arbiter.
-  pub fn on_signal<F, Fut>(&self, id: impl Into<String>, handler: F)
+  pub fn on_signal<F, Fut>(&self, id: impl Into<String>, handler: F) -> Registration
   where
     F: Fn(Signal) -> Fut + Send + Sync + 'static,
     Fut: std::future::Future<Output = ()> + Send + 'static,
   {
-    self.signals.on(id, handler);
+    self.signals.on(id, handler)
   }
 
   #[cfg(feature = "signals")]

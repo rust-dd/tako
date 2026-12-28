@@ -7,12 +7,14 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 
 use http::Extensions;
-use http::HeaderMap;
 use http::request::Parts;
+pub use tako_rs_proto::recycle::recycle_headers;
+pub use tako_rs_proto::recycle::take_headers;
 
 use crate::conn_info::ConnInfo;
 use crate::extractors::body::BodyLimit;
 use crate::extractors::params::PathParams;
+use crate::router_state;
 use crate::router_state::MatchedPath;
 use crate::router_state::OriginalUriMarker;
 use crate::router_state::RouterState;
@@ -21,7 +23,6 @@ use crate::router_state::RouterState;
 const DEPTH: usize = 16;
 
 thread_local! {
-  static HEADERS: RefCell<Vec<HeaderMap>> = const { RefCell::new(Vec::new()) };
   static EXTENSIONS: RefCell<Vec<Extensions>> = const { RefCell::new(Vec::new()) };
   static ROUTER_ENTRIES: Cell<bool> = const { Cell::new(false) };
 }
@@ -30,27 +31,6 @@ thread_local! {
 pub fn recycle_parts(parts: Parts) {
   recycle_headers(parts.headers);
   recycle_extensions(parts.extensions);
-}
-
-/// Clears `headers` and keeps it for a later response on this thread.
-pub fn recycle_headers(mut headers: HeaderMap) {
-  if headers.capacity() == 0 {
-    return;
-  }
-  headers.clear();
-  HEADERS.with(|pool| {
-    let mut pool = pool.borrow_mut();
-    if pool.len() < DEPTH {
-      pool.push(headers);
-    }
-  });
-}
-
-/// Takes a cleared header map from this thread's pool, or a new empty one.
-pub fn take_headers() -> HeaderMap {
-  HEADERS
-    .with(|pool| pool.borrow_mut().pop())
-    .unwrap_or_default()
 }
 
 /// Pools `extensions` with the entries the servers and router overwrite on every request;
@@ -78,6 +58,16 @@ pub fn take_extensions() -> Extensions {
     .unwrap_or_default()
 }
 
+/// Adds what a transport knows of a request beyond [`ConnInfo`], in a map of this thread's pool.
+pub fn annotate<T: Clone + Send + Sync + 'static>(extensions: &mut Extensions, value: T) {
+  if extensions.is_empty() {
+    *extensions = take_extensions();
+    // The router overwrites what an earlier request left only in a map it finds empty.
+    extensions.clear();
+  }
+  extensions.insert(value);
+}
+
 /// Whether a map recycled on this thread may hold a body limit, which the
 /// router must then remove from requests that set none.
 pub fn router_entries_pooled() -> bool {
@@ -103,7 +93,10 @@ fn framework_entries(extensions: &mut Extensions) -> Entries {
     }
     remaining -= usize::from(has(extensions));
   }
-  if remaining > 0 && extensions.remove::<Arc<RouterState>>().is_some() {
+  if remaining > 0
+    && let Some(state) = extensions.get_mut::<Arc<RouterState>>()
+  {
+    *state = router_state::placeholder();
     remaining -= 1;
   }
   if remaining == 0 {
@@ -202,7 +195,7 @@ mod tests {
     recycle_extensions(extensions);
     assert_eq!(Arc::strong_count(&state), 1);
     let reused = take_extensions();
-    assert_eq!(reused.len(), 1);
+    assert_eq!(reused.len(), 2);
     assert!(reused.get::<ConnInfo>().is_some());
   }
 
@@ -217,14 +210,14 @@ mod tests {
 
   #[test]
   fn pools_hold_a_bounded_number_of_maps() {
-    for _ in 0..64 {
+    for _ in 0..256 {
       recycle_headers(HeaderMap::with_capacity(4));
     }
     let pooled = std::iter::from_fn(|| Some(take_headers()))
-      .take(64)
+      .take(256)
       .filter(|headers| headers.capacity() > 0)
       .count();
-    assert!(pooled > 0 && pooled < 64);
+    assert!(pooled > 0 && pooled < 256);
   }
 
   #[test]

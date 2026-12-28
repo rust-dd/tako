@@ -24,15 +24,19 @@
 //! });
 //! ```
 
+mod buffering;
 pub(crate) mod chain;
 mod definition;
 mod dispatch;
 mod fast_path;
+mod guarded;
 mod introspection;
 mod layers;
+mod locality;
 mod method_map;
 mod mode;
 mod mounting;
+mod observe;
 #[cfg(all(test, feature = "plugins"))]
 mod plugin_tests;
 mod plugins;
@@ -41,17 +45,24 @@ mod registration;
 mod request_signals;
 mod state;
 mod timeout;
+mod unmatched;
 
+pub(crate) use buffering::Buffering;
 pub(crate) use chain::Chain;
 pub use definition::Router;
+pub(crate) use dispatch::drop_forbidden;
 pub(crate) use dispatch::empty_status_response;
+#[doc(hidden)]
+pub use dispatch::is_bodiless;
 pub(crate) use fast_path::Dispatch;
+pub(crate) use guarded::Guard;
+pub(crate) use guarded::Guarded;
 pub use layers::ErrorHandler;
 pub use layers::ErrorHandlerWithParts;
+pub use locality::Locality;
 #[doc(hidden)]
 pub use mode::AnyRouter;
 pub use mode::IntoBoxFuture;
-#[cfg(local_router)]
 pub use mode::Local;
 #[doc(hidden)]
 pub use mode::MaybeSend;
@@ -59,3 +70,6 @@ pub use mode::Mode;
 pub(crate) use mode::Responding;
 pub use mode::Shared;
 pub use mounting::TAKO_ROUTES;
+pub use observe::Completed;
+pub use observe::EndedStream;
+pub use observe::Outcome;

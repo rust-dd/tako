@@ -30,9 +30,16 @@ pub struct Accept {
 #[derive(Debug, Clone)]
 struct MediaType {
   essence: String,
-  media_range: String,
+  /// The essence with its parameters, if it has any.
+  with_parameters: Option<String>,
   quality: f32,
   parameters: Vec<(String, String)>,
+}
+
+impl MediaType {
+  fn range(&self) -> &str {
+    self.with_parameters.as_deref().unwrap_or(&self.essence)
+  }
 }
 
 impl Accept {
@@ -106,7 +113,7 @@ impl Accept {
       .media_types
       .iter()
       .find(|mt| mt.quality > 0.0)
-      .map(|mt| mt.media_range.as_str())
+      .map(MediaType::range)
   }
 
   /// Positive-quality ranges with their media parameters, excluding `q`, best quality first.
@@ -115,7 +122,7 @@ impl Accept {
       .media_types
       .iter()
       .filter(|mt| mt.quality > 0.0)
-      .map(|mt| mt.media_range.as_str())
+      .map(MediaType::range)
       .collect()
   }
 }
@@ -145,13 +152,14 @@ fn parse_accept<'a>(headers: impl IntoIterator<Item = &'a str>) -> Vec<MediaType
       let media = part.trim().parse::<mime::Mime>().ok()?;
       let mut quality = 1.0f32;
       let mut parameters = Vec::new();
-      let mut media_range = media.essence_str().to_owned();
+      let mut with_parameters = None;
       for (name, value) in media.params() {
         if name == "q" {
           let q = value.as_str().parse::<f32>().unwrap_or(0.0);
           quality = if q.is_nan() { 0.0 } else { q.clamp(0.0, 1.0) };
         } else {
           parameters.push((name.to_string(), value.to_string()));
+          let media_range = with_parameters.get_or_insert_with(|| media.essence_str().to_owned());
           media_range.push(';');
           media_range.push_str(name.as_str());
           media_range.push('=');
@@ -171,7 +179,7 @@ fn parse_accept<'a>(headers: impl IntoIterator<Item = &'a str>) -> Vec<MediaType
 
       Some(MediaType {
         essence: media.essence_str().to_owned(),
-        media_range,
+        with_parameters,
         quality,
         parameters,
       })
@@ -201,6 +209,7 @@ impl<'a> FromRequestParts<'a> for Accept {
 impl<'a> tako_rs_core::extractors::FromRequest<'a> for Accept {
   type Error = std::convert::Infallible;
   const ENTRIES: Entries = Entries::NONE;
+  const READY: Ready = Ready::Always;
 
   fn from_request(
     req: &'a mut tako_rs_core::types::Request,

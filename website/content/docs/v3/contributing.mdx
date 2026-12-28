@@ -21,17 +21,25 @@ git clone --branch v3 https://github.com/rust-dd/tako
 cargo build --workspace
 ```
 
-Run all three workspace test profiles:
+Run the workspace test profiles:
 
 ```bash
 scripts/check-workspace.sh test default
+scripts/check-workspace.sh test transports
+scripts/check-workspace.sh test compio
 scripts/check-workspace.sh test tokio-rich
 scripts/check-workspace.sh test all-features
 ```
 
-`default` uses the workspace's default features. `tokio-rich` enables the full
-Tokio transport, extractor, and plugin profile. `all-features` selects Compio and
-excludes Tokio-only exports, so both runtime profiles are required. CI and
+| Profile | Features | CI tests it on |
+| --- | --- | --- |
+| `default` | the default ones | Linux, macOS, Windows |
+| `transports` | every transport that works on all three systems, on Tokio | macOS, Windows |
+| `compio` | the same, on Compio | macOS, Windows |
+| `tokio-rich` | all transports, extractors and plugins, on Tokio | Linux |
+| `all-features` | both runtimes in one build | Linux |
+
+CI and
 `publish.sh` use the same profiles and feature list from
 `scripts/check-workspace.sh`. See the [feature reference](/docs/v3/reference/features).
 
@@ -42,12 +50,12 @@ The runnable examples under `examples/` form a separate workspace with one
 cd examples
 cargo build --workspace
 cargo run -p hello-world
-cargo run -p hello-world-compio --features compio
+cargo run -p hello-world-compio
 ```
 
-The Compio examples build their binary only with their `compio` feature,
-because Tako's `compio` feature replaces the Tokio server instead of adding to
-it. `bench-ntex` benchmarks ntex without Tako, so it keeps its own lockfile.
+The Compio examples turn on Tako's `compio` feature, which adds Compio and keeps
+Tokio, so the workspace builds every example in one go. `bench-ntex` benchmarks
+ntex without Tako, so it keeps its own lockfile.
 
 ## Toolchain
 

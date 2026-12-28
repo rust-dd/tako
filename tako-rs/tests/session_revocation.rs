@@ -155,7 +155,7 @@ async fn late_request_cannot_restore_session(revoke: Revoke, rotate_late: bool) 
     replacement
   };
   let (late, replacement) = futures_util::join!(late, invalidate);
-  assert_eq!(late.status(), StatusCode::OK);
+  assert_eq!(late.status(), StatusCode::CONFLICT);
   assert_eq!(
     body(
       second

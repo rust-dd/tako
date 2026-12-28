@@ -1,13 +1,31 @@
 //! Request-timeout enforcement for the dispatch pipeline.
 
 use std::future::Future;
+use std::future::poll_fn;
+use std::pin::pin;
+use std::task::Context;
+use std::task::Poll;
 use std::time::Duration;
 
 use super::Mode;
 use super::Router;
 use super::dispatch::empty_status_response;
+use crate::route::Route;
+use crate::rt::Sleep;
 use crate::types::Request;
 use crate::types::Response;
+
+/// A timer that starts with the first wait, since most answers come on the first poll.
+#[derive(Default)]
+pub(super) struct Limit(Option<Sleep>);
+
+impl Limit {
+  /// Ready once `after` has passed since the first call.
+  pub(super) fn poll(&mut self, after: Duration, cx: &mut Context<'_>) -> Poll<()> {
+    let sleep = self.0.get_or_insert_with(|| crate::rt::sleep(after));
+    sleep.poll_deadline(cx)
+  }
+}
 
 pub(super) async fn run_with_timeout(
   work: impl Future<Output = Response>,
@@ -16,10 +34,31 @@ pub(super) async fn run_with_timeout(
   let Some(duration) = timeout_duration else {
     return Ok(work.await);
   };
-  crate::rt::timeout(duration, work).await.map_err(|_| ())
+  let mut work = pin!(work);
+  let mut limit = Limit::default();
+  poll_fn(|cx| match work.as_mut().poll(cx) {
+    Poll::Ready(response) => Poll::Ready(Ok(response)),
+    Poll::Pending => limit.poll(duration, cx).map(Err),
+  })
+  .await
 }
 
 impl<M: Mode> Router<M> {
+  /// The timeout of a request to `route`, and the router whose timeout answer applies.
+  pub(super) fn timeout_of<'a>(
+    &'a self,
+    route: Option<&'a Route<M>>,
+  ) -> (&'a Self, Option<Duration>) {
+    let scope = route
+      .and_then(|route| route.scoped_timeout.as_deref())
+      .unwrap_or(self);
+    let timeout = route
+      .and_then(Route::get_timeout)
+      .or(scope.timeout)
+      .or(self.timeout);
+    (scope, timeout)
+  }
+
   pub(super) fn snapshot_for_timeout(&self, req: &Request) -> Option<Request> {
     self.timeout_fallback.as_ref().map(|_| {
       let mut saved = Request::default();

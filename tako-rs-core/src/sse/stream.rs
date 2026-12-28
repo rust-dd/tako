@@ -5,50 +5,45 @@ use std::task::Poll;
 use std::time::Duration;
 
 use bytes::Bytes;
-use bytes::BytesMut;
 use futures_util::Stream;
 use futures_util::StreamExt;
-use http::StatusCode;
+use http::HeaderName;
+use http::HeaderValue;
 use http::header;
 use http_body_util::StreamBody;
 use pin_project_lite::pin_project;
 
-use super::SseEvent;
+use super::SseFrame;
 use super::timer::KeepAliveTimer;
 use crate::body::TakoBody;
 use crate::responder::Responder;
 use crate::types::Response;
 
-const PREFIX: &[u8] = b"data: ";
-const SUFFIX: &[u8] = b"\n\n";
-const PS_LEN: usize = PREFIX.len() + SUFFIX.len();
 const KEEPALIVE_FRAME: &[u8] = b":keepalive\n\n";
 
-/// An SSE responder over raw payloads; [`Sse::events`] builds one over structured events.
-#[doc(alias = "sse")]
+/// An SSE responder over a stream of [`SseEvent`](super::SseEvent)s, [`SseFrame`]s encoded
+/// before, or text and bytes that each become the data of one event.
 #[doc(alias = "eventsource")]
 pub struct Sse<S> {
-  pub(crate) stream: S,
-  pub(crate) keepalive: Option<Duration>,
+  stream: S,
+  keepalive: Option<Duration>,
 }
 
 impl<S> Sse<S>
 where
-  S: Stream<Item = Bytes> + Send + 'static,
+  S: Stream<Item: Into<SseFrame>> + Send + 'static,
 {
-  /// Sends each item as `data: <item>\n\n` unescaped, so a newline in untrusted bytes can inject
-  /// events; use [`Sse::events`] for those.
   pub fn new(stream: S) -> Self {
     Self {
       stream,
       keepalive: None,
     }
   }
-}
 
-impl<S> Sse<S> {
-  /// Sends a `:keepalive` comment whenever `period` passes without an event.
+  /// Sends a `:keepalive` comment whenever `period` passes without an event. Panics on zero.
+  #[track_caller]
   pub fn keep_alive(mut self, period: Duration) -> Self {
+    assert!(!period.is_zero(), "the keep-alive period must not be zero");
     self.keepalive = Some(period);
     self
   }
@@ -56,63 +51,12 @@ impl<S> Sse<S> {
 
 impl<S> Responder for Sse<S>
 where
-  S: Stream<Item = Bytes> + Send + 'static,
-{
-  fn into_response(self) -> Response {
-    let mapped = self.stream.map(|msg| {
-      let mut buf = BytesMut::with_capacity(PS_LEN + msg.len());
-      buf.extend_from_slice(PREFIX);
-      buf.extend_from_slice(&msg);
-      buf.extend_from_slice(SUFFIX);
-      Ok::<_, Infallible>(http_body::Frame::data(Bytes::from(buf)))
-    });
-
-    let body = if let Some(period) = self.keepalive {
-      let stream = KeepAliveStream::new(mapped, period, Bytes::from_static(KEEPALIVE_FRAME));
-      TakoBody::new(StreamBody::new(stream))
-    } else {
-      TakoBody::new(StreamBody::new(mapped))
-    };
-
-    build_sse_response(body)
-  }
-}
-
-/// The responder [`Sse::events`] builds.
-pub struct SseEvents<S> {
-  stream: S,
-  keepalive: Option<Duration>,
-}
-
-impl<S> Sse<S> {
-  /// A responder whose events are encoded with [`SseEvent::encode`].
-  pub fn events(stream: S) -> SseEvents<S>
-  where
-    S: Stream<Item = SseEvent> + Send + 'static,
-  {
-    SseEvents {
-      stream,
-      keepalive: None,
-    }
-  }
-}
-
-impl<S> SseEvents<S> {
-  /// Sends a `:keepalive` comment whenever `period` passes without an event.
-  pub fn keep_alive(mut self, period: Duration) -> Self {
-    self.keepalive = Some(period);
-    self
-  }
-}
-
-impl<S> Responder for SseEvents<S>
-where
-  S: Stream<Item = SseEvent> + Send + 'static,
+  S: Stream<Item: Into<SseFrame>> + Send + 'static,
 {
   fn into_response(self) -> Response {
     let mapped = self
       .stream
-      .map(|ev| Ok::<_, Infallible>(http_body::Frame::data(ev.encode())));
+      .map(|event| Ok::<_, Infallible>(http_body::Frame::data(event.into().0)));
 
     let body = if let Some(period) = self.keepalive {
       let stream = KeepAliveStream::new(mapped, period, Bytes::from_static(KEEPALIVE_FRAME));
@@ -126,13 +70,19 @@ where
 }
 
 fn build_sse_response(body: TakoBody) -> Response {
-  http::Response::builder()
-    .status(StatusCode::OK)
-    .header(header::CONTENT_TYPE, "text/event-stream")
-    .header(header::CACHE_CONTROL, "no-cache, no-store, must-revalidate")
-    .header("X-Accel-Buffering", "no")
-    .body(body)
-    .expect("valid SSE response")
+  const NO_CACHE: HeaderValue = HeaderValue::from_static("no-cache, no-store, must-revalidate");
+  let headers = [
+    (
+      header::CONTENT_TYPE,
+      HeaderValue::from_static("text/event-stream"),
+    ),
+    (header::CACHE_CONTROL, NO_CACHE),
+    (
+      HeaderName::from_static("x-accel-buffering"),
+      HeaderValue::from_static("no"),
+    ),
+  ];
+  (headers, body).into_response()
 }
 
 pin_project! {

@@ -86,7 +86,8 @@ skips it.
 ## Request hooks and deadlines
 
 Router and route timeouts cover request-start hooks, middleware, the handler,
-and request-completion hooks under one deadline. A pending hook is dropped when
+and request-completion hooks under one deadline, which starts when the first of
+them waits. A pending hook is dropped when
 the deadline expires or the caller cancels dispatch; no observer task is detached.
 The configured timeout response replaces any response waiting on completion hooks.
 
@@ -98,6 +99,84 @@ before its hooks run; a later hook timeout can still replace that response.
 A custom `timeout_fallback` receives a metadata-only request after cancellation.
 It runs outside the expired deadline and must finish independently. The default
 timeout response needs no further asynchronous work.
+
+## Slow and failing listeners
+
+Signals tell other parts of the same process that something happened. They are
+not a message broker: what nobody takes in time is gone.
+
+| Listener | Runs | When it is slow | When it panics |
+|---|---|---|---|
+| Handler: `on`, `on_signal` | The emitter waits for it, beside the event's other handlers | Holds up what emits the event: the request, the connection, the job | It is logged, and everything else goes on |
+| Exporter: `register_exporter` | On the emitter's thread; must not block | As above | As above |
+| Subscription: `subscribe`, `subscribe_prefix`, `subscribe_all` | On its own | Loses the oldest signals past 64; `recv()` then returns `Lagged` with their number | Is dropped like any receiver |
+| `subscribe_filtered` | On its own | Loses the newest signals past 1,024, uncounted | As above |
+
+`SignalArbiter::set_global_broadcast_capacity(n)` changes the 64 for the
+subscriptions made after it.
+
+`on`, `on_signal` and `register_exporter` return a `Registration`. Its `remove()`
+takes the listener off, also from the routers that its router was merged into.
+Dropping it changes nothing.
+
+## Observing requests without signals
+
+A signal carries strings, so a request with a listener builds them for each
+event something listens to, and runs through the router's full pipeline. Code that only needs the method, the
+route, the outcome and the duration of each request can use `Router::observe`,
+which allocates nothing:
+
+```rust
+router.observe(|done| {
+  let route = done.route.unwrap_or("unmatched");
+  tracing::debug!(method = %done.method, route, outcome = ?done.outcome, elapsed = ?done.elapsed);
+});
+```
+
+The closure runs on the request's worker and must not block. It sees each
+request once, when the router is done with it:
+
+| `Outcome` | The request |
+|---|---|
+| `Answered(status)` | has its answer, after the error handlers and the `request.completed` hooks. A timed-out request has the status of its timeout answer |
+| `Panicked` | had a handler or a middleware that panicked. The server answers with 500 |
+| `Abandoned` | was dropped before its answer was ready: its client reset the stream or the connection, or the server closed the connection |
+
+`outcome.status()` gives the status the client gets, `None` for an abandoned
+request. Neither a panicked nor an abandoned request has a `request.completed`.
+
+An HTTP/1.1 client that only closes its side of the connection may still read the
+answer, so its request goes on, and is abandoned when
+[`half_close_timeout`](/docs/v3/transports/http) ends it.
+
+`Router::observe_start` calls a closure with the method and the route of each
+request that starts. Every start has one end, so the difference is the number of
+requests in progress.
+
+`Router::observe` reports a request when its answer is ready. `done.body` is the
+size of the response body, or `None` when the body is a stream that is still to be
+sent. `Router::observe_streams` reports those when they end:
+
+```rust
+router.observe_streams(|stream| {
+  let route = stream.route.unwrap_or("unmatched");
+  tracing::debug!(route, bytes = stream.end.bytes, outcome = ?stream.end.outcome);
+});
+```
+
+The outcome is `Complete`, `Failed` when the stream returned an error or panicked,
+or `Dropped` when the client left before the end. A complete stream was handed to
+the connection as a whole; its last bytes may still be on their way.
+[`TakoBody::on_end`](/docs/v3/streams#when-a-body-ends) reports the same for a
+single body.
+
+Observers of a nested router see every request of the router it is nested in,
+as its signal handlers do. The [metrics plugin](/docs/v3/middleware/metrics) is
+built on this.
+
+Listeners of other events, such as `connection.opened`, do not slow requests
+down. The same holds for connections and [queue jobs](/docs/v3/queue): an event
+without a listener is not built.
 
 ## RPC over signals
 

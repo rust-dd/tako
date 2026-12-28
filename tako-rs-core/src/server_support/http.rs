@@ -6,14 +6,16 @@ use std::task::Context;
 use std::task::Poll;
 use std::task::ready;
 
-use futures_util::future::Either;
+use http::Method;
 
 use super::sanitize_response;
 use crate::conn_info::ConnInfo;
-use crate::handler::HandlerFuture;
+use crate::middleware::Started;
 use crate::router::Dispatch;
+use crate::router::Guarded;
 use crate::router::Mode;
 use crate::router::Router;
+use crate::router::drop_forbidden;
 use crate::types::Request;
 use crate::types::Response;
 
@@ -21,21 +23,35 @@ use crate::types::Response;
   clippy::redundant_allocation,
   reason = "Each connection needs its own reference count instead of sharing the endpoint counter"
 )]
-/// Starts one request on a connection's router; multiplexed responses lose hop-by-hop fields.
-/// Pass the router by reference: only the full pipeline clones it.
+/// Starts one request on a connection's router; multiplexed responses lose hop-by-hop fields and
+/// a body that they must not have, which HTTP/1.1 leaves out itself.
+/// Pass the router by reference: only a request that needs it later clones it.
 pub fn respond<M: Mode, R: Borrow<Arc<Arc<Router<M>>>>>(
   router: R,
   req: Request,
   info: &ConnInfo,
 ) -> Answer<M> {
   let router = router.borrow();
+  let head = req.method() == Method::HEAD;
   let multiplexed = matches!(req.version(), http::Version::HTTP_2 | http::Version::HTTP_3);
   let pending = match router.begin_with_info(req, Some(info)) {
-    Dispatch::Handler(handler) => Either::Left(handler),
-    Dispatch::Full(req) => Either::Right(M::dispatch_boxed(Arc::clone(router), req)),
+    Dispatch::Handler(future) => Pending::Started {
+      started: Started::Handler { future },
+    },
+    Dispatch::Chain(started) => Pending::Started { started },
+    Dispatch::Guarded(started, guard) => Pending::Guarded {
+      // SAFETY: the guard comes from this router.
+      guarded: unsafe { Guarded::new(started, Arc::clone(router), guard) },
+    },
+    Dispatch::Full(req) => Pending::Started {
+      started: Started::Boxed {
+        future: M::dispatch_boxed(Arc::clone(router), req),
+      },
+    },
   };
   Answer::<M> {
     pending,
+    head,
     multiplexed,
   }
 }
@@ -44,8 +60,17 @@ pin_project_lite::pin_project! {
   /// The response to one request a connection started.
   pub struct Answer<M: Mode> {
     #[pin]
-    pending: Either<HandlerFuture<M::Kind>, M::BoxFuture>,
+    pending: Pending<M>,
+    head: bool,
     multiplexed: bool,
+  }
+}
+
+pin_project_lite::pin_project! {
+  #[project = PendingProj]
+  enum Pending<M: Mode> {
+    Started { #[pin] started: Started<M> },
+    Guarded { #[pin] guarded: Guarded<M, Arc<Arc<Router<M>>>> },
   }
 }
 
@@ -54,12 +79,15 @@ impl<M: Mode> Future for Answer<M> {
 
   fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Response> {
     let this = self.project();
-    let response = ready!(this.pending.poll(cx));
-    Poll::Ready(if *this.multiplexed {
-      sanitize_response(response)
-    } else {
-      response
-    })
+    let mut response = ready!(match this.pending.project() {
+      PendingProj::Started { started } => started.poll(cx),
+      PendingProj::Guarded { guarded } => guarded.poll(cx),
+    });
+    if *this.multiplexed {
+      drop_forbidden(&mut response, *this.head);
+      response = sanitize_response(response);
+    }
+    Poll::Ready(response)
   }
 }
 
@@ -70,10 +98,11 @@ pub async fn dispatch_with_info<M: Mode>(
   req: Request,
   info: &ConnInfo,
 ) -> Response {
-  match router.begin_with_info(req, Some(info)) {
-    Dispatch::Handler(handler) => handler.await,
-    Dispatch::Full(req) => router.dispatch_full(req).await,
-  }
+  let head = req.method() == Method::HEAD;
+  let begun = router.begin_with_info(req, Some(info));
+  let mut response = router.finish(begun).await;
+  drop_forbidden(&mut response, head);
+  response
 }
 
 #[cfg(test)]

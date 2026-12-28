@@ -5,8 +5,8 @@
 //! Tako does not wrap `DataLoader`; attach one to each request's `Data` to batch resolvers:
 //!
 //! ```rust,ignore
-//! use std::sync::Arc;
-//! use async_graphql::{Context, dataloader::*};
+//! use std::{collections::HashMap, sync::Arc};
+//! use async_graphql::dataloader::{DataLoader, Loader};
 //!
 //! struct UserLoader(/* db handle */);
 //!
@@ -26,7 +26,7 @@
 //! ```
 //!
 //! ```rust,ignore
-//! use async_graphql::Object;
+//! use async_graphql::{Context, Object, dataloader::DataLoader};
 //!
 //! struct Query;
 //!
@@ -48,9 +48,9 @@ pub mod limits;
 mod protocol;
 mod request;
 mod response;
-#[cfg(all(feature = "ws", not(feature = "compio")))]
+#[cfg(feature = "ws")]
 mod subscription;
-#[cfg(all(feature = "ws", not(feature = "compio")))]
+#[cfg(feature = "ws")]
 mod websocket;
 
 pub use protocol::GraphQLProtocol;
@@ -65,9 +65,9 @@ pub use request::receive_graphql;
 pub use request::receive_graphql_batch;
 pub use response::GraphQLBatchResponse;
 pub use response::GraphQLResponse;
-#[cfg(all(feature = "ws", not(feature = "compio")))]
+#[cfg(feature = "ws")]
 pub use subscription::GraphQLSubscription;
-#[cfg(all(feature = "ws", not(feature = "compio")))]
+#[cfg(feature = "ws")]
 pub use websocket::GraphQLWebSocket;
 
 #[cfg(feature = "graphiql")]

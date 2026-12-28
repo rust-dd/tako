@@ -69,8 +69,9 @@ if let Some(c) = signed.get("username") {
 }
 ```
 
-`CookieSignedError` covers `MissingKey` / `InvalidKey` (→ `500`) and
-`VerificationFailed` / `InvalidCookieFormat` / `InvalidSignature` (→ `400`).
+`CookieSignedError` has one variant, `MissingKey` (→ `500`): neither a
+`KeyRing` nor a `Key` is in the request extensions. A cookie whose signature
+is missing or wrong does not fail the request; `get` returns `None` for it.
 
 ## `CookiePrivate`
 
@@ -91,10 +92,10 @@ if let Some(c) = private.get("secret") {
 }
 ```
 
-`CookiePrivateError` covers `MissingKey` / `InvalidKey` (→ `500`) and
-`DecryptionFailed` / `InvalidCookieFormat` (→ `400`). Use `CookiePrivate`
-whenever the value is sensitive (session tokens, user identifiers); use
-`CookieSigned` when the value may be visible but must not be forged.
+`CookiePrivateError` has the same single variant, and `get` returns `None`
+for a cookie that does not decrypt. Use `CookiePrivate` whenever the value is
+sensitive (session tokens, user identifiers); use `CookieSigned` when the
+value may be visible but must not be forged.
 
 ## Key rotation with `KeyRing`
 

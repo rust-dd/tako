@@ -1,6 +1,11 @@
+use http::HeaderValue;
+use http::header::InvalidHeaderValue;
 use tako_rs_core::types::Request;
 
-#[derive(Clone, Copy, Debug)]
+use super::layer::Config;
+use crate::check;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SameSite {
   Strict,
   Lax,
@@ -40,57 +45,56 @@ pub(crate) fn extract_cookie_value<'a>(req: &'a Request, cookie_name: &str) -> O
     })
 }
 
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn build_cookie(
-  cookie_name: &str,
-  sid: &str,
-  path: &str,
-  domain: Option<&str>,
-  ttl_secs: u64,
-  secure: bool,
-  http_only: bool,
-  same_site: SameSite,
-) -> String {
-  let mut s = format!("{cookie_name}={sid}; Path={path}");
-  if let Some(d) = domain {
-    s.push_str("; Domain=");
-    s.push_str(d);
-  }
-  s.push_str(&format!("; Max-Age={ttl_secs}"));
-  if http_only {
-    s.push_str("; HttpOnly");
-  }
-  if secure {
-    s.push_str("; Secure");
-  }
-  s.push_str("; SameSite=");
-  s.push_str(same_site.as_str());
-  s
+/// The session cookie's lines, with everything that is the same for every session prepared.
+pub(super) struct Cookie {
+  pub(super) name: String,
+  /// From the path to the lifetime.
+  scope: String,
+  flags: String,
 }
 
-pub(crate) fn build_expired_cookie(
-  cookie_name: &str,
-  path: &str,
-  domain: Option<&str>,
-  secure: bool,
-  http_only: bool,
-  same_site: SameSite,
-) -> String {
-  // Empty value + Max-Age=0 + far-past Expires covers every major UA
-  // (some only honor one of the two attributes).
-  let mut s = format!("{cookie_name}=; Path={path}");
-  if let Some(d) = domain {
-    s.push_str("; Domain=");
-    s.push_str(d);
+impl Cookie {
+  pub(super) fn new(config: Config) -> Self {
+    let domain = config.domain.as_deref();
+    check::cookie(
+      &config.cookie_name,
+      config.secure,
+      config.same_site,
+      &config.path,
+      domain,
+    );
+    let mut scope = format!("; Path={}", config.path);
+    if let Some(domain) = domain {
+      scope.push_str("; Domain=");
+      scope.push_str(domain);
+    }
+    scope.push_str("; Max-Age=");
+    let mut flags = String::new();
+    if config.http_only {
+      flags.push_str("; HttpOnly");
+    }
+    if config.secure {
+      flags.push_str("; Secure");
+    }
+    flags.push_str("; SameSite=");
+    flags.push_str(config.same_site.as_str());
+    Self {
+      name: config.cookie_name,
+      scope,
+      flags,
+    }
   }
-  s.push_str("; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT");
-  if http_only {
-    s.push_str("; HttpOnly");
+
+  pub(super) fn of(&self, id: &str, max_age: u64) -> Result<HeaderValue, InvalidHeaderValue> {
+    let max_age = max_age.to_string();
+    let parts = [&self.name, "=", id, &self.scope, &max_age, &self.flags];
+    HeaderValue::try_from(parts.concat())
   }
-  if secure {
-    s.push_str("; Secure");
+
+  /// Ends the session at the client. Some honor only one of the two attributes.
+  pub(super) fn expired(&self) -> Result<HeaderValue, InvalidHeaderValue> {
+    let Self { name, scope, flags } = self;
+    let line = format!("{name}={scope}0; Expires=Thu, 01 Jan 1970 00:00:00 GMT{flags}");
+    HeaderValue::try_from(line)
   }
-  s.push_str("; SameSite=");
-  s.push_str(same_site.as_str());
-  s
 }

@@ -7,6 +7,7 @@
 //! [`IdempotencyBuilder::anonymous`] only for public operations with shareable responses.
 
 mod config;
+mod detached;
 mod identity;
 mod plugin;
 mod response;

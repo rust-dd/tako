@@ -53,13 +53,14 @@ fn main() -> Result<(), ServerError> {
 
 `main` is a plain function; the builder creates one runtime per worker. On
 Compio, enable the `compio` feature and write `Backend::Compio`; the rest of the
-code stays the same. `serve` blocks until Ctrl+C or SIGTERM and then drains. See
+code stays the same, and Tokio servers keep working in the same build. `serve`
+blocks until Ctrl+C or SIGTERM and then drains. See
 [Runtimes](/docs/v3/concepts/runtimes) for how to pick a runtime.
 
 <RustExample path="examples/hello-world/src/main.rs" />
 
 Tako parses HTTP/1.1 itself. Pipelined requests are answered in order, and their
-responses go out in one write. A request head is answered with `400` and the
+responses go out together, about 24 KiB at a time. A request head is answered with `400` and the
 connection closes when it carries both `Content-Length` and `Transfer-Encoding`,
 two different lengths, `chunked` anywhere but as the last coding, or more than
 one `Host`; a transfer coding other than `chunked` gets `501`. The
@@ -91,11 +92,64 @@ fn main() -> Result<(), ServerError> {
 }
 ```
 
+## Handler panics
+
+A connection's handlers are polled inside its task. A handler that panics while
+its future is made or polled answers `500`, and the panic is logged once at
+error level. On HTTP/1.1 the request body is then treated as one the handler
+dropped unread: the connection stays open when the body was read or the rest is
+short enough to skip, and the `500` says `Connection: close` otherwise. The
+[3.0 migration guide](/docs/v3/reference/migration-3-0#request-bodies) gives the
+limits. On HTTP/2 the connection's other streams go on.
+
+A response body that panics is treated as one that fails. HTTP/1.1 closes the
+connection, so the client sees the body cut short, and HTTP/2 resets the stream
+with `INTERNAL_ERROR`. [HTTP/3](/docs/v3/transports/http3) does the same.
+
+To a client of HTTP/1.0, the end of the connection is the end of a body without a
+known length. So that a body cut short does not pass for a whole one, tako then
+resets a TCP connection and ends a TLS one without `close_notify`. That also
+covers a body that `drain_timeout` cuts off. The exceptions are cleartext TCP on
+macOS, whose kernel can lose the reset, and Unix and vsock sockets: they close as
+usual.
+
+## Handlers that are always busy
+
+Tokio gives a task a budget per poll, which its channels, timers and sockets draw
+on. A handler that never has to wait uses it up each time: one that drains a busy
+channel, or calls `tokio::task::consume_budget` while it computes. The connection
+still reads and writes then, its other streams take turns with the handler, and
+a timeout still ends it.
+
+A handler that computes without an `.await` stops its connection, and on HTTP/3
+every connection of its worker. Move such work to `tokio::task::spawn_blocking`.
+
+## Clients that leave
+
+A handler or a streamed response whose client is gone is dropped, at the await
+point it waits on, so work that has to finish belongs in a spawned task. On
+HTTP/1.1 how soon depends on what the client sent:
+
+- A reset ends the connection, and drops the handler, at once.
+- End of file means the client either closed the connection or only its sending
+  side, and is waiting for the answer; the two look the same. The request goes on
+  for `half_close_timeout`, 30 s by default, and is dropped when no response byte
+  went out in that time. Every write starts the time again, so a half-closed
+  client still gets a long download and the responses to everything it
+  pipelined.
+
+This covers a response that rarely writes, such as an event stream without
+[keep-alive](/docs/v3/transports/sse#keep-alive). A handler that leaves more than
+256 KiB of its request body unread notices only once it reads on, because the
+connection stops reading as well. On HTTP/2 end of file drops the open requests
+at once.
+
 ## Limits and shutdown
 
 `.config(ServerConfig { .. })` sets the limits every listener shares: the idle
-deadline (`header_read_timeout`), keep-alive, the HTTP/2 caps, `max_connections`,
-the TLS handshake deadline, and the drain timeout. `start` returns a
+deadline (`header_read_timeout`), the time a request outlives a client that
+closed its side (`half_close_timeout`), keep-alive, the HTTP/2 caps,
+`max_connections`, the TLS handshake deadline, and the drain timeout. `start` returns a
 `ServerHandle` for shutting down from code:
 
 ```rust
@@ -183,10 +237,11 @@ fn main() -> Result<(), ServerError> {
 
 The certificate loads in `serve` or `start`, so a missing or invalid file is an
 error there. The HTTP/2 caps — `h2_max_concurrent_streams`,
-`h2_max_header_list_size`, `h2_max_send_buf_size` and `h2_keep_alive_interval` —
-live on `ServerConfig`, and the TLS handshake deadline is `tls_handshake_timeout`
-(10 s by default). Protection against rapid resets (CVE-2023-44487), CONTINUATION,
-PING and SETTINGS floods is built into tako's HTTP/2 engine.
+`h2_max_header_list_size`, `h2_max_send_buf_size`, `h2_keep_alive_interval` and
+`h2_max_stalled_bytes` — live on `ServerConfig`, and the TLS handshake deadline
+is `tls_handshake_timeout` (10 s by default). Protection against rapid resets
+(CVE-2023-44487), CONTINUATION, PING and SETTINGS floods is built into tako's
+HTTP/2 engine.
 
 A server that also has an [`H3` listener](/docs/v3/transports/http3) adds an
 `Alt-Svc` header to its TLS responses, so browsers move to HTTP/3. See
@@ -196,6 +251,44 @@ A server that also has an [`H3` listener](/docs/v3/transports/http3) adds an
 
 The `tls` feature works on its own; without `http2`, ALPN advertises only
 `http/1.1`. The same `Tls(cert)` listener applies.
+
+## Peers that stop reading
+
+A streamed response body is produced only as fast as the client takes it: on
+HTTP/1.1 and HTTP/2, a body is not polled while 256 KiB of the connection's
+responses wait for its socket.
+
+An HTTP/2 response also waits for the client's flow-control windows. A client
+that opens streams and never opens its window (CVE-2019-9517), or opens it wide
+and never reads its socket, would have the server run every handler and hold
+every response. `h2_max_stalled_bytes` on `ServerConfig`, 64 MiB by default,
+bounds this for the whole process:
+
+- Under it, nothing changes.
+- Over it, a new stream is refused with `RST_STREAM(REFUSED_STREAM)` before its
+  handler runs, when its connection holds response bytes and the client let none
+  of them out in the last second: it opened no window while bytes wait for one,
+  or its socket took nothing while bytes wait for that. RFC 9113 §8.7 makes a
+  refused stream safe to retry.
+- Over it, streamed bodies also wait at 16 KiB per connection instead of 256 KiB.
+- A client that reads, and so keeps opening its window, keeps getting streams. So
+  does a connection that holds nothing, such as a new one with its first stream.
+
+A response's bytes count while they wait for the window or the socket, and stop
+counting when they go out, when the stream is reset, and when the connection
+closes. A client that opens several streams at once while its window is already
+used up, before it has read anything, can see the later ones refused; browsers,
+Go and gRPC clients retry them. `None` turns the budget off.
+
+On Linux, HTTP listeners set `TCP_NOTSENT_LOWAT` to 16 KiB, and the sockets they
+accept inherit it: a socket stops taking responses once that much waits unsent,
+besides the segment being filled. Without it the kernel keeps megabytes per
+socket for a client that stopped reading, counted against the server's memory;
+with it the rest waits in the connection, where the limits above apply.
+
+Responses go out from the memory they are in, except where Compio hands the
+kernel a buffer to send from: with io_uring for sends of up to 8 KiB, where that
+costs less, and on Windows for all of them, up to 72 KiB ahead of each socket.
 
 ## TLS material
 
@@ -210,6 +303,16 @@ The `tls` feature works on its own; without `http2`, ALPN advertises only
   one lock-free `Arc` clone per handshake.
 - `TlsCert::rustls(config)` — a prebuilt `rustls::ServerConfig`, used unchanged;
   its ALPN list decides which HTTP versions the listener offers.
+
+Use an ECDSA P-256 certificate if your clients allow it. A connection with a full
+handshake and one request took 0.15 ms of CPU time with it and 0.70 ms with an
+RSA-2048 one, measured on Arm Linux; resumed sessions need no signature.
+
+With the `certificate-compression` feature, which `http3` turns on, TLS 1.3
+clients that offer it get the certificate chain compressed (RFC 8879), with Brotli
+or zlib. The chains of eight large sites shrink by 22% to 39%. A
+`TlsCert::rustls` config keeps its own settings. The feature adds about 1 MB to a
+binary without the compression plugin, so `tls` alone leaves it off.
 
 Mutual TLS is a `ClientAuth` policy (`Optional` or `Required`) attached with
 `.with_client_auth(...)` to any variant but `rustls`, whose config keeps its own.

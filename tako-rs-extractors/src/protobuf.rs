@@ -30,6 +30,7 @@
 
 use http::StatusCode;
 use prost::Message;
+use tako_rs_core::body::SharedBuf;
 use tako_rs_core::extractors::Entries;
 use tako_rs_core::extractors::FromRequest;
 use tako_rs_core::extractors::Ready;
@@ -37,10 +38,12 @@ use tako_rs_core::extractors::body::collect_body;
 use tako_rs_core::responder::Responder;
 use tako_rs_core::types::Request;
 
-/// A message decoded from an `application/x-protobuf` or `application/protobuf` body; the
-/// route's body limit applies.
+/// A message decoded from an `application/x-protobuf` or `application/protobuf` body, whose
+/// memory its `Bytes` fields share; the route's body limit applies.
 #[doc(alias = "protobuf")]
 pub struct Protobuf<T>(pub T);
+
+tako_rs_core::validate_inner!(Protobuf<T>, 0);
 
 /// Rejection of [`Protobuf`]; a body read error keeps its own status, everything else is 400.
 #[derive(Debug)]
@@ -51,22 +54,33 @@ pub enum ProtobufError {
   ProtobufDecodeError(String),
 }
 
+impl std::fmt::Display for ProtobufError {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    match self {
+      Self::InvalidContentType => {
+        f.write_str("Invalid content type; expected application/x-protobuf or application/protobuf")
+      }
+      Self::BodyReadError(error) => write!(f, "Failed to read request body: {error}"),
+      Self::ProtobufDecodeError(error) => write!(f, "Failed to decode protobuf: {error}"),
+    }
+  }
+}
+
+impl std::error::Error for ProtobufError {
+  fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+    match self {
+      Self::BodyReadError(error) => Some(error),
+      _ => None,
+    }
+  }
+}
+
 impl Responder for ProtobufError {
   fn into_response(self) -> tako_rs_core::types::Response {
+    let message = self.to_string();
     tako_rs_core::responder::FrameworkGenerated::mark(match self {
-      ProtobufError::InvalidContentType => (
-        StatusCode::BAD_REQUEST,
-        "Invalid content type; expected application/x-protobuf or application/protobuf",
-      )
-        .into_response(),
-      ProtobufError::BodyReadError(err) => {
-        (err.status(), format!("Failed to read request body: {err}")).into_response()
-      }
-      ProtobufError::ProtobufDecodeError(err) => (
-        StatusCode::BAD_REQUEST,
-        format!("Failed to decode protobuf: {err}"),
-      )
-        .into_response(),
+      Self::BodyReadError(error) => error.respond(message),
+      _ => (StatusCode::BAD_REQUEST, message).into_response(),
     })
   }
 }
@@ -78,12 +92,9 @@ where
   /// Encodes the message with `Content-Type: application/x-protobuf`.
   fn into_response(self) -> tako_rs_core::types::Response {
     let buf = self.0.encode_to_vec();
-    let mut res = tako_rs_core::types::Response::new(tako_rs_core::body::TakoBody::from(buf));
-    res.headers_mut().insert(
-      http::header::CONTENT_TYPE,
-      http::HeaderValue::from_static("application/x-protobuf"),
-    );
-    res
+    let content_type = http::HeaderValue::from_static("application/x-protobuf");
+    let headers = [(http::header::CONTENT_TYPE, content_type)];
+    (headers, tako_rs_core::body::TakoBody::from(buf)).into_response()
   }
 }
 
@@ -119,7 +130,7 @@ where
         .await
         .map_err(ProtobufError::BodyReadError)?;
 
-      let data = T::decode(&body_bytes[..])
+      let data = T::decode(SharedBuf::new(&body_bytes))
         .map_err(|e| ProtobufError::ProtobufDecodeError(e.to_string()))?;
 
       Ok(Protobuf(data))

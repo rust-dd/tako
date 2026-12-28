@@ -24,7 +24,6 @@
 use std::net::IpAddr as StdIpAddr;
 use std::net::SocketAddr;
 use std::str::FromStr;
-use std::sync::Arc;
 
 use http::StatusCode;
 use http::request::Parts;
@@ -55,8 +54,8 @@ use tako_rs_core::types::Request;
 #[doc(alias = "ipaddr")]
 pub struct IpAddr(pub StdIpAddr);
 
-/// Trusted proxies, read from a request extension, then `Router::with_state`, then a
-/// process-global value from `get_or_init_state`. The default trusts nothing.
+/// Trusted proxies, read from a request extension, else from `Router::with_state`.
+/// The default trusts nothing.
 #[derive(Debug, Clone, Default)]
 pub struct IpAddrConfig {
   pub trusted_proxies: Vec<StdIpAddr>,
@@ -80,17 +79,28 @@ impl IpAddrConfig {
 
   /// Whether `ip` is a trusted proxy or inside a trusted network.
   pub fn is_trusted(&self, ip: &StdIpAddr) -> bool {
-    self.trusted_proxies.contains(ip)
-      || self
-        .trusted_networks
-        .iter()
-        .any(|network| network.contains(ip))
+    let ip = ip.to_canonical();
+    (self.trusted_proxies.iter()).any(|proxy| proxy.to_canonical() == ip)
+      || (self.trusted_networks.iter()).any(|network| within(network, ip))
   }
 
   /// Replaces `trusted_proxies`; `trusted_networks` stays.
   pub fn with_trusted_proxies(mut self, ips: Vec<StdIpAddr>) -> Self {
     self.trusted_proxies = ips;
     self
+  }
+}
+
+/// Whether `network` has the canonical `ip`. An IPv4 network may be written with IPv6 addresses,
+/// as `::ffff:10.0.0.0/104`.
+#[doc(hidden)]
+#[must_use]
+pub fn within(network: &ipnet::IpNet, ip: StdIpAddr) -> bool {
+  match (network, ip) {
+    (ipnet::IpNet::V6(network), StdIpAddr::V4(ip)) => {
+      network.prefix_len() >= 96 && network.contains(&ip.to_ipv6_mapped())
+    }
+    _ => network.contains(&ip),
   }
 }
 
@@ -101,15 +111,27 @@ pub enum IpAddrError {
   NoIpFound,
 }
 
+impl IpAddrError {
+  fn message(&self) -> &'static str {
+    match self {
+      Self::NoIpFound => "No valid IP address found in request headers",
+    }
+  }
+}
+
+impl std::fmt::Display for IpAddrError {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    f.write_str(self.message())
+  }
+}
+
+impl std::error::Error for IpAddrError {}
+
 impl Responder for IpAddrError {
   fn into_response(self) -> tako_rs_core::types::Response {
-    tako_rs_core::responder::FrameworkGenerated::mark(match self {
-      IpAddrError::NoIpFound => (
-        StatusCode::BAD_REQUEST,
-        "No valid IP address found in request headers",
-      )
-        .into_response(),
-    })
+    tako_rs_core::responder::FrameworkGenerated::mark(
+      (StatusCode::BAD_REQUEST, self.message()).into_response(),
+    )
   }
 }
 
@@ -149,26 +171,13 @@ impl IpAddr {
     extensions: &http::Extensions,
     headers: &http::HeaderMap,
   ) -> Result<Self, IpAddrError> {
-    let peer = peer_ip_from_extensions(extensions);
-
-    let inherited = extensions
-      .get::<Arc<tako_rs_core::router_state::RouterState>>()
-      .and_then(|state| state.get::<IpAddrConfig>())
-      .or_else(tako_rs_core::state::get_state::<IpAddrConfig>);
-    let cfg = extensions.get::<IpAddrConfig>().or(inherited.as_deref());
-    let trust_headers = match (peer.as_ref(), cfg.as_ref()) {
-      (Some(p), Some(cfg)) => cfg.is_trusted(p),
-      _ => false,
-    };
-
-    if trust_headers
-      && let Some(cfg) = cfg.as_ref()
-      && let Some(ip) = Self::parse_forwarded_headers(headers, cfg)
-    {
-      return Ok(Self(ip));
-    }
-
-    peer.map(Self).ok_or(IpAddrError::NoIpFound)
+    let peer = peer_ip_from_extensions(extensions).ok_or(IpAddrError::NoIpFound)?;
+    let forwarded = tako_rs_core::state::configured(extensions, |cfg: &IpAddrConfig| {
+      (cfg.is_trusted(&peer))
+        .then(|| Self::parse_forwarded_headers(headers, cfg))
+        .flatten()
+    });
+    Ok(Self(forwarded.flatten().unwrap_or(peer)))
   }
 
   fn parse_forwarded_headers(
@@ -229,6 +238,7 @@ impl IpAddr {
       .ok()
       .or_else(|| SocketAddr::from_str(node).ok().map(|addr| addr.ip()))
       .or_else(|| node.strip_prefix('[')?.strip_suffix(']')?.parse().ok())
+      .map(|ip| ip.to_canonical())
   }
 }
 
@@ -236,10 +246,10 @@ fn peer_ip_from_extensions(ext: &http::Extensions) -> Option<StdIpAddr> {
   if let Some(info) = ext.get::<ConnInfo>()
     && let PeerAddr::Ip(sa) = &info.peer
   {
-    return Some(sa.ip());
+    return Some(sa.ip().to_canonical());
   }
   if let Some(sa) = ext.get::<SocketAddr>() {
-    return Some(sa.ip());
+    return Some(sa.ip().to_canonical());
   }
   None
 }

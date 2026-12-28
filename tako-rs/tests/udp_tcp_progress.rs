@@ -167,7 +167,9 @@ async fn upload_progress_percent_via_tracker() {
 }
 
 #[cfg(not(feature = "compio"))]
-fn start(protocol: impl tako::server::Listen<tako::server::Tokio>) -> tako::ServerHandle {
+fn start(
+  protocol: impl tako::server::Listen<tako::server::CurrentRuntime<tako::server::Tokio>>,
+) -> tako::ServerHandle {
   tako::Server::builder()
     .multi_threaded(tako::Backend::Tokio)
     .on_current_runtime()

@@ -98,7 +98,7 @@ class ReleaseGateTests(unittest.TestCase):
         self.assertEqual(feature_lists[0], feature_lists[1])
         features = set(feature_lists[0].split(","))
         required = {
-            "ws", "sse", "proxy-protocol", "udp", "per-thread", "http3",
+            "ws", "sse", "proxy-protocol", "udp", "http3",
             "webtransport", "async-graphql", "validator", "garde", "queue-cron",
             "socket-activation", "vsock", "utoipa-yaml",
         }

@@ -1,31 +1,26 @@
-use std::future::Future;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
-use std::sync::atomic::Ordering;
 use std::time::Duration;
-use std::time::Instant;
 
 use anyhow::Result;
 use http::StatusCode;
-use parking_lot::Mutex;
-use scc::HashMap as SccHashMap;
-use tako_rs_core::middleware::Middleware;
-use tako_rs_core::middleware::Next;
 use tako_rs_core::middleware::Storable;
 use tako_rs_core::plugins::TakoPlugin;
 use tako_rs_core::router::Mode;
 use tako_rs_core::router::Router;
 use tako_rs_core::types::Request;
-use tako_rs_core::types::Response;
 
-use super::algorithm::Bucket;
-use super::algorithm::handle;
+use super::algorithm::MemoryLimit;
+use super::algorithm::RateLimiterLayer;
 use super::config::Algorithm;
 use super::config::Config;
 use super::config::KeyFn;
 use super::config::UnkeyedBehavior;
 use super::key::BucketKey;
+use super::key::Peer;
 use crate::stores::RateLimitStore;
+use crate::stores::quota::Buckets;
+use crate::stores::quota::Quota;
 use crate::stores::runtime;
 
 #[cfg(test)]
@@ -99,6 +94,7 @@ impl RateLimiterBuilder {
 
   /// Groups IPv6 clients by prefix: 64 per subnet, 128 (the default) per address. Panics
   /// above 128.
+  #[track_caller]
   pub fn ipv6_prefix(mut self, prefix: u8) -> Self {
     assert!(prefix <= 128, "IPv6 prefix must be at most 128");
     self.cfg.ipv6_prefix = prefix;
@@ -133,6 +129,7 @@ impl RateLimiterBuilder {
 
   /// Panics on a zero `refill_rate`, `refill_interval_ms` or `max_requests`: a zero rate
   /// breaks GCRA's arithmetic and a zero cap silently denies every request.
+  #[track_caller]
   pub fn build(self) -> RateLimiterPlugin {
     assert!(
       self.cfg.refill_rate > 0,
@@ -146,11 +143,17 @@ impl RateLimiterBuilder {
       self.cfg.max_requests > 0,
       "RateLimiter::max_requests must be > 0 (zero cap silently denies every request)"
     );
+    let interval_secs = self.cfg.refill_interval_ms as f64 / 1_000.0;
+    let quota = Quota {
+      limit: self.cfg.max_requests,
+      per_sec: f64::from(self.cfg.refill_rate) / interval_secs,
+      resets_whole: self.cfg.algorithm == Algorithm::Gcra,
+    };
     RateLimiterPlugin {
       cfg: self.cfg,
       backend: self.backend,
       key_fn: self.key_fn,
-      store: Arc::new(SccHashMap::new()),
+      store: Arc::new(Buckets::new(quota)),
       task_started: Arc::new(AtomicBool::new(false)),
     }
   }
@@ -162,27 +165,9 @@ impl RateLimiterBuilder {
 pub struct RateLimiterPlugin {
   cfg: Config,
   key_fn: Option<KeyFn>,
-  store: Arc<SccHashMap<BucketKey, Mutex<Bucket>>>,
+  store: Arc<Buckets<BucketKey>>,
   backend: Option<Arc<dyn RateLimitStore>>,
   task_started: Arc<AtomicBool>,
-}
-
-/// The middleware a [`RateLimiterPlugin`] registers.
-pub struct RateLimiterLayer {
-  cfg: Config,
-  store: Arc<SccHashMap<BucketKey, Mutex<Bucket>>>,
-  key_fn: Option<KeyFn>,
-  backend: Option<Arc<dyn RateLimitStore>>,
-}
-
-impl<M: Mode> Middleware<M> for RateLimiterLayer {
-  fn call(&self, req: Request, next: Next<M>) -> impl Future<Output = Response> + 'static {
-    let cfg = self.cfg.clone();
-    let store = self.store.clone();
-    let key_fn = self.key_fn.clone();
-    let backend = self.backend.clone();
-    async move { handle(req, next, cfg, store, key_fn, backend).await }
-  }
 }
 
 impl<M: Mode> TakoPlugin<M> for RateLimiterPlugin
@@ -194,50 +179,38 @@ where
   }
 
   fn setup(&self, router: &Router<M>) -> Result<()> {
-    router.wrap(RateLimiterLayer {
-      cfg: self.cfg.clone(),
-      store: self.store.clone(),
-      key_fn: self.key_fn.clone(),
-      backend: self.backend.clone(),
-    });
-
-    if !self.task_started.swap(true, Ordering::SeqCst) {
-      if let Some(backend) = &self.backend {
-        runtime::sweep(backend, Duration::from_secs(150), |backend| {
-          Box::pin(async move { backend.sweep().await })
-        });
-        return Ok(());
+    let (cfg, buckets) = (self.cfg.clone(), Arc::clone(&self.store));
+    let started = Arc::clone(&self.task_started);
+    match (&self.backend, &self.key_fn) {
+      (Some(backend), key_fn) => router.wrap(RateLimiterLayer {
+        cfg,
+        key_fn: key_fn.clone(),
+        backend: Arc::clone(backend),
+        started,
+      }),
+      (None, Some(key_fn)) => {
+        router.hook(MemoryLimit::new(cfg, Arc::clone(key_fn), buckets, started))
       }
-      let store = Arc::downgrade(&self.store);
-
-      let purge_after = idle_retention(&self.cfg);
-      let interval = (purge_after / 2).min(Duration::from_secs(300));
-
-      tako_rs_core::rt::spawn(async move {
-        loop {
-          tako_rs_core::rt::sleep(interval).await;
-          let Some(store) = store.upgrade() else {
-            break;
-          };
-          evict_stale(&store, purge_after).await;
-        }
-      });
-    }
-
+      (None, None) => router.hook(MemoryLimit::new(cfg, Peer, buckets, started)),
+    };
     Ok(())
   }
 }
 
-fn idle_retention(cfg: &Config) -> Duration {
-  // Evicting before the full burst can refill would reset an exhausted quota too early.
-  Duration::from_millis(cfg.refill_interval_ms)
-    .saturating_mul(cfg.max_requests.div_ceil(cfg.refill_rate))
-    .max(Duration::from_secs(300))
-}
+/// How often the keys that have their whole burst again are dropped.
+const EVICTION: Duration = Duration::from_secs(150);
 
-async fn evict_stale(store: &SccHashMap<BucketKey, Mutex<Bucket>>, purge_after: Duration) {
-  let now = Instant::now();
-  store
-    .retain_async(|_, mutex| now.saturating_duration_since(mutex.lock().last_refill) < purge_after)
-    .await;
+/// Starts the task that evicts such keys. Only requests call this: a router may be set up
+/// before there is a runtime.
+pub(super) fn start_janitor(buckets: &Arc<Buckets<BucketKey>>) {
+  let buckets = Arc::downgrade(buckets);
+  runtime::spawn(async move {
+    loop {
+      runtime::sleep(EVICTION).await;
+      let Some(buckets) = buckets.upgrade() else {
+        break;
+      };
+      buckets.evict().await;
+    }
+  });
 }

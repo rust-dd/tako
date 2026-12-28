@@ -64,8 +64,10 @@ fn local_ignores_the_family_protocol_and_payload() {
 
 #[test]
 fn unspecified_family_or_protocol_does_not_supply_an_address() {
+  let mut noop = vec![0x04, 0, 213];
+  noop.resize(216, 0x11);
   for family_protocol in [0x00, 0x01, 0x02, 0x10, 0x20, 0x30] {
-    let header = parse(&wire(1, family_protocol, &[0x11; 216])).unwrap();
+    let header = parse(&wire(1, family_protocol, &noop)).unwrap();
     assert_eq!(header.transport, ProxyTransport::Unknown);
     assert!(header.source.is_none());
     assert!(header.source_unix.is_none());
@@ -95,8 +97,14 @@ fn ipv4_ipv6_unix_and_tlvs_keep_their_decoded_values() {
   unix[..4].copy_from_slice(b"/src");
   unix[108..112].copy_from_slice(b"/dst");
   let header = parse(&wire(1, 0x31, &unix)).unwrap();
-  assert_eq!(header.source_unix.unwrap().to_str(), Some("/src"));
-  assert_eq!(header.destination_unix.unwrap().to_str(), Some("/dst"));
+  assert_eq!(
+    header.source_unix.as_deref().unwrap().to_str(),
+    Some("/src")
+  );
+  assert_eq!(
+    header.destination_unix.as_deref().unwrap().to_str(),
+    Some("/dst")
+  );
 }
 
 #[test]

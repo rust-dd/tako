@@ -6,15 +6,18 @@ use std::sync::Arc;
 
 use http::HeaderName;
 use http::HeaderValue;
-use tako_rs_core::middleware::Middleware;
-use tako_rs_core::middleware::Next;
+use tako_rs_core::extractors::Entries;
+use tako_rs_core::middleware::After;
+use tako_rs_core::middleware::Hook;
 use tako_rs_core::router::Mode;
 use tako_rs_core::types::Request;
 use tako_rs_core::types::Response;
 
+use crate::check;
+
 /// A request ID value that can be extracted from request extensions.
 #[derive(Debug, Clone)]
-pub struct RequestIdValue(pub String);
+pub struct RequestIdValue(pub Arc<str>);
 
 /// # Examples
 ///
@@ -31,7 +34,7 @@ pub struct RequestIdValue(pub String);
 /// ```
 pub struct RequestId {
   header: HeaderName,
-  generator: Arc<dyn Fn() -> String + Send + Sync + 'static>,
+  generator: Box<dyn Fn() -> Arc<str> + Send + Sync + 'static>,
 }
 
 impl Default for RequestId {
@@ -45,46 +48,52 @@ impl RequestId {
   pub fn new() -> Self {
     Self {
       header: HeaderName::from_static("x-request-id"),
-      generator: Arc::new(|| uuid::Uuid::new_v4().to_string()),
+      generator: Box::new(uuid_text),
     }
   }
 
   /// Panics if `name` is not a valid header name.
+  #[track_caller]
   pub fn header_name(mut self, name: &'static str) -> Self {
-    self.header = HeaderName::from_bytes(name.as_bytes()).expect("valid request ID header name");
+    self.header = check::header_name(name);
     self
   }
 
   /// Generated ids that are not valid header values are not echoed in the response.
   pub fn generator(mut self, f: impl Fn() -> String + Send + Sync + 'static) -> Self {
-    self.generator = Arc::new(f);
+    self.generator = Box::new(move || f().into());
     self
   }
 }
 
-impl<M: Mode> Middleware<M> for RequestId {
-  fn call(&self, mut req: Request, next: Next<M>) -> impl Future<Output = Response> + 'static {
-    let header = self.header.clone();
-    let generator = self.generator.clone();
-    async move {
-      // The common CDN cap; keeps peers from pinning large ids into logs and headers.
-      const MAX_INBOUND_LEN: usize = 256;
-      let id = req
-        .headers()
-        .get(&header)
-        .and_then(|v| v.to_str().ok())
-        .filter(|s| !s.is_empty() && s.len() <= MAX_INBOUND_LEN)
-        .map_or_else(|| generator(), std::string::ToString::to_string);
+/// Read from the system for each id: bytes kept in the process would repeat after a fork.
+fn uuid_text() -> Arc<str> {
+  let mut text = [0; uuid::fmt::Hyphenated::LENGTH];
+  Arc::from(&*uuid::Uuid::new_v4().hyphenated().encode_lower(&mut text))
+}
 
-      req.extensions_mut().insert(RequestIdValue(id.clone()));
+impl<M: Mode> Hook<M> for RequestId {
+  type Carry = Arc<str>;
 
-      let mut resp = next.run(req).await;
+  const ENTRIES: Entries = Entries::NONE;
 
-      if let Ok(val) = HeaderValue::from_str(&id) {
-        resp.headers_mut().insert(header, val);
-      }
+  fn before(&self, req: &mut Request) -> Result<Arc<str>, Response> {
+    // The common CDN cap; keeps peers from pinning large ids into logs and headers.
+    const MAX_INBOUND_LEN: usize = 256;
+    let id = (req.headers().get(&self.header))
+      .and_then(|value| value.to_str().ok())
+      .filter(|id| !id.is_empty() && id.len() <= MAX_INBOUND_LEN)
+      .map_or_else(|| (self.generator)(), Arc::from);
+    req.extensions_mut().insert(RequestIdValue(Arc::clone(&id)));
+    Ok(id)
+  }
 
-      resp
+  fn after(&self, id: Arc<str>, mut response: Response) -> After<M> {
+    if let Ok(value) = HeaderValue::from_str(&id) {
+      response.headers_mut().insert(self.header.clone(), value);
     }
+    After::Ready(response)
   }
 }
+
+install_hook!(RequestId);

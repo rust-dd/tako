@@ -37,6 +37,12 @@ pub trait Mode: sealed::Sealed + Sized + Send + Sync + 'static {
   #[doc(hidden)]
   fn dispatch_boxed(router: Arc<Arc<Router<Self>>>, req: Request) -> Self::BoxFuture;
 
+  /// Boxes a future that is `Send`, which every mode can run.
+  #[doc(hidden)]
+  fn box_send<F>(future: F) -> Self::BoxFuture
+  where
+    F: Future<Output = Response> + Send + 'static;
+
   /// Runs a nested router's middleware ahead of the rest of the chain.
   #[doc(hidden)]
   fn nest(scope: Arc<Router<Self>>) -> BoxMiddleware<Self>;
@@ -50,8 +56,8 @@ pub trait Mode: sealed::Sealed + Sized + Send + Sync + 'static {
 pub enum Shared {}
 
 /// Futures stay on the worker thread that started them, so they need not be `Send`; only
-/// thread-per-core servers run a local router.
-#[cfg(local_router)]
+/// thread-per-core servers run them. A [`Locality`](super::Locality) for sessions, and with
+/// `local-router` a router mode.
 pub enum Local {}
 
 /// A router of either mode.
@@ -131,6 +137,13 @@ macro_rules! impl_mode {
         Box::pin(async move { router.dispatch_full(req).await })
       }
 
+      fn box_send<F>(future: F) -> Self::BoxFuture
+      where
+        F: Future<Output = Response> + Send + 'static,
+      {
+        Box::pin(future)
+      }
+
       fn nest(scope: Arc<Router<Self>>) -> BoxMiddleware<Self> {
         Arc::new(move |req, next: Next<Self>| -> $boxed {
           let scope = Arc::clone(&scope);
@@ -139,9 +152,7 @@ macro_rules! impl_mode {
               let next = next.clone();
               async move { next.run(req).await }
             });
-            scope
-              .run_with_global_middlewares_for_endpoint(req, endpoint)
-              .await
+            scope.start_behind_middleware(req, endpoint).await
           })
         })
       }

@@ -263,20 +263,27 @@ fn main() -> Result<()> {
     delete_user
   ));
 
-  router.route(Method::GET, "/openapi.json", move |_: Request| {
-    let spec = spec.clone();
-    async move { OpenApiJson(spec) }
-  });
+  // Hidden routes are left out of `tako::openapi::utoipa::differences`.
+  router
+    .route(Method::GET, "/openapi.json", move |_: Request| {
+      let spec = spec.clone();
+      async move { OpenApiJson(spec) }
+    })
+    .hidden();
 
   // Swagger UI
-  router.route(Method::GET, "/docs", |_: Request| async {
-    SwaggerUi::new("/openapi.json").title("Tako API - Swagger UI")
-  });
+  router
+    .route(Method::GET, "/docs", |_: Request| async {
+      SwaggerUi::new("/openapi.json").title("Tako API - Swagger UI")
+    })
+    .hidden();
 
   // Scalar UI
-  router.route(Method::GET, "/scalar", |_: Request| async {
-    Scalar::new("/openapi.json").title("Tako API - Scalar")
-  });
+  router
+    .route(Method::GET, "/scalar", |_: Request| async {
+      Scalar::new("/openapi.json").title("Tako API - Scalar")
+    })
+    .hidden();
 
   println!("Server running at http://127.0.0.1:8080");
   println!("OpenAPI spec: http://127.0.0.1:8080/openapi.json");

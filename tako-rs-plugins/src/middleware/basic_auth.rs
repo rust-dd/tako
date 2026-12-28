@@ -25,26 +25,26 @@
 //! ```
 
 use std::collections::HashMap;
-use std::future::Future;
-use std::sync::Arc;
 
 use base64::Engine;
+use base64::engine::general_purpose::STANDARD;
 use http::HeaderValue;
-use http::StatusCode;
-use http::header;
 use subtle::Choice;
 use subtle::ConstantTimeEq;
 use tako_rs_core::body::TakoBody;
-use tako_rs_core::middleware::Middleware;
-use tako_rs_core::middleware::Next;
-use tako_rs_core::responder::Responder;
+use tako_rs_core::extractors::Entries;
+use tako_rs_core::middleware::After;
+use tako_rs_core::middleware::Hook;
 use tako_rs_core::router::Mode;
 use tako_rs_core::types::BuildHasher;
 use tako_rs_core::types::Request;
 use tako_rs_core::types::Response;
 
+use super::api_key_auth::unauthorized;
+use super::bearer_auth::credentials;
+
 /// Custom verification closure for [`BasicAuth`].
-pub type BasicAuthVerifyFn = Arc<dyn Fn(&str, &str) -> bool + Send + Sync + 'static>;
+pub type BasicAuthVerifyFn = Box<dyn Fn(&str, &str) -> bool + Send + Sync + 'static>;
 
 /// Credentials pass when a static pair matches or the verify callback accepts them.
 ///
@@ -53,31 +53,40 @@ pub type BasicAuthVerifyFn = Arc<dyn Fn(&str, &str) -> bool + Send + Sync + 'sta
 /// let auth = BasicAuth::with_verify(|user, password| user == "admin" && password == "secret");
 /// ```
 pub struct BasicAuth {
-  users: Option<Arc<HashMap<String, String, BuildHasher>>>,
+  users: HashMap<String, String, BuildHasher>,
   verify: Option<BasicAuthVerifyFn>,
-  www_authenticate: HeaderValue,
+  challenge: HeaderValue,
 }
 
 impl BasicAuth {
+  /// Panics when both are empty, or on a user with a colon, which ends the name in a request.
+  #[track_caller]
   pub fn single(user: impl Into<String>, pass: impl Into<String>) -> Self {
-    Self::multiple(std::iter::once((user, pass)))
+    Self::multiple([(user, pass)])
   }
 
+  /// Panics like [`Self::single`].
+  #[track_caller]
   pub fn multiple<I, T, P>(pairs: I) -> Self
   where
     I: IntoIterator<Item = (T, P)>,
     T: Into<String>,
     P: Into<String>,
   {
+    let mut users = HashMap::default();
+    for (user, pass) in pairs {
+      let (user, pass) = (user.into(), pass.into());
+      assert!(
+        !(user.is_empty() && pass.is_empty()),
+        "the credentials are empty"
+      );
+      assert!(!user.contains(':'), "the user {user:?} contains a colon");
+      users.insert(user, pass);
+    }
     Self {
-      users: Some(Arc::new(
-        pairs
-          .into_iter()
-          .map(|(u, p)| (u.into(), p.into()))
-          .collect(),
-      )),
+      users,
       verify: None,
-      www_authenticate: challenge("Restricted"),
+      challenge: challenge("Restricted"),
     }
   }
 
@@ -86,12 +95,14 @@ impl BasicAuth {
     F: Fn(&str, &str) -> bool + Send + Sync + 'static,
   {
     Self {
-      users: None,
-      verify: Some(Arc::new(cb)),
-      www_authenticate: challenge("Restricted"),
+      users: HashMap::default(),
+      verify: Some(Box::new(cb)),
+      challenge: challenge("Restricted"),
     }
   }
 
+  /// Panics like [`Self::single`].
+  #[track_caller]
   pub fn users_with_verify<I, S, F>(pairs: I, cb: F) -> Self
   where
     I: IntoIterator<Item = (S, S)>,
@@ -99,101 +110,62 @@ impl BasicAuth {
     F: Fn(&str, &str) -> bool + Send + Sync + 'static,
   {
     Self {
-      users: Some(Arc::new(
-        pairs
-          .into_iter()
-          .map(|(u, p)| (u.into(), p.into()))
-          .collect(),
-      )),
-      verify: Some(Arc::new(cb)),
-      www_authenticate: challenge("Restricted"),
+      verify: Some(Box::new(cb)),
+      ..Self::multiple(pairs)
     }
   }
 
-  /// Defaults to `Restricted`; a realm that is not a valid header value is omitted.
+  /// Defaults to `Restricted`. Panics on a control character.
+  #[track_caller]
   pub fn realm(mut self, r: &'static str) -> Self {
-    self.www_authenticate = challenge(r);
+    self.challenge = challenge(r);
     self
   }
-}
 
-/// RFC 7617 §2.1 makes the realm optional, so an unencodable one falls back to `Basic`.
-fn challenge(realm: &str) -> HeaderValue {
-  HeaderValue::from_str(&format!("Basic realm=\"{realm}\""))
-    .unwrap_or_else(|_| HeaderValue::from_static("Basic"))
-}
-
-impl<M: Mode> Middleware<M> for BasicAuth {
-  fn call(&self, req: Request, next: Next<M>) -> impl Future<Output = Response> + 'static {
-    let users = self.users.clone();
-    let verify = self.verify.clone();
-    let www_authenticate = self.www_authenticate.clone();
-    async move {
-      // RFC 7235 §2.1: the auth-scheme token is case-insensitive.
-      let creds = req
-        .headers()
-        .get(header::AUTHORIZATION)
-        .and_then(|h| h.to_str().ok())
-        .and_then(|h| {
-          let (scheme, rest) = h.trim_start().split_once(' ')?;
-          scheme.eq_ignore_ascii_case("Basic").then(|| rest.trim())
-        })
-        .and_then(|b64| base64::engine::general_purpose::STANDARD.decode(b64).ok());
-
-      match creds {
-        Some(raw) => {
-          let Some(decoded) = std::str::from_utf8(&raw).ok() else {
-            let mut res = Response::new(TakoBody::empty());
-            *res.status_mut() = StatusCode::UNAUTHORIZED;
-            res
-              .headers_mut()
-              .append(header::WWW_AUTHENTICATE, www_authenticate.clone());
-            return res;
-          };
-          let Some((u, p)) = decoded.split_once(':') else {
-            let mut res = Response::new(TakoBody::empty());
-            *res.status_mut() = StatusCode::UNAUTHORIZED;
-            res
-              .headers_mut()
-              .append(header::WWW_AUTHENTICATE, www_authenticate.clone());
-            return res;
-          };
-
-          // Scan every entry and compare both fields so the time to 401 leaks neither
-          // whether the user exists nor a matching password prefix.
-          let mut authed = Choice::from(0u8);
-          if let Some(map) = users.as_ref() {
-            for (known_user, known_pw) in map.iter() {
-              authed |=
-                known_user.as_bytes().ct_eq(u.as_bytes()) & known_pw.as_bytes().ct_eq(p.as_bytes());
-            }
-          }
-          if bool::from(authed) {
-            return next.run(req).await.into_response();
-          }
-
-          if let Some(cb) = &verify
-            && cb(u, p)
-          {
-            return next.run(req).await.into_response();
-          }
-        }
-        None => {
-          return http::Response::builder()
-            .status(StatusCode::UNAUTHORIZED)
-            .header(header::WWW_AUTHENTICATE, www_authenticate.clone())
-            .body(TakoBody::from("Missing credentials"))
-            .unwrap()
-            .into_response();
-        }
-      }
-
-      let mut res = Response::new(TakoBody::empty());
-      *res.status_mut() = StatusCode::UNAUTHORIZED;
-      res
-        .headers_mut()
-        .append(header::WWW_AUTHENTICATE, www_authenticate);
-      res
+  /// Whether `decoded`, `user:password`, names a known user or passes the callback.
+  fn accepts(&self, decoded: &[u8]) -> bool {
+    let Some((user, pass)) = (std::str::from_utf8(decoded).ok()).and_then(|s| s.split_once(':'))
+    else {
+      return false;
+    };
+    // Scan every entry and compare both fields so the time to 401 leaks neither whether the
+    // user exists nor a matching password prefix.
+    let mut known = Choice::from(0u8);
+    for (known_user, known_pass) in &self.users {
+      known |=
+        known_user.as_bytes().ct_eq(user.as_bytes()) & known_pass.as_bytes().ct_eq(pass.as_bytes());
     }
+    bool::from(known) || (self.verify.as_ref()).is_some_and(|verify| verify(user, pass))
   }
 }
+
+#[track_caller]
+fn challenge(realm: &str) -> HeaderValue {
+  let quoted = realm.replace('\\', "\\\\").replace('"', "\\\"");
+  let Ok(challenge) = HeaderValue::from_str(&format!("Basic realm=\"{quoted}\"")) else {
+    panic!("the realm {realm:?} contains a control character");
+  };
+  challenge
+}
+
+impl<M: Mode> Hook<M> for BasicAuth {
+  type Carry = ();
+
+  const ENTRIES: Entries = Entries::NONE;
+
+  fn before(&self, req: &mut Request) -> Result<(), Response> {
+    let decoded = credentials(req, "Basic").and_then(|text| STANDARD.decode(text).ok());
+    let body = match decoded {
+      None => TakoBody::from("Missing credentials"),
+      Some(decoded) if self.accepts(&decoded) => return Ok(()),
+      Some(_) => TakoBody::empty(),
+    };
+    Err(unauthorized(self.challenge.clone(), body))
+  }
+
+  fn after(&self, (): (), response: Response) -> After<M> {
+    After::Ready(response)
+  }
+}
+
+install_hook!(BasicAuth);

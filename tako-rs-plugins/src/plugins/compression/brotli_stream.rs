@@ -1,98 +1,100 @@
+//! Brotli for bodies that are compressed while they are sent.
+//!
 //! # Examples
 //!
 //! ```rust
 //! use tako::plugins::compression::brotli_stream::stream_brotli;
 //! use tako::body::TakoBody;
 //!
-//! // Compress a simple body with Brotli level 6
-//! let body = TakoBody::from("Hello, World! This is some test data.");
+//! // Compress a response body with Brotli level 6
+//! let body = TakoBody::from("Hello, World! This is test content.");
 //! let compressed = stream_brotli(body, 6);
-//!
-//! // High compression for static content
-//! let static_content = TakoBody::from("Large static content here...");
-//! let high_compression = stream_brotli(static_content, 11);
 //! ```
 
 use std::io::Write;
-use std::pin::Pin;
-use std::task::Context;
-use std::task::Poll;
 
-use anyhow::Result;
+use brotli::CompressorWriter;
+use brotli::enc::BrotliEncoderParams;
 use bytes::Bytes;
-use futures_util::Stream;
 use http_body::Body;
-use pin_project_lite::pin_project;
 use tako_rs_core::body::TakoBody;
 use tako_rs_core::types::BoxError;
 
-/// Flushes after every input chunk, trading compression ratio for latency.
+use super::encoder::brotli_window;
+use super::stream::Encode;
+use super::stream::encode;
+
+/// Window bits for a body of unknown length: the encoder's buffer is twice the window, 2 MiB here.
+const WINDOW: i32 = 20;
+
+/// Window bits for events, which mostly resemble those just before. A smaller window has the
+/// levels from 5 up take 32 MiB for another hasher.
+const EVENT_WINDOW: i32 = 17;
+
+/// Sends what it has coded as soon as `body` has nothing more ready.
 pub fn stream_brotli<B>(body: B, lvl: u32) -> TakoBody
 where
   B: Body<Data = Bytes, Error = BoxError> + Send + 'static,
 {
-  super::frames::encode(body, |stream| BrotliStream::new(stream, lvl))
+  let len = body.size_hint().exact();
+  let window = len.map_or(WINDOW, |len| {
+    brotli_window(usize::try_from(len).unwrap_or(usize::MAX))
+  });
+  encode(body, Brotli::new(lvl, window))
 }
 
-pin_project! {
-    pub struct BrotliStream<S> {
-        #[pin] inner: S,
-        // Taken at EOF: only `into_inner` runs FINISH and writes the closing IsLast metablock.
-        encoder: Option<brotli::CompressorWriter<Vec<u8>>>,
-        tail: Vec<u8>,
-    }
+/// [`stream_brotli`] for a stream of events, which stays open for long.
+pub(super) fn stream_events(body: TakoBody, lvl: u32) -> TakoBody {
+  encode(body, Brotli::new(lvl, EVENT_WINDOW))
 }
 
-impl<S> BrotliStream<S> {
-  fn new(stream: S, level: u32) -> Self {
-    Self {
-      inner: stream,
-      encoder: Some(brotli::CompressorWriter::new(Vec::new(), 4096, level, 22)),
-      tail: Vec::new(),
-    }
+/// The writer is taken at the end, as only `into_inner` writes the last block.
+struct Brotli(Option<CompressorWriter<Vec<u8>>>);
+
+impl Brotli {
+  fn new(lvl: u32, window: i32) -> Self {
+    let params = BrotliEncoderParams {
+      quality: lvl as i32,
+      lgwin: window,
+      ..Default::default()
+    };
+    Self(Some(CompressorWriter::with_params(
+      Vec::new(),
+      4096,
+      &params,
+    )))
+  }
+
+  /// Has `run` write to `out`.
+  fn with(
+    &mut self,
+    out: &mut Vec<u8>,
+    run: impl FnOnce(&mut CompressorWriter<Vec<u8>>) -> std::io::Result<()>,
+  ) -> std::io::Result<()> {
+    let Some(writer) = &mut self.0 else {
+      return Ok(());
+    };
+    std::mem::swap(writer.get_mut(), out);
+    let result = run(writer);
+    std::mem::swap(writer.get_mut(), out);
+    result
   }
 }
 
-impl<S> Stream for BrotliStream<S>
-where
-  S: Stream<Item = Result<Bytes, BoxError>>,
-{
-  type Item = Result<Bytes, BoxError>;
+impl Encode for Brotli {
+  fn write(&mut self, data: &[u8], out: &mut Vec<u8>) -> std::io::Result<()> {
+    self.with(out, |writer| writer.write_all(data))
+  }
 
-  fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
-    let mut this = self.project();
+  fn flush(&mut self, out: &mut Vec<u8>) -> std::io::Result<()> {
+    self.with(out, Write::flush)
+  }
 
-    loop {
-      let Some(enc) = this.encoder.as_mut() else {
-        if this.tail.is_empty() {
-          return Poll::Ready(None);
-        }
-        return Poll::Ready(Some(Ok(Bytes::from(std::mem::take(this.tail)))));
-      };
-      if !enc.get_ref().is_empty() {
-        let chunk = std::mem::take(enc.get_mut());
-        return Poll::Ready(Some(Ok(Bytes::from(chunk))));
-      }
-
-      match this.inner.as_mut().poll_next(cx) {
-        Poll::Ready(Some(Ok(chunk))) => {
-          if let Err(e) = enc.write_all(&chunk).and_then(|()| enc.flush()) {
-            return Poll::Ready(Some(Err(e.into())));
-          }
-        }
-        Poll::Ready(Some(Err(e))) => {
-          return Poll::Ready(Some(Err(e)));
-        }
-        Poll::Ready(None) => {
-          // The live buffer is drained, so this holds only what FINISH wrote.
-          if let Some(enc) = this.encoder.take() {
-            *this.tail = enc.into_inner();
-          }
-        }
-        Poll::Pending => {
-          return Poll::Pending;
-        }
-      }
+  fn finish(&mut self, out: &mut Vec<u8>) -> std::io::Result<()> {
+    if let Some(mut writer) = self.0.take() {
+      std::mem::swap(writer.get_mut(), out);
+      *out = writer.into_inner();
     }
+    Ok(())
   }
 }

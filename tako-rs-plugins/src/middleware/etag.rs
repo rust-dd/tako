@@ -1,26 +1,29 @@
 //! Weak SHA-256 `ETag`s for 200 responses to GET and HEAD, answering matching conditionals
-//! with 304. Bodies are buffered to hash them, so skip it on streaming routes.
+//! with 304. Bodies of a known size are buffered to hash them, and streams pass through.
 
-use std::future::Future;
-
+use bytes::Bytes;
+use http::HeaderMap;
 use http::HeaderValue;
-use http::Method;
 use http::StatusCode;
 use http::header::CONTENT_LENGTH;
 use http::header::ETAG;
-use http::header::IF_MODIFIED_SINCE;
-use http::header::IF_NONE_MATCH;
-use http::header::LAST_MODIFIED;
+use http::response::Parts;
 use http_body::Body;
 use http_body_util::BodyExt;
+use http_body_util::Limited;
 use sha2::Digest;
 use sha2::Sha256;
 use tako_rs_core::body::TakoBody;
-use tako_rs_core::middleware::Middleware;
-use tako_rs_core::middleware::Next;
+use tako_rs_core::extractors::Entries;
+use tako_rs_core::middleware::After;
+use tako_rs_core::middleware::Hook;
 use tako_rs_core::router::Mode;
 use tako_rs_core::types::Request;
 use tako_rs_core::types::Response;
+
+mod validators;
+
+use self::validators::Validators;
 
 pub struct ETag {
   max_bytes: usize,
@@ -40,154 +43,99 @@ impl ETag {
     }
   }
 
-  /// Caps hashing at `n` bytes. Larger bodies of known size pass through; over-cap
-  /// streams become a 500. Wildcard conditionals can still return 304.
+  /// Caps hashing at `n` bytes. Larger bodies get no `ETag`, but a condition of `*` still
+  /// matches them.
   pub fn max_bytes(mut self, n: usize) -> Self {
     self.max_bytes = n;
     self
   }
 }
 
-fn matches_any(if_none_match: &[HeaderValue]) -> bool {
-  matches!(if_none_match, [value] if value.as_bytes().trim_ascii() == b"*")
-}
-
-fn weak_match(if_none_match: &[HeaderValue], etag: &[u8]) -> bool {
-  if matches_any(if_none_match) {
-    return true;
-  }
-  let etag = etag.strip_prefix(b"W/").unwrap_or(etag);
-  if_none_match.iter().any(|value| {
-    let mut quoted = false;
-    value
-      .as_bytes()
-      .split(|&byte| {
-        if byte == b'"' {
-          quoted = !quoted;
-        }
-        byte == b',' && !quoted
-      })
-      .any(|raw| {
-        let raw = raw.trim_ascii();
-        raw.strip_prefix(b"W/").unwrap_or(raw) == etag
-      })
-  })
-}
-
-fn build_304(mut status_headers: http::HeaderMap) -> Response {
-  let mut resp = http::Response::builder()
-    .status(StatusCode::NOT_MODIFIED)
-    .body(TakoBody::empty())
-    .expect("valid 304 response");
-  status_headers.remove(CONTENT_LENGTH);
-  *resp.headers_mut() = status_headers;
+fn build_304(mut headers: HeaderMap) -> Response {
+  headers.remove(CONTENT_LENGTH);
+  let mut resp = Response::new(TakoBody::empty());
+  *resp.status_mut() = StatusCode::NOT_MODIFIED;
+  *resp.headers_mut() = headers;
   resp
 }
 
 /// SHA-256 so colliding bodies cannot share a validator; weak because negotiated metadata
 /// such as the content type is not hashed.
-fn make_etag(bytes: &[u8]) -> String {
-  let mut hasher = Sha256::new();
-  hasher.update(bytes);
-  let digest = hasher.finalize();
-  let mut hex = String::with_capacity(4 + 64);
-  hex.push_str("W/\"");
-  for b in digest {
-    use std::fmt::Write;
-    let _ = write!(hex, "{b:02x}");
+fn make_etag(bytes: &[u8]) -> HeaderValue {
+  const HEX: &[u8; 16] = b"0123456789abcdef";
+  let mut etag = *b"W/\"................................................................\"";
+  let (digits, _) = etag[3..67].as_chunks_mut::<2>();
+  for (pair, byte) in digits.iter_mut().zip(Sha256::digest(bytes)) {
+    *pair = [HEX[usize::from(byte >> 4)], HEX[usize::from(byte & 15)]];
   }
-  hex.push('"');
-  hex
+  HeaderValue::from_bytes(&etag).expect("an entity tag is ASCII")
 }
 
-/// Compares parsed dates: RFC 9110 §5.6.7 allows IMF-fixdate, RFC 850 and asctime forms.
-fn not_modified_since(if_modified_since: &str, last_modified: &str) -> bool {
-  match (
-    httpdate::parse_http_date(if_modified_since.trim()),
-    httpdate::parse_http_date(last_modified.trim()),
-  ) {
-    (Ok(ims), Ok(lm)) => ims >= lm,
-    _ => false,
+fn tag(asked: &Validators, mut parts: Parts, body: Bytes, trailers: Option<HeaderMap>) -> Response {
+  let etag = make_etag(&body);
+  let matched = asked.matches(etag.as_bytes());
+  parts.headers.insert(ETAG, etag);
+  if matched {
+    return build_304(parts.headers);
   }
+  let body = match trailers {
+    Some(trailers) => TakoBody::with_trailers(body, trailers),
+    None => TakoBody::from(body),
+  };
+  Response::from_parts(parts, body)
 }
 
-impl<M: Mode> Middleware<M> for ETag {
-  fn call(&self, req: Request, next: Next<M>) -> impl Future<Output = Response> + 'static {
-    let max_bytes = self.max_bytes;
-    async move {
-      let safe = matches!(*req.method(), Method::GET | Method::HEAD);
-      let if_none_match = req
-        .headers()
-        .get_all(IF_NONE_MATCH)
-        .iter()
-        .cloned()
-        .collect::<Vec<_>>();
-      let if_modified_since = if req.headers().contains_key(IF_NONE_MATCH) {
-        None
-      } else {
-        let mut values = req.headers().get_all(IF_MODIFIED_SINCE).iter();
-        values
-          .next()
-          .filter(|_| values.next().is_none())
-          .and_then(|v| v.to_str().ok())
-          .map(str::to_string)
-      };
+impl<M: Mode> Hook<M> for ETag {
+  type Carry = Validators;
 
-      let resp = next.run(req).await;
-      if !safe || resp.status() != StatusCode::OK {
-        return resp;
-      }
+  const ENTRIES: Entries = Entries::NONE;
 
-      if let Some(ims) = if_modified_since.as_ref()
-        && let Some(lm) = resp
-          .headers()
-          .get(LAST_MODIFIED)
-          .and_then(|v| v.to_str().ok())
-        && not_modified_since(ims, lm)
-      {
-        return build_304(resp.into_parts().0.headers);
-      }
+  fn before(&self, req: &mut Request) -> Result<Validators, Response> {
+    Ok(Validators::of(req))
+  }
 
-      if let Some(existing_etag) = resp.headers().get(ETAG) {
-        if weak_match(&if_none_match, existing_etag.as_bytes()) {
-          return build_304(resp.into_parts().0.headers);
-        }
-        return resp;
-      }
-
-      // `Limited` also caps bodies that under-report their size.
-      let (parts, body) = resp.into_parts();
-      if let Some(n) = body.size_hint().exact()
-        && (n as usize) > max_bytes
-      {
-        if matches_any(&if_none_match) {
-          return build_304(parts.headers);
-        }
-        return http::Response::from_parts(parts, body);
-      }
-      let limited = http_body_util::Limited::new(body, max_bytes);
-      let collected = match limited.collect().await {
-        Ok(c) => c.to_bytes(),
-        Err(err) if matches_any(&if_none_match) && err.is::<http_body_util::LengthLimitError>() => {
-          return build_304(parts.headers);
-        }
-        Err(_) => {
-          // Partially consumed, so the original body cannot be replayed.
-          return http::Response::builder()
-            .status(StatusCode::INTERNAL_SERVER_ERROR)
-            .body(TakoBody::empty())
-            .expect("valid 500 response");
-        }
-      };
-      let etag = make_etag(&collected);
-      let mut resp = http::Response::from_parts(parts, TakoBody::from(collected));
-      if let Ok(v) = HeaderValue::from_str(&etag) {
-        resp.headers_mut().insert(ETAG, v);
-      }
-      if weak_match(&if_none_match, etag.as_bytes()) {
-        return build_304(resp.into_parts().0.headers);
-      }
-      resp
+  fn after(&self, asked: Validators, resp: Response) -> After<M> {
+    if matches!(asked, Validators::Unsafe) || resp.status() != StatusCode::OK {
+      return After::Ready(resp);
     }
+    if asked.not_modified(resp.headers()) {
+      return After::Ready(build_304(resp.into_parts().0.headers));
+    }
+    if let Some(etag) = resp.headers().get(ETAG) {
+      let matched = asked.matches(etag.as_bytes());
+      return After::Ready(if matched {
+        build_304(resp.into_parts().0.headers)
+      } else {
+        resp
+      });
+    }
+
+    let size = resp.body().size_hint().exact();
+    // A stream may never end, and its reader may be waiting for the first piece.
+    if size.is_none_or(|size| size > self.max_bytes as u64) {
+      return After::Ready(if asked.match_any() {
+        build_304(resp.into_parts().0.headers)
+      } else {
+        resp
+      });
+    }
+    let (parts, mut body) = resp.into_parts();
+    if let Some(body) = body.take_buffered() {
+      return After::Ready(tag(&asked, parts, body, None));
+    }
+    // `Limited` also caps bodies that under-report their size.
+    let body = Limited::new(body, self.max_bytes);
+    After::later(async move {
+      let Ok(body) = body.collect().await else {
+        // Partially consumed, so the original body cannot be replayed.
+        let mut resp = Response::new(TakoBody::empty());
+        *resp.status_mut() = StatusCode::INTERNAL_SERVER_ERROR;
+        return resp;
+      };
+      let trailers = body.trailers().cloned();
+      tag(&asked, parts, body.to_bytes(), trailers)
+    })
   }
 }
+
+install_hook!(ETag);

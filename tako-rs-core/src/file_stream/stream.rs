@@ -1,3 +1,4 @@
+use std::any::Any;
 use std::path::Path;
 use std::time::SystemTime;
 use std::time::UNIX_EPOCH;
@@ -115,12 +116,16 @@ where
     {
       builder = builder.header(header::LAST_MODIFIED, format_http_date(modified.as_secs()));
     }
-    let body = TakoBody::from_try_stream(
-      self
-        .stream
-        .map_ok(|chunk| Frame::data(chunk.into()))
-        .map_err(Into::into),
-    );
+    let mut stream = Some(self.stream);
+    let file = (&mut stream as &mut dyn Any).downcast_mut::<Option<FileByteStream>>();
+    let body = if let Some(file) = file.and_then(Option::take) {
+      TakoBody::file(file)
+    } else if let Some(stream) = stream {
+      let frames = stream.map_ok(|chunk| Frame::data(chunk.into()));
+      TakoBody::from_try_stream(frames.map_err(Into::into))
+    } else {
+      TakoBody::empty()
+    };
     builder.body(body).unwrap_or_else(|error| {
       tracing::error!(%error, "invalid file response metadata");
       StatusCode::INTERNAL_SERVER_ERROR.into_response()
@@ -132,10 +137,10 @@ impl FileStream<FileByteStream> {
   /// Streams a regular file with a weak `ETag` and a content type guessed from its extension.
   pub async fn from_path(path: impl AsRef<Path>) -> Result<Self> {
     let file = OpenFile::open(path.as_ref()).await?;
-    let size = file.size;
-    let modified = file.modified;
+    let size = file.stamp.len;
+    let modified = file.stamp.modified;
     Ok(Self {
-      stream: file.into_stream(0, size).await?,
+      stream: file.into_stream(0, size)?,
       file_name: path
         .as_ref()
         .file_name()
@@ -160,14 +165,14 @@ impl FileStream<FileByteStream> {
     end: u64,
   ) -> Result<Response> {
     let file = OpenFile::open(path.as_ref()).await?;
-    let size = file.size;
+    let size = file.stamp.len;
     if size == 0 || start >= size || start > end {
       return Ok(unsatisfiable(size));
     }
     let end = end.min(size - 1);
-    let modified = file.modified;
+    let modified = file.stamp.modified;
     let stream = Self {
-      stream: file.into_stream(start, end - start + 1).await?,
+      stream: file.into_stream(start, end - start + 1)?,
       file_name: None,
       content_size: None,
       etag: modified.map(|ts| weak_etag_from_metadata(size, ts)),

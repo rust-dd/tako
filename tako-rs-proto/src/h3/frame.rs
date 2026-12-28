@@ -161,6 +161,23 @@ pub fn data_head(len: usize, out: &mut impl BufMut) {
   head(DATA, len as u64, out);
 }
 
+/// Appends a DATA frame that [`extend_data`] can add to and returns where its payload starts.
+/// Its length takes two bytes, whatever it is, and so must stay below 16 KiB.
+pub fn open_data(payload: &[u8], out: &mut BytesMut) -> usize {
+  out.put_slice(&[DATA as u8, 0, 0]);
+  let start = out.len();
+  extend_data(start, payload, out);
+  start
+}
+
+/// Adds to the DATA frame at the end of `out` whose payload starts at `start`.
+pub fn extend_data(start: usize, payload: &[u8], out: &mut BytesMut) {
+  out.extend_from_slice(payload);
+  let len = out.len() - start;
+  debug_assert!(len < 1 << 14, "too long for its head: {len}");
+  out[start - 2..start].copy_from_slice(&(0x4000 | len as u16).to_be_bytes());
+}
+
 /// Appends a GOAWAY frame carrying `id`.
 pub fn goaway(id: u64, out: &mut impl BufMut) {
   head(GOAWAY, varint::size(id) as u64, out);

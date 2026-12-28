@@ -6,10 +6,6 @@ edition = "2024"
 [[bin]]
 name = "streams-compio"
 path = "src/main.rs"
-required-features = ["compio"]
-
-[features]
-compio = ["tako-rs/compio"]
 
 [dependencies]
 anyhow = { workspace = true }
@@ -17,4 +13,4 @@ bytes = { workspace = true }
 futures-util = { workspace = true }
 http = { workspace = true }
 http-body = { workspace = true }
-tako-rs = { workspace = true, features = ["sse"] }
+tako-rs = { workspace = true, features = ["compio", "sse"] }

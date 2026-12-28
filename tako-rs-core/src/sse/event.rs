@@ -1,9 +1,10 @@
 use std::time::Duration;
 
 use bytes::Bytes;
-use bytes::BytesMut;
+use memchr::memchr2;
+use memchr::memchr2_iter;
 
-/// One event frame; newlines in `event` and `id` become spaces, while `data` and `comment`
+/// One event frame; line breaks in `event` and `id` become spaces, while `data` and `comment`
 /// span one field per line.
 #[derive(Debug, Clone, Default)]
 pub struct SseEvent {
@@ -51,49 +52,126 @@ impl SseEvent {
 
   /// The wire frame, ending in a blank line.
   pub fn encode(&self) -> Bytes {
-    let mut buf = BytesMut::with_capacity(64);
-    if let Some(c) = self.comment.as_deref() {
-      for line in c.split('\n') {
-        buf.extend_from_slice(b": ");
-        buf.extend_from_slice(strip_cr(line).as_bytes());
-        buf.extend_from_slice(b"\n");
-      }
-    }
-    if let Some(e) = self.event.as_deref() {
-      buf.extend_from_slice(b"event: ");
-      buf.extend_from_slice(sanitize_single_line(e).as_bytes());
-      buf.extend_from_slice(b"\n");
-    }
-    if let Some(i) = self.id.as_deref() {
-      buf.extend_from_slice(b"id: ");
-      buf.extend_from_slice(sanitize_single_line(i).as_bytes());
-      buf.extend_from_slice(b"\n");
-    }
-    if let Some(r) = self.retry_ms {
-      buf.extend_from_slice(b"retry: ");
-      buf.extend_from_slice(r.to_string().as_bytes());
-      buf.extend_from_slice(b"\n");
-    }
-    if let Some(d) = self.data.as_deref() {
-      for line in d.split('\n') {
-        buf.extend_from_slice(b"data: ");
-        buf.extend_from_slice(strip_cr(line).as_bytes());
-        buf.extend_from_slice(b"\n");
-      }
-    }
-    buf.extend_from_slice(b"\n");
-    buf.freeze()
+    let retry = self.retry_ms.map(|ms| ms.to_string());
+    let fields = [
+      self.comment.as_deref().map(|text| Field::lines(": ", text)),
+      self
+        .event
+        .as_deref()
+        .map(|text| Field::line("event: ", text)),
+      self.id.as_deref().map(|text| Field::line("id: ", text)),
+      retry.as_deref().map(|text| Field::line("retry: ", text)),
+      self.data.as_deref().map(|text| Field::lines(DATA, text)),
+    ];
+    frame(fields.iter().flatten())
   }
 }
 
-/// CR and LF become spaces, so a single-line field cannot inject fields such as `id:`.
-fn sanitize_single_line(s: &str) -> String {
-  s.replace(['\n', '\r'], " ")
+const DATA: &str = "data: ";
+
+struct Field<'a> {
+  name: &'static str,
+  text: &'a [u8],
+  breaks: usize,
+  repeats: bool,
 }
 
-/// Callers split on `\n` first.
-fn strip_cr(s: &str) -> String {
-  s.replace('\r', "")
+impl<'a> Field<'a> {
+  /// CR and LF in `text` become spaces, so it cannot inject fields such as `id:`.
+  fn line(name: &'static str, text: &'a str) -> Self {
+    Self {
+      repeats: false,
+      ..Self::lines(name, text)
+    }
+  }
+
+  /// Repeats the field for each line of `text`; a client ends a line at CRLF, LF or CR.
+  fn lines(name: &'static str, text: &'a (impl AsRef<[u8]> + ?Sized)) -> Self {
+    let text = text.as_ref();
+    Self {
+      name,
+      text,
+      breaks: memchr2_iter(b'\r', b'\n', text).count(),
+      repeats: true,
+    }
+  }
+
+  /// Exact unless a line of `text` ends in CRLF, and never too small.
+  fn len(&self) -> usize {
+    let repeats = if self.repeats { self.breaks } else { 0 };
+    self.name.len() * (repeats + 1) + self.text.len() + 1
+  }
+
+  fn write(&self, frame: &mut Vec<u8>) {
+    let name = self.name.as_bytes();
+    frame.extend_from_slice(name);
+    if self.breaks == 0 {
+      frame.extend_from_slice(self.text);
+    } else if self.repeats {
+      let mut rest = self.text;
+      while let Some(end) = memchr2(b'\r', b'\n', rest) {
+        frame.extend_from_slice(&rest[..end]);
+        frame.push(b'\n');
+        frame.extend_from_slice(name);
+        let crlf = rest[end..].strip_prefix(b"\r\n");
+        rest = crlf.unwrap_or(&rest[end + 1..]);
+      }
+      frame.extend_from_slice(rest);
+    } else {
+      frame.extend(self.text.iter().map(|byte| match byte {
+        b'\r' | b'\n' => b' ',
+        byte => *byte,
+      }));
+    }
+    frame.push(b'\n');
+  }
+}
+
+fn frame<'a>(fields: impl Iterator<Item = &'a Field<'a>> + Clone) -> Bytes {
+  let len = fields.clone().map(Field::len).sum::<usize>() + 1;
+  let mut frame = Vec::with_capacity(len);
+  fields.for_each(|field| field.write(&mut frame));
+  frame.push(b'\n');
+  Bytes::from(frame)
+}
+
+/// An encoded event whose clones share its bytes, so that an event sent to many clients is
+/// encoded once.
+///
+/// Bytes and text convert into an event that has them as its data, one field per line.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SseFrame(pub(super) Bytes);
+
+impl SseFrame {
+  /// Sends `frame` as it is. It has to be made of whole lines and end in a blank one, and any
+  /// text in it can start fields and events of its own.
+  pub fn encoded(frame: impl Into<Bytes>) -> Self {
+    Self(frame.into())
+  }
+}
+
+impl From<SseEvent> for SseFrame {
+  fn from(event: SseEvent) -> Self {
+    Self(event.encode())
+  }
+}
+
+impl From<Bytes> for SseFrame {
+  fn from(data: Bytes) -> Self {
+    Self(frame([Field::lines(DATA, &data)].iter()))
+  }
+}
+
+impl From<String> for SseFrame {
+  fn from(data: String) -> Self {
+    Self(frame([Field::lines(DATA, &data)].iter()))
+  }
+}
+
+impl From<&str> for SseFrame {
+  fn from(data: &str) -> Self {
+    Self(frame([Field::lines(DATA, data)].iter()))
+  }
 }
 
 #[cfg(test)]

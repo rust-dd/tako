@@ -1,12 +1,14 @@
 //! Serving one accepted connection, whichever runtime accepted it; the runtimes' accept loops
 //! live in the submodules.
 
+use std::future::Future;
 use std::io;
 use std::net::SocketAddr;
 use std::sync::Arc;
 #[cfg(any(feature = "proxy-protocol", feature = "tls"))]
 use std::time::Duration;
 
+use futures_util::future::Either;
 use tako_rs_core::conn_info::ConnInfo;
 use tako_rs_core::conn_info::PeerAddr;
 use tako_rs_core::conn_info::TlsInfo;
@@ -19,9 +21,14 @@ use tako_rs_core::server_support::H1Options;
 #[cfg(feature = "http2")]
 use tako_rs_core::server_support::H2Options;
 use tako_rs_core::server_support::Http;
+use tako_rs_core::server_support::Leased;
+use tako_rs_core::server_support::SendFile;
 use tako_rs_core::server_support::ShutdownSignal;
+use tako_rs_core::server_support::SocketCalls;
 use tako_rs_core::server_support::UpgradeRegistry;
 use tako_rs_core::server_support::UpgradeSupervisor;
+#[cfg(unix)]
+use tako_rs_core::server_support::annotate;
 use tako_rs_core::server_support::connection_router;
 use tako_rs_core::server_support::respond;
 use tako_rs_core::server_support::serve_connection;
@@ -30,16 +37,65 @@ use tokio::io::AsyncRead;
 use tokio::io::AsyncWrite;
 
 use crate::ServerConfig;
+use crate::config::Spoken;
+#[cfg(feature = "proxy-protocol")]
+use crate::proxy_protocol::Forwarding;
 #[cfg(feature = "proxy-protocol")]
 use crate::proxy_protocol::ProxyHeader;
 
 pub(crate) mod mode;
 #[cfg(feature = "compio")]
 pub(crate) mod on_compio;
-#[cfg(not(feature = "compio"))]
 pub(crate) mod on_tokio;
 #[cfg(feature = "http2")]
 pub(crate) mod sniff;
+#[cfg(feature = "tls")]
+mod tls;
+
+/// A socket whose drop can reset the connection, which tells the peer that a body was cut off.
+pub(crate) trait ResetOnDrop {
+  fn reset_on_drop(&self);
+}
+
+impl<S: ResetOnDrop, L> ResetOnDrop for Leased<S, L> {
+  fn reset_on_drop(&self) {
+    self.get_ref().reset_on_drop();
+  }
+}
+
+#[cfg(feature = "tls")]
+impl<S: ResetOnDrop> ResetOnDrop for tokio_rustls::server::TlsStream<S> {
+  fn reset_on_drop(&self) {
+    self.get_ref().0.reset_on_drop();
+  }
+}
+
+/// The macOS kernel loses the reset to a peer whose window is full, and the peer waits forever.
+const RESETS: bool = !cfg!(target_vendor = "apple");
+
+fn close_with_reset(socket: socket2::SockRef<'_>) {
+  // Fails only for a connection that is gone already.
+  let _ = socket.set_linger(Some(std::time::Duration::ZERO));
+}
+
+/// Logs the error a raw handler returned. Clients leave all the time, so that is no `error!`.
+fn report(from: impl std::fmt::Display, error: &io::Error) {
+  use io::ErrorKind as Kind;
+  let left = matches!(
+    error.kind(),
+    Kind::BrokenPipe
+      | Kind::ConnectionAborted
+      | Kind::ConnectionReset
+      | Kind::NotConnected
+      | Kind::TimedOut
+      | Kind::UnexpectedEof
+  );
+  if left {
+    tracing::debug!("connection from {from} ended early: {error}");
+  } else {
+    tracing::error!("raw handler failed for {from}: {error}");
+  }
+}
 
 /// What a listener speaks on every connection it accepts.
 #[derive(Clone)]
@@ -63,13 +119,40 @@ impl Protocol {
     match self {
       Self::Http1 => "HTTP/1.1",
       #[cfg(feature = "http2")]
-      Self::H2c => "h2c",
+      Self::H2c => "HTTP/2",
       #[cfg(feature = "http2")]
-      Self::Http => "HTTP/1.1 and h2c",
+      Self::Http => "HTTP/1.1 and HTTP/2",
       #[cfg(feature = "tls")]
-      Self::Tls(_) => "TLS",
+      Self::Tls(config) if offers_http2(config) => "HTTP/1.1 and HTTP/2 over TLS",
+      #[cfg(feature = "tls")]
+      Self::Tls(_) => "HTTP/1.1 over TLS",
       #[cfg(feature = "proxy-protocol")]
-      Self::ProxyHttp1 => "PROXY protocol HTTP/1.1",
+      Self::ProxyHttp1 => "HTTP/1.1 behind the PROXY protocol",
+    }
+  }
+
+  /// Adds what it speaks to `spoken`.
+  pub(crate) fn tell(&self, spoken: &mut Spoken) {
+    match self {
+      Self::Http1 => spoken.http1 = true,
+      #[cfg(feature = "http2")]
+      Self::H2c => spoken.http2 = true,
+      #[cfg(feature = "http2")]
+      Self::Http => {
+        spoken.http1 = true;
+        spoken.http2 = true;
+      }
+      #[cfg(feature = "tls")]
+      Self::Tls(config) => {
+        spoken.tls = true;
+        spoken.http1 = true;
+        spoken.http2 |= offers_http2(config);
+      }
+      #[cfg(feature = "proxy-protocol")]
+      Self::ProxyHttp1 => {
+        spoken.proxy = true;
+        spoken.http1 = true;
+      }
     }
   }
 
@@ -83,6 +166,11 @@ impl Protocol {
     };
     tls
   }
+}
+
+#[cfg(feature = "tls")]
+fn offers_http2(config: &rustls::ServerConfig) -> bool {
+  config.alpn_protocols.iter().any(|id| id == b"h2")
 }
 
 /// The HTTP version spoken once any TLS or PROXY preamble is done.
@@ -114,24 +202,34 @@ pub(crate) enum Peer {
   /// The client a PROXY protocol header named, in front of the proxy's own address.
   #[cfg(feature = "proxy-protocol")]
   Proxy {
-    header: Box<ProxyHeader>,
+    header: ProxyHeader,
     proxy: SocketAddr,
   },
   /// A transport without a socket address, such as vsock.
-  #[cfg_attr(
-    not(all(target_os = "linux", feature = "vsock", not(feature = "compio"))),
-    allow(dead_code)
-  )]
+  #[cfg_attr(not(all(target_os = "linux", feature = "vsock")), allow(dead_code))]
   Other(String),
 }
 
 impl Peer {
-  /// The label lifecycle signals carry; only TCP peers emit them.
+  pub(crate) fn tcp(address: SocketAddr) -> Self {
+    Self::Tcp(tako_rs_core::conn_info::canonical(address))
+  }
+
+  /// The address lifecycle signals carry; only TCP peers emit them.
   #[cfg(feature = "signals")]
-  pub(crate) fn signal_label(&self) -> Option<String> {
+  pub(crate) fn signal_addr(&self) -> Option<SocketAddr> {
     match self {
-      Self::Tcp(addr) => Some(addr.to_string()),
+      Self::Tcp(addr) => Some(*addr),
       _ => None,
+    }
+  }
+
+  fn is_tcp(&self) -> bool {
+    match self {
+      Self::Tcp(_) => true,
+      #[cfg(feature = "proxy-protocol")]
+      Self::Proxy { .. } => true,
+      _ => false,
     }
   }
 
@@ -168,7 +266,7 @@ impl Peer {
       #[cfg(unix)]
       Self::Unix(peer) => Some(Annotation::Unix(peer)),
       #[cfg(feature = "proxy-protocol")]
-      Self::Proxy { header, .. } => Some(Annotation::Proxy(header)),
+      Self::Proxy { header, .. } => Some(Annotation::Proxy(Forwarding::new(header))),
       _ => None,
     }
   }
@@ -178,19 +276,39 @@ enum Annotation {
   #[cfg(unix)]
   Unix(UnixPeerAddr),
   #[cfg(feature = "proxy-protocol")]
-  Proxy(Box<ProxyHeader>),
+  Proxy(Forwarding),
 }
 
 impl Annotation {
+  #[cfg_attr(not(any(unix, feature = "proxy-protocol")), allow(unused_variables))]
   fn apply(&self, req: &mut Request) {
     match *self {
       #[cfg(unix)]
-      Self::Unix(ref peer) => {
-        req.extensions_mut().insert(peer.clone());
-      }
+      Self::Unix(ref peer) => annotate(req.extensions_mut(), peer.clone()),
       #[cfg(feature = "proxy-protocol")]
-      Self::Proxy(ref header) => crate::proxy_protocol::apply_to_request(req, header),
+      Self::Proxy(ref forwarding) => forwarding.apply(req),
     }
+  }
+}
+
+/// A router under a count of its own, so the clones made through it do not contend on the
+/// router's.
+#[allow(
+  clippy::redundant_allocation,
+  reason = "the outer count is the handle's, the inner one the router's"
+)]
+pub(crate) type RouterHandle<M> = Arc<Arc<Router<M>>>;
+
+/// The router handle a connection holds: the listener's own on a thread-per-core worker, where no
+/// other thread touches its count, or one of the connection's own on a shared runtime.
+pub(crate) fn connection_handle<M: Mode>(
+  listener: &RouterHandle<M>,
+  local: bool,
+) -> RouterHandle<M> {
+  if local {
+    Arc::clone(listener)
+  } else {
+    connection_router(listener)
   }
 }
 
@@ -233,7 +351,8 @@ impl Settings {
       h1: H1Options {
         keep_alive: config.keep_alive,
         idle_timeout,
-        upgrades: Some(upgrades),
+        half_close_timeout: config.half_close_timeout,
+        upgrades: Some(upgrades.worker_handle()),
         ..H1Options::default()
       },
       #[cfg(feature = "http2")]
@@ -244,6 +363,7 @@ impl Settings {
             .h2_keep_alive_interval
             .filter(|interval| !interval.is_zero()),
           idle_timeout,
+          max_stalled_bytes: config.h2_max_stalled_bytes,
           ..H2Options::default()
         };
         h2.engine.max_concurrent_streams = config.h2_max_concurrent_streams;
@@ -255,7 +375,8 @@ impl Settings {
       proxy_read_timeout: config.proxy_read_timeout,
       #[cfg(feature = "tls")]
       tls_handshake_timeout: config.tls_handshake_timeout,
-      alt_svc,
+      // Every response clones the value; a copy per worker keeps its count off a shared line.
+      alt_svc: alt_svc.and_then(|value| http::HeaderValue::from_bytes(value.as_bytes()).ok()),
     }
   }
 }
@@ -297,49 +418,56 @@ where
   sniffed.ok()
 }
 
-/// Serves HTTP on an accepted, handshaken connection.
-pub(crate) async fn serve_http<S, M: Mode>(
+/// Serves HTTP on an accepted, handshaken connection; a plain function, so the connection's task
+/// does not keep its arguments next to the future they moved into.
+pub(crate) fn serve_http<S, M: Mode>(
   io: S,
+  send_file: Option<SendFile<S>>,
   wire: Wire,
   peer: Peer,
   tls: Option<TlsInfo>,
-  router: &Arc<Router<M>>,
+  router: RouterHandle<M>,
   settings: &Settings,
-) -> io::Result<()>
+) -> impl Future<Output = io::Result<()>> + use<S, M>
 where
-  S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+  S: AsyncRead + AsyncWrite + ResetOnDrop + Unpin + Send + 'static,
 {
+  let calls = SocketCalls {
+    send_file,
+    reset_on_drop: RESETS.then_some(S::reset_on_drop as fn(&S)),
+  };
+  let plain_tcp = tls.is_none() && peer.is_tcp();
   let info = peer.info(wire, tls);
   let stopping = Arc::clone(&settings.stopping);
   let http = match wire {
-    Wire::Http1 => Http::Http1(settings.h1.clone()),
+    Wire::Http1 => Http::Http1(H1Options {
+      plain_tcp,
+      ..settings.h1.clone()
+    }),
     #[cfg(feature = "http2")]
     Wire::H2 => Http::Http2(settings.h2),
   };
-  let router = connection_router(router);
   let annotation = peer.annotation();
-  if annotation.is_none() && settings.alt_svc.is_none() {
-    let start = move |req| respond(&router, req, &info);
-    return serve_connection(io, http, stopping, start).await;
-  }
-
-  let alt_svc = settings.alt_svc.clone();
-  let start = move |mut req: Request| {
+  let answer = move |mut req: Request| {
     if let Some(annotation) = &annotation {
       annotation.apply(&mut req);
     }
-    let pending = respond(&router, req, &info);
+    respond(&router, req, &info)
+  };
+  let Some(alt_svc) = settings.alt_svc.clone() else {
+    return Either::Left(serve_connection(io, calls, http, stopping, answer));
+  };
+  let start = move |req| {
+    let pending = answer(req);
     let alt_svc = alt_svc.clone();
     async move {
       let mut response = pending.await;
-      if let Some(alt_svc) = alt_svc {
-        response
-          .headers_mut()
-          .entry(http::header::ALT_SVC)
-          .or_insert(alt_svc);
-      }
+      response
+        .headers_mut()
+        .entry(http::header::ALT_SVC)
+        .or_insert(alt_svc);
       response
     }
   };
-  serve_connection(io, http, stopping, start).await
+  Either::Right(serve_connection(io, calls, http, stopping, start))
 }

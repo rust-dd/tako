@@ -6,28 +6,29 @@ use std::io;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use tako_rs_core::router::Locality;
 #[cfg(feature = "signals")]
 use tako_rs_core::signals::transport as signal_tx;
 use tako_rs_core::types::BoxError;
-use tokio::io::AsyncRead;
-use tokio::io::AsyncWrite;
 use tokio::net::TcpListener;
 use tokio::net::TcpStream;
 use tokio::task::JoinSet;
-use tokio_util::sync::CancellationToken;
 
 use super::Peer;
 use crate::ServerConfig;
-use crate::server::backend::TokioTcpHandler;
+use crate::server::backend::Tokio;
+use crate::server::handler::TcpHandler;
 #[cfg(unix)]
-use crate::server::backend::TokioUnixHandler;
+use crate::server::handler::UnixHandler;
 
 mod http;
+mod socket;
 pub(crate) use http::HttpServing;
+pub(crate) use socket::Socket;
 
 /// A Tokio listener the accept loop can drive.
 pub(crate) trait Listener: Send + 'static {
-  type Stream: AsyncRead + AsyncWrite + Unpin + Send + 'static;
+  type Stream: Socket;
   /// Held for as long as the connection lives, such as a per-core balancer slot.
   type Guard: Send + 'static;
 
@@ -61,8 +62,9 @@ impl Listener for TcpListener {
 
   async fn accept(&mut self) -> io::Result<(TcpStream, Peer, ())> {
     let (stream, addr) = TcpListener::accept(self).await?;
+    #[cfg(not(unix))]
     let _ = stream.set_nodelay(true);
-    Ok((stream, Peer::Tcp(addr), ()))
+    Ok((stream, Peer::tcp(addr), ()))
   }
 }
 
@@ -142,24 +144,16 @@ impl Listener for tokio_vsock::VsockListener {
   }
 }
 
-/// How a listener's connections become tasks.
-#[derive(Clone, Copy)]
-pub(crate) enum Spawn {
-  /// On the multi-thread runtime, where any worker may steal them.
-  Shared,
-  /// On the current thread's `LocalSet`, as a per-core worker does.
-  Local,
-}
-
-impl Spawn {
-  pub(crate) fn run<F>(self, connections: &mut JoinSet<()>, connection: F)
-  where
-    F: Future<Output = ()> + Send + 'static,
-  {
-    match self {
-      Self::Shared => connections.spawn(connection),
-      Self::Local => connections.spawn_local(connection),
-    };
+/// Spawns a listener's connection: a shared one where any worker may steal it, a local one on the
+/// current thread's `LocalSet`, as a per-core worker does.
+pub(crate) fn spawn<Loc: Locality>(
+  connections: &mut JoinSet<()>,
+  connection: impl Future<Output = ()> + Send + 'static,
+) {
+  if Loc::LOCAL {
+    connections.spawn_local(connection);
+  } else {
+    connections.spawn(connection);
   }
 }
 
@@ -175,12 +169,10 @@ pub(crate) trait Serving<S>: Send + Sync + 'static {
   }
 
   /// Spawns the task serving one connection, which holds `lease` until it ends.
-  fn start<G: Send + 'static>(
+  fn start<Loc: Locality, G: Send + 'static>(
     &self,
     connections: &mut JoinSet<()>,
-    spawn: Spawn,
     connection: (S, Peer, G),
-    cancel: &CancellationToken,
   );
 
   /// Asks every open connection to close gracefully.
@@ -195,32 +187,28 @@ pub(crate) trait Serving<S>: Send + Sync + 'static {
   fn abort(&self) {}
 }
 
-/// A `Tcp` listener's handler, wrapped because the bare `dyn` type's lifetimes fail the accept
-/// loop's `Send` proof.
-pub(crate) struct RawTcp(pub(crate) TokioTcpHandler);
+/// A `Tcp` listener's handler; its tasks are local exactly when the worker's are.
+pub(crate) struct RawTcp(pub(crate) TcpHandler<Tokio>);
 
 /// A `RawUnix` listener's handler.
 #[cfg(unix)]
-pub(crate) struct RawUnix(pub(crate) TokioUnixHandler);
+pub(crate) struct RawUnix(pub(crate) UnixHandler<Tokio>);
 
 impl Serving<TcpStream> for RawTcp {
   fn name(&self) -> &'static str {
     "raw TCP"
   }
 
-  fn start<G: Send + 'static>(
+  fn start<Loc: Locality, G: Send + 'static>(
     &self,
     connections: &mut JoinSet<()>,
-    spawn: Spawn,
     (stream, peer, lease): (TcpStream, Peer, G),
-    _: &CancellationToken,
   ) {
-    let handler = Arc::clone(&self.0);
-    spawn.run(connections, async move {
-      let _lease = lease;
-      let Peer::Tcp(addr) = peer else { return };
-      if let Err(err) = handler(stream, addr).await {
-        tracing::error!("TCP connection error from {addr}: {err}");
+    let Peer::Tcp(addr) = peer else { return };
+    self.0.spawn(connections, (stream, addr), move |served| {
+      drop(lease);
+      if let Err(err) = served {
+        super::report(addr, &err);
       }
     });
   }
@@ -232,33 +220,31 @@ impl Serving<tokio::net::UnixStream> for RawUnix {
     "raw Unix"
   }
 
-  fn start<G: Send + 'static>(
+  fn start<Loc: Locality, G: Send + 'static>(
     &self,
     connections: &mut JoinSet<()>,
-    spawn: Spawn,
     (stream, peer, lease): (tokio::net::UnixStream, Peer, G),
-    _: &CancellationToken,
   ) {
-    let handler = Arc::clone(&self.0);
-    spawn.run(connections, async move {
-      let _lease = lease;
-      let Peer::Unix(peer) = peer else { return };
-      if let Err(err) = handler(stream, peer).await {
-        tracing::error!("Unix socket connection error: {err}");
+    let Peer::Unix(peer) = peer else { return };
+    self.0.spawn(connections, (stream, peer), move |served| {
+      drop(lease);
+      if let Err(err) = served {
+        super::report("a Unix socket", &err);
       }
     });
   }
 }
 
-/// Serves `listener` until `stop` resolves, then drains for at most `config.drain_timeout`.
-pub(crate) async fn accept_loop<L, H>(
+/// Serves `listener` until `stop` resolves, then drains for at most `config.drain_timeout`; its
+/// connections have locality `Loc`.
+pub(crate) async fn accept_loop<Loc, L, H>(
   mut listener: L,
   serving: H,
   config: &ServerConfig,
   stop: impl Future<Output = ()>,
-  spawn: Spawn,
 ) -> Result<(), BoxError>
 where
+  Loc: Locality,
   L: Listener,
   H: Serving<L::Stream>,
 {
@@ -275,7 +261,6 @@ where
     .max_connections
     .map(|n| Arc::new(tokio::sync::Semaphore::new(n)));
   let mut backoff = config.accept_backoff;
-  let cancel = CancellationToken::new();
   let mut connections = JoinSet::new();
   let mut stop = std::pin::pin!(stop);
 
@@ -310,12 +295,11 @@ where
     };
 
     let connection = (stream, peer, (guard, permit));
-    serving.start(&mut connections, spawn, connection, &cancel);
+    serving.start::<Loc, _>(&mut connections, connection);
     while connections.try_join_next().is_some() {}
   }
 
   tracing::debug!("{label}: shutting down, draining connections");
-  cancel.cancel();
   serving.stop();
   let drain = tokio::time::timeout(config.drain_timeout, async {
     while connections.join_next().await.is_some() {}
@@ -323,7 +307,7 @@ where
   });
   if drain.await.is_err() {
     tracing::warn!(
-      "{label}: drain timeout ({:?}) exceeded, aborting {} connections",
+      "{label}: drain timeout ({:?}) exceeded, dropping {} connections",
       config.drain_timeout,
       connections.len()
     );

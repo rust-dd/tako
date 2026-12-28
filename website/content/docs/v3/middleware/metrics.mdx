@@ -12,14 +12,56 @@ features: [plugins]
 
 `tako-rs-plugins` provides the observability hooks: a metrics plugin that
 exports to Prometheus or OpenTelemetry, request-ID propagation, and
-upload-progress tracking. The metrics plugin is wired through Tako's signal
-system; see [Observability](/docs/v3/observability) for the broader story.
+upload-progress tracking. See [Observability](/docs/v3/observability) for the
+broader story.
 
 ## Metrics export
 
-The metrics plugin listens to Tako's application- and route-level signals and
-forwards them to a backend. Two backends ship behind feature flags, each with a
-config type that installs the plugin and wires up the export path in one call.
+The metrics plugin counts requests with
+[`Router::observe`](/docs/v3/signals#observing-requests-without-signals) and
+connections with Tako's signals.
+
+| Metric | Type | Labels |
+|---|---|---|
+| `tako_http_requests_total` | counter | `method`, `route`, `status` |
+| `tako_route_requests_total` | counter | the same, without requests no route matched |
+| `tako_http_request_duration_seconds` | histogram | `method`, `route`, `status` |
+| `tako_http_requests_in_progress` | gauge | none |
+| `tako_http_response_body_bytes_total` | counter | `method`, `route`, `status` |
+| `tako_http_response_streams_in_progress` | gauge | none |
+| `tako_http_response_stream_duration_seconds` | histogram | `method`, `route`, `outcome` |
+| `tako_connections_opened_total` | counter | `transport` |
+| `tako_connections_closed_total` | counter | `transport` |
+| `tako_memory_budget_held_bytes` | gauge | none |
+| `tako_memory_budget_limit_bytes` | gauge | none |
+| `tako_memory_budget_refusals_total` | counter | none |
+
+A request counts when the router is done with it. The duration ends when the
+answer is ready, not when its body is sent. A timed-out request has the status of
+its timeout answer, 504 by default, and one whose handler panicked has the 500
+that the server sends. A request that was dropped before its answer was ready, for
+example because the client reset the connection, has the status `aborted`. The
+request that scrapes the metrics is itself in progress.
+
+A response body that is a stream, such as a file or Server-Sent Events, goes on
+after its request has counted. It is in progress until it ends, and then adds its
+bytes and the time since its request arrived. Its `outcome` is `complete`, `failed`
+when the stream returned an error or panicked, or `dropped` when the client left
+before the end. Bytes are those of the body the router gives to the server, so
+after compression, and without the framing of HTTP.
+
+Requests are labelled with method, route template and status. A request no route
+matched has the route `unmatched`, and its method is `_OTHER` unless it is a
+standard one, so clients cannot create series by making up names.
+
+The memory budget is the one that all routers of the process share. A refusal is a
+request that got `503`, or a WebSocket that closed, because the
+[budget](/docs/v3/deployment#memory-budget) was used up: alert on it, or on
+`held` near `limit`. A budget that is `off` has the largest number there is as
+its limit.
+
+Two backends ship behind feature flags, each with a config type that installs
+the plugin and wires up the export path in one call.
 
 ### Prometheus
 
@@ -64,9 +106,72 @@ let meter_provider = OtelMetricsConfig::default()
 meter_provider.shutdown()?;
 ```
 
-`with_meter_name(name)` sets the meter name (default `"tako"`).
+The SDK exports from a thread of its own, every 60 seconds unless
+`OTEL_METRIC_EXPORT_INTERVAL` gives another number of milliseconds, so a
+collector that is slow, broken or gone does not hold up requests. `shutdown()`
+does wait for it, up to 5 seconds, and returns an error when the last export did
+not arrive. Count that into the time your platform gives a process to stop.
+
+`with_meter_name(name)` sets the meter name (default `"tako"`), and
+`with_buckets(vec)` overrides the latency histogram bucket schedule. Each thread
+hands its latencies to the SDK in batches, and the rest just before an export.
+The SDK looks up the labels of every latency, so a request costs more here than
+with the Prometheus backend, which counts them in its own buckets.
 
 <RustExample path="examples/metrics-opentelemetry/src/main.rs" />
+
+### Queues
+
+`PrometheusQueueMetrics` and `OtelQueueMetrics` export the jobs of a
+[queue](/docs/v3/queue), under a label for each queue:
+
+```rust
+use tako::plugins::metrics::PrometheusQueueMetrics;
+
+PrometheusQueueMetrics::new(&registry)
+  .observe("emails", &emails)
+  .observe("reports", &reports);
+```
+
+For OpenTelemetry, use `OtelQueueMetrics::new(&meter)` with a meter of the
+provider, for example `opentelemetry::global::meter("tako")` after `install`.
+
+| Metric | Type | Labels |
+|---|---|---|
+| `tako_queue_pushes_total` | counter | `queue`, `job`, `outcome` |
+| `tako_queue_wait_seconds` | histogram | `queue`, `job` |
+| `tako_queue_run_duration_seconds` | histogram | `queue`, `job`, `outcome` |
+| `tako_queue_dead_letters_total` | counter | `queue`, `job` |
+| `tako_queue_jobs` | gauge | `queue`, `state` |
+| `tako_queue_payload_bytes` | gauge | `queue`, `state` |
+| `tako_queue_lag_seconds` | gauge | `queue` |
+| `tako_queue_dead_letter_evictions_total` | counter | `queue` |
+
+- **Pushes** end as `queued`, `duplicate`, `full` or `failed`. The pushes of a
+  cron schedule count too.
+- **Runs** end as `completed`, `retried`, `dead_letter` or `lost`, which means that
+  the store hands the job out again.
+- **Waiting** starts when a job can run, so a delay does not count. With a store,
+  it is known only if the store reports it.
+- **Lag** is how long the next job in line could have run already. Alert on it:
+  the histogram of waiting times gets no new values while all workers are stuck.
+- **States** are `waiting`, `running` and `dead_letter` for jobs, and `outstanding`
+  and `dead_letter` for bytes. These four last metrics are of jobs in memory. With a
+  store, only `running` counts.
+
+Job names beyond the first 256 of a queue share the name `_OTHER`, so names made
+from data cannot create series without end. Observing a queue does not keep it
+alive. `with_buckets` replaces the buckets, which go up to 30 minutes.
+
+### Your own backend
+
+`MetricsPlugin::new(backend)` takes any `MetricsBackend`:
+`on_request_completed` gets a `Completed` with the method, the route template
+(`None` when no route matched), the outcome and the duration,
+`on_request_started` gets the method and the route, and
+`on_connection_opened` and `on_connection_closed` get the connection's signal.
+The methods run on the request's worker or the signal bus, so they must not
+block. For jobs, use [`Queue::observe`](/docs/v3/queue#metrics).
 
 <Callout type="info">
   Both backends depend on the signal system, so the metrics features enable
@@ -79,8 +184,9 @@ meter_provider.shutdown()?;
 `request_id::RequestId` generates or propagates a unique request identifier via
 the `X-Request-ID` header. If the incoming request already carries the header
 it is preserved (capped at 256 bytes); otherwise a UUID v4 is generated. The ID
-is inserted into the request extensions as `RequestIdValue` and echoed in the
-response header.
+is inserted into the request extensions as `RequestIdValue`, which holds an
+`Arc<str>`, and echoed in the response header. Each UUID is read from the
+system's random source, so a forked process never repeats an ID.
 
 ```rust
 use tako::middleware::request_id::RequestId;

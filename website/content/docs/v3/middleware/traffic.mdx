@@ -1,6 +1,6 @@
 ---
 title: Traffic
-description: Rate limiting, CORS, response compression, idempotency-key de-duplication, and Alt-Svc advertisement for Tako.
+description: Rate limiting, CORS, response compression, ETags, idempotency-key de-duplication, and Alt-Svc advertisement for Tako.
 category: middleware
 crate: tako-rs-plugins
 since: 2.0.0
@@ -16,7 +16,7 @@ registered with `Router::plugin` (global) or `Route::plugin` (per-route)
 to install their middleware. Idempotency can also be registered with
 `route.wrap(..)` for explicit ordering after authentication. All four require
 the `plugins` feature; compression's zstd path additionally needs `zstd`. The
-[`AltSvc`](#alt-svc) middleware needs no feature.
+[`ETag`](#etag) and [`AltSvc`](#alt-svc) middleware need no feature.
 
 ```toml
 [dependencies]
@@ -76,18 +76,30 @@ let cors = CorsBuilder::new()
 router.plugin(cors);
 ```
 
-Origin matching can also use `allow_origin_suffix(suffix)` or
-`allow_origin_predicate(closure)` for dynamic decisions, and
-`allow_private_network(true)` opts into the Private Network Access preflight.
-`try_build()` returns a `Result` instead of panicking on an invalid config
-(for example credentialed wildcards).
+An allowed origin gets `Access-Control-Allow-Origin` and, when configured,
+`Access-Control-Allow-Credentials` on every response. The allowed methods, the
+allowed headers and `Access-Control-Max-Age` are only sent in answer to a
+preflight, because browsers read them nowhere else.
+
+`allow_origin` takes a scheme, a host and a port when it is not the default one.
+Without any origin or matcher, every origin is allowed. `allow_origin_suffix("example.com")`
+allows that host and every one below it, `allow_origin_predicate(closure)` decides
+per request, and `allow_private_network(true)` opts into the Private Network
+Access preflight.
+
+`build()` panics on a configuration that cannot work, such as credentials for
+every origin, `*` or a URL with a path as an origin. `try_build()` returns the
+`CorsConfigError` instead, for origins that come from outside the program.
 
 ## Compression
 
 `plugins::compression::CompressionBuilder` negotiates response compression from
 the client `Accept-Encoding` header. gzip, brotli, and deflate are available by
 default; zstd requires the `zstd` feature. Compression is applied selectively
-by content type, response size, and status.
+by content type, response size, and status. The plugin registers a
+[hook](/docs/v3/middleware#hooks), so a response it does not compress costs no
+allocation. A body in memory is compressed on the spot if it is smaller than
+`Config::blocking_threshold` (64 KiB) and on a blocking worker otherwise.
 
 ```rust
 use tako::plugins::compression::CompressionBuilder;
@@ -110,13 +122,50 @@ and zstd to 3. The highest `Accept-Encoding` q-value wins; equal ones prefer
 gzip, then Brotli, DEFLATE and zstd, since gzip is the cheapest to produce per
 request. Precompressed `.br` sidecars served by `ServeDir` are not affected. `content_types(policy)` controls which MIME
 types are compressed, and `protect_sensitive(true)` skips compression on
-responses that could be vulnerable to compression side-channels.
+responses that could be vulnerable to compression side-channels. To keep one
+response as it is, send it with `Cache-Control: no-transform`. A compressed
+response with a strong `ETag` gets the weak form of it, since a strong one names
+the exact bytes.
+
+Each thread that compresses keeps the state of its encoders for the next
+response: 64 KiB for gzip and DEFLATE at level 1, about 370 KiB for each of the
+two at any other level, and for zstd up to 1.3 MiB at level 3 and never more
+than 4 MiB.
+
+With `enable_stream(true)`, event streams, bodies that are not in memory and
+those from `Config::blocking_threshold` on are compressed while they are sent.
+What is ready at once is compressed together, up to 64 KiB, and goes out as soon
+as the body has nothing more ready, so an event never waits for the next one. Each open response has an encoder of its own:
+
+| | Event stream | Other body |
+| --- | --- | --- |
+| gzip or DEFLATE at level 1 | up to 100 KiB | up to 100 KiB |
+| gzip or DEFLATE at other levels | 370 KiB | 370 KiB |
+| Brotli at level 3 | 540 KiB | up to 2.7 MiB |
+| zstd at level 3 | 590 KiB | up to 3.6 MiB |
 
 <Callout type="warn">
   `enable_zstd(true)` only has an effect when the crate is built with the
   `zstd` feature; without it the zstd path is compiled out. See the
   [feature reference](/docs/v3/reference/features).
 </Callout>
+
+## ETag
+
+`etag::ETag` gives `200` responses to GET and HEAD a weak `ETag`, the SHA-256 of
+the body, and answers `304` when `If-None-Match` lists it. A response that brings
+its own `ETag` keeps it and is compared by it, and `If-Modified-Since` is compared
+with the `Last-Modified` of the response.
+
+```rust
+use tako::middleware::etag::ETag;
+
+router.wrap(ETag::new().max_bytes(256 * 1024));
+```
+
+Only a body whose length is known, and is at most `max_bytes` (1 MiB by default),
+is read and hashed. A stream, such as server-sent events or a file, passes as it
+is and gets no tag. Trailers stay with their body.
 
 ## Idempotency
 
@@ -244,6 +293,12 @@ Behavior:
 - Replays within the TTL return the cached result immediately.
 - Reusing a key with a *different* payload returns `409 Conflict` (when
   `verify_payload` is on).
+- A client that leaves while the handler runs cancels it and frees the key. Once
+  the handler has run, its response is stored even if the client is gone.
+- A store that fails before the handler runs gives a `503`. If it fails
+  afterwards, the client gets its response, and tako tries to store it four more
+  times within 27 seconds. Until then, or until the lease ends, a retry gets a
+  `409` rather than running the handler again.
 
 Bodies are buffered to compute a stable signature and to cache the response;
 `max_request_body_bytes` and `max_cached_body_bytes` bound that buffering.

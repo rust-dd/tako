@@ -16,13 +16,13 @@ use super::chain::PerThread;
 use super::chain::Version;
 use super::method_map::MethodMap;
 use crate::handler::BoxHandler;
+use crate::middleware::Step;
 #[cfg(feature = "plugins")]
 use crate::plugins::TakoPlugin;
 use crate::route::Route;
 use crate::router_state::RouterState;
 #[cfg(feature = "signals")]
 use crate::signals::SignalArbiter;
-use crate::types::BoxMiddleware;
 
 /// Matches requests by method and path, then runs them through middleware to a handler.
 ///
@@ -52,7 +52,7 @@ pub struct Router<M: Mode = Shared> {
   /// Prefix that [`Router::scope`] and [`Router::mount_all_into`] add while they run.
   pub(crate) pending_prefix: Option<String>,
   pub(crate) nested_routers: Vec<Arc<Router<M>>>,
-  pub(crate) middlewares: ArcSwap<Vec<BoxMiddleware<M>>>,
+  pub(crate) middlewares: ArcSwap<Vec<Step<M>>>,
   /// Lets dispatch skip the `ArcSwap` load while no global middleware is registered.
   pub(crate) has_global_middleware: AtomicBool,
   pub(crate) middleware_version: Version,
@@ -67,9 +67,10 @@ pub struct Router<M: Mode = Shared> {
   pub(crate) plugins_initialized: OnceLock<Result<(), String>>,
   #[cfg(feature = "signals")]
   pub(crate) signals: SignalArbiter,
+  pub(crate) observers: super::observe::Observers,
   pub(crate) timeout: Option<Duration>,
   pub(crate) timeout_status: http::StatusCode,
-  pub(crate) body_limit: Option<crate::extractors::body::BodyLimit>,
+  pub(crate) buffering: super::buffering::Buffering,
   pub(crate) timeout_fallback: Option<BoxHandler<M>>,
   /// Runs on 5xx responses.
   pub(crate) error_handler: Option<ErrorHandler>,
@@ -78,8 +79,6 @@ pub struct Router<M: Mode = Shared> {
   pub(crate) client_error_handler: Option<ErrorHandler>,
   /// Shared with each request as an extension so `State<T>` can read it.
   pub(crate) router_state: Arc<RouterState>,
-  /// Lets dispatch skip attaching `router_state` until [`Router::with_state`] is called.
-  pub(crate) has_router_state: AtomicBool,
 }
 
 impl Default for Router {
@@ -120,7 +119,7 @@ impl Router<super::Local> {
 
 impl<M: Mode> Router<M> {
   pub(crate) fn empty() -> Self {
-    let router = Self {
+    Self {
       inner: MethodMap::new(),
       routes: MethodMap::new(),
       pending_prefix: None,
@@ -136,24 +135,15 @@ impl<M: Mode> Router<M> {
       plugins_initialized: OnceLock::new(),
       #[cfg(feature = "signals")]
       signals: SignalArbiter::new(),
+      observers: super::observe::Observers::default(),
       timeout: None,
       timeout_status: http::StatusCode::GATEWAY_TIMEOUT,
-      body_limit: None,
+      buffering: super::buffering::Buffering::default(),
       timeout_fallback: None,
       error_handler: None,
       error_handler_with_parts: None,
       client_error_handler: None,
       router_state: Arc::new(RouterState::new()),
-      has_router_state: AtomicBool::new(false),
-    };
-
-    #[cfg(feature = "signals")]
-    {
-      // The first router's arbiter is the global one `State<SignalArbiter>` falls back to.
-      let arbiter_clone = router.signals.clone();
-      let _ = crate::state::get_or_init_state::<SignalArbiter, _>(move || arbiter_clone);
     }
-
-    router
   }
 }

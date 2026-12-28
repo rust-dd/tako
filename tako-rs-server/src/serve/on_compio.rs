@@ -9,6 +9,7 @@ use std::sync::Arc;
 use compio::io::AsyncRead;
 use compio::io::AsyncWrite;
 use compio::io::util::Splittable;
+use compio_driver::ToSharedFd;
 use futures_util::FutureExt;
 use futures_util::StreamExt;
 use futures_util::future::Either;
@@ -16,20 +17,36 @@ use futures_util::stream::FuturesUnordered;
 #[cfg(feature = "signals")]
 use tako_rs_core::signals::transport as signal_tx;
 use tako_rs_core::types::BoxError;
-use tokio_util::sync::CancellationToken;
 
 use super::Peer;
 use crate::ServerConfig;
-use crate::server::backend::CompioTcpHandler;
+use crate::server::backend::Compio;
+use crate::server::handler::TcpHandler;
 #[cfg(unix)]
-use crate::server::backend::CompioUnixHandler;
+use crate::server::handler::UnixHandler;
 
 mod http;
+mod socket;
 pub(crate) use http::HttpServing;
+
+/// A compio socket that HTTP can be served on.
+pub(crate) trait Stream:
+  AsyncRead
+  + AsyncWrite
+  + Splittable<
+    ReadHalf: AsyncRead + Unpin + 'static,
+    WriteHalf: AsyncWrite + ToSharedFd<socket2::Socket> + Unpin + 'static,
+  > + 'static
+{
+}
+
+impl Stream for compio::net::TcpStream {}
+#[cfg(unix)]
+impl Stream for compio::net::UnixStream {}
 
 /// A compio listener the accept loop can drive.
 pub(crate) trait Listener {
-  type Stream: Splittable + AsyncRead + AsyncWrite + 'static;
+  type Stream: Stream;
   /// Held for as long as the connection lives, such as a per-core balancer slot.
   type Guard: Send + 'static;
 
@@ -61,8 +78,9 @@ impl Listener for compio::net::TcpListener {
 
   async fn accept(&mut self) -> io::Result<(Self::Stream, Peer, ())> {
     let (stream, addr) = compio::net::TcpListener::accept(self).await?;
+    #[cfg(not(unix))]
     let _ = stream.set_nodelay(true);
-    Ok((stream, Peer::Tcp(addr), ()))
+    Ok((stream, Peer::tcp(addr), ()))
   }
 }
 
@@ -136,7 +154,6 @@ pub(crate) trait Serving<S>: 'static {
     stream: S,
     peer: Peer,
     lease: G,
-    cancel: &CancellationToken,
   ) -> impl Future<Output = ()> + 'static;
 
   /// Asks every open connection to close gracefully.
@@ -152,11 +169,11 @@ pub(crate) trait Serving<S>: 'static {
 }
 
 /// A `Tcp` listener's handler.
-pub(crate) struct RawTcp(pub(crate) CompioTcpHandler);
+pub(crate) struct RawTcp(pub(crate) TcpHandler<Compio>);
 
 /// A `RawUnix` listener's handler.
 #[cfg(unix)]
-pub(crate) struct RawUnix(pub(crate) CompioUnixHandler);
+pub(crate) struct RawUnix(pub(crate) UnixHandler<Compio>);
 
 impl Serving<compio::net::TcpStream> for RawTcp {
   fn name(&self) -> &'static str {
@@ -168,14 +185,13 @@ impl Serving<compio::net::TcpStream> for RawTcp {
     stream: compio::net::TcpStream,
     peer: Peer,
     lease: G,
-    _: &CancellationToken,
   ) -> impl Future<Output = ()> + 'static {
-    let handler = Arc::clone(&self.0);
+    let handler = self.0.clone();
     async move {
       let _lease = lease;
       let Peer::Tcp(addr) = peer else { return };
-      if let Err(err) = handler(stream, addr).await {
-        tracing::error!("TCP connection error from {addr}: {err}");
+      if let Err(err) = handler.call_local((stream, addr)).await {
+        super::report(addr, &err);
       }
     }
   }
@@ -192,14 +208,13 @@ impl Serving<compio::net::UnixStream> for RawUnix {
     stream: compio::net::UnixStream,
     peer: Peer,
     lease: G,
-    _: &CancellationToken,
   ) -> impl Future<Output = ()> + 'static {
-    let handler = Arc::clone(&self.0);
+    let handler = self.0.clone();
     async move {
       let _lease = lease;
       let Peer::Unix(peer) = peer else { return };
-      if let Err(err) = handler(stream, peer).await {
-        tracing::error!("Unix socket connection error: {err}");
+      if let Err(err) = handler.call_local((stream, peer)).await {
+        super::report("a Unix socket", &err);
       }
     }
   }
@@ -229,7 +244,6 @@ where
     .max_connections
     .map(|n| Arc::new(tokio::sync::Semaphore::new(n)));
   let mut backoff = config.accept_backoff;
-  let cancel = CancellationToken::new();
   let mut connections = FuturesUnordered::new();
   let mut stop = std::pin::pin!(stop);
 
@@ -242,7 +256,7 @@ where
       }
       Either::Left((Err(err), _)) => {
         tracing::warn!("accept on {label} failed: {err}; backing off");
-        let sleep = std::pin::pin!(compio::time::sleep(backoff.current_and_grow()));
+        let sleep = std::pin::pin!(backoff.sleep_and_grow());
         match futures_util::future::select(sleep, stop.as_mut()).await {
           Either::Left(_) => continue,
           Either::Right(_) => break,
@@ -263,20 +277,23 @@ where
       None => None,
     };
 
-    let connection = serving.serve(stream, peer, (guard, permit), &cancel);
+    let connection = serving.serve(stream, peer, (guard, permit));
     connections.push(compio::runtime::spawn(connection));
     while connections.next().now_or_never().flatten().is_some() {}
   }
 
   tracing::debug!("{label}: shutting down, draining connections");
-  cancel.cancel();
   serving.stop();
   let drain = compio::time::timeout(config.drain_timeout, async {
     while connections.next().await.is_some() {}
     serving.drained().await;
   });
   if drain.await.is_err() {
-    tracing::warn!("{label}: drain timeout exceeded, cancelling remaining connections");
+    tracing::warn!(
+      "{label}: drain timeout ({:?}) exceeded, dropping {} connections",
+      config.drain_timeout,
+      connections.len()
+    );
     serving.abort();
     for connection in connections {
       connection.cancel().await;

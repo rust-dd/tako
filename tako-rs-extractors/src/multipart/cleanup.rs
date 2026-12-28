@@ -87,12 +87,12 @@ impl PendingUploads {
 
   pub(super) fn deserialize<T: serde::de::DeserializeOwned>(
     self,
-    value: serde_json::Value,
+    value: impl serde::Deserializer<'static, Error = serde_json::Error>,
   ) -> serde_json::Result<T> {
     let _scope = CleanupScope {
       previous: CURRENT.with(|current| current.replace(self)),
     };
-    serde_json::from_value(value)
+    T::deserialize(value)
   }
 }
 

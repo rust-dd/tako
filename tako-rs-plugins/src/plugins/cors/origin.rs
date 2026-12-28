@@ -1,16 +1,35 @@
 use std::sync::Arc;
 
+use url::Host;
+
+use super::config::CorsConfigError;
+use crate::origin;
+
 #[derive(Clone)]
 pub enum OriginMatcher {
   /// What a plain string converts into.
   Exact(String),
-  /// Suffix match — `acme.example.com` matches origin `https://api.acme.example.com`.
+  /// `acme.example.com` matches that host and every one below it, on any scheme and port.
   Suffix(String),
   /// Custom predicate. Receives the verbatim `Origin` header value.
   Custom(Arc<dyn Fn(&str) -> bool + Send + Sync + 'static>),
 }
 
 impl OriginMatcher {
+  /// The matcher with its text in the form in which browsers send origins.
+  pub(crate) fn prepared(self) -> Result<Self, CorsConfigError> {
+    Ok(match self {
+      Self::Exact(origin) => Self::Exact(exact(origin)?),
+      Self::Suffix(host) => match Host::parse(&host) {
+        Ok(Host::Domain(named)) if !named.starts_with('.') && !named.contains('*') => {
+          Self::Suffix(named)
+        }
+        _ => return Err(CorsConfigError::InvalidSuffix(host)),
+      },
+      Self::Custom(matches) => Self::Custom(matches),
+    })
+  }
+
   pub(crate) fn matches(&self, origin: &str) -> bool {
     match self {
       Self::Exact(s) => s == origin,
@@ -28,6 +47,14 @@ impl OriginMatcher {
       Self::Custom(f) => f(origin),
     }
   }
+}
+
+/// `null` is the origin of sandboxed documents.
+pub(crate) fn exact(setting: String) -> Result<String, CorsConfigError> {
+  if setting == "null" {
+    return Ok(setting);
+  }
+  origin::named(&setting).ok_or(CorsConfigError::InvalidOrigin(setting))
 }
 
 impl<S: Into<String>> From<S> for OriginMatcher {

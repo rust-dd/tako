@@ -2,6 +2,7 @@ use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
 
+use tako::queue::PushOptions;
 use tako::queue::Queue;
 use tako::queue::QueueRunError;
 use tokio::sync::Notify;
@@ -38,7 +39,11 @@ async fn shutdown_before_start_preserves_pending_jobs() {
   let queue = Queue::new();
   let ready = queue.push("ready", &1).await.unwrap();
   let delayed = queue
-    .push_delayed("delayed", &2, Duration::from_secs(3600))
+    .push_with(
+      "delayed",
+      &2,
+      PushOptions::default().delay(Duration::from_secs(3600)),
+    )
     .await
     .unwrap();
 

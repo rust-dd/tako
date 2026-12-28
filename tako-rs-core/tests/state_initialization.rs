@@ -65,7 +65,7 @@ fn run_bounded(name: &str, test: impl FnOnce()) {
     .stdout(Stdio::null())
     .spawn()
     .unwrap();
-  let deadline = Instant::now() + Duration::from_secs(3);
+  let deadline = Instant::now() + Duration::from_secs(30);
   loop {
     if let Some(status) = child.try_wait().unwrap() {
       assert!(

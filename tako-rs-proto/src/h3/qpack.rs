@@ -8,6 +8,7 @@ mod static_table;
 
 pub use decoder::Decoder;
 pub use encoder::encode;
+pub use encoder::encode_fields;
 pub(crate) use instructions::DecoderStream;
 pub(crate) use instructions::check_encoder_stream;
 
@@ -23,9 +24,4 @@ pub enum DecodeError {
   /// A non-zero Required Insert Count, a negative Base or a dynamic table reference, none of
   /// which a table capacity of 0 allows.
   DynamicTable,
-}
-
-/// A field's size as RFC 9114, section 4.2.2 counts it: name and value plus 32 bytes.
-pub(crate) fn field_size(name: &[u8], value: &[u8]) -> u64 {
-  (name.len() + value.len() + 32) as u64
 }

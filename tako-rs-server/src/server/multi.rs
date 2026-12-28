@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use futures_util::FutureExt;
 use tako_rs_core::router::Router;
+use tako_rs_core::router::Shared;
 
 use super::ServerBuilder;
 use super::backend::Tokio;
@@ -14,10 +15,11 @@ use super::error::WorkerError;
 use super::error::WorkerErrorKind;
 use super::handle::ServerError;
 use super::handle::ServerHandle;
-use super::handle::Supervisor;
 use super::listen::Address;
 use super::listen::Spec;
 use super::run::Context;
+use super::supervisor::Supervisor;
+use super::supervisor::WorkerRuntime;
 
 /// Multi-threaded settings and listeners; the server runs on its own runtime.
 pub struct MultiThreaded<B: WorkStealing> {
@@ -46,6 +48,7 @@ impl<B: WorkStealing> MultiThreaded<B> {
 
 impl<B: WorkStealing> super::mode::Sealed for MultiThreaded<B> {
   type Runtime = B;
+  type Locality = Shared;
 
   fn listeners(&mut self) -> &mut Vec<(Spec<B>, Address)> {
     &mut self.listeners
@@ -56,6 +59,7 @@ impl<B: WorkStealing> super::Mode for MultiThreaded<B> {}
 
 impl<B: WorkStealing> super::mode::Sealed for CurrentRuntime<B> {
   type Runtime = B;
+  type Locality = Shared;
 
   fn listeners(&mut self) -> &mut Vec<(Spec<B>, Address)> {
     &mut self.inner.listeners
@@ -99,16 +103,31 @@ impl ServerBuilder<MultiThreaded<Tokio>> {
       let error = io::Error::new(io::ErrorKind::InvalidInput, "backlog must be positive");
       return Err(error.into());
     }
-    let listeners = std::mem::take(&mut mode.listeners);
-    let super::Prepared { ctx, bound, addrs } =
-      super::prepare(common, listeners, 1, mode.backlog, router)?;
+    let listen = std::mem::take(&mut mode.listeners);
+    let threads = mode
+      .worker_threads
+      .unwrap_or_else(|| std::thread::available_parallelism().map_or(1, std::num::NonZero::get));
+    let super::Prepared {
+      ctx,
+      bound,
+      listeners,
+      notices,
+    } = super::prepare(
+      common,
+      listen,
+      1,
+      quic_drivers(threads),
+      mode.backlog,
+      router,
+    )?;
     let mut runtime = tokio::runtime::Builder::new_multi_thread();
     if let Some(threads) = mode.worker_threads {
       runtime.worker_threads(threads);
     }
     let runtime = runtime.enable_all().thread_name("tako-worker").build()?;
-    let supervisor = Supervisor::new(1);
-    let drain = ctx.config.drain_timeout;
+    let supervisor = Supervisor::new(1, notices, ctx.config.drain_timeout);
+    let runtime = WorkerRuntime::new(runtime, &supervisor);
+    let config = Arc::clone(&ctx.config);
     let reporter = Arc::clone(&supervisor);
     let thread = std::thread::Builder::new()
       .name("tako-server".to_owned())
@@ -117,12 +136,13 @@ impl ServerBuilder<MultiThreaded<Tokio>> {
         let outcome = runtime
           .block_on(served.catch_unwind())
           .unwrap_or_else(|payload| Err(WorkerError::panic(0, payload.as_ref())));
+        drop(runtime);
         reporter.finished(0, outcome);
       })?;
-    let started = supervisor.wait_started();
-    tracing::info!("tako listening on {addrs:?}, multi-threaded");
-    let handle = ServerHandle::new(supervisor, addrs, drain, vec![thread]);
-    started.map(|()| handle)
+    let handle = ServerHandle::new(supervisor, listeners, &config, vec![thread]).started()?;
+    let on = format_args!("{threads} Tokio workers, multi-threaded");
+    super::listener::announce(handle.listeners(), on);
+    Ok(handle)
   }
 
   /// [`Self::start`], then blocks until Ctrl+C, SIGTERM or a failure, and drains.
@@ -146,12 +166,17 @@ impl ServerBuilder<CurrentRuntime<Tokio>> {
     let runtime = tokio::runtime::Handle::try_current()
       .map_err(|_| ServerError::from("`on_current_runtime` needs a running Tokio runtime"))?;
     let Self { mut mode, common } = self;
-    let listeners = std::mem::take(&mut mode.inner.listeners);
-    let super::Prepared { ctx, bound, addrs } =
-      super::prepare(common, listeners, 1, mode.inner.backlog, router)?;
-    let supervisor = Supervisor::new(1);
-    let drain = ctx.config.drain_timeout;
-    tracing::info!("tako listening on {addrs:?} on the current runtime");
+    let listen = std::mem::take(&mut mode.inner.listeners);
+    let threads = quic_drivers(runtime.metrics().num_workers());
+    let super::Prepared {
+      ctx,
+      bound,
+      listeners,
+      notices,
+    } = super::prepare(common, listen, 1, threads, mode.inner.backlog, router)?;
+    let supervisor = Supervisor::new(1, notices, ctx.config.drain_timeout);
+    let config = Arc::clone(&ctx.config);
+    super::listener::announce(&listeners, format_args!("on the current Tokio runtime"));
     let reporter = Arc::clone(&supervisor);
     runtime.spawn(async move {
       let served = std::panic::AssertUnwindSafe(run(bound, ctx, Arc::clone(&reporter)));
@@ -161,7 +186,12 @@ impl ServerBuilder<CurrentRuntime<Tokio>> {
         .unwrap_or_else(|payload| Err(WorkerError::panic(0, payload.as_ref())));
       reporter.finished(0, outcome);
     });
-    Ok(ServerHandle::new(supervisor, addrs, drain, Vec::new()))
+    Ok(ServerHandle::new(
+      supervisor,
+      listeners,
+      &config,
+      Vec::new(),
+    ))
   }
 
   /// [`Self::start`], then waits for Ctrl+C, SIGTERM or a failure, and drains.
@@ -170,21 +200,25 @@ impl ServerBuilder<CurrentRuntime<Tokio>> {
   ///
   /// A startup error, a signal handler that could not install, or the first listener failure.
   pub async fn serve(self, router: Router) -> Result<(), ServerError> {
-    let handle = self.start(router)?;
-    let signalled = tokio::select! {
-      () = handle.join() => Ok(()),
-      signal = tako_rs_core::server_support::shutdown_signal() => signal.map_err(ServerError::from),
-    };
-    handle.trigger();
-    let result = handle.result().await;
-    signalled.and(result)
+    self.start(router)?.shutdown_on_signal().await
   }
 }
 
-/// Runs one task per listener on the current multi-thread runtime until they all stopped.
+/// QUIC drivers per HTTP/3 or QUIC listener: one per runtime thread, each on its own socket,
+/// as a driver polls its handlers inline. Only Linux spreads datagrams over `SO_REUSEPORT`.
+fn quic_drivers(threads: usize) -> usize {
+  if cfg!(target_os = "linux") {
+    threads.max(1)
+  } else {
+    1
+  }
+}
+
+/// Runs one task per listener socket on the current multi-thread runtime until they all
+/// stopped.
 async fn run(
   bound: Vec<Bound<Tokio>>,
-  ctx: Context<tako_rs_core::router::Shared>,
+  ctx: Context<Shared>,
   supervisor: Arc<Supervisor>,
 ) -> Result<(), WorkerError> {
   supervisor.running(0);
@@ -192,14 +226,12 @@ async fn run(
   let mut tasks = tokio::task::JoinSet::new();
   for Bound { serve, sockets } in bound {
     for socket in sockets {
-      let spawn = crate::serve::on_tokio::Spawn::Shared;
       let stop = supervisor.stopping();
-      tasks.spawn(super::run::on_tokio(
+      tasks.spawn(super::backend::tokio::serve_socket::<_, Shared>(
         serve.clone(),
         socket,
         ctx.clone(),
         stop,
-        spawn,
         None,
       ));
     }

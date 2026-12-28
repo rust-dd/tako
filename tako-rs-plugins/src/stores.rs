@@ -1,33 +1,40 @@
 //! Async backends that stateful middleware accept through `.store(...)`. Remote stores must make
 //! quota consumption and idempotency leases atomic in the shared backend itself.
 
+use std::any::Any;
+use std::fmt;
+use std::sync::Arc;
+use std::sync::OnceLock;
 use std::time::Duration;
 
 use async_trait::async_trait;
 
+pub mod contract;
+pub mod jwks;
 pub mod memory;
+pub(crate) mod quota;
 pub(crate) mod runtime;
 
 /// A backend failure. Middleware logs the cause and fails closed.
 pub type StoreResult<T> = Result<T, tako_rs_core::types::BoxError>;
 
-/// An opaque session blob and the generation used to reject writes after revocation.
+/// An opaque session blob and the version a write must name to replace it.
 #[derive(Debug, Clone)]
 pub struct StoredSession {
   pub data: Vec<u8>,
-  /// Created by the backend; never reused when an id is created again or rotated.
+  /// Issued by the backend, and never again for the same id.
   pub version: String,
 }
 
-/// Session mutations must be atomic in the backend, including rotation and revocation.
-/// Updates preserve the generation; missing, expired or replaced generations cannot be saved.
+/// Session backends. Each write compares the version and applies in one atomic step; it returns
+/// false, changing nothing, when the session is gone or was written since it was loaded.
 #[async_trait]
 pub trait SessionStore: Send + Sync + 'static {
-  /// Return only live sessions, with their current generation.
+  /// Return only live sessions, with their current version.
   async fn load(&self, id: &str) -> StoreResult<Option<StoredSession>>;
-  /// Create a fresh generation without overwriting a live id; return false on collision.
+  /// Store a session under a new version without overwriting a live id.
   async fn create(&self, id: &str, data: Vec<u8>, ttl: Duration) -> StoreResult<bool>;
-  /// Save only if the id is live and its generation matches. Never insert a missing id.
+  /// Replace the data and give it a new version. Never insert a missing id.
   async fn update(
     &self,
     id: &str,
@@ -35,8 +42,9 @@ pub trait SessionStore: Send + Sync + 'static {
     data: Vec<u8>,
     ttl: Duration,
   ) -> StoreResult<bool>;
-  /// Atomically move a matching live generation to an unused id with a fresh generation.
-  /// Return false without changing either id if the source or destination check fails.
+  /// Restart the lifetime and leave the data and the version as they are.
+  async fn touch(&self, id: &str, version: &str, ttl: Duration) -> StoreResult<bool>;
+  /// Replace the data and move it to an unused id, under a new version.
   async fn rotate(
     &self,
     id: &str,
@@ -45,7 +53,6 @@ pub trait SessionStore: Send + Sync + 'static {
     data: Vec<u8>,
     ttl: Duration,
   ) -> StoreResult<bool>;
-  /// Remove only the matching generation, so a stale request cannot remove its replacement.
   async fn remove(&self, id: &str, version: &str) -> StoreResult<bool>;
   /// Optional cleanup for expired entries; remote stores can use database TTLs.
   async fn sweep(&self) -> StoreResult<()> {
@@ -135,12 +142,57 @@ pub struct IdempotencyEntry {
   pub completed: bool,
 }
 
-/// A verification key bound to one JWT algorithm, preventing cross-algorithm reuse.
-#[derive(Debug, Clone)]
-pub struct VerificationKey {
-  pub algorithm: String,
-  /// Raw MAC bytes or DER public-key bytes for the bundled verifier.
-  pub bytes: Vec<u8>,
+/// A verification key bound to one JWT algorithm, preventing cross-algorithm reuse. Clones share
+/// the key.
+#[derive(Clone)]
+pub struct VerificationKey(Arc<KeyParts>);
+
+struct KeyParts {
+  algorithm: String,
+  bytes: Vec<u8>,
+  decoded: OnceLock<Arc<dyn Any + Send + Sync>>,
+}
+
+impl VerificationKey {
+  /// The bundled verifier takes raw MAC bytes or a public key in DER.
+  pub fn new(algorithm: impl Into<String>, bytes: impl Into<Vec<u8>>) -> Self {
+    Self(Arc::new(KeyParts {
+      algorithm: algorithm.into(),
+      bytes: bytes.into(),
+      decoded: OnceLock::new(),
+    }))
+  }
+
+  pub fn algorithm(&self) -> &str {
+    &self.0.algorithm
+  }
+
+  pub fn bytes(&self) -> &[u8] {
+    &self.0.bytes
+  }
+
+  /// The key as the type of a verifier, which `decode` reads on the first call only.
+  pub fn decoded<T, E>(&self, decode: impl FnOnce(&[u8]) -> Result<T, E>) -> Result<Arc<T>, E>
+  where
+    T: Send + Sync + 'static,
+  {
+    let kept = self.0.decoded.get().cloned();
+    if let Some(key) = kept.and_then(|key| key.downcast::<T>().ok()) {
+      return Ok(key);
+    }
+    let key = Arc::new(decode(&self.0.bytes)?);
+    let _ = self.0.decoded.set(key.clone());
+    Ok(key)
+  }
+}
+
+/// Leaves out the bytes, which are a secret in the case of a MAC.
+impl fmt::Debug for VerificationKey {
+  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    f.debug_struct("VerificationKey")
+      .field("algorithm", &self.0.algorithm)
+      .finish_non_exhaustive()
+  }
 }
 
 /// Candidate keys for a JWT `kid`, encoded as the verifier expects. An empty list falls back to

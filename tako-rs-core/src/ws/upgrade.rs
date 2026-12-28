@@ -14,9 +14,14 @@ use super::runtime;
 use super::socket::Config;
 use super::socket::Core;
 use crate::body::TakoBody;
+use crate::extractors::body::Terms;
 use crate::responder::Responder;
+use crate::router::Local;
+use crate::router::Locality;
+use crate::router::Shared;
 use crate::server_support::UpgradeRegistry;
 use crate::server_support::UpgradeSession;
+use crate::server_support::Watch;
 use crate::types::Request;
 use crate::types::Response;
 use crate::upgrade::OnUpgrade;
@@ -25,9 +30,11 @@ use crate::upgrade::Upgraded;
 #[cfg(test)]
 mod tests;
 
-/// Answers an HTTP/1.1 upgrade request and runs `handler` on the WebSocket connection.
-/// Invalid buffer sizes or limits that exceed addressable allocation sizes return HTTP 500.
-pub struct WebSocketUpgrade<H, Fut> {
+/// Answers an HTTP/1.1 upgrade request and runs `handler` on the WebSocket connection, on any
+/// thread for a [`Shared`] session or on the accepting worker for a [`Local`] one.
+/// Invalid buffer sizes, limits that exceed addressable allocation sizes and a `keep_alive` of
+/// zero return HTTP 500.
+pub struct WebSocketUpgrade<H, Fut, L = Shared> {
   request: Request,
   handler: H,
   protocols: Vec<&'static str>,
@@ -35,15 +42,53 @@ pub struct WebSocketUpgrade<H, Fut> {
   config: Config,
   upgrade_timeout: Option<Duration>,
   max_lifetime: Option<Duration>,
-  _future: PhantomData<fn() -> Fut>,
+  _future: PhantomData<fn() -> (Fut, L)>,
 }
 
 impl<H, Fut> WebSocketUpgrade<H, Fut>
 where
-  H: FnOnce(WebSocket) -> Fut,
-  Fut: Future<Output = ()>,
+  H: FnOnce(WebSocket) -> Fut + Send + 'static,
+  Fut: Future<Output = ()> + Send + 'static,
 {
   pub fn new(request: Request, handler: H) -> Self {
+    Self::with(request, handler)
+  }
+}
+
+impl<H, Fut> WebSocketUpgrade<H, Fut, Local>
+where
+  H: FnOnce(WebSocket<Local>) -> Fut + 'static,
+  Fut: Future<Output = ()> + 'static,
+{
+  /// An upgrade whose handler need not be `Send`: it runs on the thread-per-core worker that
+  /// accepted the connection, and a multi-threaded server answers 500.
+  ///
+  /// ```rust
+  /// use std::rc::Rc;
+  /// use tako::responder::Responder;
+  /// use tako::router::Router;
+  /// use tako::types::Request;
+  /// use tako::ws::{Message, WebSocketUpgrade};
+  ///
+  /// async fn chat(request: Request) -> impl Responder {
+  ///     WebSocketUpgrade::new_local(request, |mut socket| async move {
+  ///         let greeting = Rc::new("hi");
+  ///         while let Some(Ok(_)) = socket.recv().await {
+  ///             let _ = socket.send(Message::text(*greeting)).await;
+  ///         }
+  ///     })
+  /// }
+  ///
+  /// let mut router = Router::new();
+  /// router.get("/chat", chat);
+  /// ```
+  pub fn new_local(request: Request, handler: H) -> Self {
+    Self::with(request, handler)
+  }
+}
+
+impl<H, Fut, L> WebSocketUpgrade<H, Fut, L> {
+  fn with(request: Request, handler: H) -> Self {
     Self {
       request,
       handler,
@@ -76,19 +121,19 @@ where
     self
   }
 
-  /// Largest frame payload accepted, 16 MiB by default.
+  /// Largest frame payload accepted, 1 MiB by default.
   pub fn max_frame_size(mut self, n: usize) -> Self {
     self.config.limits.max_frame_size = n;
     self
   }
 
-  /// Largest message accepted, 64 MiB by default.
+  /// Largest message accepted, 1 MiB by default.
   pub fn max_message_size(mut self, n: usize) -> Self {
     self.config.limits.max_message_size = n;
     self
   }
 
-  /// Initial read buffer capacity, 4 KiB by default; the buffer grows to fit larger frames.
+  /// Least room for one read, 4 KiB by default; the buffer grows to fit larger frames.
   /// Must be between 1 byte and 64 KiB.
   pub fn read_buffer_size(mut self, n: usize) -> Self {
     self.config.read_buffer_size = n;
@@ -107,30 +152,24 @@ where
     self
   }
 
+  /// Pings a peer that has been silent for `period`, and closes the connection with 1001 when it
+  /// stays silent for another one. The handler is dropped then, as by [`max_lifetime`].
+  ///
+  /// [`max_lifetime`]: Self::max_lifetime
+  pub fn keep_alive(mut self, period: Duration) -> Self {
+    self.config.keep_alive = Some(period);
+    self
+  }
+
   /// Closes the connection with 1001 once it has been open this long.
   pub fn max_lifetime(mut self, d: Duration) -> Self {
     self.max_lifetime = Some(d);
     self
   }
 
-  /// The same upgrade, running `handler` instead.
-  #[cfg(local_router)]
-  pub(super) fn with_handler<H2, Fut2>(self, handler: H2) -> WebSocketUpgrade<H2, Fut2> {
-    WebSocketUpgrade {
-      request: self.request,
-      handler,
-      protocols: self.protocols,
-      allowed_origins: self.allowed_origins,
-      config: self.config,
-      upgrade_timeout: self.upgrade_timeout,
-      max_lifetime: self.max_lifetime,
-      _future: PhantomData,
-    }
-  }
-
-  pub(super) fn accept(self) -> (Response, Option<Session<H>>) {
+  pub(super) fn accept(self) -> (Response, Option<Session<H, L>>) {
     if !self.config.is_valid() {
-      tracing::error!(config = ?self.config, "invalid WebSocket buffer configuration");
+      tracing::error!(config = ?self.config, "invalid WebSocket configuration");
       return (
         handshake::rejection(StatusCode::INTERNAL_SERVER_ERROR),
         None,
@@ -171,6 +210,7 @@ where
       max_lifetime,
       ..
     } = self;
+    let terms = Terms::of(request.extensions());
     let session = crate::upgrade::on(&mut request)
       .map(|on_upgrade| {
         let lease = match request.extensions().get::<UpgradeRegistry>() {
@@ -182,9 +222,11 @@ where
           on_upgrade,
           handler,
           config,
+          terms,
           upgrade_timeout,
           max_lifetime,
           lease,
+          _locality: PhantomData,
         })
       })
       .transpose();
@@ -196,24 +238,26 @@ where
   }
 }
 
-pub(super) struct Session<H> {
+pub(super) struct Session<H, L> {
   on_upgrade: OnUpgrade,
   handler: H,
   config: Config,
+  terms: Terms,
   upgrade_timeout: Option<Duration>,
   max_lifetime: Option<Duration>,
   lease: Option<UpgradeSession>,
+  _locality: PhantomData<fn() -> L>,
 }
 
-impl<H> Session<H> {
+impl<H, L: Locality> Session<H, L> {
   pub(super) async fn run<Fut>(mut self)
   where
-    H: FnOnce(WebSocket) -> Fut,
+    H: FnOnce(WebSocket<L>) -> Fut,
     Fut: Future<Output = ()>,
   {
     let lease = self.lease.take();
-    let registry = lease.as_ref().map(UpgradeSession::registry);
-    let run = self.run_socket(registry);
+    let stopping = lease.as_ref().map(UpgradeSession::stopping);
+    let run = self.run_socket(stopping);
 
     match lease {
       Some(lease) => lease.run(run).await,
@@ -221,39 +265,29 @@ impl<H> Session<H> {
     }
   }
 
-  async fn run_socket<Fut>(self, registry: Option<UpgradeRegistry>)
+  async fn run_socket<Fut>(self, mut stopping: Option<Watch>)
   where
-    H: FnOnce(WebSocket) -> Fut,
+    H: FnOnce(WebSocket<L>) -> Fut,
     Fut: Future<Output = ()>,
   {
     let upgraded = {
-      let stopping = async {
-        match &registry {
-          Some(registry) => registry.stopping().await,
-          None => std::future::pending().await,
-        }
-      };
-      let stopping = std::pin::pin!(stopping);
       let upgrade = std::pin::pin!(Self::upgrade(self.on_upgrade, self.upgrade_timeout));
-
-      match futures_util::future::select(upgrade, stopping).await {
-        Either::Left((Some(upgraded), _)) => upgraded,
-        _ => return,
+      match &mut stopping {
+        Some(stopping) => match futures_util::future::select(upgrade, stopping).await {
+          Either::Left((upgraded, _)) => upgraded,
+          Either::Right(_) => None,
+        },
+        None => upgrade.await,
       }
     };
+    let Some(upgraded) = upgraded else { return };
 
-    let core = runtime::shared(Core::new(upgraded, self.config));
+    let core = L::cell(Core::new(upgraded, self.config).under(self.terms));
     let socket = WebSocket::new(core.clone());
-    let mut driver = Driver::new(
-      core,
-      async move { (self.handler)(socket).await },
-      self.max_lifetime,
-    );
-    if let Some(registry) = registry {
-      driver = driver.with_shutdown(registry);
-    }
-
-    driver.await;
+    let handler = async move { (self.handler)(socket).await };
+    Driver::<L, _>::new(core, handler, self.max_lifetime)
+      .with_shutdown(stopping)
+      .await;
   }
 
   async fn upgrade(mut on_upgrade: OnUpgrade, timeout: Option<Duration>) -> Option<Upgraded> {
@@ -275,27 +309,29 @@ impl<H> Session<H> {
 }
 
 /// Runs `handler` on the connection once the server hands it over, with default settings.
-#[cfg(all(feature = "async-graphql", not(feature = "compio")))]
+#[cfg(feature = "async-graphql")]
 pub(crate) fn spawn_session<H, Fut>(
   on_upgrade: OnUpgrade,
   lease: Option<UpgradeSession>,
+  terms: Terms,
   handler: H,
 ) where
   H: FnOnce(WebSocket) -> Fut + Send + 'static,
   Fut: Future<Output = ()> + Send + 'static,
 {
-  let session = Session {
+  let session = Session::<H, Shared> {
     on_upgrade,
     handler,
     config: Config::default(),
+    terms,
     upgrade_timeout: None,
     max_lifetime: None,
     lease,
+    _locality: PhantomData,
   };
-  runtime::spawn(session.run());
+  crate::rt::spawn(session.run());
 }
 
-#[cfg(not(feature = "compio"))]
 impl<H, Fut> Responder for WebSocketUpgrade<H, Fut>
 where
   H: FnOnce(WebSocket) -> Fut + Send + 'static,
@@ -304,23 +340,24 @@ where
   fn into_response(self) -> Response {
     let (response, session) = self.accept();
     if let Some(session) = session {
-      runtime::spawn(session.run());
+      crate::rt::spawn(session.run());
     }
     response
   }
 }
 
-/// On compio the handler stays on the connection's thread and need not be `Send`.
-#[cfg(feature = "compio")]
-impl<H, Fut> Responder for WebSocketUpgrade<H, Fut>
+impl<H, Fut> Responder for WebSocketUpgrade<H, Fut, Local>
 where
-  H: FnOnce(WebSocket) -> Fut + 'static,
+  H: FnOnce(WebSocket<Local>) -> Fut + 'static,
   Fut: Future<Output = ()> + 'static,
 {
   fn into_response(self) -> Response {
     let (response, session) = self.accept();
-    if let Some(session) = session {
-      runtime::spawn(session.run());
+    if let Some(session) = session
+      && crate::rt::spawn_local(session.run()).is_err()
+    {
+      tracing::error!("WebSocketUpgrade::new_local needs a thread-per-core worker");
+      return handshake::rejection(StatusCode::INTERNAL_SERVER_ERROR);
     }
     response
   }

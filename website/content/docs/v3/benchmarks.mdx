@@ -14,21 +14,6 @@ hot path leaves performance on the table. This page compares tako's two worker
 models with Axum, Actix Web, and ntex under three loads in the same Linux
 container.
 
-<img
-  src="/benchmarks/hello-world-light.svg"
-  alt="Hello-world requests per second under loopback, server-bound, and pipelined load for Tako per-thread with and without core pinning, Actix Web, ntex, Tako, Tako with jemalloc, and Axum"
-  width={980}
-  height={358}
-  className="dark:hidden"
-/>
-<img
-  src="/benchmarks/hello-world-dark.svg"
-  alt="Hello-world requests per second under loopback, server-bound, and pipelined load for Tako per-thread with and without core pinning, Actix Web, ntex, Tako, Tako with jemalloc, and Axum"
-  width={980}
-  height={358}
-  className="hidden dark:block"
-/>
-
 <Callout type="info">
 Measured on 2026-10-01 with tako-rs 2.4.0 in a Railway container: a 24 vCPU
 quota on an AMD EPYC 9655P host, Linux 6.18, Rust 1.98.1, and `wrk` 4.1.0.
@@ -36,7 +21,7 @@ These are 2.x numbers. Tako 3.0 serves HTTP on its own protocol engines and has
 not been measured on this setup yet. The rows use 3.0 names: **thread-per-core**
 was the 2.x `per-thread` feature and is `thread_per_core(Backend::Tokio)` in 3.0;
 **multi-threaded** was the default 2.x `Server` and is
-`multi_threaded(Backend::Tokio)`. The charts keep the 2.x labels.
+`multi_threaded(Backend::Tokio)`.
 </Callout>
 
 ## Three loads
@@ -150,7 +135,8 @@ Linux, so measure thread-per-core throughput there. See
 [Thread-per-core](/docs/v3/deployment#thread-per-core) for the settings.
 
 `thread_per_core(Backend::Compio)` is not in the tables: the container blocks
-io_uring, so its runtime cannot start there.
+io_uring, so its runtime cannot start there without
+[a fallback](/docs/v3/deployment#compio-in-a-container).
 
 ## Methodology
 
@@ -208,7 +194,7 @@ cargo run --release --manifest-path examples/Cargo.toml -p bench-pt -- pt-tokio 
 # multi-threaded Tokio
 cargo run --release --manifest-path examples/Cargo.toml -p bench-pt -- multi 127.0.0.1:8080
 # thread-per-core on Compio, 4 workers
-cargo run --release --manifest-path examples/Cargo.toml -p bench-pt --features compio -- pt-compio 127.0.0.1:8080 4
+cargo run --release --manifest-path examples/Cargo.toml -p bench-pt -- pt-compio 127.0.0.1:8080 4
 # in another terminal:
 wrk -t4 -c100 -d15s --latency http://127.0.0.1:8080/
 ```

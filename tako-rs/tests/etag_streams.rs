@@ -15,8 +15,8 @@ fn streamed_body() -> TakoBody {
 }
 
 #[tokio::test]
-async fn wildcard_on_unknown_length_body_can_exceed_hash_cap() {
-  for max_bytes in [0, 2] {
+async fn wildcard_matches_a_body_of_unknown_length() {
+  for max_bytes in [0, 2, 5] {
     let mut router = Router::new();
     router.get("/", |_req: Request| async {
       http::Response::builder()
@@ -56,28 +56,7 @@ async fn wildcard_on_unknown_length_body_can_exceed_hash_cap() {
 }
 
 #[tokio::test]
-async fn wildcard_on_small_stream_still_generates_an_etag() {
-  let mut router = Router::new();
-  router.get("/", |_req: Request| async {
-    http::Response::new(streamed_body())
-  });
-  router.middleware(ETag::new().max_bytes(5).into_middleware());
-
-  let request = http::Request::builder()
-    .header("if-none-match", "*")
-    .body(TakoBody::empty())
-    .unwrap();
-  let response = router.dispatch(request).await;
-
-  assert_eq!(response.status(), StatusCode::NOT_MODIFIED);
-  assert_eq!(
-    response.headers()["etag"],
-    "W/\"2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824\""
-  );
-}
-
-#[tokio::test]
-async fn non_wildcard_streams_still_enforce_hash_cap() {
+async fn streams_pass_without_an_etag() {
   for condition in [None, Some("\"different\"")] {
     let mut router = Router::new();
     router.get("/", |_req: Request| async {
@@ -93,17 +72,16 @@ async fn non_wildcard_streams_still_enforce_hash_cap() {
       .dispatch(request.body(TakoBody::empty()).unwrap())
       .await;
 
-    assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(response.status(), StatusCode::OK);
     assert!(!response.headers().contains_key("etag"));
+    let body = response.into_body().collect().await.unwrap().to_bytes();
+    assert_eq!(body, "hello");
   }
 }
 
 #[tokio::test]
-async fn wildcard_only_skips_stream_read_errors_with_an_existing_etag() {
-  for (supplied_etag, expected) in [
-    (false, StatusCode::INTERNAL_SERVER_ERROR),
-    (true, StatusCode::NOT_MODIFIED),
-  ] {
+async fn wildcard_never_reads_the_stream() {
+  for supplied_etag in [false, true] {
     let mut router = Router::new();
     router.get("/", move |_req: Request| async move {
       let body = TakoBody::from_stream(futures_util::stream::iter([Err::<Bytes, _>(
@@ -125,7 +103,7 @@ async fn wildcard_only_skips_stream_read_errors_with_an_existing_etag() {
       .unwrap();
     let response = router.dispatch(request).await;
 
-    assert_eq!(response.status(), expected);
+    assert_eq!(response.status(), StatusCode::NOT_MODIFIED);
     if supplied_etag {
       assert_eq!(response.headers()["etag"], "\"hello\"");
     }

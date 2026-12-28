@@ -1,9 +1,9 @@
 use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
 use std::sync::Weak;
+use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
-use std::time::Instant;
 
 use futures_util::FutureExt;
 use futures_util::future::AbortHandle;
@@ -13,10 +13,13 @@ use parking_lot::Mutex;
 use tokio::sync::Notify;
 
 use super::DeadJob;
+use super::JobEvent;
 use super::QueueHandle;
 use super::QueueRunError;
+use super::Unfinished;
 use super::handle::HandleOwner;
 use super::pending::PendingJob;
+use super::remote;
 use super::runtime::QueueInner;
 use super::worker::worker_loop;
 
@@ -24,6 +27,8 @@ use super::worker::worker_loop;
 pub(crate) struct Lifecycle {
   state: Mutex<WorkerState>,
   done: Notify,
+  pub(crate) waiting: AtomicU64,
+  pub(crate) cancelled: AtomicU64,
 }
 
 #[derive(Default)]
@@ -84,7 +89,11 @@ impl QueueInner {
 
     for (completion, registration) in tasks {
       let task = async move {
-        let worker = worker_loop(completion.inner.clone());
+        let inner = completion.inner.clone();
+        let worker = match inner.remote {
+          None => Either::Left(worker_loop(inner)),
+          Some(_) => Either::Right(Box::pin(remote::worker_loop(inner))),
+        };
         let result = match AssertUnwindSafe(Abortable::new(worker, registration))
           .catch_unwind()
           .await
@@ -109,6 +118,7 @@ impl QueueInner {
     };
     self.drain_pending();
     self.notify.notify_waiters();
+    self.budget.wake();
     if idle {
       self.finish_workers();
     }
@@ -158,19 +168,11 @@ impl QueueInner {
     }
   }
 
-  pub(crate) fn dead_letter(&self, job: PendingJob, attempts: u32, error: String) {
-    let bytes = job.payload.len();
-    self.dead_letters.lock().push(
-      Arc::new(DeadJob {
-        id: job.id,
-        name: job.name,
-        payload: job.payload,
-        attempts,
-        error,
-        failed_at: Instant::now(),
-      }),
-      bytes,
-    );
+  pub(crate) fn dead_letter(&self, job: PendingJob, attempts: u32, error: String) -> Arc<DeadJob> {
+    let bytes = job.bytes();
+    let dead = Arc::new(job.into_dead(attempts, error));
+    self.dead_letters.lock().push(Arc::clone(&dead), bytes);
+    dead
   }
 
   pub(crate) fn drain_pending(&self) {
@@ -178,9 +180,28 @@ impl QueueInner {
     if pending.is_empty() {
       return;
     }
-    for job in pending.drain() {
-      let attempts = job.attempt;
-      self.dead_letter(job, attempts, "queue shutdown before job ran".into());
+    let waiting = pending.len() as u64;
+    self.lifecycle.waiting.fetch_add(waiting, Ordering::SeqCst);
+    let dead = (pending.drain().into_iter())
+      .map(|job| {
+        let attempts = job.attempt;
+        self.dead_letter(job, attempts, "queue shutdown before job ran".into())
+      })
+      .collect::<Vec<_>>();
+    drop(pending);
+    for job in dead {
+      let event = JobEvent::DeadLetter {
+        job: &job,
+        elapsed: None,
+      };
+      self.observers.report(&job.name, event);
+    }
+  }
+
+  pub(crate) fn unfinished(&self) -> Unfinished {
+    Unfinished {
+      waiting: self.lifecycle.waiting.load(Ordering::SeqCst),
+      cancelled: self.lifecycle.cancelled.load(Ordering::SeqCst),
     }
   }
 
@@ -193,7 +214,7 @@ impl QueueInner {
       state.finishing = true;
     }
     self.drain_pending();
-    let handlers = std::mem::take(&mut *self.handlers.lock());
+    let handlers = std::mem::take(&mut *self.handlers.write());
     for handler in handlers.into_values() {
       if std::panic::catch_unwind(AssertUnwindSafe(|| drop(handler))).is_err() {
         self
@@ -203,6 +224,10 @@ impl QueueInner {
           .error
           .get_or_insert(QueueRunError::WorkerPanicked);
       }
+    }
+    let Unfinished { waiting, cancelled } = self.unfinished();
+    if waiting + cancelled > 0 {
+      tracing::warn!("queue stopped with {waiting} jobs still waiting and {cancelled} cancelled");
     }
     {
       let mut state = self.lifecycle.state.lock();

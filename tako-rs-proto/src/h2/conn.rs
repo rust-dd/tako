@@ -5,16 +5,17 @@ use std::collections::VecDeque;
 
 use bytes::Bytes;
 use bytes::BytesMut;
+use http::HeaderMap;
 
 use super::Reason;
 use super::Settings;
 use super::frame;
 use super::hpack::Decoder;
 use super::hpack::Encoder;
-use crate::fields::Field;
 use crate::fields::RequestHead;
 
 mod output;
+mod pool;
 mod recv;
 mod send;
 mod stream;
@@ -68,7 +69,7 @@ pub enum Event {
   },
   Trailers {
     stream_id: u32,
-    fields: Vec<Field>,
+    fields: HeaderMap,
   },
   /// The stream ended early: the peer reset it, or this side did after a stream error.
   Reset {
@@ -100,6 +101,24 @@ struct Block {
   end_stream: bool,
 }
 
+/// PING that goes with the first GOAWAY of a shutdown: its ACK says the peer read both.
+const LEAVE: [u8; 8] = *b"tako-bye";
+/// The highest stream ID there is, which a first GOAWAY names so that it refuses nothing.
+const MAX_ID: u32 = (1 << 31) - 1;
+
+/// How far a graceful shutdown got.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Leaving {
+  No,
+  /// The peer was told; streams it opened before it heard are still served.
+  Told,
+  /// It answered. Clients send that ahead of requests they already had, often in one write, so
+  /// the input at hand still counts.
+  Heard,
+  /// Streams above this ID are ignored.
+  Past(u32),
+}
+
 /// Abuse counters behind `ENHANCE_YOUR_CALM`.
 #[derive(Debug, Default)]
 struct Calm {
@@ -126,13 +145,13 @@ pub struct Connection {
   recv_window: i64,
   unreleased: u32,
   send_window: i64,
+  /// DATA bytes of every stream that flow control holds back.
+  held: usize,
+  /// Bumped, wrapping, each time window credit from the peer let held bytes out.
+  credited: u32,
   block: Option<Block>,
   calm: Calm,
-  /// Highest stream ID still served after our GOAWAY.
-  going_away: Option<u32>,
-  header_buf: BytesMut,
-  /// Emptied field lists handed back by [`Connection::recycle_fields`].
-  spare_fields: Vec<Vec<Field>>,
+  leaving: Leaving,
   /// Payload of our PING still waiting for its ACK.
   ping: Option<[u8; 8]>,
 }
@@ -144,7 +163,7 @@ impl Connection {
     let mut conn = Self {
       config,
       phase: Phase::Preface,
-      input: BytesMut::with_capacity(16 << 10),
+      input: BytesMut::new(),
       output: Output::default(),
       remote: Settings::default(),
       decoder: Decoder::new(
@@ -160,11 +179,11 @@ impl Connection {
       recv_window: 65_535,
       unreleased: 0,
       send_window: 65_535,
+      held: 0,
+      credited: 0,
       block: None,
       calm: Calm::default(),
-      going_away: None,
-      header_buf: BytesMut::new(),
-      spare_fields: Vec::new(),
+      leaving: Leaving::No,
       ping: None,
     };
     let local = Settings {
@@ -187,39 +206,53 @@ impl Connection {
   }
 
   /// The buffer the adapter reads socket bytes into before calling [`Self::process`].
-  /// Takes back a request's field list once its fields are moved out, so the next request
-  /// head is decoded without allocating one. One batch opens at most the concurrent stream
-  /// limit of streams, so that many lists are kept.
-  pub fn recycle_fields(&mut self, mut fields: Vec<Field>) {
-    fields.clear();
-    if self.spare_fields.len() < self.config.max_concurrent_streams as usize
-      && fields.capacity() <= 64
-    {
-      self.spare_fields.push(fields);
-    }
-  }
-
-  pub(crate) fn field_list(&mut self) -> Vec<Field> {
-    self
-      .spare_fields
-      .pop()
-      .unwrap_or_else(|| Vec::with_capacity(8))
-  }
-
   pub fn input(&mut self) -> &mut BytesMut {
     &mut self.input
   }
 
-  /// Bytes to write to the socket; taking them also resets the control-frame flood counter.
+  /// Bytes to write to the socket; borrowing them also resets the control-frame flood counter.
   pub fn output(&mut self) -> &mut Output {
     self.calm.control = 0;
     &mut self.output
+  }
+
+  /// Bytes the socket has not taken yet.
+  #[must_use]
+  pub fn backlog(&self) -> usize {
+    self.output.len()
   }
 
   /// Streams opened by the peer that have not finished yet.
   #[must_use]
   pub fn active_streams(&self) -> usize {
     self.streams.len()
+  }
+
+  /// Gives back the room in the stream table that streams no longer open still take.
+  pub fn shrink_to_fit(&mut self) {
+    self.streams.shrink_to_fit();
+  }
+
+  /// Lends the stream table of a connection without streams to others on this thread.
+  pub fn rest(&mut self) {
+    if self.streams.is_empty() {
+      pool::give_back_streams(&mut self.streams);
+    }
+  }
+
+  /// Frees the input, tables and streams of a connection that is over and whose output was
+  /// written; it decodes and sends nothing more.
+  pub fn shed(&mut self) {
+    if !matches!(self.phase, Phase::Closed(_)) {
+      self.phase = Phase::Closed(Reason::NO_ERROR);
+    }
+    self.input = BytesMut::new();
+    self.decoder = Decoder::new(0, 0);
+    self.encoder = Encoder::new(0);
+    self.streams = Streams::default();
+    self.ready = VecDeque::new();
+    self.held = 0;
+    self.block = None;
   }
 
   /// Decodes everything buffered in [`Self::input`] and appends what happened to `events`.
@@ -261,6 +294,9 @@ impl Connection {
         }
       }
     }
+    if self.leaving == Leaving::Heard {
+      self.finish_shutdown();
+    }
     self.flush_connection_window();
     Ok(())
   }
@@ -284,8 +320,8 @@ impl Connection {
     self.flush_connection_window();
   }
 
-  /// The rest of this stream's request body is read and dropped, still checked against its
-  /// `content-length`; once its window runs out the peer gets `RST_STREAM(NO_ERROR)`.
+  /// Drops the rest of this stream's request body, still checked against its `content-length`.
+  /// With the response complete and the window used up, the peer gets `RST_STREAM(NO_ERROR)`.
   pub fn stop_receiving(&mut self, stream_id: u32) {
     if let Some(stream) = self.streams.get_mut(&stream_id)
       && stream.recv == Recv::Open
@@ -306,28 +342,34 @@ impl Connection {
     true
   }
 
-  /// Our last PING has not been acknowledged yet.
-  #[must_use]
-  pub fn ping_outstanding(&self) -> bool {
-    self.ping.is_some()
-  }
-
-  /// A GOAWAY went out, by [`Self::shutdown`] or after a connection error.
+  /// No new stream is served any more: a shutdown got that far, or the connection failed.
   #[must_use]
   pub fn is_going_away(&self) -> bool {
-    self.going_away.is_some() || matches!(self.phase, Phase::Closed(_))
+    matches!(self.leaving, Leaving::Past(_)) || matches!(self.phase, Phase::Closed(_))
   }
 
-  /// Starts a graceful shutdown: no new streams, the open ones finish.
+  /// A shutdown started, and the peer has not said yet that it knows.
+  #[must_use]
+  pub fn is_leaving(&self) -> bool {
+    self.leaving == Leaving::Told && !matches!(self.phase, Phase::Closed(_))
+  }
+
+  /// Starts a graceful shutdown: asks the peer for no new streams. Those it opened before it
+  /// heard are served, as RFC 9113, section 6.8 has it; its answer ends that.
   pub fn shutdown(&mut self) {
-    if self.going_away.is_none() && !matches!(self.phase, Phase::Closed(_)) {
-      self.going_away = Some(self.last_stream_id);
-      frame::goaway(
-        self.output.buf(),
-        self.last_stream_id,
-        Reason::NO_ERROR,
-        b"",
-      );
+    if self.leaving == Leaving::No && !matches!(self.phase, Phase::Closed(_)) {
+      self.leaving = Leaving::Told;
+      frame::goaway(self.output.buf(), MAX_ID, Reason::NO_ERROR, b"");
+      frame::ping(self.output.buf(), false, LEAVE);
+    }
+  }
+
+  /// Ends a started shutdown's wait for the peer: only the streams seen so far finish.
+  pub fn finish_shutdown(&mut self) {
+    if matches!(self.leaving, Leaving::Told | Leaving::Heard) {
+      let last = self.last_stream_id;
+      self.leaving = Leaving::Past(last);
+      frame::goaway(self.output.buf(), last, Reason::NO_ERROR, b"");
     }
   }
 
@@ -340,6 +382,8 @@ impl Connection {
   }
 
   fn fail(&mut self, reason: Reason) -> Closed {
+    self.block = None;
+    self.input = BytesMut::new();
     if !matches!(self.phase, Phase::Closed(_)) {
       frame::goaway(self.output.buf(), self.last_stream_id, reason, b"");
       self.phase = Phase::Closed(reason);

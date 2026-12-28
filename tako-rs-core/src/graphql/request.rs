@@ -1,15 +1,12 @@
-use std::sync::Arc;
-
 use async_graphql::BatchRequest as GqlBatchRequest;
 use async_graphql::http::MultipartOptions;
 use http::StatusCode;
-use http_body_util::BodyExt;
 
 use crate::extractors::FromRequest;
 use crate::extractors::body::BodyLimit;
 use crate::extractors::body::BodyReadError;
+use crate::extractors::body::collect_up_to;
 use crate::responder::Responder;
-use crate::router_state::RouterState;
 use crate::types::Request;
 use crate::types::Response;
 
@@ -34,12 +31,14 @@ impl GraphQLBatchRequest {
 /// Protocol ceiling for POST bodies; the request's [`BodyLimit`] may impose a smaller cap.
 pub const MAX_GRAPHQL_BODY_SIZE: usize = 4 * 1024 * 1024;
 
-/// Rejection of a `GraphQL` HTTP request, answered with a 400, 413 or 415.
+/// Rejection of a `GraphQL` HTTP request, answered with a 400, 408, 413, 415 or 503.
 #[derive(Debug)]
 pub enum GraphQLError {
   BodyRead(String),
   /// The declared or streamed body exceeds [`BodyLimit`] or [`MAX_GRAPHQL_BODY_SIZE`].
   BodyTooLarge,
+  /// The body was over the memory budget or arrived too slowly.
+  Refused(BodyReadError),
   Parse(String),
   UnsupportedMediaType(String),
 }
@@ -50,26 +49,39 @@ pub struct GraphQLOptions {
   pub multipart: MultipartOptions,
 }
 
+impl std::fmt::Display for GraphQLError {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    match self {
+      Self::BodyRead(error) => write!(f, "Failed to read body: {error}"),
+      Self::BodyTooLarge => f.write_str("GraphQL body exceeds the configured limit"),
+      Self::Refused(error) => error.fmt(f),
+      Self::Parse(error) => write!(f, "Invalid request: {error}"),
+      Self::UnsupportedMediaType(content_type) => {
+        write!(f, "Unsupported GraphQL content-type: {content_type}")
+      }
+    }
+  }
+}
+
+impl std::error::Error for GraphQLError {
+  fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+    match self {
+      Self::Refused(error) => Some(error),
+      _ => None,
+    }
+  }
+}
+
 impl Responder for GraphQLError {
   fn into_response(self) -> Response {
-    crate::responder::FrameworkGenerated::mark(match self {
-      GraphQLError::BodyRead(e) => {
-        (StatusCode::BAD_REQUEST, format!("Failed to read body: {e}")).into_response()
-      }
-      GraphQLError::BodyTooLarge => (
-        StatusCode::PAYLOAD_TOO_LARGE,
-        "GraphQL body exceeds the configured limit",
-      )
-        .into_response(),
-      GraphQLError::Parse(e) => {
-        (StatusCode::BAD_REQUEST, format!("Invalid request: {e}")).into_response()
-      }
-      GraphQLError::UnsupportedMediaType(ct) => (
-        StatusCode::UNSUPPORTED_MEDIA_TYPE,
-        format!("Unsupported GraphQL content-type: {ct}"),
-      )
-        .into_response(),
-    })
+    let message = self.to_string();
+    let status = match self {
+      Self::Refused(error) => return error.into_response(),
+      Self::BodyRead(_) | Self::Parse(_) => StatusCode::BAD_REQUEST,
+      Self::BodyTooLarge => StatusCode::PAYLOAD_TOO_LARGE,
+      Self::UnsupportedMediaType(_) => StatusCode::UNSUPPORTED_MEDIA_TYPE,
+    };
+    crate::responder::FrameworkGenerated::mark((status, message).into_response())
   }
 }
 
@@ -80,36 +92,37 @@ enum BodyFormat {
 }
 
 /// Rejects unsupported content before the body is buffered.
-fn check_content_type(ct: Option<&str>) -> Result<BodyFormat, GraphQLError> {
-  let raw = ct.unwrap_or("").trim();
+fn check_content_type(raw: &str) -> Result<BodyFormat, GraphQLError> {
+  let raw = raw.trim();
   if raw.is_empty() {
     return Err(GraphQLError::UnsupportedMediaType("<missing>".to_string()));
   }
-  let essence = raw
-    .split(';')
-    .next()
-    .unwrap_or("")
-    .trim()
-    .to_ascii_lowercase();
-  match essence.as_str() {
-    "application/json" | "application/graphql-response+json" => Ok(BodyFormat::Json),
-    "application/graphql" => Ok(BodyFormat::Raw),
-    "multipart/form-data" => Ok(BodyFormat::Multipart),
-    _ => Err(GraphQLError::UnsupportedMediaType(raw.to_string())),
+  let essence = raw.split(';').next().unwrap_or("").trim();
+  let is = |name: &str| essence.eq_ignore_ascii_case(name);
+  if is("application/json") || is("application/graphql-response+json") {
+    Ok(BodyFormat::Json)
+  } else if is("application/graphql") {
+    Ok(BodyFormat::Raw)
+  } else if is("multipart/form-data") {
+    Ok(BodyFormat::Multipart)
+  } else {
+    Err(GraphQLError::UnsupportedMediaType(raw.to_string()))
   }
 }
 
-/// The request's options, then the router's state, then the process-global store.
-fn resolve_opts(req: &Request) -> MultipartOptions {
-  let extensions = req.extensions();
-  if let Some(opts) = extensions.get::<GraphQLOptions>() {
-    return opts.multipart;
+/// Tries one request first: the batch type copies the body into a tree of values, to try both of
+/// its forms on that.
+fn parse_json(body: &[u8]) -> serde_json::Result<GqlBatchRequest> {
+  if body.trim_ascii_start().first() == Some(&b'{')
+    && let Ok(request) = serde_json::from_slice(body)
+  {
+    return Ok(GqlBatchRequest::Single(request));
   }
-  extensions
-    .get::<Arc<RouterState>>()
-    .and_then(|state| state.get::<GraphQLOptions>())
-    .or_else(crate::state::get_state::<GraphQLOptions>)
-    .map(|opts| opts.multipart)
+  serde_json::from_slice(body)
+}
+
+fn resolve_opts(req: &Request) -> MultipartOptions {
+  crate::state::configured(req.extensions(), |opts: &GraphQLOptions| opts.multipart)
     .unwrap_or_default()
 }
 
@@ -128,24 +141,13 @@ async fn read_body_bytes(req: &mut Request) -> Result<bytes::Bytes, GraphQLError
     .map_or(MAX_GRAPHQL_BODY_SIZE, |limit| {
       limit.min(MAX_GRAPHQL_BODY_SIZE)
     });
-  if let Some(cl) = req.headers().get(http::header::CONTENT_LENGTH)
-    && let Some(n) = cl.to_str().ok().and_then(|s| s.parse::<usize>().ok())
-    && n > limit
-  {
-    return Err(GraphQLError::BodyTooLarge);
-  }
-
-  // `Limited` also caps a chunked body or one whose `Content-Length` lies.
-  let body = std::mem::take(req.body_mut());
-  let limited = http_body_util::Limited::new(body, limit);
-  match limited.collect().await {
-    Ok(c) => Ok(c.to_bytes()),
-    Err(e) => Err(match BodyReadError::from_boxed(e) {
+  collect_up_to(req, Some(limit))
+    .await
+    .map_err(|error| match error {
       BodyReadError::TooLarge => GraphQLError::BodyTooLarge,
       BodyReadError::Read(error) => GraphQLError::BodyRead(error),
-      error @ BodyReadError::InvalidUtf8 => GraphQLError::BodyRead(error.to_string()),
-    }),
-  }
+      error => GraphQLError::Refused(error),
+    })
 }
 
 impl<'a> FromRequest<'a> for GraphQLRequest {
@@ -186,27 +188,23 @@ pub async fn receive_graphql_batch(
     let single = parse_get_request(req)?;
     return Ok(GqlBatchRequest::Single(single));
   }
-  let content_type = req
-    .headers()
-    .get(http::header::CONTENT_TYPE)
-    .and_then(|v| v.to_str().ok())
-    .map(std::string::ToString::to_string);
-  let format = check_content_type(content_type.as_deref())?;
+  let content_type = req.headers().get(http::header::CONTENT_TYPE).cloned();
+  let content_type = content_type
+    .as_ref()
+    .and_then(|value| value.to_str().ok())
+    .unwrap_or_default();
+  let format = check_content_type(content_type)?;
   let body = read_body_bytes(req).await?;
   if body.is_empty() {
     return Err(GraphQLError::Parse("empty request body".to_string()));
   }
-  if matches!(format, BodyFormat::Json | BodyFormat::Raw) {
-    content_type
-      .as_deref()
-      .unwrap_or_default()
-      .parse::<mime::Mime>()
-      .map_err(|error| {
-        GraphQLError::Parse(async_graphql::ParseRequestError::from(error).to_string())
-      })?;
+  if matches!(format, BodyFormat::Json | BodyFormat::Raw) && content_type != "application/json" {
+    content_type.parse::<mime::Mime>().map_err(|error| {
+      GraphQLError::Parse(async_graphql::ParseRequestError::from(error).to_string())
+    })?;
   }
   match format {
-    BodyFormat::Json => serde_json::from_slice(&body).map_err(|error| {
+    BodyFormat::Json => parse_json(&body).map_err(|error| {
       GraphQLError::Parse(
         async_graphql::ParseRequestError::InvalidRequest(Box::new(error)).to_string(),
       )
@@ -216,7 +214,7 @@ pub async fn receive_graphql_batch(
       .map_err(|error| GraphQLError::Parse(format!("GraphQL query must be UTF-8: {error}"))),
     BodyFormat::Multipart => {
       let reader = futures_util::io::Cursor::new(body);
-      async_graphql::http::receive_batch_body(content_type.as_deref(), reader, opts)
+      async_graphql::http::receive_batch_body(Some(content_type), reader, opts)
         .await
         .map_err(|e| GraphQLError::Parse(e.to_string()))
     }

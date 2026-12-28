@@ -5,11 +5,14 @@ use std::borrow::Cow;
 use http::StatusCode;
 use http::request::Parts;
 use serde::de::DeserializeOwned;
+use tako_rs_core::extractors::Entries;
 use tako_rs_core::extractors::FromRequest;
 use tako_rs_core::extractors::FromRequestParts;
 use tako_rs_core::extractors::Ready;
 use tako_rs_core::responder::Responder;
 use tako_rs_core::types::Request;
+
+use crate::urlencoded;
 
 /// The query string as `T`, with the CSV splitting of any [`QueryMultiOptions`] in the
 /// request extensions.
@@ -33,6 +36,8 @@ use tako_rs_core::types::Request;
 /// ```
 pub struct QueryMulti<T>(pub T);
 
+tako_rs_core::validate_inner!(QueryMulti<T>, 0);
+
 /// Keys whose form-decoded values are split on commas before deserialization.
 /// `+` becomes a space, `%2B` stays a plus, and `%2C` becomes a separator.
 #[derive(Debug, Clone, Default)]
@@ -47,29 +52,30 @@ impl QueryMultiOptions {
     self
   }
 
-  /// Compares decoded keys and splits decoded values, so `ta%67s` matches `tags` and `%2C`
-  /// splits like `,`.
-  fn rewrite<'a>(&self, query: &'a str) -> Result<Cow<'a, str>, serde_urlencoded::de::Error> {
+  /// Compares decoded keys, so `ta%67s` matches `tags`, and splits at `%2C` as at `,`.
+  fn rewrite<'a>(&self, query: &'a str) -> Cow<'a, str> {
     if self.csv_keys.is_empty() {
-      return Ok(Cow::Borrowed(query));
+      return Cow::Borrowed(query);
     }
-
-    let mut out = String::with_capacity(query.len());
-    let mut first = true;
-    let pairs: Vec<(String, String)> = serde_urlencoded::from_str(query)?;
-    for (key, value) in pairs {
-      let csv = self.csv_keys.contains(&key.as_str());
-      for part in value.split(|c| csv && c == ',') {
-        if !first {
-          out.push('&');
+    let mut out = String::with_capacity(2 * query.len());
+    let mut push = |name: &str, value: &str| {
+      if !out.is_empty() {
+        out.push('&');
+      }
+      out.extend([name, "=", value]);
+    };
+    for pair in query.split('&').filter(|pair| !pair.is_empty()) {
+      let (name, value) = pair.split_once('=').unwrap_or((pair, ""));
+      if self.csv_keys.contains(&&*urlencoded::decode(name)) {
+        let parts = value.split(',').flat_map(|part| part.split("%2C"));
+        for part in parts.flat_map(|part| part.split("%2c")) {
+          push(name, part);
         }
-        first = false;
-        out.push_str(&urlencoding::encode(&key));
-        out.push('=');
-        out.push_str(&urlencoding::encode(part));
+      } else {
+        push(name, value);
       }
     }
-    Ok(Cow::Owned(out))
+    Cow::Owned(out)
   }
 }
 
@@ -79,30 +85,30 @@ pub enum QueryMultiError {
   DeserializationError(String),
 }
 
-impl Responder for QueryMultiError {
-  fn into_response(self) -> tako_rs_core::types::Response {
-    tako_rs_core::responder::FrameworkGenerated::mark(match self {
-      Self::DeserializationError(e) => (
-        StatusCode::BAD_REQUEST,
-        format!("failed to deserialize query: {e}"),
-      )
-        .into_response(),
-    })
+impl std::fmt::Display for QueryMultiError {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    match self {
+      Self::DeserializationError(error) => write!(f, "failed to deserialize query: {error}"),
+    }
   }
 }
 
-fn lookup_options(extensions: &http::Extensions) -> QueryMultiOptions {
-  extensions
-    .get::<QueryMultiOptions>()
-    .cloned()
-    .unwrap_or_default()
+impl std::error::Error for QueryMultiError {}
+
+impl Responder for QueryMultiError {
+  fn into_response(self) -> tako_rs_core::types::Response {
+    tako_rs_core::responder::FrameworkGenerated::mark(
+      (StatusCode::BAD_REQUEST, self.to_string()).into_response(),
+    )
+  }
 }
 
-fn parse<T: DeserializeOwned>(query: &str, opts: &QueryMultiOptions) -> Result<T, QueryMultiError> {
-  let rewritten = opts
-    .rewrite(query)
-    .map_err(|e| QueryMultiError::DeserializationError(e.to_string()))?;
-  serde_html_form::from_str::<T>(rewritten.as_ref())
+fn parse<T: DeserializeOwned>(
+  query: &str,
+  options: Option<&QueryMultiOptions>,
+) -> Result<T, QueryMultiError> {
+  let query = options.map_or(Cow::Borrowed(query), |options| options.rewrite(query));
+  serde_html_form::from_str::<T>(&query)
     .map_err(|e| QueryMultiError::DeserializationError(e.to_string()))
 }
 
@@ -111,14 +117,15 @@ where
   T: DeserializeOwned + Send + 'a,
 {
   type Error = QueryMultiError;
+  const ENTRIES: Entries = Entries::NONE;
   const READY: Ready = Ready::Always;
 
   fn from_request(
     req: &'a mut Request,
   ) -> impl core::future::Future<Output = core::result::Result<Self, Self::Error>> + Send + 'a {
-    let opts = lookup_options(req.extensions());
-    let q = req.uri().query().unwrap_or("").to_string();
-    futures_util::future::ready(parse::<T>(&q, &opts).map(QueryMulti))
+    let query = req.uri().query().unwrap_or("");
+    let options = req.extensions().get::<QueryMultiOptions>();
+    futures_util::future::ready(parse::<T>(query, options).map(QueryMulti))
   }
 }
 
@@ -127,14 +134,15 @@ where
   T: DeserializeOwned + Send + 'a,
 {
   type Error = QueryMultiError;
+  const ENTRIES: Entries = Entries::NONE;
   const READY: Ready = Ready::Always;
 
   fn from_request_parts(
     parts: &'a mut Parts,
   ) -> impl core::future::Future<Output = core::result::Result<Self, Self::Error>> + Send + 'a {
-    let opts = lookup_options(&parts.extensions);
-    let q = parts.uri.query().unwrap_or("").to_string();
-    futures_util::future::ready(parse::<T>(&q, &opts).map(QueryMulti))
+    let query = parts.uri.query().unwrap_or("");
+    let options = parts.extensions.get::<QueryMultiOptions>();
+    futures_util::future::ready(parse::<T>(query, options).map(QueryMulti))
   }
 }
 
@@ -153,7 +161,7 @@ mod tests {
   #[test]
   fn csv_decodes_form_components_before_splitting_commas() {
     let query = "ta+g=hello+world,x&ta%20g=a+b,%2B&ta+g=c%2Cd&ta%20g=%2B+%2B";
-    let parsed: Filter = parse(query, &QueryMultiOptions::default().csv_key("ta g")).unwrap();
+    let parsed: Filter = parse(query, Some(&QueryMultiOptions::default().csv_key("ta g"))).unwrap();
     assert_eq!(
       parsed.tags,
       ["hello world", "x", "a b", "+", "c", "d", "+ +"]
@@ -167,7 +175,7 @@ mod tests {
       QueryMultiOptions::default(),
       QueryMultiOptions::default().csv_key("other"),
     ] {
-      let parsed: Filter = parse(query, &opts).unwrap();
+      let parsed: Filter = parse(query, Some(&opts)).unwrap();
       assert_eq!(parsed.tags, ["hello world,x", "+ ,"]);
     }
   }

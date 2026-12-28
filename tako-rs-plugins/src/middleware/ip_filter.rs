@@ -1,26 +1,27 @@
 //! CIDR allow and deny lists matched against the transport peer IP; deny wins.
-//! `X-Forwarded-For` is ignored because clients control it.
+//! `X-Forwarded-For` is ignored because clients control it. An IPv4 client of an IPv6 listener
+//! is matched by its IPv4 address.
 
-use std::future::Future;
 use std::net::IpAddr;
 use std::net::SocketAddr;
-use std::sync::Arc;
 
 use http::StatusCode;
 use ipnet::IpNet;
-use tako_rs_core::body::TakoBody;
 use tako_rs_core::conn_info::ConnInfo;
 use tako_rs_core::conn_info::PeerAddr;
-use tako_rs_core::middleware::Middleware;
-use tako_rs_core::middleware::Next;
+use tako_rs_core::extractors::Entries;
+use tako_rs_core::middleware::After;
+use tako_rs_core::middleware::Hook;
+use tako_rs_core::responder::Responder;
 use tako_rs_core::router::Mode;
 use tako_rs_core::types::Request;
 use tako_rs_core::types::Response;
+use tako_rs_extractors::ipaddr::within;
 
 #[derive(Clone)]
 pub struct IpFilter {
-  allow: Arc<Vec<IpNet>>,
-  deny: Arc<Vec<IpNet>>,
+  allow: Vec<IpNet>,
+  deny: Vec<IpNet>,
   deny_unknown: bool,
   status: StatusCode,
 }
@@ -35,8 +36,8 @@ impl IpFilter {
   /// Builds an empty filter (everything allowed).
   pub fn new() -> Self {
     Self {
-      allow: Arc::default(),
-      deny: Arc::default(),
+      allow: Vec::new(),
+      deny: Vec::new(),
       deny_unknown: false,
       status: StatusCode::FORBIDDEN,
     }
@@ -44,13 +45,13 @@ impl IpFilter {
 
   /// Accepts a CIDR or a bare IP; a non-empty allow list rejects every IP outside it.
   pub fn allow(mut self, cidr: &str) -> Result<Self, ipnet::AddrParseError> {
-    Arc::make_mut(&mut self.allow).push(parse_cidr(cidr)?);
+    self.allow.push(parse_cidr(cidr)?);
     Ok(self)
   }
 
   /// Accepts a CIDR or a bare IP.
   pub fn deny(mut self, cidr: &str) -> Result<Self, ipnet::AddrParseError> {
-    Arc::make_mut(&mut self.deny).push(parse_cidr(cidr)?);
+    self.deny.push(parse_cidr(cidr)?);
     Ok(self)
   }
 
@@ -84,41 +85,39 @@ fn peer_ip(req: &Request) -> Option<IpAddr> {
   if let Some(info) = req.extensions().get::<ConnInfo>()
     && let PeerAddr::Ip(sa) = &info.peer
   {
-    return Some(sa.ip());
+    return Some(sa.ip().to_canonical());
   }
   if let Some(sa) = req.extensions().get::<SocketAddr>() {
-    return Some(sa.ip());
+    return Some(sa.ip().to_canonical());
   }
   None
 }
 
-impl<M: Mode> Middleware<M> for IpFilter {
-  fn call(&self, req: Request, next: Next<M>) -> impl Future<Output = Response> + 'static {
-    let allow = self.allow.clone();
-    let deny = self.deny.clone();
-    let deny_unknown = self.deny_unknown;
-    let status = self.status;
-    async move {
-      let ip = peer_ip(&req);
-      let reject = match ip {
-        None => deny_unknown || !allow.is_empty(),
-        Some(ip) => {
-          if deny.iter().any(|n| n.contains(&ip)) {
-            true
-          } else if allow.is_empty() {
-            false
-          } else {
-            !allow.iter().any(|n| n.contains(&ip))
-          }
-        }
-      };
-      if reject {
-        return http::Response::builder()
-          .status(status)
-          .body(TakoBody::empty())
-          .expect("valid ip_filter response");
-      }
-      next.run(req).await
-    }
+impl IpFilter {
+  fn rejects(&self, peer: Option<IpAddr>) -> bool {
+    let Some(ip) = peer else {
+      return self.deny_unknown || !self.allow.is_empty();
+    };
+    let within = |nets: &[IpNet]| nets.iter().any(|net| within(net, ip));
+    within(&self.deny) || !(self.allow.is_empty() || within(&self.allow))
   }
 }
+
+impl<M: Mode> Hook<M> for IpFilter {
+  type Carry = ();
+
+  const ENTRIES: Entries = Entries::CONN;
+
+  fn before(&self, req: &mut Request) -> Result<(), Response> {
+    if self.rejects(peer_ip(req)) {
+      return Err(self.status.into_response());
+    }
+    Ok(())
+  }
+
+  fn after(&self, (): (), response: Response) -> After<M> {
+    After::Ready(response)
+  }
+}
+
+install_hook!(IpFilter);

@@ -87,11 +87,13 @@ async fn exercise(peer_close: bool) {
     let _ = done.send(());
   });
   timeout(started.notified(), "pending HTTP request never started").await;
+  // The route also holds a copy of the handler, and so of the marker, per worker thread.
+  let serving = Arc::strong_count(&marker);
   if peer_close {
     close_client.cancel();
     timeout(
       async {
-        while Arc::strong_count(&marker) != 2 {
+        while Arc::strong_count(&marker) != serving - 1 {
           tokio::time::sleep(Duration::from_millis(5)).await;
         }
       },
@@ -132,7 +134,7 @@ async fn send_request(
   .with_no_client_auth();
   tls.alpn_protocols = vec![b"h3".to_vec()];
   let config = wtransport::ClientConfig::builder()
-    .with_bind_default()
+    .with_bind_address("127.0.0.1:0".parse().unwrap())
     .with_custom_tls(tls)
     .build();
   let endpoint = wtransport::Endpoint::client(config).unwrap();

@@ -1,10 +1,13 @@
+use std::fs::Metadata;
 use std::path::Path;
 use std::path::PathBuf;
-use std::sync::Arc;
 
 use http::HeaderValue;
 
 use super::cache::FileCache;
+use super::entry::Located;
+use crate::file_io::Stamp;
+use crate::local_arc::LocalArc;
 
 /// Default bytes of small files kept in memory per [`ServeDir`].
 const DEFAULT_CACHE_CAPACITY: u64 = 64 * 1024 * 1024;
@@ -15,7 +18,8 @@ const DEFAULT_CACHE_CAPACITY: u64 = 64 * 1024 * 1024;
 #[doc(alias = "static")]
 #[doc(alias = "serve_dir")]
 pub struct ServeDir {
-  pub(crate) config: Arc<DirectoryConfig>,
+  /// A clone on a worker counts on that worker's handle, as a handler clones it per request.
+  pub(crate) config: LocalArc<DirectoryConfig>,
 }
 
 pub(crate) struct DirectoryConfig {
@@ -25,15 +29,23 @@ pub(crate) struct DirectoryConfig {
   pub(crate) precompressed: PrecompressedPolicy,
   pub(crate) allow_dotfiles: bool,
   pub(crate) cache_control: Option<HeaderValue>,
-  pub(crate) cache: Option<FileCache>,
+  pub(crate) cache: FileCache,
 }
 
 /// Where a request path leads on disk.
 pub(crate) struct Resolved {
-  pub(crate) target: PathBuf,
+  pub(crate) original: Found,
+  /// The original, if a link inside the root leads to it.
+  pub(crate) link: Option<Located>,
   /// Enabled `.br` and `.gz` sidecars that exist, in that order.
-  pub(crate) sidecars: [Option<PathBuf>; 2],
-  pub(crate) fallback: bool,
+  pub(crate) sidecars: [Option<Found>; 2],
+}
+
+pub(crate) struct Found {
+  /// The checked file, links resolved.
+  pub(crate) target: PathBuf,
+  /// The way there through links, which shows later whether they were changed.
+  pub(crate) path: PathBuf,
 }
 
 /// Precompressed sidecars to negotiate through `Accept-Encoding`.
@@ -69,7 +81,6 @@ impl PrecompressedPolicy {
 #[must_use]
 pub struct ServeDirBuilder {
   config: DirectoryConfig,
-  cache_capacity: u64,
 }
 
 impl ServeDirBuilder {
@@ -82,9 +93,8 @@ impl ServeDirBuilder {
         precompressed: PrecompressedPolicy::default(),
         allow_dotfiles: false,
         cache_control: None,
-        cache: None,
+        cache: FileCache::new(DEFAULT_CACHE_CAPACITY),
       },
-      cache_capacity: DEFAULT_CACHE_CAPACITY,
     }
   }
 
@@ -123,16 +133,15 @@ impl ServeDirBuilder {
   }
 
   /// Bytes of files up to 1 MiB kept in memory, re-checked with one `stat` per request so a
-  /// replaced file is served at once. Defaults to 64 MiB; 0 reads every request from disk.
+  /// replaced file is served at once. Defaults to 64 MiB; 0 reads every file from disk.
   pub fn cache_capacity(mut self, bytes: u64) -> Self {
-    self.cache_capacity = bytes;
+    self.config.cache = FileCache::new(bytes);
     self
   }
 
-  pub fn build(mut self) -> ServeDir {
-    self.config.cache = (self.cache_capacity > 0).then(|| FileCache::new(self.cache_capacity));
+  pub fn build(self) -> ServeDir {
     ServeDir {
-      config: Arc::new(self.config),
+      config: LocalArc::new(self.config),
     }
   }
 }
@@ -146,44 +155,68 @@ impl ServeDir {
 impl DirectoryConfig {
   /// Blocking: canonicalizes and checks every candidate against the root.
   pub(crate) fn resolve(&self, relative: &str) -> Option<Resolved> {
-    let base = self.base.canonicalize().ok()?;
-    let found = self
-      .within_base(&base.join(relative), &base)
-      .and_then(|path| {
-        if path.is_dir() {
-          self
-            .index_files
-            .iter()
-            .filter(|index| self.valid_relative(index))
-            .find_map(|index| {
-              let path = self.within_base(&path.join(index), &base)?;
-              path.is_file().then_some(path)
-            })
-        } else {
-          path.is_file().then_some(path)
-        }
-      });
-    let (target, fallback) = match found {
-      Some(target) => (target, false),
-      None => (self.fallback.clone().filter(|path| path.is_file())?, true),
-    };
-    let sidecar = |enabled: bool, extension: &str| {
-      if !enabled {
-        return None;
-      }
-      let mut sidecar = target.as_os_str().to_owned();
-      sidecar.push(extension);
-      let path = self.within_base(&PathBuf::from(sidecar), &base)?;
-      path.is_file().then_some(path)
-    };
-    let sidecars = [
-      sidecar(self.precompressed.brotli, ".br"),
-      sidecar(self.precompressed.gzip, ".gz"),
-    ];
+    let root = self.base.canonicalize().ok()?;
+    let mut unlinked = root.join(relative);
+    let mut path = self.base.join(relative);
+    let mut target = self.within(&root, &unlinked)?;
+    let mut metadata = target.metadata().ok()?;
+    let is_dir = metadata.is_dir();
+    if is_dir {
+      let mut names = (self.index_files.iter()).filter(|name| self.valid_relative(name));
+      let (index, name);
+      (index, name, target, metadata) = names.find_map(|name| {
+        let index = unlinked.join(name);
+        let target = self.within(&root, &index)?;
+        let metadata = target.metadata().ok().filter(Metadata::is_file)?;
+        Some((index, name, target, metadata))
+      })?;
+      unlinked = index;
+      path.push(name);
+    }
+    // `file/` names a directory, which not every system insists on.
+    if !metadata.is_file() || (relative.ends_with('/') && !is_dir) {
+      return None;
+    }
+    let linked = target != unlinked;
+    let beside = if linked { &target } else { &path };
     Some(Resolved {
-      target,
-      sidecars,
-      fallback,
+      sidecars: self.sidecars(&root, &target, beside),
+      link: linked.then(|| Located {
+        path: path.clone(),
+        stamp: Stamp::of(&metadata),
+      }),
+      original: Found { target, path },
+    })
+  }
+
+  /// Blocking, as [`resolve`](Self::resolve), but the fallback may lie outside the root.
+  pub(crate) fn resolve_fallback(&self) -> Option<Resolved> {
+    let path = self.fallback.clone().filter(|path| path.is_file())?;
+    let root = self.base.canonicalize().ok()?;
+    Some(Resolved {
+      sidecars: self.sidecars(&root, &path, &path),
+      link: None,
+      original: Found {
+        target: path.clone(),
+        path,
+      },
+    })
+  }
+
+  /// The sidecars next to `target`, which `path` leads to.
+  fn sidecars(&self, root: &Path, target: &Path, path: &Path) -> [Option<Found>; 2] {
+    let PrecompressedPolicy { brotli, gzip } = self.precompressed;
+    [(brotli, ".br"), (gzip, ".gz")].map(|(enabled, extension)| {
+      let beside = |path: &Path| {
+        let mut path = path.as_os_str().to_owned();
+        path.push(extension);
+        PathBuf::from(path)
+      };
+      let target = enabled.then(|| self.within(root, &beside(target)))??;
+      target.is_file().then(|| Found {
+        path: beside(path),
+        target,
+      })
     })
   }
 
@@ -197,9 +230,10 @@ impl DirectoryConfig {
         .all(|component| matches!(component, std::path::Component::Normal(_)))
   }
 
-  pub(crate) fn within_base(&self, path: &Path, base: &Path) -> Option<PathBuf> {
+  /// `path` with links resolved, if that is inside `root` and no dotfile.
+  fn within(&self, root: &Path, path: &Path) -> Option<PathBuf> {
     let canonical = path.canonicalize().ok()?;
-    let relative = canonical.strip_prefix(base).ok()?;
+    let relative = canonical.strip_prefix(root).ok()?;
     if !self.allow_dotfiles
       && relative
         .components()

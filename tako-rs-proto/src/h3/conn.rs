@@ -1,6 +1,7 @@
 //! The server side of an HTTP/3 connection: the QUIC library owns the streams, the driver hands
 //! each stream's bytes to its state here and writes what this side encodes.
 
+use bytes::BufMut;
 use bytes::BytesMut;
 
 use super::Code;
@@ -10,7 +11,6 @@ use super::qpack;
 use super::qpack::Decoder;
 use super::settings;
 use super::varint;
-use crate::fields::Field;
 
 mod request;
 mod uni;
@@ -20,6 +20,9 @@ pub use request::RequestStream;
 pub use uni::UniEvent;
 pub use uni::UniKind;
 pub use uni::UniStream;
+
+/// Above the ID of every request stream: a GOAWAY with it refuses none.
+const NO_LIMIT: u64 = (1 << 62) - 4;
 
 /// What this side advertises in its SETTINGS and enforces.
 #[derive(Debug, Clone, Copy)]
@@ -61,9 +64,6 @@ pub enum Error {
   HeadTooLarge,
 }
 
-/// Emptied field lists a connection keeps, about one per concurrent request stream.
-const SPARE_FIELD_LISTS: usize = 100;
-
 #[derive(Debug)]
 pub struct Connection {
   config: Config,
@@ -77,7 +77,6 @@ pub struct Connection {
   goaway: Option<u64>,
   /// The stream ID after the highest request accepted.
   next_request: u64,
-  spare_fields: Vec<Vec<Field>>,
   closed: Option<Code>,
 }
 
@@ -93,7 +92,6 @@ impl Connection {
       peer_goaway: None,
       goaway: None,
       next_request: 0,
-      spare_fields: Vec::new(),
       closed: None,
     }
   }
@@ -120,17 +118,24 @@ impl Connection {
     Ok(RequestStream::new())
   }
 
-  /// Appends a GOAWAY frame for our control stream: accepted requests finish, later ones are
-  /// rejected. Returns `false`, writing nothing, once one was sent.
-  pub fn goaway(&mut self, out: &mut BytesMut) -> bool {
-    if self.goaway.is_some() {
-      return false;
+  /// Appends the GOAWAY frame that starts a shutdown to our control stream: it asks the client
+  /// for no new requests, and refuses none that are on their way (RFC 9114, section 5.2).
+  pub fn announce_goaway(&mut self, out: &mut BytesMut) {
+    if self.goaway.is_none() {
+      self.goaway = Some(NO_LIMIT);
+      frame::goaway(NO_LIMIT, out);
     }
-    self.goaway = Some(self.next_request);
-    frame::goaway(self.next_request, out);
-    true
   }
 
+  /// Appends the GOAWAY frame that ends it: accepted requests finish, later ones are rejected.
+  pub fn goaway(&mut self, out: &mut BytesMut) {
+    if self.goaway.is_none_or(|limit| limit > self.next_request) {
+      self.goaway = Some(self.next_request);
+      frame::goaway(self.next_request, out);
+    }
+  }
+
+  /// This side announced that it goes away.
   #[must_use]
   pub fn is_going_away(&self) -> bool {
     self.goaway.is_some()
@@ -148,22 +153,6 @@ impl Connection {
     self.peer_goaway
   }
 
-  /// Takes back a request's field list once its fields are moved out, so a later request head
-  /// is decoded without allocating one.
-  pub fn recycle_fields(&mut self, mut fields: Vec<Field>) {
-    fields.clear();
-    if self.spare_fields.len() < SPARE_FIELD_LISTS && fields.capacity() <= 64 {
-      self.spare_fields.push(fields);
-    }
-  }
-
-  fn field_list(&mut self) -> Vec<Field> {
-    self
-      .spare_fields
-      .pop()
-      .unwrap_or_else(|| Vec::with_capacity(8))
-  }
-
   /// Once the connection failed, every stream reports that error.
   fn check_open(&self) -> Result<(), Error> {
     self
@@ -179,14 +168,19 @@ impl Connection {
   }
 }
 
-/// Appends a HEADERS frame with a response head: `:status`, then `fields` as (name, value,
-/// sensitive), names lowercase.
+/// Appends a HEADERS frame with a response head: `:status`, then `lines`, which
+/// [`qpack::encode_fields`] made, then `fields` as (name, value, sensitive), names lowercase.
 pub fn encode_head<'a>(
   status: u16,
+  lines: &[u8],
   fields: impl IntoIterator<Item = (&'a [u8], &'a [u8], bool)>,
   out: &mut BytesMut,
 ) {
-  frame::headers(out, |out| qpack::encode(Some(status), fields, out));
+  frame::headers(out, |out| {
+    qpack::encode(Some(status), [], out);
+    out.extend_from_slice(lines);
+    qpack::encode_fields(fields, out);
+  });
 }
 
 /// Appends a HEADERS frame with trailers, which end the response.
@@ -195,4 +189,16 @@ pub fn encode_trailers<'a>(
   out: &mut BytesMut,
 ) {
   frame::headers(out, |out| qpack::encode(None, fields, out));
+}
+
+/// Appends the start of a WebTransport stream this side opens: the uni stream type 0x54 or the
+/// bidi signal 0x41, then the session ID (draft-ietf-webtrans-http3).
+pub fn encode_webtransport_stream(bidirectional: bool, session_id: u64, out: &mut impl BufMut) {
+  let ty = if bidirectional {
+    frame::WEBTRANSPORT_STREAM
+  } else {
+    uni::WEBTRANSPORT
+  };
+  varint::encode(ty, out);
+  varint::encode(session_id, out);
 }

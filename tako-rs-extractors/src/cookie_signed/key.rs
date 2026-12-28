@@ -1,3 +1,5 @@
+use cookie::Cookie;
+use cookie::CookieJar;
 use cookie::Key;
 
 /// Keys for rotation: the active key signs and encrypts, previous keys only verify and decrypt,
@@ -43,6 +45,26 @@ impl KeyRing {
   pub fn active_kid(&self) -> &str {
     &self.active_kid
   }
+}
+
+/// The cookie `name` with the value that `read` gets from it by `key` or by a previous key of
+/// `ring`, and the id of that key: `default` without a ring.
+pub(crate) fn read_with<'a>(
+  key: &'a Key,
+  ring: Option<&'a KeyRing>,
+  jar: &CookieJar,
+  name: &str,
+  read: impl Fn(&Key, &str) -> Option<String>,
+) -> Option<(Cookie<'static>, &'a str)> {
+  let written = jar.get(name)?;
+  let active = (ring.map_or("default", KeyRing::active_kid), key);
+  let previous = ring.into_iter().flat_map(|ring| &ring.previous);
+  let (value, kid) = std::iter::once(active)
+    .chain(previous.map(|(kid, key)| (kid.as_str(), key)))
+    .find_map(|(kid, key)| Some((read(key, written.value())?, kid)))?;
+  let mut cookie = written.clone();
+  cookie.set_value(value);
+  Some((cookie, kid))
 }
 
 #[cfg(test)]

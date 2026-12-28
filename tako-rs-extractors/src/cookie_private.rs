@@ -24,18 +24,24 @@
 //! }
 //! ```
 
+mod seal;
+
 use cookie::Cookie;
 use cookie::CookieJar;
 use cookie::Key;
 use http::HeaderMap;
 use http::StatusCode;
 use http::request::Parts;
+use tako_rs_core::extractors::Entries;
 use tako_rs_core::extractors::FromRequest;
 use tako_rs_core::extractors::FromRequestParts;
 use tako_rs_core::extractors::Ready;
 use tako_rs_core::responder::Responder;
 use tako_rs_core::types::Request;
 use tako_rs_core::types::Response;
+
+use crate::cookie_signed::KeyRing;
+use crate::cookie_signed::key::read_with;
 
 /// A cookie jar that encrypts on write and decrypts on read. Return it, or use
 /// [`Self::with_response`], to send its changes as `Set-Cookie` headers.
@@ -60,7 +66,7 @@ use tako_rs_core::types::Response;
 pub struct CookiePrivate {
   jar: CookieJar,
   key: Key,
-  ring: Option<crate::cookie_signed::KeyRing>,
+  ring: Option<KeyRing>,
 }
 
 /// Rejection of [`CookiePrivate`].
@@ -70,15 +76,27 @@ pub enum CookiePrivateError {
   MissingKey,
 }
 
+impl CookiePrivateError {
+  fn message(&self) -> &'static str {
+    match self {
+      Self::MissingKey => "Private cookie master key not found in request extensions",
+    }
+  }
+}
+
+impl std::fmt::Display for CookiePrivateError {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    f.write_str(self.message())
+  }
+}
+
+impl std::error::Error for CookiePrivateError {}
+
 impl Responder for CookiePrivateError {
   fn into_response(self) -> tako_rs_core::types::Response {
-    tako_rs_core::responder::FrameworkGenerated::mark(match self {
-      CookiePrivateError::MissingKey => (
-        StatusCode::INTERNAL_SERVER_ERROR,
-        "Private cookie master key not found in request extensions",
-      )
-        .into_response(),
-    })
+    tako_rs_core::responder::FrameworkGenerated::mark(
+      (StatusCode::INTERNAL_SERVER_ERROR, self.message()).into_response(),
+    )
   }
 }
 
@@ -92,7 +110,7 @@ impl CookiePrivate {
   }
 
   /// Encrypts with the ring's active key; reads also try its previous keys.
-  pub fn with_ring(ring: crate::cookie_signed::KeyRing) -> Self {
+  pub fn with_ring(ring: KeyRing) -> Self {
     let key = ring.active().clone();
     Self {
       jar: CookieJar::new(),
@@ -113,55 +131,38 @@ impl CookiePrivate {
     }
   }
 
-  pub fn from_headers_with_ring(headers: &HeaderMap, ring: crate::cookie_signed::KeyRing) -> Self {
+  pub fn from_headers_with_ring(headers: &HeaderMap, ring: KeyRing) -> Self {
     let mut p = Self::from_headers(headers, ring.active().clone());
     p.ring = Some(ring);
     p
   }
 
-  pub fn add(&mut self, cookie: Cookie<'static>) {
-    self.jar.private_mut(&self.key).add(cookie);
+  pub fn add(&mut self, mut cookie: Cookie<'static>) {
+    cookie.set_value(seal::seal(&self.key, cookie.name(), cookie.value()));
+    self.jar.add(cookie);
   }
 
   pub fn remove(&mut self, name: &str) {
-    self
-      .jar
-      .private_mut(&self.key)
-      .remove(Cookie::from(name.to_owned()));
+    self.jar.remove(Cookie::from(name.to_owned()));
   }
 
   /// Decrypts `name` with the active key, then with each previous key of the ring.
   pub fn get(&self, name: &str) -> Option<Cookie<'static>> {
-    if let Some(c) = self.jar.private(&self.key).get(name) {
-      return Some(c);
-    }
-    if let Some(ring) = self.ring.as_ref() {
-      for (_kid, key) in &ring.previous {
-        if let Some(c) = self.jar.private(key).get(name) {
-          return Some(c);
-        }
-      }
-    }
-    None
+    self.opened(name).map(|(cookie, _)| cookie)
   }
 
   /// [`Self::get`] plus the id of the key that decrypted it, `default` without a ring.
   pub fn get_with_kid(&self, name: &str) -> Option<(Cookie<'static>, String)> {
-    if let Some(c) = self.jar.private(&self.key).get(name) {
-      let kid = self
-        .ring
-        .as_ref()
-        .map_or_else(|| "default".to_string(), |r| r.active_kid().to_string());
-      return Some((c, kid));
-    }
-    if let Some(ring) = self.ring.as_ref() {
-      for (kid, key) in &ring.previous {
-        if let Some(c) = self.jar.private(key).get(name) {
-          return Some((c, kid.clone()));
-        }
-      }
-    }
-    None
+    self
+      .opened(name)
+      .map(|(cookie, kid)| (cookie, kid.to_owned()))
+  }
+
+  fn opened(&self, name: &str) -> Option<(Cookie<'static>, &str)> {
+    let ring = self.ring.as_ref();
+    read_with(&self.key, ring, &self.jar, name, |key, sealed| {
+      seal::open(key, name, sealed)
+    })
   }
 
   pub fn get_value(&self, name: &str) -> Option<String> {
@@ -194,11 +195,7 @@ impl CookiePrivate {
   }
 
   fn extract_from_request(req: &Request) -> Result<Self, CookiePrivateError> {
-    if let Some(ring) = req
-      .extensions()
-      .get::<crate::cookie_signed::KeyRing>()
-      .cloned()
-    {
+    if let Some(ring) = req.extensions().get::<KeyRing>().cloned() {
       return Ok(Self::from_headers_with_ring(req.headers(), ring));
     }
     let key = req
@@ -211,11 +208,7 @@ impl CookiePrivate {
   }
 
   fn extract_from_parts(parts: &Parts) -> Result<Self, CookiePrivateError> {
-    if let Some(ring) = parts
-      .extensions
-      .get::<crate::cookie_signed::KeyRing>()
-      .cloned()
-    {
+    if let Some(ring) = parts.extensions.get::<KeyRing>().cloned() {
       return Ok(Self::from_headers_with_ring(&parts.headers, ring));
     }
     let key = parts
@@ -236,6 +229,7 @@ impl Responder for CookiePrivate {
 
 impl<'a> FromRequest<'a> for CookiePrivate {
   type Error = CookiePrivateError;
+  const ENTRIES: Entries = Entries::NONE;
   const READY: Ready = Ready::Always;
 
   fn from_request(
@@ -247,6 +241,7 @@ impl<'a> FromRequest<'a> for CookiePrivate {
 
 impl<'a> FromRequestParts<'a> for CookiePrivate {
   type Error = CookiePrivateError;
+  const ENTRIES: Entries = Entries::NONE;
   const READY: Ready = Ready::Always;
 
   fn from_request_parts(

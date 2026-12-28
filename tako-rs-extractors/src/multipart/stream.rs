@@ -1,65 +1,78 @@
+use std::future::poll_fn;
 use std::task::Context;
 use std::task::Poll;
+use std::task::ready;
 
+use super::Field;
 use super::MultipartConfig;
 use super::MultipartError;
+use super::reader::Reader;
 
-/// Streaming multipart fields with the configured size, part-count, and content-type limits.
-/// Previously returned fields must be dropped before reading the next one.
-pub struct MultipartFields<'a> {
-  inner: multer::Multipart<'a>,
+/// The parts of a form, one after the other, within the configured limits on their size, number
+/// and content types.
+pub struct MultipartFields {
+  reader: Reader,
   config: MultipartConfig,
   count: usize,
-  limit_exceeded: bool,
 }
 
-impl<'a> MultipartFields<'a> {
-  pub(super) fn new(inner: multer::Multipart<'a>, config: MultipartConfig) -> Self {
+impl MultipartFields {
+  pub(super) fn new(reader: Reader, config: MultipartConfig) -> Self {
     Self {
-      inner,
+      reader,
       config,
       count: 0,
-      limit_exceeded: false,
     }
   }
 
-  pub async fn next_field(&mut self) -> Result<Option<multer::Field<'a>>, MultipartError> {
-    std::future::poll_fn(|cx| self.poll_next_field(cx)).await
+  /// Counts what the last field keeps until the form is complete.
+  pub(super) fn kept(&mut self) {
+    self.reader.end();
   }
 
-  pub async fn next_field_with_idx(
-    &mut self,
-  ) -> Result<Option<(usize, multer::Field<'a>)>, MultipartError> {
-    self
-      .next_field()
-      .await
-      .map(|field| field.map(|field| (field.index(), field)))
+  /// The next part, or `None` at the end of the form. What is left of the part before is skipped.
+  pub async fn next_field(&mut self) -> Result<Option<Field<'_>>, MultipartError> {
+    match poll_fn(|cx| self.poll_head(cx)).await? {
+      Some(head) => Ok(Some(self.field(head))),
+      None => Ok(None),
+    }
   }
 
+  /// [`MultipartFields::next_field`] for code that polls.
   pub fn poll_next_field(
     &mut self,
     cx: &mut Context<'_>,
-  ) -> Poll<Result<Option<multer::Field<'a>>, MultipartError>> {
-    if self.limit_exceeded {
+  ) -> Poll<Result<Option<Field<'_>>, MultipartError>> {
+    Poll::Ready(match ready!(self.poll_head(cx))? {
+      Some(head) => Ok(Some(self.field(head))),
+      None => Ok(None),
+    })
+  }
+
+  fn field(&mut self, head: super::head::Head) -> Field<'_> {
+    Field::new(&mut self.reader, &self.config, head, self.count - 1)
+  }
+
+  fn poll_head(
+    &mut self,
+    cx: &mut Context<'_>,
+  ) -> Poll<Result<Option<super::head::Head>, MultipartError>> {
+    if self.config.max_parts.is_some_and(|max| self.count > max) {
       return Poll::Ready(Err(MultipartError::TooManyParts));
     }
-    let field = match self.inner.poll_next_field(cx) {
-      Poll::Pending => return Poll::Pending,
-      Poll::Ready(Ok(Some(field))) => field,
-      Poll::Ready(Ok(None)) => return Poll::Ready(Ok(None)),
-      Poll::Ready(Err(error)) => return Poll::Ready(Err(MultipartError::FieldError(error))),
+    let Some(head) = ready!(self.reader.poll_head(cx))? else {
+      return Poll::Ready(Ok(None));
     };
-    if self.config.max_parts.is_some_and(|max| self.count >= max) {
-      self.limit_exceeded = true;
+    self.count += 1;
+    if self.config.max_parts.is_some_and(|max| self.count > max) {
       return Poll::Ready(Err(MultipartError::TooManyParts));
     }
-    self.count += 1;
-    let content_type = field.content_type().map(std::string::ToString::to_string);
-    if !self.config.content_type_ok(content_type.as_deref()) {
+    let content_type = head.content_type.as_deref();
+    if !self.config.content_type_ok(content_type) {
       return Poll::Ready(Err(MultipartError::DisallowedContentType(
-        content_type.unwrap_or_default(),
+        content_type.unwrap_or_default().to_owned(),
       )));
     }
-    Poll::Ready(Ok(Some(field)))
+    Poll::Ready(Ok(Some(head)))
   }
 }

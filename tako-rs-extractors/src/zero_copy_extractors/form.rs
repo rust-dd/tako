@@ -6,6 +6,8 @@ use tako_rs_core::extractors::FromRequest;
 use tako_rs_core::extractors::body::collect_body;
 use tako_rs_core::responder::Responder;
 
+use crate::urlencoded;
+
 /// An `application/x-www-form-urlencoded` body as a `T` that may borrow from the collected body.
 pub struct FormBorrowed<'a, T>(pub T, std::marker::PhantomData<&'a ()>);
 
@@ -14,25 +16,38 @@ pub struct FormBorrowed<'a, T>(pub T, std::marker::PhantomData<&'a ()>);
 pub enum FormBorrowedError {
   InvalidContentType,
   BodyReadError(tako_rs_core::extractors::body::BodyReadError),
+  InvalidUtf8,
   DeserializationError(String),
+}
+
+impl std::fmt::Display for FormBorrowedError {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    match self {
+      Self::InvalidContentType => {
+        f.write_str("invalid content type; expected application/x-www-form-urlencoded")
+      }
+      Self::BodyReadError(error) => write!(f, "failed to read request body: {error}"),
+      Self::InvalidUtf8 => f.write_str("request body contains invalid UTF-8"),
+      Self::DeserializationError(error) => write!(f, "failed to deserialize form: {error}"),
+    }
+  }
+}
+
+impl std::error::Error for FormBorrowedError {
+  fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+    match self {
+      Self::BodyReadError(error) => Some(error),
+      _ => None,
+    }
+  }
 }
 
 impl Responder for FormBorrowedError {
   fn into_response(self) -> tako_rs_core::types::Response {
+    let message = self.to_string();
     tako_rs_core::responder::FrameworkGenerated::mark(match self {
-      Self::InvalidContentType => (
-        StatusCode::BAD_REQUEST,
-        "invalid content type; expected application/x-www-form-urlencoded",
-      )
-        .into_response(),
-      Self::BodyReadError(e) => {
-        (e.status(), format!("failed to read request body: {e}")).into_response()
-      }
-      Self::DeserializationError(e) => (
-        StatusCode::BAD_REQUEST,
-        format!("failed to deserialize form: {e}"),
-      )
-        .into_response(),
+      Self::BodyReadError(error) => error.respond(message),
+      _ => (StatusCode::BAD_REQUEST, message).into_response(),
     })
   }
 }
@@ -71,7 +86,8 @@ where
         .expect("body bytes must be present in request extensions")
         .0;
 
-      let value: T = serde_urlencoded::from_bytes(body_bytes.as_ref())
+      let text = std::str::from_utf8(body_bytes).map_err(|_| FormBorrowedError::InvalidUtf8)?;
+      let value = urlencoded::from_str::<T>(text)
         .map_err(|e| FormBorrowedError::DeserializationError(e.to_string()))?;
 
       Ok(FormBorrowed(value, std::marker::PhantomData))

@@ -1,8 +1,13 @@
+use std::ops::Deref;
 use std::sync::Arc;
 
 use futures_util::future::AbortHandle;
 use parking_lot::Mutex;
 use tokio::sync::Notify;
+
+use super::ShutdownSignal;
+#[cfg(feature = "ws")]
+use super::shutdown::Watch;
 
 #[cfg(all(test, feature = "ws"))]
 mod tests;
@@ -15,18 +20,29 @@ pub struct UpgradeSupervisor {
 
 /// Registers upgraded sessions with their server's shutdown lifecycle.
 #[derive(Clone, Default)]
-pub struct UpgradeRegistry(Arc<Inner>);
+pub struct UpgradeRegistry(Arc<Handle>);
+
+/// One counted handle on the registry: clones of a [`UpgradeRegistry::worker_handle`] count here.
+#[derive(Default)]
+struct Handle(Arc<Inner>);
+
+impl Deref for Handle {
+  type Target = Inner;
+
+  fn deref(&self) -> &Inner {
+    &self.0
+  }
+}
 
 #[derive(Default)]
 struct Inner {
   state: Mutex<State>,
-  stopping: Notify,
+  stopping: Arc<ShutdownSignal>,
   drained: Notify,
 }
 
 #[derive(Default)]
 struct State {
-  stopping: bool,
   tasks: Vec<Option<AbortHandle>>,
   #[cfg(feature = "ws")]
   free: Vec<usize>,
@@ -44,8 +60,7 @@ impl UpgradeSupervisor {
 
   /// Rejects new sessions and asks existing sessions to close gracefully.
   pub fn trigger(&self) {
-    self.registry.0.state.lock().stopping = true;
-    self.registry.0.stopping.notify_waiters();
+    self.registry.0.stopping.trigger();
   }
 
   /// Cancels sessions on their next poll; [`Self::join`] waits for socket cleanup.
@@ -79,6 +94,13 @@ impl Drop for UpgradeSupervisor {
 }
 
 impl UpgradeRegistry {
+  /// The same registry under a count of its own, for one worker's connections, whose clones
+  /// would otherwise all count on the one every worker shares.
+  #[must_use]
+  pub fn worker_handle(&self) -> Self {
+    Self(Arc::new(Handle(Arc::clone(&self.0.0))))
+  }
+
   /// Waits until all registered session futures have been dropped.
   pub async fn join(&self) {
     loop {
@@ -97,7 +119,7 @@ impl UpgradeRegistry {
   #[cfg(feature = "ws")]
   pub(crate) fn register(&self) -> Option<UpgradeSession> {
     let mut state = self.0.state.lock();
-    if state.stopping {
+    if self.0.stopping.is_triggered() {
       return None;
     }
 
@@ -117,21 +139,6 @@ impl UpgradeRegistry {
       registration: Some(registration),
     })
   }
-
-  #[cfg(feature = "ws")]
-  pub(crate) async fn stopping(&self) {
-    loop {
-      let notified = self.0.stopping.notified();
-      tokio::pin!(notified);
-      notified.as_mut().enable();
-
-      if self.0.state.lock().stopping {
-        return;
-      }
-
-      notified.await;
-    }
-  }
 }
 
 #[cfg(feature = "ws")]
@@ -143,8 +150,9 @@ pub(crate) struct UpgradeSession {
 
 #[cfg(feature = "ws")]
 impl UpgradeSession {
-  pub(crate) fn registry(&self) -> UpgradeRegistry {
-    self.registry.clone()
+  /// Resolves once the server asks its sessions to close.
+  pub(crate) fn stopping(&self) -> Watch {
+    Watch::new(Arc::clone(&self.registry.0.stopping))
   }
 
   pub(crate) async fn run(mut self, future: impl std::future::Future<Output = ()>) {

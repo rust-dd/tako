@@ -5,6 +5,7 @@ use std::sync::atomic::Ordering;
 
 use super::Mode;
 use super::Router;
+use crate::middleware::Step;
 
 impl Router {
   /// Registers every route declared with `#[tako::route]`, `#[tako::get]` and the like, in
@@ -37,19 +38,9 @@ impl Router {
   /// router.mount_all_into("/api"); // /users → /api/users, /health → /api/health
   /// ```
   pub fn mount_all_into(&mut self, prefix: &str) -> &mut Self {
-    let saved = self.pending_prefix.take();
-    self.pending_prefix = Some(prefix.to_string());
-    // Restore the prefix even when a duplicate route panics.
-    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-      for register in TAKO_ROUTES {
-        register(self);
-      }
-    }));
-    self.pending_prefix = saved;
-    if let Err(payload) = result {
-      std::panic::resume_unwind(payload);
-    }
-    self
+    self.scope(prefix, |router| {
+      router.mount_all();
+    })
   }
 }
 
@@ -76,18 +67,7 @@ impl<M: Mode> Router<M> {
     F: FnOnce(&mut Router<M>),
   {
     let saved = self.pending_prefix.take();
-    let new_prefix = match &saved {
-      Some(parent) => {
-        let parent = parent.trim_end_matches('/');
-        if prefix.starts_with('/') {
-          format!("{parent}{prefix}")
-        } else {
-          format!("{parent}/{prefix}")
-        }
-      }
-      None => prefix.to_string(),
-    };
-    self.pending_prefix = Some(new_prefix);
+    self.pending_prefix = Some(joined(saved.as_deref().unwrap_or_default(), prefix));
     // Restore the prefix even when `build` panics, or later routes would inherit it.
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| build(self)));
     self.pending_prefix = saved;
@@ -114,19 +94,18 @@ impl<M: Mode> Router<M> {
   /// let mut root = Router::new();
   /// root.nest("/api/v1", api); // /users → /api/v1/users
   /// ```
+  #[track_caller]
   pub fn nest(&mut self, prefix: &str, child: Router<M>) -> &mut Self {
     let child = Arc::new(child);
 
-    for (method, weak_vec) in child.routes.iter() {
+    for (_, weak_vec) in child.routes.iter() {
       for weak in weak_vec {
         let Some(child_route) = weak.upgrade() else {
           continue;
         };
 
-        let combined = combine_prefix_path(prefix, &child_route.path);
-        let new_path = self.apply_pending_prefix(&combined);
-
-        let mut new_route = child_route.cloned_with_path(new_path.clone());
+        let path = self.prefixed(&joined(prefix, &child_route.path));
+        let mut new_route = child_route.cloned_with_path(path);
         let configured = Arc::get_mut(&mut new_route).expect("new route is uniquely owned");
         configured.scoped_state = Some(Arc::new(crate::router_state::RouterState::layered(
           child_route
@@ -138,32 +117,24 @@ impl<M: Mode> Router<M> {
         if configured.scoped_timeout.is_none() && child.timeout.is_some() {
           configured.scoped_timeout = Some(child.clone());
         }
-        configured.body_limit = configured.body_limit.or(child.body_limit);
+        configured.buffering = configured.buffering.within(&child.buffering);
 
         let existing = new_route.middlewares.load_full();
-        let mut merged = Vec::<crate::types::BoxMiddleware<M>>::with_capacity(existing.len() + 1);
-        merged.push(M::nest(child.clone()));
+        let mut merged = Vec::with_capacity(existing.len() + 1);
+        merged.push(Step::middleware(M::nest(child.clone())));
         merged.extend(existing.iter().cloned());
         new_route.middlewares.store(Arc::new(merged));
         new_route.middleware_version.bump();
         new_route.has_middleware.store(true, Ordering::Release);
 
-        if let Err(err) = self
-          .inner
-          .get_or_default_mut(&method)
-          .insert(new_path, new_route.clone())
-        {
-          panic!("Failed to nest route: {err}");
-        }
-        self
-          .routes
-          .get_or_default_mut(&method)
-          .push(Arc::downgrade(&new_route));
+        self.add(new_route);
       }
     }
 
     #[cfg(all(feature = "signals", not(feature = "plugins")))]
     self.signals.merge_from(&child.signals);
+    #[cfg(not(feature = "plugins"))]
+    self.observers.merge_from(&child.observers);
 
     self.nested_routers.push(child);
     self
@@ -197,32 +168,32 @@ impl<M: Mode> Router<M> {
   /// main_router.route(Method::GET, "/", web_handler);
   /// main_router.merge(api_router);
   /// ```
+  #[track_caller]
   pub fn merge(&mut self, other: Router<M>) {
     self.nest("", other);
   }
 }
 
-/// Joins a path prefix and a child path, normalising the boundary slash.
-fn combine_prefix_path(prefix: &str, path: &str) -> String {
-  if prefix.is_empty() || prefix == "/" {
-    return path.to_string();
-  }
+/// `prefix` without its trailing slashes, then `path`, each with the leading slash it lacks.
+pub(super) fn joined(prefix: &str, path: &str) -> String {
   let prefix = prefix.trim_end_matches('/');
-  if path.is_empty() || path == "/" {
-    return prefix.to_string();
+  // `OPTIONS *` names no path, and a catch-all for whole paths takes their slash too.
+  if prefix.is_empty() && (path == "*" || path.starts_with("{*")) {
+    return path.to_owned();
   }
-  if path.starts_with('/') {
-    let mut out = String::with_capacity(prefix.len() + path.len());
-    out.push_str(prefix);
-    out.push_str(path);
-    out
+  let path = if path == "/" && !prefix.is_empty() {
+    ""
   } else {
-    let mut out = String::with_capacity(prefix.len() + 1 + path.len());
-    out.push_str(prefix);
-    out.push('/');
-    out.push_str(path);
-    out
+    path
+  };
+  let mut joined = String::with_capacity(prefix.len() + path.len() + 2);
+  for part in [prefix, path] {
+    if !part.is_empty() && !part.starts_with('/') {
+      joined.push('/');
+    }
+    joined.push_str(part);
   }
+  joined
 }
 
 /// Registrations emitted by the route attribute macros; [`Router::mount_all`] replays them.

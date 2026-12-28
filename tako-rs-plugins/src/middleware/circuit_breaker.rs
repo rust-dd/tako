@@ -1,88 +1,48 @@
 //! Per-route circuit breaker: opens when the failure ratio over a tumbling window trips the
 //! threshold, then admits one half-open probe after the cool-down.
 
+mod state;
+
+use std::borrow::Cow;
 use std::future::Future;
+use std::pin::Pin;
+use std::ptr::NonNull;
 use std::sync::Arc;
-use std::sync::atomic::AtomicU8;
-use std::sync::atomic::AtomicU64;
-use std::sync::atomic::Ordering;
 use std::time::Duration;
 use std::time::Instant;
 
 use http::HeaderValue;
 use http::StatusCode;
 use http::header::RETRY_AFTER;
-use parking_lot::Mutex;
-use scc::HashMap as SccHashMap;
+use scc::HashIndex;
 use tako_rs_core::body::TakoBody;
-use tako_rs_core::middleware::Middleware;
+use tako_rs_core::extractors::Entries;
+use tako_rs_core::middleware::After;
+use tako_rs_core::middleware::Hook;
+use tako_rs_core::middleware::IntoMiddleware;
 use tako_rs_core::middleware::Next;
+use tako_rs_core::middleware::Step;
+use tako_rs_core::middleware::Storable;
+use tako_rs_core::middleware::from_hook;
+use tako_rs_core::responder::Responder;
 use tako_rs_core::router::Mode;
 use tako_rs_core::router_state::MatchedPath;
+use tako_rs_core::types::BuildHasher;
 use tako_rs_core::types::Request;
 use tako_rs_core::types::Response;
 
-const STATE_CLOSED: u8 = 0;
-const STATE_OPEN: u8 = 1;
-const STATE_HALF_OPEN: u8 = 2;
+use self::state::Limits;
+use self::state::State;
 
-/// Frees the half-open probe slot on every exit, including panic and cancellation by an
-/// outer `Timeout`; a leaked slot would reject the key forever.
-struct ProbeSlotGuard<'a>(&'a AtomicU8);
-
-impl Drop for ProbeSlotGuard<'_> {
-  fn drop(&mut self) {
-    self.0.store(0, Ordering::Release);
-  }
-}
-
-#[derive(Default)]
-struct State {
-  state: AtomicU8,
-  successes: AtomicU64,
-  failures: AtomicU64,
-  opened_at: Mutex<Option<Instant>>,
-  probe_in_flight: AtomicU8,
-  window_start: Mutex<Option<Instant>>,
-}
-
-impl State {
-  fn reset_window(&self) {
-    self.successes.store(0, Ordering::Relaxed);
-    self.failures.store(0, Ordering::Relaxed);
-    *self.window_start.lock() = Some(Instant::now());
-  }
-
-  /// Tumbling window, so the failure ratio reflects only recent traffic.
-  fn maybe_roll_window(&self, window_duration: Duration) {
-    let now = Instant::now();
-    let mut start_guard = self.window_start.lock();
-    let should_roll = match *start_guard {
-      Some(start) => now.duration_since(start) >= window_duration,
-      None => true,
-    };
-    if should_roll {
-      *start_guard = Some(now);
-      drop(start_guard);
-      self.successes.store(0, Ordering::Relaxed);
-      self.failures.store(0, Ordering::Relaxed);
-    }
-  }
-}
-
-type KeyFn = Arc<dyn Fn(&Request) -> String + Send + Sync + 'static>;
-type Classifier = Arc<dyn Fn(&Response) -> bool + Send + Sync + 'static>;
+type KeyFn = Box<dyn Fn(&Request) -> String + Send + Sync + 'static>;
+type Classifier = Box<dyn Fn(&Response) -> bool + Send + Sync + 'static>;
 
 pub struct CircuitBreaker {
-  min_requests: u64,
-  failure_ratio: f32,
-  cool_down: Duration,
+  limits: Limits,
   open_status: StatusCode,
   retry_after_secs: u32,
-  window: Duration,
-  key_fn: KeyFn,
+  key_fn: Option<KeyFn>,
   classifier: Classifier,
-  states: Arc<SccHashMap<String, Arc<State>>>,
 }
 
 impl Default for CircuitBreaker {
@@ -95,45 +55,42 @@ impl CircuitBreaker {
   /// Trips at a 50% failure ratio once 20 requests land in a 60s window; stays open for 30s.
   pub fn new() -> Self {
     Self {
-      min_requests: 20,
-      failure_ratio: 0.5,
-      cool_down: Duration::from_secs(30),
+      limits: Limits {
+        min_requests: 20,
+        failure_ratio: 0.5,
+        cool_down: nanos(Duration::from_secs(30)),
+        window: nanos(Duration::from_secs(60)),
+      },
       open_status: StatusCode::SERVICE_UNAVAILABLE,
       retry_after_secs: 30,
-      window: Duration::from_secs(60),
-      // Route templates, not raw paths, so clients cannot grow the map with distinct paths.
-      key_fn: Arc::new(|req: &Request| {
-        req
-          .extensions()
-          .get::<MatchedPath>()
-          .map_or_else(|| "<unmatched>".to_string(), |mp| mp.as_str().to_string())
-      }),
-      classifier: Arc::new(|resp: &Response| resp.status().is_server_error()),
-      states: Arc::new(SccHashMap::new()),
+      key_fn: None,
+      classifier: Box::new(|response| response.status().is_server_error()),
     }
   }
 
   /// Clamped to at least one second.
   pub fn window(mut self, d: Duration) -> Self {
-    self.window = d.max(Duration::from_secs(1));
+    self.limits.window = nanos(d.max(Duration::from_secs(1)));
     self
   }
 
   /// Requests needed in the window before the breaker can open; at least 1.
   pub fn min_requests(mut self, n: u64) -> Self {
-    self.min_requests = n.max(1);
+    self.limits.min_requests = n.max(1);
     self
   }
 
-  /// Clamped to 0.0–1.0; a failure ratio at or above it trips the breaker.
+  /// Clamped to 0.0–1.0; a failure ratio at or above it trips the breaker. Panics on NaN.
+  #[track_caller]
   pub fn failure_ratio(mut self, ratio: f32) -> Self {
-    self.failure_ratio = ratio.clamp(0.0, 1.0);
+    assert!(!ratio.is_nan(), "the failure ratio must be a number");
+    self.limits.failure_ratio = ratio.clamp(0.0, 1.0);
     self
   }
 
   /// How long the breaker stays open before a half-open probe.
   pub fn cool_down(mut self, d: Duration) -> Self {
-    self.cool_down = d;
+    self.limits.cool_down = nanos(d);
     self
   }
 
@@ -149,12 +106,13 @@ impl CircuitBreaker {
     self
   }
 
-  /// One breaker per distinct key, never evicted, so keep the key space bounded.
+  /// One breaker per distinct key instead of per route; never evicted, so keep the key space
+  /// bounded.
   pub fn key_fn<F>(mut self, f: F) -> Self
   where
     F: Fn(&Request) -> String + Send + Sync + 'static,
   {
-    self.key_fn = Arc::new(f);
+    self.key_fn = Some(Box::new(f));
     self
   }
 
@@ -163,106 +121,158 @@ impl CircuitBreaker {
   where
     F: Fn(&Response) -> bool + Send + Sync + 'static,
   {
-    self.classifier = Arc::new(f);
+    self.classifier = Box::new(f);
     self
   }
-}
 
-fn build_open_response(status: StatusCode, retry_after: u32) -> Response {
-  let mut resp = http::Response::builder()
-    .status(status)
-    .body(TakoBody::from("circuit breaker open"))
-    .expect("valid breaker response");
-  if let Ok(v) = HeaderValue::from_str(&retry_after.to_string()) {
-    resp.headers_mut().insert(RETRY_AFTER, v);
-  }
-  resp
-}
-
-impl<M: Mode> Middleware<M> for CircuitBreaker {
-  fn call(&self, req: Request, next: Next<M>) -> impl Future<Output = Response> + 'static {
-    let min_requests = self.min_requests;
-    let failure_ratio = self.failure_ratio;
-    let cool_down = self.cool_down;
-    let open_status = self.open_status;
-    let retry_after_secs = self.retry_after_secs;
-    let window = self.window;
-    let key_fn = self.key_fn.clone();
-    let classifier = self.classifier.clone();
-    let states = self.states.clone();
-    async move {
-      let key = key_fn(&req);
-      let state = states
-        .entry_async(key.clone())
-        .await
-        .or_insert_with(|| Arc::new(State::default()))
-        .clone();
-
-      let cur = state.state.load(Ordering::Acquire);
-      if cur == STATE_OPEN {
-        let opened = *state.opened_at.lock();
-        if let Some(at) = opened {
-          if at.elapsed() < cool_down {
-            return build_open_response(open_status, retry_after_secs);
-          }
-          // Cool-down elapsed: transition to half-open if we win the race.
-          if state
-            .state
-            .compare_exchange(
-              STATE_OPEN,
-              STATE_HALF_OPEN,
-              Ordering::AcqRel,
-              Ordering::Acquire,
-            )
-            .is_ok()
-          {
-            state.reset_window();
-          }
-        }
-      }
-
-      // Half-open admits one probe at a time.
-      let cur = state.state.load(Ordering::Acquire);
-      let _probe_guard = if cur == STATE_HALF_OPEN {
-        if state
-          .probe_in_flight
-          .compare_exchange(0, 1, Ordering::AcqRel, Ordering::Acquire)
-          .is_err()
-        {
-          return build_open_response(open_status, retry_after_secs);
-        }
-        Some(ProbeSlotGuard(&state.probe_in_flight))
-      } else {
-        None
-      };
-
-      let resp = next.run(req).await;
-      let failed = (classifier)(&resp);
-
-      state.maybe_roll_window(window);
-
-      if failed {
-        let f = state.failures.fetch_add(1, Ordering::Relaxed) + 1;
-        let s = state.successes.load(Ordering::Relaxed);
-        let total = f + s;
-        let ratio = f as f32 / total.max(1) as f32;
-        let should_open = match cur {
-          STATE_HALF_OPEN => true,
-          _ => total >= min_requests && ratio >= failure_ratio,
-        };
-        if should_open {
-          state.state.store(STATE_OPEN, Ordering::Release);
-          *state.opened_at.lock() = Some(Instant::now());
-        }
-      } else {
-        state.successes.fetch_add(1, Ordering::Relaxed);
-        if cur == STATE_HALF_OPEN {
-          state.state.store(STATE_CLOSED, Ordering::Release);
-          state.reset_window();
-        }
-      }
-
-      resp
+  fn layer<K>(self, key: K) -> Layer<K> {
+    Layer {
+      key,
+      limits: self.limits,
+      open_status: self.open_status,
+      retry_after: self.retry_after_secs.into(),
+      classifier: self.classifier,
+      clock: Instant::now(),
+      states: HashIndex::default(),
     }
+  }
+}
+
+fn nanos(duration: Duration) -> u64 {
+  u64::try_from(duration.as_nanos()).unwrap_or(u64::MAX)
+}
+
+/// What names a request's breaker.
+trait Keyed: Send + Sync + 'static {
+  const ENTRIES: Entries;
+
+  fn of<'r>(&self, request: &'r Request) -> Cow<'r, str>;
+}
+
+/// The route's template: with raw paths, clients could add breakers without end.
+struct ByRoute;
+
+impl Keyed for ByRoute {
+  const ENTRIES: Entries = Entries::MATCHED_PATH;
+
+  fn of<'r>(&self, request: &'r Request) -> Cow<'r, str> {
+    let path = request.extensions().get::<MatchedPath>();
+    path.map_or("<unmatched>", MatchedPath::as_str).into()
+  }
+}
+
+impl Keyed for KeyFn {
+  const ENTRIES: Entries = Entries::ALL;
+
+  fn of<'r>(&self, request: &'r Request) -> Cow<'r, str> {
+    self(request).into()
+  }
+}
+
+struct Layer<K> {
+  key: K,
+  limits: Limits,
+  open_status: StatusCode,
+  retry_after: HeaderValue,
+  classifier: Classifier,
+  clock: Instant,
+  /// Entries are never removed.
+  states: HashIndex<String, Arc<State>, BuildHasher>,
+}
+
+impl<K> Layer<K> {
+  fn now(&self) -> u64 {
+    nanos(self.clock.elapsed())
+  }
+
+  fn state(&self, key: &str) -> &State {
+    let state = (self.states)
+      .peek_with(key, |_, state| Arc::as_ptr(state))
+      .unwrap_or_else(|| {
+        let entry = self.states.entry_sync(key.to_owned());
+        Arc::as_ptr(
+          entry
+            .or_insert_with(|| Arc::new(State::new(self.now())))
+            .get(),
+        )
+      });
+    // SAFETY: the map keeps every state until the layer is dropped.
+    unsafe { &*state }
+  }
+
+  fn rejection(&self) -> Response {
+    let headers = [(RETRY_AFTER, self.retry_after.clone())];
+    let body = TakoBody::from("circuit breaker open");
+    (self.open_status, headers, body).into_response()
+  }
+}
+
+/// A request on its way through its breaker. Dropping it frees the probe's slot, also after a
+/// panic or an outer timeout; a leaked slot would reject the key forever.
+struct Pass {
+  state: NonNull<State>,
+  probe: bool,
+}
+
+// SAFETY: the pointer is used as a shared reference, and `State` is `Sync`.
+unsafe impl Send for Pass {}
+
+impl Pass {
+  fn state(&self) -> &State {
+    // SAFETY: a carry goes back to the hook it came from, and that layer keeps its states.
+    unsafe { self.state.as_ref() }
+  }
+}
+
+impl Drop for Pass {
+  fn drop(&mut self) {
+    if self.probe {
+      self.state().end_probe();
+    }
+  }
+}
+
+impl<M: Mode, K: Keyed> Hook<M> for Layer<K> {
+  type Carry = Pass;
+
+  const ENTRIES: Entries = K::ENTRIES;
+
+  fn before(&self, req: &mut Request) -> Result<Pass, Response> {
+    let state = self.state(&self.key.of(req));
+    match state.admit(&self.limits, || self.now()) {
+      Some(probe) => Ok(Pass {
+        state: NonNull::from(state),
+        probe,
+      }),
+      None => Err(self.rejection()),
+    }
+  }
+
+  fn after(&self, pass: Pass, response: Response) -> After<M> {
+    let failed = (self.classifier)(&response);
+    (pass.state()).settle(&self.limits, self.now(), failed, pass.probe);
+    After::Ready(response)
+  }
+}
+
+impl<M: Mode> Storable<M> for CircuitBreaker {
+  fn into_step(mut self) -> Step<M> {
+    match self.key_fn.take() {
+      Some(key) => Step::hook(self.layer(key)),
+      None => Step::hook(self.layer(ByRoute)),
+    }
+  }
+}
+
+impl IntoMiddleware for CircuitBreaker {
+  fn into_middleware(
+    mut self,
+  ) -> impl Fn(Request, Next) -> Pin<Box<dyn Future<Output = Response> + Send + 'static>>
+  + Clone
+  + Send
+  + Sync
+  + 'static {
+    let key = self.key_fn.take();
+    from_hook(self.layer(key.unwrap_or_else(|| Box::new(|req| ByRoute.of(req).into_owned()))))
   }
 }

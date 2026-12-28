@@ -19,18 +19,24 @@ use super::GrpcError;
 use super::framing::FrameDecoder;
 use super::framing::encode_into;
 use super::message::is_grpc_content_type;
+use super::metadata;
+use super::status::GRPC_CONTENT_TYPE;
 use super::status::GrpcStatus;
 use super::timeout::DeadlineTimer;
 use super::timeout::GrpcDeadline;
 use crate::body::TakoBody;
 use crate::extractors::FromRequest;
 use crate::extractors::Ready;
+use crate::extractors::body::Intake;
+use crate::extractors::body::Terms;
 use crate::responder::Responder;
+use crate::responder::new_response;
 use crate::types::Request;
 use crate::types::Response;
 
 /// Server-streaming reply. The call ends with `grpc-status: 0`, the first `Err` item's
-/// status (later items are dropped), or `DeadlineExceeded` once the deadline passes.
+/// status (later items are dropped), or `DeadlineExceeded` once the deadline passes. An `Err`
+/// with [`GrpcStatus::ok`] ends a successful call with trailing metadata.
 pub struct GrpcServerStream<S, T>
 where
   S: Stream<Item = Result<T, GrpcStatus>> + Send + 'static,
@@ -55,8 +61,9 @@ where
     }
   }
 
+  /// Initial metadata, sent as response headers. Names the protocol sets itself are left out.
   pub fn with_metadata(mut self, headers: HeaderMap) -> Self {
-    self.initial_metadata = headers;
+    self.initial_metadata = metadata::custom(headers);
     self
   }
 
@@ -75,13 +82,10 @@ where
 {
   fn into_response(self) -> Response {
     let body = GrpcStreamBody::new(self.stream, self.deadline);
-    let mut resp = Response::new(TakoBody::new(body));
+    let mut resp = new_response(TakoBody::new(body));
     let headers = resp.headers_mut();
-    headers.insert(
-      http::header::CONTENT_TYPE,
-      http::HeaderValue::from_static("application/grpc"),
-    );
-    headers.extend(self.initial_metadata);
+    headers.insert(http::header::CONTENT_TYPE, GRPC_CONTENT_TYPE);
+    metadata::append(headers, self.initial_metadata);
     resp
   }
 }
@@ -149,7 +153,7 @@ where
       return Poll::Ready(Some(Ok(Frame::data(this.buffer.split().freeze()))));
     }
     match this.status.take() {
-      Some(status) => Poll::Ready(Some(Ok(Frame::trailers(status.write_trailers())))),
+      Some(status) => Poll::Ready(Some(Ok(Frame::trailers(status.into_trailers())))),
       None if this.stream.is_none() => Poll::Ready(None),
       None => Poll::Pending,
     }
@@ -176,8 +180,13 @@ where
   fn from_request(
     req: &'a mut Request,
   ) -> impl core::future::Future<Output = core::result::Result<Self, Self::Error>> + Send + 'a {
-    let stream = is_grpc_content_type(req).then(|| GrpcClientStream {
-      stream: Box::pin(FrameDecoder::<T>::new(std::mem::take(req.body_mut()))),
+    let stream = is_grpc_content_type(req).then(|| {
+      // A client may pause between messages for as long as it likes.
+      let intake = Intake::new(Terms::of(req.extensions()).unpaced());
+      let body = std::mem::take(req.body_mut());
+      GrpcClientStream {
+        stream: Box::pin(FrameDecoder::<T>::new(body).watched(intake)),
+      }
     });
     futures_util::future::ready(stream.ok_or(GrpcError::InvalidContentType))
   }

@@ -1,5 +1,4 @@
-//! Request deadlines answered with 503, dropping the handler future; Tokio only, so use
-//! [`Route::timeout`](tako_rs_core::route::Route::timeout) under `compio`.
+//! Request deadlines answered with 503, dropping the handler future.
 //!
 //! # Examples
 //!
@@ -75,7 +74,7 @@ impl<M: Mode> Middleware<M> for Timeout {
 
       let fut = next.run(req);
       match deadline {
-        Some(d) => match tokio::time::timeout(d, fut).await {
+        Some(d) => match tako_rs_core::rt::timeout(d, fut).await {
           Ok(resp) => resp,
           Err(_) => http::Response::builder()
             .status(status)

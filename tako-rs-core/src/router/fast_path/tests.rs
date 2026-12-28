@@ -51,7 +51,7 @@ fn describe(req: &Request) -> String {
       .iter()
       .map(|(k, v)| format!("{k}={v}"))
       .collect::<Vec<_>>()),
-    extensions.get::<Arc<RouterState>>().is_some(),
+    (extensions.get::<Arc<RouterState>>()).is_some_and(|state| !state.is_empty()),
     extensions.get::<BodyLimit>().map(|limit| limit.0),
   )
 }
@@ -98,7 +98,7 @@ fn stale(req: &mut Request) {
   *req.extensions_mut() = recycle::take_extensions();
   assert_eq!(
     req.extensions().len(),
-    5,
+    6,
     "framework entries must survive recycling"
   );
 }
@@ -119,6 +119,8 @@ async fn text(resp: Response) -> String {
 async fn run(router: &Router, req: Request, peer: Option<SocketAddr>) -> String {
   let resp = match router.begin(req, peer) {
     Dispatch::Handler(handler) => handler.await,
+    Dispatch::Chain(middleware) => middleware.await,
+    Dispatch::Guarded(..) => unreachable!("no router here is guarded"),
     Dispatch::Full(req) => router.dispatch_full(req).await,
   };
   text(resp).await
@@ -133,10 +135,11 @@ fn plain_routes_start_their_handler_immediately() {
   let mut router = Router::new();
   router.get("/", || async { "ok" });
   assert!(is_handler(&router.begin(request(Method::GET, "/"), None)));
+  assert!(is_handler(&router.begin(request(Method::HEAD, "/"), None)));
 }
 
 #[test]
-fn routes_with_middleware_or_timeouts_take_the_full_pipeline() {
+fn routes_with_middleware_or_timeouts_start_no_bare_handler() {
   let mut router = Router::new();
   router
     .get("/mw", || async { "ok" })
@@ -158,10 +161,9 @@ fn routes_with_middleware_or_timeouts_take_the_full_pipeline() {
 }
 
 #[test]
-fn head_unmatched_and_error_hooked_requests_take_the_full_pipeline() {
+fn unmatched_and_error_hooked_requests_start_no_bare_handler() {
   let mut router = Router::new();
   router.get("/", || async { "ok" });
-  assert!(!is_handler(&router.begin(request(Method::HEAD, "/"), None)));
   assert!(!is_handler(
     &router.begin(request(Method::GET, "/missing"), None)
   ));

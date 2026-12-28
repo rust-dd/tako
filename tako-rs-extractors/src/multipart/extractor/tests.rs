@@ -11,6 +11,7 @@ use tako_rs_core::body::TakoBody;
 use tako_rs_core::extractors::FromRequest;
 use tako_rs_core::types::Request;
 
+use crate::multipart::Field;
 use crate::multipart::FromMultipartField;
 use crate::multipart::MultipartConfig;
 use crate::multipart::TakoTypedMultipart;
@@ -27,7 +28,7 @@ thread_local! {
 struct ObservedFile(UploadedFile);
 
 impl FromMultipartField for ObservedFile {
-  async fn from_field(field: multer::Field<'_>) -> anyhow::Result<Self> {
+  async fn from_field(field: Field<'_>) -> anyhow::Result<Self> {
     let file = UploadedFile::from_field(field).await?;
     OBSERVED_PATH.with(|path| *path.borrow_mut() = Some(file.path.clone()));
     Ok(Self(file))
@@ -43,7 +44,7 @@ impl FromMultipartField for ObservedFile {
 struct SlowFile(UploadedFile);
 
 impl FromMultipartField for SlowFile {
-  async fn from_field(field: multer::Field<'_>) -> anyhow::Result<Self> {
+  async fn from_field(field: Field<'_>) -> anyhow::Result<Self> {
     let ObservedFile(file) = ObservedFile::from_field(field).await?;
     std::future::pending::<()>().await;
     Ok(Self(file))

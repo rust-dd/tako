@@ -14,6 +14,10 @@ pub struct ResponseHead<'a> {
 impl<'a> ResponseHead<'a> {
   /// Starts the head with `HTTP/1.x <code> <reason>\r\n`.
   pub fn new(out: &'a mut BytesMut, version: Version, code: u16, reason: &str) -> Self {
+    if version == Version::Http11 && code == 200 && reason == "OK" {
+      out.put_slice(b"HTTP/1.1 200 OK\r\n");
+      return Self { out };
+    }
     out.put_slice(match version {
       Version::Http10 => b"HTTP/1.0 ",
       Version::Http11 => b"HTTP/1.1 ",
@@ -35,18 +39,26 @@ impl<'a> ResponseHead<'a> {
   }
 
   pub fn content_length(&mut self, len: u64) {
-    let mut digits = [0u8; 20];
-    let mut at = digits.len();
+    // The whole buffer goes out and is cut back after: a copy of fixed size is a few stores.
+    let mut line = *b"content-length: 00000000000000000000\r\n";
+    let digits = len.checked_ilog10().unwrap_or(0) as usize + 1;
+    let end = 16 + digits;
     let mut rest = len;
-    loop {
-      at -= 1;
-      digits[at] = b'0' + (rest % 10) as u8;
+    for at in (16..end).rev() {
+      line[at] = b'0' + (rest % 10) as u8;
       rest /= 10;
-      if rest == 0 {
-        break;
-      }
     }
-    self.field(b"content-length", &digits[at..]);
+    line[end..end + 2].copy_from_slice(b"\r\n");
+    let start = self.out.len();
+    self.out.put_slice(&line);
+    self.out.truncate(start + end + 2);
+  }
+
+  /// Writes the `date` field; an IMF-fixdate is always 29 bytes long.
+  pub fn date(&mut self, value: &[u8; 29]) {
+    let mut line = *b"date: Thu, 01 Jan 1970 00:00:00 GMT\r\n";
+    line[6..35].copy_from_slice(value);
+    self.out.put_slice(&line);
   }
 
   pub fn finish(self) {
@@ -138,11 +150,62 @@ impl BodyEncoder {
 }
 
 fn field_line(out: &mut BytesMut, name: &[u8], value: &[u8]) {
-  out.reserve(name.len() + value.len() + 4);
-  out.put_slice(name);
-  out.put_slice(b": ");
-  out.put_slice(value);
-  out.put_slice(b"\r\n");
+  let len = name.len() + value.len() + 4;
+  out.reserve(len);
+  // SAFETY: `len` bytes past the end are reserved, and the four parts fill exactly those.
+  unsafe {
+    // `as_mut_ptr` would only cover the bytes that are already written.
+    let at = out.spare_capacity_mut().as_mut_ptr().cast::<u8>();
+    copy_short(name, at);
+    let at = at.add(name.len());
+    at.cast::<[u8; 2]>().write_unaligned(*b": ");
+    copy_short(value, at.add(2));
+    let at = at.add(2 + value.len());
+    at.cast::<[u8; 2]>().write_unaligned(*b"\r\n");
+    out.set_len(out.len() + len);
+  }
+}
+
+/// Copies `src` in overlapping steps of fixed size, which spares a short field the call to
+/// `memcpy`.
+///
+/// # Safety
+///
+/// `dst` must be valid for writes of `src.len()` bytes that do not overlap `src`.
+#[inline]
+unsafe fn copy_short(src: &[u8], dst: *mut u8) {
+  let (from, len) = (src.as_ptr(), src.len());
+  // SAFETY: every step stays within the `len` bytes both sides are valid for.
+  unsafe {
+    match len {
+      0..4 => {
+        for at in 0..len {
+          *dst.add(at) = *from.add(at);
+        }
+      }
+      4..8 => copy_ends::<4>(from, dst, len),
+      8..16 => copy_ends::<8>(from, dst, len),
+      16..33 => copy_ends::<16>(from, dst, len),
+      33..65 => copy_ends::<32>(from, dst, len),
+      _ => std::ptr::copy_nonoverlapping(from, dst, len),
+    }
+  }
+}
+
+/// Copies the first and the last `N` of `len` bytes, which is all of them up to `2 * N`.
+///
+/// # Safety
+///
+/// `len` must be at least `N`, and both pointers valid for `len` bytes that do not overlap.
+#[inline]
+unsafe fn copy_ends<const N: usize>(from: *const u8, dst: *mut u8, len: usize) {
+  // SAFETY: both blocks lie within the `len` bytes.
+  unsafe {
+    let head = from.cast::<[u8; N]>().read_unaligned();
+    let tail = from.add(len - N).cast::<[u8; N]>().read_unaligned();
+    dst.cast::<[u8; N]>().write_unaligned(head);
+    dst.add(len - N).cast::<[u8; N]>().write_unaligned(tail);
+  }
 }
 
 fn chunk_size(out: &mut BytesMut, len: usize) {

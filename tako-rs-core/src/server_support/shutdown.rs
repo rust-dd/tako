@@ -1,12 +1,17 @@
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::MutexGuard;
 use std::sync::PoisonError;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
+use std::task::Context;
+use std::task::Poll;
 use std::task::Waker;
 
-/// Graceful shutdown for HTTP/1 connections; each registers its task once and then only
-/// loads a flag, so the request path takes no lock.
+/// Graceful shutdown for connections; each registers its task once and then only loads a flag,
+/// so the request path takes no lock.
 #[derive(Default)]
 pub struct ShutdownSignal {
   stopping: AtomicBool,
@@ -32,7 +37,7 @@ impl ShutdownSignal {
     self.stopping.load(Ordering::Acquire)
   }
 
-  pub(super) fn register(&self, waker: &Waker) -> usize {
+  fn register(&self, waker: &Waker) -> usize {
     let mut slots = self.lock();
     if let Some(slot) = slots.free.pop() {
       slots.wakers[slot] = Some(waker.clone());
@@ -43,11 +48,11 @@ impl ShutdownSignal {
     }
   }
 
-  pub(super) fn update(&self, slot: usize, waker: &Waker) {
+  fn update(&self, slot: usize, waker: &Waker) {
     self.lock().wakers[slot] = Some(waker.clone());
   }
 
-  pub(super) fn deregister(&self, slot: usize) {
+  fn deregister(&self, slot: usize) {
     let mut slots = self.lock();
     slots.wakers[slot] = None;
     slots.free.push(slot);
@@ -55,6 +60,58 @@ impl ShutdownSignal {
 
   fn lock(&self) -> MutexGuard<'_, Slots> {
     self.slots.lock().unwrap_or_else(PoisonError::into_inner)
+  }
+}
+
+/// Resolves once the signal triggers; it registers its task once, not on every wake.
+pub(crate) struct Watch {
+  signal: Arc<ShutdownSignal>,
+  slot: Option<usize>,
+  waker: Option<Waker>,
+}
+
+impl Watch {
+  pub(crate) fn new(signal: Arc<ShutdownSignal>) -> Self {
+    Self {
+      signal,
+      slot: None,
+      waker: None,
+    }
+  }
+
+  /// Registers before it loads the flag: a trigger in between wakes the task.
+  pub(crate) fn triggered(&mut self, cx: &Context<'_>) -> bool {
+    self.observe(cx.waker());
+    self.signal.is_triggered()
+  }
+
+  fn observe(&mut self, current: &Waker) {
+    match (self.slot, &self.waker) {
+      (Some(_), Some(waker)) if waker.will_wake(current) => return,
+      (Some(slot), _) => self.signal.update(slot, current),
+      (None, _) => self.slot = Some(self.signal.register(current)),
+    }
+    self.waker = Some(current.clone());
+  }
+}
+
+impl Future for Watch {
+  type Output = ();
+
+  fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
+    if self.triggered(cx) {
+      Poll::Ready(())
+    } else {
+      Poll::Pending
+    }
+  }
+}
+
+impl Drop for Watch {
+  fn drop(&mut self) {
+    if let Some(slot) = self.slot.take() {
+      self.signal.deregister(slot);
+    }
   }
 }
 

@@ -1,13 +1,16 @@
 //! Shared lifecycle primitives for the server crates.
 
+pub(crate) mod buffers;
 mod date;
 mod graceful;
+pub mod guard;
 mod h1;
 #[cfg(feature = "http2")]
 mod h2;
 mod headers;
 mod http;
 mod lease;
+mod request;
 mod shutdown;
 mod upgrades;
 mod wire;
@@ -15,22 +18,48 @@ mod wire;
 use std::sync::Arc;
 
 pub use date::http_date;
+#[cfg(feature = "http2")]
+use futures_util::future::Either;
 pub use graceful::Graceful;
 pub use h1::H1Options;
+pub use h1::SendFile;
+pub use h1::SocketCalls;
 #[cfg(feature = "http2")]
 pub use h2::H2Options;
 pub use headers::sanitize_response;
+pub use http::Answer;
 pub use http::dispatch_with_info;
 pub use http::respond;
 pub use lease::Leased;
+pub use request::build as build_request;
 pub use shutdown::ShutdownSignal;
+#[cfg(feature = "ws")]
+pub(crate) use shutdown::Watch;
 pub use upgrades::UpgradeRegistry;
 #[cfg(feature = "ws")]
 pub(crate) use upgrades::UpgradeSession;
 pub use upgrades::UpgradeSupervisor;
+#[cfg(feature = "ws")]
+pub(crate) use wire::Linger;
+#[cfg(feature = "ws")]
+pub(crate) use wire::Writer;
 
+#[cfg(target_os = "linux")]
+pub use crate::file_io::page_cache::send as send_cached;
+pub use crate::recycle::annotate;
+pub use crate::recycle::recycle_headers;
 use crate::router::Mode;
 use crate::router::Router;
+pub use crate::router::is_bodiless;
+
+/// How many files the process may have open, sockets included; known on Linux only.
+pub fn open_file_limit() -> Option<u64> {
+  #[cfg(target_os = "linux")]
+  let limit = rustix::process::getrlimit(rustix::process::Resource::Nofile).current;
+  #[cfg(not(target_os = "linux"))]
+  let limit = None;
+  limit
+}
 
 /// What a connection speaks, with its settings.
 #[derive(Clone)]
@@ -47,34 +76,42 @@ pub enum Http {
 /// # use std::sync::Arc;
 /// # use tako_rs_core::conn_info::ConnInfo;
 /// # use tako_rs_core::router::Router;
-/// # use tako_rs_core::server_support::{Http, H1Options, ShutdownSignal};
+/// # use tako_rs_core::server_support::{Http, H1Options, ShutdownSignal, SocketCalls};
 /// # use tako_rs_core::server_support::{connection_router, respond, serve_connection};
 /// # async fn run(io: tokio::net::TcpStream, router: Arc<Router>, info: ConnInfo) -> std::io::Result<()> {
 /// let router = connection_router(&router);
 /// let start = move |req| respond(&router, req, &info);
 /// let stopping = Arc::new(ShutdownSignal::default());
-/// serve_connection(io, Http::Http1(H1Options::default()), stopping, start).await
+/// let http = Http::Http1(H1Options::default());
+/// serve_connection(io, SocketCalls::default(), http, stopping, start).await
 /// # }
 /// ```
 ///
 /// # Errors
 ///
 /// The socket's I/O error, if reading or writing failed.
-pub async fn serve_connection<S, M, F>(
+pub fn serve_connection<S, M, F>(
   io: S,
+  calls: SocketCalls<S>,
   http: Http,
   stopping: Arc<ShutdownSignal>,
   start: M,
-) -> std::io::Result<()>
+) -> impl std::future::Future<Output = std::io::Result<()>>
 where
   S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
   M: FnMut(crate::types::Request) -> F + Unpin,
   F: std::future::Future<Output = crate::types::Response>,
 {
+  #[cfg(feature = "http2")]
   match http {
-    Http::Http1(options) => h1::serve(io, options, stopping, start).await,
-    #[cfg(feature = "http2")]
-    Http::Http2(options) => h2::serve(io, options, stopping, start).await,
+    Http::Http1(options) => Either::Left(h1::serve(io, calls, options, stopping, start)),
+    // Boxed, or every HTTP/1.1 connection's task would be the size of HTTP/2's state.
+    Http::Http2(options) => Either::Right(Box::pin(h2::serve(io, options, stopping, start))),
+  }
+  #[cfg(not(feature = "http2"))]
+  {
+    let Http::Http1(options) = http;
+    h1::serve(io, calls, options, stopping, start)
   }
 }
 

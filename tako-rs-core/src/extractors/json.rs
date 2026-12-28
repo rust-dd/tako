@@ -48,6 +48,8 @@ use crate::responder::Responder;
 use crate::types::Request;
 use crate::types::Response;
 
+pub(crate) mod write;
+
 /// When `Json<T>` parses with `sonic-rs` (feature `simd-sonic`), set per route by
 /// [`Route::simd_json`](crate::route::Route::simd_json); prefer `Never` for untrusted input.
 ///
@@ -88,6 +90,8 @@ impl Default for SimdJsonMode {
 #[doc(alias = "json")]
 pub struct Json<T>(pub T);
 
+crate::validate_inner!(Json<T>, 0);
+
 /// Why [`Json`] extraction failed; answered with 400, or 413 for an oversized body.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum JsonError {
@@ -111,7 +115,14 @@ impl std::fmt::Display for JsonError {
   }
 }
 
-impl std::error::Error for JsonError {}
+impl std::error::Error for JsonError {
+  fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+    match self {
+      Self::BodyReadError(error) => Some(error),
+      _ => None,
+    }
+  }
+}
 
 impl Responder for JsonError {
   fn into_response(self) -> crate::types::Response {
@@ -121,9 +132,7 @@ impl Responder for JsonError {
         "Invalid content type; expected application/json",
       )
         .into_response(),
-      JsonError::BodyReadError(err) => {
-        (err.status(), format!("Failed to read request body: {err}")).into_response()
-      }
+      JsonError::BodyReadError(err) => err.respond(format!("Failed to read request body: {err}")),
       JsonError::DeserializationError(err) => (
         StatusCode::BAD_REQUEST,
         format!("Failed to deserialize JSON: {err}"),
@@ -189,6 +198,9 @@ where
   }
 }
 
+/// A constant, so its bytes are checked at compile time rather than on every answer.
+const JSON: HeaderValue = HeaderValue::from_static("application/json");
+
 thread_local! {
   // Recent body sizes on this thread, so serialization rarely regrows its buffer.
   static JSON_SIZE_HINT: std::cell::Cell<usize> = const { std::cell::Cell::new(128) };
@@ -211,25 +223,14 @@ where
   fn into_response(self) -> Response {
     let hint = JSON_SIZE_HINT.get();
     let mut buf = Vec::with_capacity(hint);
-    match serde_json::to_writer(&mut buf, &self.0) {
+    match write::to_writer(&mut buf, &self.0) {
       Ok(()) => {
-        JSON_SIZE_HINT.set(next_size_hint(hint, buf.len()));
+        JSON_SIZE_HINT.set(next_size_hint(hint, buf.len() + write::escape::SLACK));
         let mut res = crate::responder::new_response(TakoBody::from(buf));
-        res.headers_mut().insert(
-          http::header::CONTENT_TYPE,
-          HeaderValue::from_static(mime::APPLICATION_JSON.as_ref()),
-        );
+        res.headers_mut().insert(http::header::CONTENT_TYPE, JSON);
         res
       }
-      Err(err) => {
-        let mut res = Response::new(crate::body::TakoBody::from(err.to_string()));
-        *res.status_mut() = StatusCode::INTERNAL_SERVER_ERROR;
-        res.headers_mut().insert(
-          http::header::CONTENT_TYPE,
-          HeaderValue::from_static(mime::TEXT_PLAIN_UTF_8.as_ref()),
-        );
-        res
-      }
+      Err(err) => (StatusCode::INTERNAL_SERVER_ERROR, err.to_string()).into_response(),
     }
   }
 }

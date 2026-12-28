@@ -31,7 +31,7 @@ fn main() -> anyhow::Result<()> {
 
   // Health endpoints at /live, /ready and /__drain.
   let healthcheck = Healthcheck::new();
-  let _drain = healthcheck.handle();
+  let readiness = healthcheck.handle();
 
   // Request IDs, one access-log line per request, W3C Trace Context.
   router.wrap(RequestId::new());
@@ -46,6 +46,7 @@ fn main() -> anyhow::Result<()> {
 
   Server::builder()
     .thread_per_core(Backend::Tokio)
+    .on_shutdown(move || readiness.drain())
     .listen(Http, "127.0.0.1:8080")
     .serve(router)?;
   Ok(())
@@ -55,30 +56,42 @@ fn main() -> anyhow::Result<()> {
 The pieces:
 
 - **Logs** — `AccessLog` middleware emits one structured line per
-  request. The default sink is `tracing::info!`; supply a custom sink
-  via `.sink(|record| { ... })` for JSON / OTLP / file rotation.
+  request, once its response body has ended. The line has the size of the body,
+  whether it was sent to its end, the time until the answer was ready
+  (`duration_us`) and the time until the end of the body (`total_us`). A request
+  that was dropped without an answer has a line without a status. The default sink is `tracing::info!`; supply a custom sink
+  via `.sink(|record| { ... })` for JSON / OTLP / file rotation. The record
+  borrows from the request, so copy what has to outlive the call. The sink runs
+  on the worker that served the request: hand the line to another thread if
+  writing it can block.
 - **Metrics** — `PrometheusMetricsConfig::install(&mut router)` (feature
   `metrics-prometheus`) wires a Prometheus scrape endpoint and a
   request-latency histogram with `with_buckets(..)` overrides. The
   matched-route label is bounded so cardinality stays finite. For
   OpenTelemetry OTLP export, use
   `OtelMetricsConfig::default().with_endpoint(..).install(&mut router)?`
-  from the `metrics-opentelemetry` feature. See the
+  from the `metrics-opentelemetry` feature. The jobs of a queue have
+  [metrics of their own](/docs/v3/middleware/metrics#queues). See the
   [metrics middleware](/docs/v3/middleware/metrics) reference for details.
 - **Tracing** — `Traceparent` parses W3C Trace Context and stores a
-  `TraceContext` extension; `TraceContext::to_header()` renders the
-  `traceparent` value to forward on outbound calls.
+  `TraceContext` extension. `TraceContext::headers()` gives the headers for
+  outbound calls and for [the jobs of a queue](/docs/v3/queue#headers-and-traces),
+  whose handlers go on with `TraceContext::from_headers(..)`. Its ids display
+  as lowercase hex.
 - **Health** — `Healthcheck::new()` exposes `/live`, `/ready`,
   `/__drain` with configurable paths via
   `.live_path(..)`, `.ready_path(..)`, `.drain_path(..)`.
   `HealthcheckHandle::drain()` flips the gate so `/ready` starts
-  returning `503` — a SIGTERM handler can call it before draining
-  connections.
+  returning `503`; call it in the server's `on_shutdown`, as
+  [Leaving a load balancer](/docs/v3/deployment#leaving-a-load-balancer)
+  shows. Probes added with `.probe(..)` run side by side for each `/ready`
+  request, and one that takes longer than `.probe_timeout(..)`, 5 seconds
+  by default, counts as failed.
 
 See:
 
 - [`examples/health`](https://github.com/rust-dd/tako/tree/v3/examples/health)
-  for the readiness endpoint shape,
+  for readiness with a probe and a shutdown that a load balancer sees,
 - [`examples/metrics-opentelemetry`](https://github.com/rust-dd/tako/tree/v3/examples/metrics-opentelemetry)
   for OTLP export.
 
@@ -87,3 +100,23 @@ For QUIC packet and recovery diagnostics, enable `http3-qlog` and configure
 HTTP/3 connection, including WebTransport traffic, on either runtime. See
 [HTTP/3 qlog configuration](/docs/v3/transports/http3#quic-diagnostics-with-qlog)
 for directory requirements, buffering limits, and retention.
+
+## What it costs
+
+A small `GET` over HTTP/1.1, without pipelining, takes the server about 51,000
+instructions, most of them in the system's network code. Each piece adds to
+that:
+
+| Piece | Instructions for each request |
+| --- | --- |
+| Prometheus metrics | 1,400 |
+| OpenTelemetry metrics | 2,900 |
+| `AccessLog`, with a sink of its own that writes to a buffer | 3,200 |
+| `RequestId` | 9,400 |
+| `Traceparent` | 9,500 |
+| `AccessLog`, through `tracing_subscriber::fmt` | 26,000 |
+
+The two that make ids read random bytes from the system for each request. Where
+every request is logged, a sink that formats only what you need costs far less
+than the default. The numbers are from one machine, an Apple M4 Max with one
+worker on Tokio, so compare them with each other rather than with yours.

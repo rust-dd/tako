@@ -70,11 +70,71 @@ more than `write_buffer_size` bytes are queued, or on `flush()`. An echo loop
 that receives 16 pipelined messages answers them with a single write. Called
 from another task, for example after `split()`, `send()` writes at once.
 
+A payload over 4 KiB is not copied: `send()` keeps the message's own memory
+until the socket took it, so one `Bytes` or `Utf8Bytes` cloned to many sockets
+stays a single buffer. A connection that waits for its peer with nothing left to
+write holds no read or write buffer.
+
 `WebSocket` also implements `Stream` and `Sink`, so `split`, `forward` and the
 other combinators work. Through `Sink`, `poll_flush` always writes.
 
 When the handler returns and no `WebSocket` handle is left, tako closes the
-connection with code 1000. A handler that panics closes it with 1011.
+connection with code 1000. A handler that panics closes it with 1011, and the
+panic is logged once at error level.
+
+After its own close frame, the server drops what the client still sends until the
+client closes, is quiet for a second, or 5 seconds are over. A connection that is
+closed with input unread is reset, and a reset can destroy the last messages on
+their way. After an error of the client, such as a message that is too large, the
+server drops at most 64 KiB more.
+
+## Handlers that only send
+
+A handler that pushes prices or notifications often never calls `recv()`. tako reads
+for it in the meantime: it answers the client's pings and its close frame, and lets
+the socket go once the client has closed it or is gone. The next `send()` then returns
+an error, so a loop over `send()` ends by itself:
+
+```rust
+use tako::extractors::state::State;
+use tako::responder::Responder;
+use tako::types::Request;
+use tako::ws::{Message, WebSocketUpgrade};
+use tokio::sync::broadcast::Sender;
+
+async fn prices(State(prices): State<Sender<String>>, request: Request) -> impl Responder {
+  let mut prices = prices.subscribe();
+  WebSocketUpgrade::new(request, move |mut socket| async move {
+    while let Ok(price) = prices.recv().await {
+      if socket.send(Message::text(price)).await.is_err() {
+        break;
+      }
+    }
+  })
+}
+```
+
+The same goes for a handler that is busy with something else, and for a socket that
+was moved into a collection. `recv()` does not report the pings answered this way; it
+still reports the close frame or the error that ended the connection.
+
+tako reads only up to the client's next message, which is the handler's to take, and
+nothing behind it is seen until then. When clients may send messages that do not
+matter, read and drop them, for example in a `tokio::select!` with `socket.recv()`.
+A handler that waits for something that may never come also needs that to learn that its
+client has left.
+
+## GraphQL subscriptions
+
+With `async-graphql` and `ws`, `tako::graphql::GraphQLSubscription::new(request,
+schema)` serves both GraphQL protocols over a WebSocket, `graphql-transport-ws` and
+`graphql-ws`. Up to 100 operations run on one connection at a time, and their
+messages take up to 1 MiB together; one more gets an `error` message, and the
+others go on. `operation_limits(max_operations, max_bytes)` changes both.
+
+A running subscription keeps its parsed query, which takes over a hundred times
+the memory of its text. `tako::graphql::limits::Limits` caps the depth and the
+complexity of a query, so a large one is refused before it runs.
 
 ## Server shutdown
 
@@ -82,6 +142,10 @@ WebSocket sessions participate in the listener's shutdown on both runtimes and
 every worker model, GraphQL subscriptions included. Once draining starts,
 new upgrades return HTTP 503 and existing sessions send close code 1001.
 HTTP connections and WebSocket sessions share the configured drain deadline.
+
+The handler of an open session is dropped where it waits, as when the client is
+gone: code after its loop does not run. Release what it holds in a `Drop`, and give
+work that has to finish a task of its own.
 
 After the deadline, remaining sessions are cancelled and their sockets are
 closed. `ServerHandle::shutdown()` waits for that cleanup before returning,
@@ -92,22 +156,37 @@ handles report a closed connection.
 ## Compio
 
 With the `compio` and `ws` features, the same handler runs on Compio: only the
-backend changes, to `.thread_per_core(Backend::Compio)`. `WebSocket` is then
-`!Send`, and the session handler runs on the connection's thread, so it may be
-`!Send` and hold Compio's owned-buffer I/O types. Use `tako::time::sleep`,
+backend changes, to `.thread_per_core(Backend::Compio)`. The handler of
+`WebSocketUpgrade::new` is `Send` on both runtimes; one that holds Compio's
+owned-buffer I/O types or an `Rc` takes `new_local`. Use `tako::time::sleep`,
 `sleep_until` and `timeout` for timers in a session; they run on either runtime.
 See [Timers on either runtime](/docs/v3/concepts/runtimes#timers-on-either-runtime).
 
 <RustExample path="examples/websocket-compio/src/main.rs" />
 
-## `!Send` sessions on a local router
+## `!Send` sessions
 
-On Tokio, a `WebSocketUpgrade` session handler must be `Send`. With the nightly
-`local-router` feature, `tako::ws::LocalWebSocketUpgrade` is an extractor whose
-session handler may be `!Send` and runs on the thread-per-core worker that
-accepted the upgrade. Its value is `!Send`, so a handler that uses it compiles
-only on a `Router::local()`. It has the same configuration methods as
-`WebSocketUpgrade`. See [Local routers](/docs/v3/local-router#websocket-sessions).
+`WebSocketUpgrade::new_local(request, handler)` takes a session handler that
+need not be `Send`. The session runs on the thread-per-core worker that accepted
+the connection, on Tokio and on Compio, behind a shared or a local router. A
+multi-threaded server has no such worker, so there it answers `500` and logs an
+error. It has the same configuration methods as `new`.
+
+```rust
+use std::rc::Rc;
+use tako::responder::Responder;
+use tako::types::Request;
+use tako::ws::{Message, WebSocketUpgrade};
+
+async fn chat(request: Request) -> impl Responder {
+    WebSocketUpgrade::new_local(request, |mut socket| async move {
+        let greeting = Rc::new("hi");
+        while let Some(Ok(_)) = socket.recv().await {
+            let _ = socket.send(Message::text(*greeting)).await;
+        }
+    })
+}
+```
 
 ## Configuration
 
@@ -118,12 +197,27 @@ handler runs:
 |---|---|---|
 | `.protocols(list)` | none | Subprotocol allow-list; the first server-preferred match the client offers is echoed back. |
 | `.allowed_origins(list)` | any origin | Reject upgrades whose `Origin` is not on the list with `403`. |
-| `.max_frame_size(n)` | 16 MiB | Largest frame payload; a larger frame closes the connection with 1009. |
-| `.max_message_size(n)` | 64 MiB | Largest reassembled message; a larger one closes the connection with 1009. |
-| `.read_buffer_size(n)` | 4 KiB | Initial capacity, from 1 byte to 64 KiB; the buffer grows with incoming frame data. |
+| `.max_frame_size(n)` | 1 MiB | Largest frame payload; a larger frame closes the connection with 1009. |
+| `.max_message_size(n)` | 1 MiB | Largest reassembled message; a larger one closes the connection with 1009. |
+| `.read_buffer_size(n)` | 4 KiB | Least room for one read, from 1 byte to 64 KiB; the buffer grows with incoming frame data. |
 | `.write_buffer_size(n)` | 64 KiB | Queued bytes past which `send()` writes at once. |
 | `.upgrade_timeout(d)` | none | Give up if the server never hands over the upgraded connection. |
+| `.keep_alive(d)` | none | Ping a client that was silent for `d`, and close with 1001 when it stays silent for another `d`. |
 | `.max_lifetime(d)` | none | Close with 1001 once the connection has been open this long. |
+
+The 1 MiB frame and message caps bound what one connection can make the server
+hold while a fragmented message builds up: at 64 MiB, 64 clients sending
+continuation frames that never end fill a 4 GiB server. Raise both
+for larger messages; a browser sends each message as a single frame.
+
+Messages in progress also count toward the
+[memory budget](/docs/v3/deployment#memory-budget) that they share with request
+bodies: once one holds more than 8 KiB, all of it counts while the server waits
+for the rest. A message that finds no room closes its connection with 1013 (try
+again later), and one that arrives slower than the router's
+[`BodyPace`](/docs/v3/extractors/body#memory-budget) with 1008. Thousands of
+clients each building a message near the cap cannot hold gigabytes between them.
+Idle connections are not affected.
 
 ```rust
 use std::time::Duration;
@@ -134,16 +228,28 @@ use tako::ws::WebSocketUpgrade;
 async fn chat(req: Request) -> impl Responder {
   WebSocketUpgrade::new(req, |_ws| async move {})
     .protocols(["chat", "superchat"])
-    .max_message_size(1 << 20)
+    .max_frame_size(8 << 20)
+    .max_message_size(8 << 20)
     .allowed_origins(["https://app.example.com"])
     .upgrade_timeout(Duration::from_secs(10))
+    .keep_alive(Duration::from_secs(30))
     .max_lifetime(Duration::from_secs(3600))
 }
 ```
 
-Pings are answered while the handler reads. To detect idle peers, send your own
-pings from the handler; `max_lifetime` caps the total lifetime and does not
-detect idle peers.
+### Clients that are gone
+
+A phone that loses its network closes nothing, and the server learns of it only
+when a write fails, which can take many minutes. `.keep_alive(period)` finds such
+clients, and its pings keep a quiet connection open in proxies that close idle ones
+(often after 60 seconds). Every byte from the client counts as a sign of life, and
+so does output that a full socket takes again, so a client that downloads a large
+message slowly stays connected. One that stops reading does not.
+
+It works for every handler: tako also looks for the answer when the handler only
+sends or is busy. When the client is gone, the handler is dropped, as with
+`max_lifetime`. Work that has to finish belongs in a task of its own. A handler that
+reads gets the pongs from `recv()` as `Message::Pong` and can ignore them.
 
 ## TLS listeners
 
@@ -158,6 +264,6 @@ methods return 405, unsupported WebSocket versions return 426 with
 
 - [Routing](/docs/v3/routing) — registering the upgrade handler as a route.
 - [HTTP](/docs/v3/transports/http) — the listeners WebSocket rides on.
-- [Local routers](/docs/v3/local-router) — `!Send` handlers and `LocalWebSocketUpgrade`.
+- [Local routers](/docs/v3/local-router) — `!Send` request handlers and middleware.
 - [Streams](/docs/v3/streams) — SSE and other streaming responses.
 - [Feature flags](/docs/v3/reference/features) — the `ws` feature.

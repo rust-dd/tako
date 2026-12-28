@@ -1,11 +1,11 @@
 //! Pieces the HTTP/1.1 and HTTP/2 drivers share: buffered reads, vectored writes, timers.
 
 use std::collections::VecDeque;
-use std::future::Future;
 use std::io;
 use std::io::IoSlice;
 use std::pin::Pin;
 use std::sync::Arc;
+use std::sync::OnceLock;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
 use std::task::Context;
@@ -14,36 +14,25 @@ use std::task::Wake;
 use std::task::Waker;
 use std::task::ready;
 use std::time::Duration;
+use std::time::Instant;
 
 use bytes::Buf;
 use bytes::Bytes;
-use bytes::BytesMut;
-use http::HeaderValue;
 use parking_lot::Mutex;
 use tokio::io::AsyncRead;
 use tokio::io::AsyncWrite;
 use tokio::io::ReadBuf;
 
-use super::http_date;
+use super::date::http_date_bytes;
 
 /// Bytes waiting for the socket before a connection stops reading.
 #[cfg(feature = "http2")]
 pub(crate) const WRITE_HIGH_WATER: usize = 1 << 20;
+/// Response bytes waiting for the socket before a body is polled again.
+pub(crate) const RESPONSE_BUFFER: usize = 256 << 10;
 /// Loop turns per poll before yielding, so one busy connection cannot starve its worker.
 pub(crate) const POLL_BUDGET: usize = 32;
-const MAX_IOV: usize = 64;
-
-/// Reads what the socket has into `buf`; `Ok(0)` is end of stream.
-pub(crate) fn poll_read<S: AsyncRead + Unpin>(
-  io: &mut S,
-  cx: &mut Context<'_>,
-  buf: &mut BytesMut,
-) -> Poll<io::Result<usize>> {
-  if buf.capacity() - buf.len() < 4096 {
-    buf.reserve(16 << 10);
-  }
-  tokio_util::io::poll_read_buf(Pin::new(io), cx, buf)
-}
+pub(crate) const MAX_IOV: usize = 64;
 
 /// Chunks queued for the socket, written vectored without copying them together.
 #[derive(Debug, Default)]
@@ -126,6 +115,7 @@ impl Writer {
 /// marks the alarm before waking the connection, so a busy connection does not poll it.
 pub(crate) struct Tick {
   period: Duration,
+  deadline: Instant,
   timer: crate::rt::Sleep,
   alarm: Arc<Alarm>,
   waker: Waker,
@@ -153,12 +143,30 @@ impl Wake for Alarm {
   }
 }
 
+/// Ticks fall on a grid of this fraction of their period, counted from one origin per process,
+/// so the ticks of every connection with that period fire together, not one wake-up apiece.
+const TICK_GRID: u32 = 64;
+
+fn on_grid(at: Instant, period: Duration) -> Instant {
+  static ORIGIN: OnceLock<Instant> = OnceLock::new();
+  let origin = *ORIGIN.get_or_init(crate::rt::now);
+  let grid = (period / TICK_GRID).as_nanos().max(1);
+  let Some(offset) = at.checked_duration_since(origin) else {
+    return at;
+  };
+  let steps = offset.as_nanos().div_ceil(grid);
+  let snapped = u64::try_from(steps * grid).unwrap_or(u64::MAX);
+  origin + Duration::from_nanos(snapped)
+}
+
 impl Tick {
   pub(crate) fn new(period: Duration) -> Self {
     let alarm = Arc::<Alarm>::default();
+    let deadline = on_grid(crate::rt::now() + period, period);
     Self {
       period,
-      timer: crate::rt::sleep(period),
+      deadline,
+      timer: crate::rt::sleep_until(deadline),
       waker: Waker::from(Arc::clone(&alarm)),
       alarm,
       task: None,
@@ -182,11 +190,17 @@ impl Tick {
     self.alarm.rung.store(false, Ordering::Relaxed);
     self.armed = true;
     let mut timer_cx = Context::from_waker(&self.waker);
-    if Pin::new(&mut self.timer).poll(&mut timer_cx).is_pending() {
+    if self.timer.poll_deadline(&mut timer_cx).is_pending() {
       return false;
     }
-    self.timer.reset(crate::rt::now() + self.period);
-    let _ = Pin::new(&mut self.timer).poll(&mut timer_cx);
+    // From the last deadline, so the tick stays on its grid; a late one skips what it missed.
+    let now = crate::rt::now();
+    self.deadline += self.period;
+    if self.deadline <= now {
+      self.deadline = on_grid(now + self.period, self.period);
+    }
+    self.timer.reset(self.deadline);
+    let _ = self.timer.poll_deadline(&mut timer_cx);
     true
   }
 }
@@ -212,6 +226,12 @@ impl Idle {
     self.busy = true;
   }
 
+  /// Whether a whole tick passed without activity, and none came since.
+  #[cfg(feature = "http2")]
+  pub(crate) fn is_quiet(&self) -> bool {
+    self.quiet_ticks > 0 && !self.busy
+  }
+
   /// Whether the connection has been idle for 1 to 1.5 times the timeout: two quiet ticks in a
   /// row. `active` says whether work is still in progress.
   pub(crate) fn expired(&mut self, cx: &Context<'_>, active: bool) -> bool {
@@ -232,21 +252,27 @@ impl Idle {
 
 /// One `Date` value per poll: reading the clock can be a syscall on virtual machines.
 #[derive(Debug, Default)]
-pub(crate) struct PollDate(Option<HeaderValue>);
+pub(crate) struct PollDate(Option<[u8; 29]>);
 
 impl PollDate {
   pub(crate) fn reset(&mut self) {
     self.0 = None;
   }
 
-  pub(crate) fn get(&mut self) -> &HeaderValue {
-    self.0.get_or_insert_with(http_date)
+  pub(crate) fn get(&mut self) -> &[u8; 29] {
+    self.0.get_or_insert_with(http_date_bytes)
   }
 }
 
 /// How long a closing connection waits for more input, and how long it lingers at most.
 const LINGER_QUIET: Duration = Duration::from_millis(200);
 const LINGER_MAX: Duration = Duration::from_secs(2);
+/// The same for a peer that owes an answer, which takes it a round trip.
+pub(crate) const ANSWER_QUIET: Duration = Duration::from_secs(1);
+const ANSWER_MAX: Duration = Duration::from_secs(5);
+/// Input a connection closing on a protocol error drops at most: a peer that keeps sending past
+/// it is flooding, and reading on at full speed only grows its receive buffer.
+const LINGER_BYTES: usize = 64 << 10;
 
 /// Closes a connection without a reset. Dropping a socket that still has unread input makes the
 /// kernel send RST, which the peer reports as an error, so this sends FIN and then reads and
@@ -254,11 +280,25 @@ const LINGER_MAX: Duration = Duration::from_secs(2);
 #[derive(Default)]
 pub(crate) struct Linger {
   shut: bool,
+  capped: bool,
+  answer: bool,
+  dropped: usize,
   quiet: Option<crate::rt::Sleep>,
   until: Option<std::time::Instant>,
 }
 
 impl Linger {
+  /// Also stops once `LINGER_BYTES` were dropped, for a peer that broke the protocol or a limit.
+  pub(crate) fn cap(&mut self) {
+    self.capped = true;
+  }
+
+  /// Waits longer, for a peer that has to answer before it closes.
+  #[cfg(feature = "ws")]
+  pub(crate) fn expect_answer(&mut self) {
+    self.answer = true;
+  }
+
   pub(crate) fn poll<S: AsyncRead + AsyncWrite + Unpin>(
     &mut self,
     io: &mut S,
@@ -272,20 +312,31 @@ impl Linger {
       self.shut = true;
     }
     let now = crate::rt::now();
-    let until = *self.until.get_or_insert(now + LINGER_MAX);
+    let (quiet, max) = if self.answer {
+      (ANSWER_QUIET, ANSWER_MAX)
+    } else {
+      (LINGER_QUIET, LINGER_MAX)
+    };
+    let until = *self.until.get_or_insert(now + max);
     let mut scratch = [0u8; 2048];
     loop {
       let mut buf = ReadBuf::new(&mut scratch);
       match Pin::new(&mut *io).poll_read(cx, &mut buf) {
         Poll::Ready(Ok(())) if buf.filled().is_empty() => return Poll::Ready(Ok(())),
-        Poll::Ready(Ok(())) => self.quiet = None,
+        Poll::Ready(Ok(())) => {
+          self.dropped += buf.filled().len();
+          if self.capped && self.dropped > LINGER_BYTES {
+            return Poll::Ready(Ok(()));
+          }
+          self.quiet = None;
+        }
         Poll::Ready(Err(_)) => return Poll::Ready(Ok(())),
         Poll::Pending => break,
       }
     }
-    let quiet = self
+    let timer = self
       .quiet
-      .get_or_insert_with(|| crate::rt::sleep_until((now + LINGER_QUIET).min(until)));
-    Pin::new(quiet).poll(cx).map(|()| Ok(()))
+      .get_or_insert_with(|| crate::rt::sleep_until((now + quiet).min(until)));
+    timer.poll_deadline(cx).map(|()| Ok(()))
   }
 }

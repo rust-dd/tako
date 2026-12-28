@@ -33,10 +33,11 @@ cargo metadata --format-version 1 --no-deps \
 | `file-stream` | `FileStream` responder and range helpers; static file serving is available without this flag. | `tako-rs-core/file-stream` |
 | `proxy-protocol` | Trusted PROXY v1/v2 listener on either runtime. | `tako-rs-server/proxy-protocol` |
 | `udp` | Raw UDP datagrams on either runtime. | `tako-rs-server/udp` |
-| `socket-activation` | Inherit TCP and Unix listeners through `ListenFds` and pass them to `listen`. | `tako-rs-server/socket-activation` |
+| `socket-activation` | Inherit TCP and Unix listeners and UDP sockets through `ListenFds` and pass them to `listen`. | `tako-rs-server/socket-activation` |
 | `tls` | Server-side HTTPS via `rustls`. | `tako-rs-server/tls`, `tako-rs-core/tls` |
+| `certificate-compression` | Sends certificate chains compressed to TLS 1.3 clients that offer it. `http3` turns it on. | `tls`, `tako-rs-server/certificate-compression` |
 | `http2` | HTTP/2 cleartext (h2c) and ALPN-negotiated h2 over TLS. | `tako-rs-server/http2`, `tako-rs-core/http2` |
-| `http3` | HTTP/3 and raw QUIC listeners, on either runtime. | `tako-rs-server/http3`, `tako-rs-core/http3` |
+| `http3` | HTTP/3 and raw QUIC listeners, on either runtime. Implies `tls`. | `tls`, `tako-rs-server/http3`, `tako-rs-core/http3` |
 | `http3-qlog` | Opt-in per-connection QUIC traces for HTTP/3 and WebTransport on either runtime. Set the builder's `.h3_qlog_dir(...)` to write files. | `http3`, `tako-rs-server/http3-qlog` |
 | `webtransport` | W3C WebTransport sessions on the HTTP/3 server, on either runtime. Implies `http3`. | `http3`, `tako-rs-server/webtransport`, `tako-rs-core/webtransport` |
 | `vsock` | Linux `Vsock { cid, port }` listener address for VM and sidecar workloads, on the multi-threaded Tokio server. | `tako-rs-server/vsock` |
@@ -45,8 +46,8 @@ cargo metadata --format-version 1 --no-deps \
 
 | Feature | Description | Gates |
 |---|---|---|
-| `compio` | Switch the whole build to the Compio runtime (io_uring / IOCP / kqueue): `Backend::Compio` replaces `Backend::Tokio`, and only `thread_per_core` servers exist. TLS on Compio is `compio` plus `tls`. | `tako-rs-core/compio`, `tako-rs-extractors/compio`, `tako-rs-server/compio`, `tako-rs-plugins/compio` |
-| `local-router` | `Router::local()` and `LocalWebSocketUpgrade`, whose futures need not be `Send`; thread-per-core servers run them. Nightly only: on a stable compiler the feature builds shared routers alone and cargo prints a warning. | `tako-rs-core/local-router`, `tako-rs-plugins/local-router`, `tako-rs-server/local-router` |
+| `compio` | Add the Compio runtime (io_uring / IOCP / kqueue) next to Tokio: `Backend::Compio` for `thread_per_core` servers, and `read_proxy_protocol_compio`. `Backend::Tokio` and `multi_threaded` stay. TLS on Compio is `compio` plus `tls`. | `tako-rs-core/compio`, `tako-rs-extractors/compio`, `tako-rs-server/compio`, `tako-rs-plugins/compio` |
+| `local-router` | `Router::local()`, whose handler and middleware futures need not be `Send`; thread-per-core servers run it. Nightly only: on a stable compiler the feature builds shared routers alone and cargo prints a warning. | `tako-rs-core/local-router`, `tako-rs-plugins/local-router`, `tako-rs-server/local-router` |
 
 The thread-per-core server is always built; there is no feature for it. See
 [Runtimes](/docs/v3/concepts/runtimes) for the Tokio and Compio trade-offs,
@@ -75,7 +76,7 @@ The thread-per-core server is always built; there is no feature for it. See
 | `simd-json-impl` | `simd-json`-backed JSON path. | `tako-rs-extractors/simd-json-impl`, `tako-rs-core/simd-json-impl` |
 | `typed-header` | `TypedHeader<H>` extractor (via `headers`). | `tako-rs-extractors/typed-header` |
 | `zero-copy-extractors` | Borrowed variants of `Json`, `Form`, `Query`, `HeaderMap`. | `tako-rs-extractors/zero-copy-extractors`, `tako-rs-core/zero-copy-extractors` |
-| `validator` | `Validated<T>` adapter for the [`validator`](https://crates.io/crates/validator) crate. | `tako-rs-extractors/validator` |
+| `validator` | [`Validated<T>`](/docs/v3/extractors/body#validation) adapter for the [`validator`](https://crates.io/crates/validator) crate. | `tako-rs-extractors/validator` |
 | `garde` | `Validated<T>` adapter for the [`garde`](https://crates.io/crates/garde) crate. | `tako-rs-extractors/garde` |
 | `jwt-simple` | JWT decode / verify backed by [`jwt-simple`](https://crates.io/crates/jwt-simple). | `tako-rs-plugins/jwt-simple`, `tako-rs-core/jwt-simple` |
 | `ahash` | Swap the default request hasher for `ahash` across the workspace. | `tako-rs-core/ahash`, `tako-rs-extractors/ahash`, `tako-rs-plugins/ahash` |
@@ -101,7 +102,7 @@ The thread-per-core server is always built; there is no feature for it. See
 
 ## Queue
 
-`queue-cron` enables cron schedules in `tako-rs-core`, computed in UTC with `croner` and `jiff`.
+`queue-cron` enables cron schedules in `tako-rs-core`, computed with `croner` and `jiff`. [Time zones](/docs/v3/queue#scheduled-jobs-and-signals) other than UTC need the data of the system.
 
 ## Allocator
 
@@ -111,17 +112,15 @@ The thread-per-core server is always built; there is no feature for it. See
 
 ## Runtime and protocol combinations
 
-`--all-features` compiles and selects Compio for the HTTP server, middleware,
-signals, queues, and thread-per-core workers; on a stable compiler it leaves out
-the local router. h2c is available through `http2`,
+`--all-features` compiles both runtimes; on a stable compiler it leaves out the
+local router. h2c is available through `http2`,
 WebTransport through `webtransport`, HTTP/3 and raw QUIC through `http3`, PROXY
 protocol through `proxy-protocol`, Unix sockets on
 every unix target, and TLS with ALPN HTTP/2 through `compio` plus `tls` and `http2`.
 
 `http2` turns on tako's own HTTP/2 engine on both runtimes, and HTTP/1.1 runs on
-tako's own engine in every build. No tako crate depends on hyper. It still
-arrives through `cyper-core`, the Compio stream adapter, with `compio`, and
-through the OTLP exporter's HTTP client with `metrics-opentelemetry`, but it
+tako's own engine in every build. No tako crate depends on hyper. It only arrives
+through the OTLP exporter's HTTP client with `metrics-opentelemetry`, and it
 serves no connection. The workspace selects the Tokio runtime, I/O, timer,
 signal, filesystem, and synchronization features it uses instead of `full`.
 
