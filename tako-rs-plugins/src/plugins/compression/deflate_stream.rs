@@ -1,3 +1,5 @@
+//! DEFLATE for bodies that are compressed while they are sent.
+//!
 //! # Examples
 //!
 //! ```rust
@@ -7,95 +9,83 @@
 //! // Compress a response body with DEFLATE level 6
 //! let body = TakoBody::from("Hello, World! This is test content.");
 //! let compressed = stream_deflate(body, 6);
-//!
-//! // Fast compression for dynamic content
-//! let dynamic_content = TakoBody::from("API response data...");
-//! let fast_compressed = stream_deflate(dynamic_content, 1);
 //! ```
 
-use std::io::Write;
-use std::pin::Pin;
-use std::task::Context;
-use std::task::Poll;
-
-use anyhow::Result;
 use bytes::Bytes;
+use flate2::Compress;
 use flate2::Compression;
-use flate2::write::ZlibEncoder;
-use futures_util::Stream;
+use flate2::FlushCompress;
 use http_body::Body;
-use pin_project_lite::pin_project;
 use tako_rs_core::body::TakoBody;
 use tako_rs_core::types::BoxError;
 
-/// Zlib-wrapped, as the HTTP `deflate` coding requires; flushes after every input chunk.
+use super::encoder::FAST_ZLIB_HEADER;
+use super::encoder::zlib;
+use super::fast;
+use super::stream::Encode;
+use super::stream::encode;
+
+/// Zlib-wrapped, as the HTTP `deflate` coding requires. Sends what it has coded as soon as `body`
+/// has nothing more ready.
 pub fn stream_deflate<B>(body: B, level: u32) -> TakoBody
 where
   B: Body<Data = Bytes, Error = BoxError> + Send + 'static,
 {
-  super::frames::encode(body, |stream| DeflateStream::new(stream, level))
-}
-
-pin_project! {
-    pub struct DeflateStream<S> {
-        #[pin] inner: S,
-        encoder: ZlibEncoder<Vec<u8>>,
-        done: bool,
-    }
-}
-
-impl<S> DeflateStream<S> {
-  pub fn new(inner: S, level: u32) -> Self {
-    Self {
-      inner,
-      encoder: ZlibEncoder::new(Vec::new(), Compression::new(level)),
-      done: false,
-    }
+  if level == 1 {
+    encode(body, FastZlib::default())
+  } else {
+    encode(body, Compress::new(Compression::new(level), true))
   }
 }
 
-impl<S> Stream for DeflateStream<S>
-where
-  S: Stream<Item = Result<Bytes, BoxError>>,
-{
-  type Item = Result<Bytes, BoxError>;
+impl Encode for Compress {
+  fn write(&mut self, data: &[u8], out: &mut Vec<u8>) -> std::io::Result<()> {
+    zlib(self, data, FlushCompress::None, out)
+  }
 
-  fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
-    let mut this = self.project();
+  fn flush(&mut self, out: &mut Vec<u8>) -> std::io::Result<()> {
+    zlib(self, &[], FlushCompress::Sync, out)
+  }
 
-    loop {
-      if !this.encoder.get_ref().is_empty() {
-        let chunk = std::mem::take(this.encoder.get_mut());
-        return Poll::Ready(Some(Ok(Bytes::from(chunk))));
-      }
+  fn finish(&mut self, out: &mut Vec<u8>) -> std::io::Result<()> {
+    zlib(self, &[], FlushCompress::Finish, out)
+  }
+}
 
-      if *this.done {
-        return Poll::Ready(None);
-      }
+#[derive(Default)]
+struct FastZlib {
+  stream: fast::Stream,
+  /// `None` until the header is out.
+  adler: Option<u32>,
+}
 
-      match this.inner.as_mut().poll_next(cx) {
-        Poll::Ready(Some(Ok(chunk))) => {
-          if let Err(e) = this
-            .encoder
-            .write_all(&chunk)
-            .and_then(|()| this.encoder.flush())
-          {
-            return Poll::Ready(Some(Err(e.into())));
-          }
-        }
-        Poll::Ready(Some(Err(e))) => {
-          return Poll::Ready(Some(Err(e)));
-        }
-        Poll::Ready(None) => {
-          *this.done = true;
-          if let Err(e) = this.encoder.try_finish() {
-            return Poll::Ready(Some(Err(e.into())));
-          }
-        }
-        Poll::Pending => {
-          return Poll::Pending;
-        }
-      }
-    }
+impl FastZlib {
+  fn adler(&mut self, out: &mut Vec<u8>) -> &mut u32 {
+    self.adler.get_or_insert_with(|| {
+      out.extend_from_slice(&FAST_ZLIB_HEADER);
+      1
+    })
+  }
+}
+
+impl Encode for FastZlib {
+  fn write(&mut self, data: &[u8], out: &mut Vec<u8>) -> std::io::Result<()> {
+    let adler = self.adler(out);
+    *adler = fast::adler32(*adler, data);
+    self.stream.write(data, out);
+    Ok(())
+  }
+
+  fn flush(&mut self, out: &mut Vec<u8>) -> std::io::Result<()> {
+    self.adler(out);
+    self.stream.flush(out);
+    Ok(())
+  }
+
+  fn finish(&mut self, out: &mut Vec<u8>) -> std::io::Result<()> {
+    let adler = *self.adler(out);
+    self.stream.finish(out);
+    out.extend_from_slice(&adler.to_be_bytes());
+    Ok(())
   }
 }

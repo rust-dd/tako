@@ -64,6 +64,7 @@ guides first, up to [2.6](/docs/v2/reference/migration-2-6), then the
 | WebSocket `max_frame_size` and `max_message_size` defaults | 16 MiB and 64 MiB | 1 MiB each |
 | Inherited UDP sockets | `ListenFds::udp_socket` returns one; HTTP/3 and QUIC bind their own address | `listen` takes it for `H3`, `Quic` and `Udp`; one QUIC driver serves it |
 | gzip and DEFLATE | flate2 on miniz_oxide | flate2 on zlib-rs, and an encoder of tako's own at level 1 |
+| Compression with `enable_stream(true)` | ignores `min_size` for a body without `Content-Length`; sends after every frame | keeps to `min_size` where the length is known; sends when no more is ready |
 | Concurrent changes to one session | the last response replaces all of the data | changes to different keys are kept; a second change to one key gets a `409` |
 | A session nobody stored anything in | created on the first request | not created, no cookie |
 | `SessionStore` | an update keeps the version | every write changes the version; new `touch` |
