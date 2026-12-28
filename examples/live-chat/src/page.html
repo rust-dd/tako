@@ -1,0 +1,35 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Chat</title>
+<form id="enter"><input id="who" maxlength="30" required placeholder="Your name"> <button>Enter</button></form>
+<ul id="messages"></ul>
+<form id="say" hidden><input id="text" autocomplete="off" required placeholder="Message"> <button>Send</button></form>
+<script>
+  const $ = (id) => document.getElementById(id);
+  let socket;
+  function connect() {
+    const scheme = location.protocol === "https:" ? "wss" : "ws";
+    const name = encodeURIComponent($("who").value);
+    socket = new WebSocket(`${scheme}://${location.host}/rooms/lobby/chat?name=${name}`);
+    // The server sends what the room kept, so a new connection starts with an empty list.
+    socket.onopen = () => $("messages").replaceChildren();
+    socket.onmessage = ({ data }) => {
+      const message = JSON.parse(data);
+      const line = document.createElement("li");
+      line.textContent = `${message.name}: ${message.text}`;
+      $("messages").append(line);
+    };
+    socket.onclose = () => setTimeout(connect, 1000);
+  }
+  $("enter").onsubmit = (event) => {
+    event.preventDefault();
+    $("enter").hidden = true;
+    $("say").hidden = false;
+    connect();
+  };
+  $("say").onsubmit = (event) => {
+    event.preventDefault();
+    socket.send($("text").value);
+    $("text").value = "";
+  };
+</script>

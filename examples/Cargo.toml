@@ -17,13 +17,16 @@ members = [
   "http3-sse",
   "job-queue",
   "json-header-map",
+  "live-chat",
   "metrics-opentelemetry",
   "multipart",
+  "notes-api",
   "openapi",
   "openapi-utoipa",
   "proxy-protocol",
   "queue-postgres",
   "raw-quic",
+  "report-service",
   "signals-advanced",
   "signals-basic",
   "signals-complex",
@@ -50,6 +53,7 @@ resolver = "2"
 
 [workspace.dependencies]
 anyhow = "1.0.98"
+argon2 = "0.6.0"
 async-graphql = "7.2.1"
 async-trait = "0.1.88"
 bytes = "1.10.1"
@@ -75,6 +79,7 @@ tokio-util = "0.7.15"
 tracing = "0.1.41"
 tracing-subscriber = "0.3.19"
 utoipa = { version = "6.0.0", features = ["macros"] }
+validator = { version = "0.21.0", features = ["derive"] }
 
 [profile.release]
 lto = "fat"

@@ -1,0 +1,13 @@
+[package]
+name = "live-chat"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+futures-util = { workspace = true }
+http = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tako-rs = { workspace = true, features = ["sse", "validator", "ws"] }
+tokio = { workspace = true }
+validator = { workspace = true }

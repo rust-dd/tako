@@ -259,6 +259,47 @@ answers and the rejections of built-in extractors — carry the
 `FrameworkGenerated` extension, so a hook can leave handler-built errors alone.
 `use_problem_json()` is a convenience preset.
 
+### An error type of your own
+
+A handler can return `Result<T, E>` when both implement `Responder`. An error type then
+decides in one place what a client gets to see, and `?` works in the handlers:
+
+```rust
+use tako::StatusCode;
+use tako::problem::Problem;
+use tako::responder::Responder;
+use tako::types::Response;
+
+enum OrderError {
+  Unknown,
+  Storage(std::io::Error),
+}
+
+impl From<std::io::Error> for OrderError {
+  fn from(error: std::io::Error) -> Self {
+    Self::Storage(error)
+  }
+}
+
+impl Responder for OrderError {
+  fn into_response(self) -> Response {
+    let problem = match self {
+      Self::Unknown => Problem::from_status(StatusCode::NOT_FOUND).with_detail("no such order"),
+      Self::Storage(error) => {
+        tracing::error!(%error, "cannot read the orders");
+        Problem::from_status(StatusCode::INTERNAL_SERVER_ERROR)
+      }
+    };
+    problem.into_response()
+  }
+}
+
+async fn orders() -> Result<String, OrderError> {
+  let orders = std::fs::read_to_string("orders.csv")?;
+  if orders.is_empty() { Err(OrderError::Unknown) } else { Ok(orders) }
+}
+```
+
 ## Timeouts
 
 `router.timeout(duration)` limits every request without a limit of its own, and
