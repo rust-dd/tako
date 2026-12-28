@@ -4,15 +4,15 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
-use std::time::SystemTime;
-use std::time::UNIX_EPOCH;
 
 use http::HeaderValue;
+use http::StatusCode;
 use tako_rs_core::middleware::IntoMiddleware;
 use tako_rs_core::middleware::Middleware;
 use tako_rs_core::middleware::Next;
 use tako_rs_core::middleware::Step;
 use tako_rs_core::middleware::Storable;
+use tako_rs_core::responder::Responder;
 use tako_rs_core::router::Mode;
 use tako_rs_core::types::Request;
 use tako_rs_core::types::Response;
@@ -21,9 +21,9 @@ use super::cookie::SameSite;
 use super::cookie::build_cookie;
 use super::cookie::build_expired_cookie;
 use super::cookie::extract_cookie_value;
-use super::cookie::generate_session_id;
 use super::data::Session;
-use super::store::SessionRecord;
+use super::save;
+use super::save::Saved;
 use super::store::SessionStoreHandle;
 use super::store::SessionTtl;
 use crate::stores::SessionStore;
@@ -187,41 +187,18 @@ async fn handle<S: SessionStore, M: Mode>(
   config: &Config,
   store: &S,
 ) -> StoreResult<Response> {
-  let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
-  let inbound = extract_cookie_value(&request, &config.cookie_name).map(str::to_owned);
-  let mut existing = None;
-  if let Some(id) = &inbound
-    && let Some(stored) = store.load(id).await?
-  {
-    let record = serde_json::from_slice::<SessionRecord>(&stored.data)?;
-    if config
-      .ttl
-      .absolute_secs
-      .is_none_or(|cap| now.saturating_sub(record.created_at) < cap)
-    {
-      existing = Some((stored.version, record));
-    } else {
-      store.remove(id, &stored.version).await?;
-    }
-  }
-  let was_existing = existing.is_some();
-  let (id, version, record) = match (inbound, existing) {
-    (Some(id), Some((version, record))) => (id, Some(version), record),
-    _ => (
-      generate_session_id(),
-      None,
-      SessionRecord {
-        data: serde_json::Map::new(),
-        created_at: now,
-      },
-    ),
+  let found = match extract_cookie_value(&request, &config.cookie_name) {
+    Some(id) => save::load(store, &config.ttl, id).await?,
+    None => None,
   };
-  let session = Session::new(record.data);
+  let (loaded, values) =
+    found.map_or_else(Default::default, |(loaded, values)| (Some(loaded), values));
+  let session = Session::new(values);
   request.extensions_mut().insert(session.clone());
   let mut response = next.run(request).await;
   if session.is_destroyed() {
-    if let Some(version) = &version {
-      store.remove(&id, version).await?;
+    if let Some(loaded) = loaded {
+      save::remove(store, loaded).await?;
     }
     let cookie = build_expired_cookie(
       &config.cookie_name,
@@ -236,42 +213,14 @@ async fn handle<S: SessionStore, M: Mode>(
       .append(http::header::SET_COOKIE, HeaderValue::from_str(&cookie)?);
     return Ok(response);
   }
-  let effective_id = if session.rotation_requested() {
-    generate_session_id()
-  } else {
-    id.clone()
-  };
-  let elapsed = SystemTime::now()
-    .duration_since(UNIX_EPOCH)?
-    .as_secs()
-    .saturating_sub(record.created_at);
-  let max_age = config
-    .ttl
-    .absolute_secs
-    .map_or(config.ttl.idle_secs, |cap| {
-      cap.saturating_sub(elapsed).min(config.ttl.idle_secs)
-    });
-  let bytes = serde_json::to_vec(&SessionRecord {
-    data: session.snapshot(),
-    created_at: record.created_at,
-  })?;
-  let ttl = Duration::from_secs(max_age);
-  let saved = match version.as_deref() {
-    Some(version) if session.rotation_requested() => {
-      store
-        .rotate(&id, version, &effective_id, bytes, ttl)
-        .await?
+  let (id, max_age) = match save::save(store, &config.ttl, &session, loaded).await? {
+    Saved::As { id, max_age } => (id, max_age),
+    Saved::Skipped => return Ok(response),
+    Saved::Refused => {
+      let reason = "The session was changed by another request";
+      return Ok((StatusCode::CONFLICT, reason).into_response());
     }
-    Some(version) => store.update(&id, version, bytes, ttl).await?,
-    None => store.create(&effective_id, bytes, ttl).await?,
   };
-  if !saved {
-    if !was_existing {
-      return Err(std::io::Error::other("session id collision").into());
-    }
-    // A late response must not recreate a revoked session or replace a newer cookie.
-    return Ok(response);
-  }
   for cookie in session.take_cookies() {
     response
       .headers_mut()
@@ -279,7 +228,7 @@ async fn handle<S: SessionStore, M: Mode>(
   }
   let cookie = build_cookie(
     &config.cookie_name,
-    &effective_id,
+    &id,
     &config.path,
     config.domain.as_deref(),
     max_age,

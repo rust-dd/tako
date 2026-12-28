@@ -12,14 +12,19 @@ features: [plugins]
 
 `tako-rs-plugins` provides the observability hooks: a metrics plugin that
 exports to Prometheus or OpenTelemetry, request-ID propagation, and
-upload-progress tracking. The metrics plugin is wired through Tako's signal
-system; see [Observability](/docs/v3/observability) for the broader story.
+upload-progress tracking. See [Observability](/docs/v3/observability) for the
+broader story.
 
 ## Metrics export
 
-The metrics plugin listens to Tako's application- and route-level signals and
-forwards them to a backend. Two backends ship behind feature flags, each with a
-config type that installs the plugin and wires up the export path in one call.
+The metrics plugin counts requests with
+[`Router::observe`](/docs/v3/signals#observing-requests-without-signals) and
+connections with Tako's signals. A timed-out request counts with the status of
+its timeout answer, 504 by default. A request whose handler panics, or whose
+client leaves before the answer is ready, is not counted.
+
+Two backends ship behind feature flags, each with a config type that installs
+the plugin and wires up the export path in one call.
 
 ### Prometheus
 
@@ -68,6 +73,15 @@ meter_provider.shutdown()?;
 
 <RustExample path="examples/metrics-opentelemetry/src/main.rs" />
 
+### Your own backend
+
+`MetricsPlugin::new(backend)` takes any `MetricsBackend`:
+`on_request_completed` gets a `Completed` with the method, the route template
+(`None` when no route matched), the status and the duration, and
+`on_connection_opened` and `on_connection_closed` get the connection's signal.
+The methods run on the request's worker or the signal bus, so they must not
+block.
+
 <Callout type="info">
   Both backends depend on the signal system, so the metrics features enable
   `signals` transitively. See the [feature reference](/docs/v3/reference/features)
@@ -79,8 +93,9 @@ meter_provider.shutdown()?;
 `request_id::RequestId` generates or propagates a unique request identifier via
 the `X-Request-ID` header. If the incoming request already carries the header
 it is preserved (capped at 256 bytes); otherwise a UUID v4 is generated. The ID
-is inserted into the request extensions as `RequestIdValue` and echoed in the
-response header.
+is inserted into the request extensions as `RequestIdValue`, which holds an
+`Arc<str>`, and echoed in the response header. Each UUID is read from the
+system's random source, so a forked process never repeats an ID.
 
 ```rust
 use tako::middleware::request_id::RequestId;

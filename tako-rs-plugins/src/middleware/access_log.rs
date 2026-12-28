@@ -89,7 +89,7 @@ impl<M: Mode> Middleware<M> for AccessLog {
       let request_id = req
         .extensions()
         .get::<RequestIdValue>()
-        .map(|v| v.0.clone());
+        .map(|id| id.0.to_string());
       let peer = req.extensions().get::<ConnInfo>().map(peer_label);
 
       let resp = next.run(req).await;

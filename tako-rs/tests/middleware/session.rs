@@ -51,6 +51,11 @@ async fn session_destroy_expires_cookie() {
   use tako::middleware::session::SessionMiddleware;
 
   let mut router = Router::new();
+  router.route(Method::POST, "/login", |req: Request| async move {
+    let session = req.extensions().get::<Session>().unwrap();
+    session.set("user", "alice");
+    "hi"
+  });
   router.route(Method::POST, "/logout", |req: Request| async move {
     let session = req.extensions().get::<Session>().unwrap();
     session.destroy();
@@ -59,7 +64,7 @@ async fn session_destroy_expires_cookie() {
   router.middleware(SessionMiddleware::new().into_middleware());
 
   let first = router
-    .dispatch(make_req(Method::GET, "/dontcare"))
+    .dispatch(make_req(Method::POST, "/login"))
     .await
     .headers()
     .get_all("set-cookie")

@@ -14,6 +14,7 @@ use super::signal::RpcHandler;
 use super::signal::Signal;
 use super::signal::SignalExporter;
 use super::signal::SignalHandler;
+use super::signal::ids;
 
 #[cfg(test)]
 mod lifetime_tests;
@@ -30,6 +31,8 @@ type HandlerList = Arc<ArcSwap<Vec<SignalHandler>>>;
 pub(crate) struct Inner {
   handlers: SccHashMap<String, HandlerList>,
   has_listeners: AtomicBool,
+  /// Something listened to a request or route event, which routers build only then.
+  wants_requests: AtomicBool,
   prefix_topics: ArcSwap<Vec<(String, broadcast::Sender<Signal>)>>,
   topics: SccHashMap<String, Vec<broadcast::Sender<Signal>>>,
   pub(crate) rpc: SccHashMap<String, RpcHandler>,
@@ -61,6 +64,24 @@ impl SignalArbiter {
   /// Whether anything ever listened here, so callers can skip building unused signals.
   pub fn has_listeners(&self) -> bool {
     self.inner.has_listeners.load(Ordering::Acquire)
+  }
+
+  pub(crate) fn wants_requests(&self) -> bool {
+    self.inner.wants_requests.load(Ordering::Acquire)
+  }
+
+  /// Notes a listener that takes the ids `takes` accepts.
+  fn listens(&self, takes: impl Fn(&str) -> bool) {
+    let requests = [
+      ids::REQUEST_STARTED,
+      ids::REQUEST_COMPLETED,
+      ids::ROUTE_REQUEST_STARTED,
+      ids::ROUTE_REQUEST_COMPLETED,
+    ];
+    if requests.into_iter().any(takes) {
+      self.inner.wants_requests.store(true, Ordering::Release);
+    }
+    self.inner.has_listeners.store(true, Ordering::Release);
   }
 
   /// Capacity of the topics created afterwards in every arbiter, clamped to
@@ -101,14 +122,14 @@ impl SignalArbiter {
       Box::pin(fut)
     });
 
-    let list = self.handler_list_for(id);
+    let list = self.handler_list_for(id.clone());
     list.rcu(|current| {
       let mut next = Vec::with_capacity(current.len() + 1);
       next.extend(current.iter().cloned());
       next.push(handler.clone());
       Arc::new(next)
     });
-    self.inner.has_listeners.store(true, Ordering::Release);
+    self.listens(|known| known == id);
   }
 
   /// Handler lists are swapped by RCU, so concurrent `on` and `emit` never race on a push.
@@ -127,7 +148,7 @@ impl SignalArbiter {
     let id_str = id.as_ref();
     let sender = self.topic_sender(id_str);
     let receiver = sender.subscribe();
-    self.inner.has_listeners.store(true, Ordering::Release);
+    self.listens(|known| known == id_str);
     receiver
   }
 
@@ -145,7 +166,7 @@ impl SignalArbiter {
       next.push((key.clone(), sender.clone()));
       Arc::new(next)
     });
-    self.inner.has_listeners.store(true, Ordering::Release);
+    self.listens(|known| known.starts_with(&key));
     receiver
   }
 
@@ -245,7 +266,7 @@ impl SignalArbiter {
     let key = EXPORTER_KEY_COUNTER.fetch_add(1, Ordering::Relaxed);
     let exporter: SignalExporter = Arc::new(exporter);
     self.inner.exporters.upsert_sync(key, exporter);
-    self.inner.has_listeners.store(true, Ordering::Release);
+    self.listens(|_| true);
   }
 
   /// Copies `other`'s handlers, subscriptions, RPCs and exporters into `self`; `other` wins
@@ -309,6 +330,9 @@ impl SignalArbiter {
       self.inner.exporters.upsert_sync(*k, v.clone());
       true
     });
+    if other.wants_requests() {
+      self.inner.wants_requests.store(true, Ordering::Release);
+    }
     if other.has_listeners() {
       self.inner.has_listeners.store(true, Ordering::Release);
     }

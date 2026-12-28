@@ -7,7 +7,7 @@ const TTL: Duration = Duration::from_secs(60);
 
 #[cfg_attr(feature = "compio", compio::test)]
 #[cfg_attr(not(feature = "compio"), tokio::test)]
-async fn create_preserves_a_live_session_and_update_preserves_its_generation() {
+async fn create_preserves_a_live_session_and_update_changes_its_version() {
   let store = MemorySessionStore::new();
   assert!(store.create("id", b"alice".to_vec(), TTL).await.unwrap());
   let original = store.load("id").await.unwrap().unwrap();
@@ -20,7 +20,7 @@ async fn create_preserves_a_live_session_and_update_preserves_its_generation() {
       .unwrap()
   );
   let updated = store.load("id").await.unwrap().unwrap();
-  assert_eq!(updated.version, original.version);
+  assert_ne!(updated.version, original.version);
   assert_eq!(updated.data, b"alice-updated");
 }
 

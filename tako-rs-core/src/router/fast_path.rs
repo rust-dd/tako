@@ -9,6 +9,7 @@ use http::Extensions;
 use http::Method;
 
 use super::Chain;
+use super::Guard;
 use super::Mode;
 use super::Router;
 use crate::conn_info::ConnInfo;
@@ -22,6 +23,7 @@ use crate::recycle;
 use crate::route::Route;
 use crate::router_state::MatchedPath;
 use crate::router_state::RouterState;
+use crate::router_state::StateEntry;
 use crate::types::Request;
 
 /// How [`Router::begin`] handled a request.
@@ -30,10 +32,13 @@ use crate::types::Request;
 pub(crate) enum Dispatch<M: Mode = super::Shared> {
   /// The matched route's handler is running; the future yields its response.
   Handler(HandlerFuture<M::Kind>),
-  /// The matched route's middleware is running, ahead of its handler.
+  /// The matched route's middleware is running, ahead of its handler, or the router answered a
+  /// request without a route itself.
   Chain(Started<M>),
-  /// The request needs a timeout, a guard, a response hook or a fallback;
-  /// finish it with [`Router::dispatch_full`].
+  /// The matched route is running, and its response goes through a [`Guarded`](super::Guarded).
+  Guarded(Started<M>, Guard<M>),
+  /// The request needs a signal, a protocol guard, a fallback or the like; finish it with
+  /// [`Router::dispatch_full`].
   Full(Request),
 }
 
@@ -41,13 +46,13 @@ pub(crate) enum Dispatch<M: Mode = super::Shared> {
 enum Lane {
   Plain,
   Chain,
+  Guarded,
   Full,
 }
 
 impl<M: Mode> Router<M> {
-  /// Starts the handler, or the middleware ahead of it, at once when no timeout, guard,
-  /// signal or error hook applies; with `peer` set, a plain route gets only the entries its
-  /// extractors list.
+  /// Starts the handler, or the middleware ahead of it, at once when nothing needs the full
+  /// pipeline; with `peer` set, a route gets only the entries its handler and middleware list.
   pub(crate) fn begin(&self, req: Request, peer: Option<SocketAddr>) -> Dispatch<M> {
     let info = peer.map(ConnInfo::tcp);
     self.begin_with_info(req, info.as_ref())
@@ -55,7 +60,7 @@ impl<M: Mode> Router<M> {
 
   /// Attaches transport metadata only when the handler or full pipeline can read it.
   pub(crate) fn begin_with_info(&self, req: Request, info: Option<&ConnInfo>) -> Dispatch<M> {
-    if req.method() == Method::HEAD || !self.serves_plain_routes() {
+    if req.method() == Method::HEAD || !self.starts_routes() {
       return Dispatch::Full(with_info(req, info));
     }
     let (mut parts, body) = req.into_parts();
@@ -64,7 +69,8 @@ impl<M: Mode> Router<M> {
       .get(&parts.method)
       .and_then(|routes| routes.at(parts.uri.path()).ok())
     else {
-      return Dispatch::Full(with_info(Request::from_parts(parts, body), info));
+      let req = Request::from_parts(parts, body);
+      return (self.begin_unmatched(&req)).unwrap_or_else(|| Dispatch::Full(with_info(req, info)));
     };
     let route: &Route<M> = matched.value;
     match self.lane(route) {
@@ -77,7 +83,17 @@ impl<M: Mode> Router<M> {
           &matched.params,
           info,
         );
-        return Self::start_chain(chain, Request::from_parts(parts, body));
+        return Dispatch::Chain(Self::start_chain(chain, Request::from_parts(parts, body)));
+      }
+      Lane::Guarded => {
+        let chain = self.guarded_lane(
+          route,
+          &mut parts.extensions,
+          &parts.uri,
+          &matched.params,
+          info,
+        );
+        return self.start_guarded(route, chain, Request::from_parts(parts, body));
       }
       Lane::Full => return Dispatch::Full(with_info(Request::from_parts(parts, body), info)),
     }
@@ -146,14 +162,49 @@ impl<M: Mode> Router<M> {
     chain
   }
 
+  /// Attaches what the route reads, with its chain if it has middleware.
   #[inline(never)]
-  fn start_chain(chain: Arc<Chain<M>>, req: Request) -> Dispatch<M> {
+  fn guarded_lane(
+    &self,
+    route: &Route<M>,
+    extensions: &mut Extensions,
+    uri: &http::Uri,
+    params: &matchit::Params<'_, '_>,
+    info: Option<&ConnInfo>,
+  ) -> Option<Arc<Chain<M>>> {
+    if self.runs_middleware(route) {
+      return Some(self.chain_lane(route, extensions, uri, params, info));
+    }
+    let needs = route.handler.entries();
+    self.attach(extensions, uri, route, params, info, needs);
+    None
+  }
+
+  #[inline(never)]
+  fn start_guarded(
+    &self,
+    route: &Route<M>,
+    chain: Option<Arc<Chain<M>>>,
+    req: Request,
+  ) -> Dispatch<M> {
+    let guard = Guard::new(route, self.observers.any());
+    let started = match chain {
+      Some(chain) => Self::start_chain(chain, req),
+      None => Started::Handler {
+        future: route.handler.call(req),
+      },
+    };
+    Dispatch::Guarded(started, guard)
+  }
+
+  #[inline(never)]
+  pub(super) fn start_chain(chain: Arc<Chain<M>>, req: Request) -> Started<M> {
     let next = Next {
       chain,
       index: 0,
       endpoint: None,
     };
-    Dispatch::Chain(next.start(req))
+    next.start(req)
   }
 
   /// Attaches the listed entries; on a recycled map it also drops the
@@ -191,6 +242,7 @@ impl<M: Mode> Router<M> {
       && let Some(state) = self.state_for(Some(route))
     {
       set_state(extensions, state);
+      set = set.union(Entries::STATE);
       count += 1;
     }
     if needs.contains(Entries::BODY_LIMIT) {
@@ -212,14 +264,18 @@ impl<M: Mode> Router<M> {
     }
   }
 
-  fn serves_plain_routes(&self) -> bool {
+  /// Whether any request may skip the full pipeline.
+  fn starts_routes(&self) -> bool {
     #[cfg(feature = "plugins")]
     if self.setup_plugins_once().is_err() {
       return false;
     }
-    self.error_handler.is_none()
-      && self.client_error_handler.is_none()
-      && self.error_handler_with_parts.is_none()
+    self.error_handler_with_parts.is_none()
+  }
+
+  pub(super) fn runs_middleware(&self, route: &Route<M>) -> bool {
+    self.has_global_middleware.load(Ordering::Acquire)
+      || route.has_middleware.load(Ordering::Acquire)
   }
 
   fn lane(&self, route: &Route<M>) -> Lane {
@@ -231,24 +287,24 @@ impl<M: Mode> Router<M> {
     if super::request_signals::listening(&self.signals, Some(route)) {
       return Lane::Full;
     }
-    let timeout_router = route.scoped_timeout.as_deref().unwrap_or(self);
-    let timeout = route
-      .get_timeout()
-      .or(timeout_router.timeout)
-      .or(self.timeout);
-    if route.protocol_guard().is_some() || timeout.is_some() {
+    let (scope, timeout) = self.timeout_of(Some(route));
+    if route.protocol_guard().is_some() || (timeout.is_some() && scope.timeout_fallback.is_some()) {
       Lane::Full
-    } else if self.has_global_middleware.load(Ordering::Acquire)
-      || route.has_middleware.load(Ordering::Acquire)
+    } else if timeout.is_some()
+      || self.error_handler.is_some()
+      || self.client_error_handler.is_some()
+      || self.observers.any()
     {
+      Lane::Guarded
+    } else if self.runs_middleware(route) {
       Lane::Chain
     } else {
       Lane::Plain
     }
   }
 
-  /// Sets the state and body entries for `route`, or for an unmatched request;
-  /// a recycled map never carries router state, since recycling drops it.
+  /// Sets the state and body entries for `route`, or for an unmatched request; recycling
+  /// already emptied the state entry of a used map.
   pub(super) fn set_route_entries(&self, extensions: &mut Extensions, route: Option<&Route<M>>) {
     if let Some(state) = self.state_for(route) {
       set_state(extensions, state);
@@ -321,11 +377,11 @@ fn set_info(extensions: &mut Extensions, info: &ConnInfo) {
 }
 
 fn set_state(extensions: &mut Extensions, state: &Arc<RouterState>) {
-  match extensions.get_mut::<Arc<RouterState>>() {
-    Some(current) if Arc::ptr_eq(current, state) => {}
-    Some(current) => *current = Arc::clone(state),
+  let state = Some(Arc::clone(state));
+  match extensions.get_mut::<StateEntry>() {
+    Some(entry) => entry.0 = state,
     None => {
-      extensions.insert(Arc::clone(state));
+      extensions.insert(StateEntry(state));
     }
   }
 }
@@ -341,6 +397,9 @@ fn drop_unset(extensions: &mut Extensions, set: Entries) {
   }
   if !set.contains(Entries::MATCHED_PATH) {
     extensions.remove::<MatchedPath>();
+  }
+  if !set.contains(Entries::STATE) {
+    extensions.remove::<StateEntry>();
   }
   if !set.contains(Entries::BODY_LIMIT) {
     extensions.remove::<BodyLimit>();

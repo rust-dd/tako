@@ -86,7 +86,8 @@ skips it.
 ## Request hooks and deadlines
 
 Router and route timeouts cover request-start hooks, middleware, the handler,
-and request-completion hooks under one deadline. A pending hook is dropped when
+and request-completion hooks under one deadline, which starts when the first of
+them waits. A pending hook is dropped when
 the deadline expires or the caller cancels dispatch; no observer task is detached.
 The configured timeout response replaces any response waiting on completion hooks.
 
@@ -98,6 +99,35 @@ before its hooks run; a later hook timeout can still replace that response.
 A custom `timeout_fallback` receives a metadata-only request after cancellation.
 It runs outside the expired deadline and must finish independently. The default
 timeout response needs no further asynchronous work.
+
+## Observing requests without signals
+
+A signal carries strings, so every request that has a listener builds them and
+runs through the router's full pipeline. Code that only needs the method, the
+route, the status and the duration of each request can use `Router::observe`,
+which allocates nothing:
+
+```rust
+router.observe(|done| {
+  let route = done.route.unwrap_or("unmatched");
+  tracing::debug!(method = %done.method, route, status = %done.status, elapsed = ?done.elapsed);
+});
+```
+
+The closure runs on the request's worker and must not block. It sees each
+request once, when the answer is ready, with the status the client gets: after
+the error handlers and the `request.completed` hooks. A timed-out request is
+reported with the status of its timeout answer, although it has no
+`request.completed`. Two kinds of requests are not reported: those whose client
+leaves before the answer is ready, and those whose handler panics, because the
+server answers these with 500 outside the router.
+
+Observers of a nested router see every request of the router it is nested in,
+as its signal handlers do. The [metrics plugin](/docs/v3/middleware/metrics) is
+built on this.
+
+Listeners of other events, such as `connection.opened`, do not slow requests
+down.
 
 ## RPC over signals
 

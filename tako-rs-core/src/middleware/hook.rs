@@ -3,7 +3,10 @@
 
 use std::future::Future;
 use std::mem::MaybeUninit;
+use std::pin::Pin;
+use std::sync::Arc;
 
+use super::Next;
 use crate::extractors::Entries;
 use crate::router::Mode;
 use crate::router::Shared;
@@ -11,7 +14,7 @@ use crate::types::Request;
 use crate::types::Response;
 
 /// Middleware that sees the request before the rest of the chain and the response after it,
-/// inside the router's own future: a hook allocates nothing, unless it directly follows one.
+/// inside the router's own future: up to four hooks in a row allocate nothing.
 ///
 /// # Examples
 ///
@@ -57,6 +60,32 @@ pub trait Hook<M: Mode = Shared>: Send + Sync + 'static {
 
   /// Finishes the response the rest of the chain gave.
   fn after(&self, carry: Self::Carry, response: Response) -> After<M>;
+}
+
+/// `hook` as the closure its [`IntoMiddleware`](super::IntoMiddleware) impl returns.
+#[doc(hidden)]
+pub fn from_hook<H: Hook>(
+  hook: H,
+) -> impl Fn(Request, Next) -> Pin<Box<dyn Future<Output = Response> + Send + 'static>>
++ Clone
++ Send
++ Sync
++ 'static {
+  let hook = Arc::new(hook);
+  move |mut req, next| -> Pin<Box<dyn Future<Output = Response> + Send>> {
+    let hook = Arc::clone(&hook);
+    Box::pin(async move {
+      let carry = match hook.before(&mut req) {
+        Ok(carry) => carry,
+        Err(response) => return response,
+      };
+      let response = next.run(req).await;
+      match hook.after(carry, response) {
+        After::Ready(response) => response,
+        After::Pending(future) => future.await,
+      }
+    })
+  }
 }
 
 /// What [`Hook::after`] returns.

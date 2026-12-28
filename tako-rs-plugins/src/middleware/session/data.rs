@@ -1,42 +1,46 @@
 use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
-use std::sync::atomic::AtomicU64;
-use std::sync::atomic::Ordering;
 
 use http::HeaderValue;
 use parking_lot::Mutex;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
-/// A session handle injected into request extensions.
+use super::store::SessionRecord;
+use super::store::Values;
+
+/// A session handle injected into request extensions. Changes are stored after the handler
+/// returned; `409 Conflict` replaces its response when another request got in the way.
 #[derive(Clone)]
 pub struct Session {
-  data: Arc<Mutex<SessionData>>,
-  rotation_counter: Arc<AtomicU64>,
-  destroyed: Arc<AtomicBool>,
+  state: Arc<Mutex<State>>,
 }
 
-struct SessionData {
-  values: serde_json::Map<String, serde_json::Value>,
-  cookies: Vec<HeaderValue>,
+#[derive(Default)]
+struct State {
+  values: Values,
+  /// Something other than a relaxed key changed.
+  changed: bool,
+  relaxed: Vec<String>,
+  rotated: bool,
+  destroyed: bool,
+  /// Each cookie repeats the value of a key.
+  cookies: Vec<(String, HeaderValue)>,
 }
 
 impl Session {
-  pub(crate) fn new(data: serde_json::Map<String, serde_json::Value>) -> Self {
+  pub(crate) fn new(values: Values) -> Self {
     Self {
-      data: Arc::new(Mutex::new(SessionData {
-        values: data,
-        cookies: Vec::new(),
+      state: Arc::new(Mutex::new(State {
+        values,
+        ..State::default()
       })),
-      rotation_counter: Arc::new(AtomicU64::new(0)),
-      destroyed: Arc::new(AtomicBool::new(false)),
     }
   }
 
   /// `None` when the key is missing or does not deserialize as `T`.
   pub fn get<T: DeserializeOwned>(&self, key: &str) -> Option<T> {
     self
-      .data
+      .state
       .lock()
       .values
       .get(key)
@@ -45,53 +49,126 @@ impl Session {
 
   /// A value that fails to serialize is dropped.
   pub fn set<T: Serialize>(&self, key: &str, value: T) {
-    if let Ok(v) = serde_json::to_value(value) {
-      self.data.lock().values.insert(key.to_string(), v);
+    let mut state = self.state.lock();
+    if state.put(key, value) {
+      state.changed = true;
+      state.relaxed.retain(|relaxed| relaxed != key);
+    }
+  }
+
+  /// As [`Self::set`], for a value that may be lost, such as a last-seen time: when another
+  /// request changed the key meanwhile, its value stays and nothing is refused.
+  pub fn set_relaxed<T: Serialize>(&self, key: &str, value: T) {
+    let mut state = self.state.lock();
+    if state.put(key, value) && !state.relaxed.iter().any(|relaxed| relaxed == key) {
+      state.relaxed.push(key.to_string());
     }
   }
 
   pub fn remove(&self, key: &str) {
-    self.data.lock().values.remove(key);
+    let mut state = self.state.lock();
+    state.changed |= state.values.remove(key).is_some();
   }
 
   /// Empties the data but keeps the id and cookie; log out with [`Self::destroy`].
   pub fn clear(&self) {
-    self.data.lock().values.clear();
+    let mut state = self.state.lock();
+    state.changed |= !state.values.is_empty();
+    state.values.clear();
   }
 
   /// Removes the stored session and expires the cookie on this response.
   pub fn destroy(&self) {
-    let mut data = self.data.lock();
-    data.values.clear();
-    data.cookies.clear();
-    self.destroyed.store(true, Ordering::Release);
+    let mut state = self.state.lock();
+    state.values.clear();
+    state.cookies.clear();
+    state.destroyed = true;
   }
 
   pub(crate) fn is_destroyed(&self) -> bool {
-    self.destroyed.load(Ordering::Acquire)
+    self.state.lock().destroyed
   }
 
   /// Issues a new id on this response, keeping the data; call it after login or a role change
   /// to prevent session fixation.
   pub fn rotate(&self) {
-    self.rotation_counter.fetch_add(1, Ordering::AcqRel);
+    self.state.lock().rotated = true;
   }
 
   /// Lets paired middleware such as CSRF mint fresh tokens alongside the rotated id.
   pub fn rotation_requested(&self) -> bool {
-    self.rotation_counter.load(Ordering::Acquire) > 0
+    self.state.lock().rotated
   }
 
-  pub(crate) fn snapshot(&self) -> serde_json::Map<String, serde_json::Value> {
-    self.data.lock().values.clone()
+  pub(crate) fn is_changed(&self) -> bool {
+    let state = self.state.lock();
+    state.changed || !state.relaxed.is_empty()
   }
 
-  /// Cookies bound to session state are sent only after that state is persisted.
-  pub(crate) fn defer_cookie(&self, cookie: HeaderValue) {
-    self.data.lock().cookies.push(cookie);
+  /// Whether dropping this request's changes would lose data the application relies on.
+  pub(crate) fn must_be_stored(&self) -> bool {
+    self.state.lock().changed
   }
 
-  pub(crate) fn take_cookies(&self) -> Vec<HeaderValue> {
-    std::mem::take(&mut self.data.lock().cookies)
+  pub(crate) fn to_record(&self, created_at: u64) -> serde_json::Result<Vec<u8>> {
+    let data = &self.state.lock().values;
+    serde_json::to_vec(&SessionRecord { data, created_at })
+  }
+
+  /// Repeats this request's changes to `base` on `current`, which another request stored;
+  /// false when both changed one key, even to the same value: two increments of one count.
+  pub(crate) fn rebase(&self, base: &Values, mut current: Values) -> bool {
+    let mut state = self.state.lock();
+    let added = (state.values.keys()).filter(|key| !base.contains_key(*key));
+    for key in base.keys().chain(added) {
+      let mine = state.values.get(key);
+      let theirs = current.get(key);
+      if mine == base.get(key) {
+        continue;
+      }
+      if theirs != base.get(key) {
+        if !state.relaxed.contains(key) {
+          return false;
+        }
+        // A rotated session must not keep a token issued under the old id.
+        if !state.rotated {
+          continue;
+        }
+      }
+      match mine.cloned() {
+        Some(value) => current.insert(key.clone(), value),
+        None => current.remove(key),
+      };
+    }
+    let State {
+      values, cookies, ..
+    } = &mut *state;
+    cookies.retain(|(key, _)| current.get(key) == values.get(key));
+    *values = current;
+    true
+  }
+
+  /// A cookie that repeats the value of `key`, sent only once that value is stored.
+  pub(crate) fn defer_cookie(&self, key: &str, cookie: HeaderValue) {
+    self.state.lock().cookies.push((key.to_string(), cookie));
+  }
+
+  pub(crate) fn take_cookies(&self) -> impl Iterator<Item = HeaderValue> + use<> {
+    let cookies = std::mem::take(&mut self.state.lock().cookies);
+    cookies.into_iter().map(|(_, cookie)| cookie)
+  }
+}
+
+impl State {
+  /// Whether this changed the value.
+  fn put<T: Serialize>(&mut self, key: &str, value: T) -> bool {
+    let Ok(value) = serde_json::to_value(value) else {
+      return false;
+    };
+    if self.values.get(key) == Some(&value) {
+      return false;
+    }
+    self.values.insert(key.to_string(), value);
+    true
   }
 }

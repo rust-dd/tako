@@ -2,19 +2,18 @@ use std::sync::Arc;
 
 use anyhow::Result;
 use tako_rs_core::plugins::TakoPlugin;
+use tako_rs_core::router::Completed;
 use tako_rs_core::router::Mode;
 use tako_rs_core::router::Router;
 use tako_rs_core::signals::Signal;
 use tako_rs_core::signals::app_signals;
 use tako_rs_core::signals::ids;
 
-/// Translates Tako signals into metric updates; methods run on the signal bus and must not block.
+/// Turns completed requests and connection signals into metric updates; methods run on the
+/// request's worker or the signal bus and must not block.
 pub trait MetricsBackend: Send + Sync + 'static {
-  /// Called once per request at the app level.
-  fn on_request_completed(&self, signal: &Signal);
-
-  /// Called once per request that matched a route.
-  fn on_route_request_completed(&self, signal: &Signal);
+  /// Called once per request whose response is ready, whether or not a route matched.
+  fn on_request_completed(&self, request: &Completed<'_>);
 
   fn on_connection_opened(&self, signal: &Signal);
 
@@ -54,16 +53,9 @@ impl<B: MetricsBackend, M: Mode> TakoPlugin<M> for MetricsPlugin<B> {
 
   fn setup(&self, router: &Router<M>) -> Result<()> {
     let backend = self.backend.clone();
-    let app_arbiter = app_signals();
+    router.observe(move |request| backend.on_request_completed(request));
 
-    router
-      .signals()
-      .on(ids::REQUEST_COMPLETED, move |signal: Signal| {
-        let backend = backend.clone();
-        async move {
-          backend.on_request_completed(&signal);
-        }
-      });
+    let app_arbiter = app_signals();
 
     let backend_conn = Arc::downgrade(&self.backend);
     app_arbiter.on(ids::CONNECTION_OPENED, move |signal: Signal| {
@@ -85,16 +77,6 @@ impl<B: MetricsBackend, M: Mode> TakoPlugin<M> for MetricsPlugin<B> {
       }
     });
 
-    let backend_route = self.backend.clone();
-    router
-      .signals()
-      .on(ids::ROUTE_REQUEST_COMPLETED, move |signal| {
-        let backend = backend_route.clone();
-        async move {
-          backend.on_route_request_completed(&signal);
-        }
-      });
-
     Ok(())
   }
 }
@@ -113,9 +95,6 @@ pub(super) fn transport_label(signal: &Signal) -> &'static str {
 }
 
 /// The route template, or `unmatched`: raw paths would let scanners create unbounded series.
-pub(super) fn route_label(signal: &Signal) -> &str {
-  signal
-    .metadata
-    .get("route")
-    .map_or("unmatched", String::as_str)
+pub(super) fn route_label<'a>(request: &Completed<'a>) -> &'a str {
+  request.route.unwrap_or("unmatched")
 }

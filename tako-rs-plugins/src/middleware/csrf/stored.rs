@@ -76,13 +76,7 @@ impl StoredCsrf {
         Box::pin(async move { backend.sweep().await })
       });
     }
-    let mut identity = session
-      .get::<String>(&self.identity_key)
-      .unwrap_or_else(|| {
-        let identity = uuid::Uuid::new_v4().simple().to_string();
-        session.set(&self.identity_key, &identity);
-        identity
-      });
+    let identity = session.get::<String>(&self.identity_key);
     let exempt = path_is_exempt(request.uri().path(), &self.exempt_paths);
     if is_unsafe_method(request.method()) && !exempt {
       let candidate = request
@@ -90,15 +84,16 @@ impl StoredCsrf {
         .get(self.header_name.as_str())
         .and_then(|value| value.to_str().ok());
       let cookie = extract_cookie_value(&request, &self.cookie_name);
-      let verified = if let Some(candidate) =
-        candidate.filter(|candidate| !candidate.is_empty() && Some(*candidate) == cookie)
-      {
-        self
-          .backend
-          .validate(&identity, candidate, self.single_use)
-          .await?
-      } else {
-        false
+      let candidate =
+        candidate.filter(|candidate| !candidate.is_empty() && Some(*candidate) == cookie);
+      let verified = match (&identity, candidate) {
+        (Some(identity), Some(candidate)) => {
+          let backend = &self.backend;
+          backend
+            .validate(identity, candidate, self.single_use)
+            .await?
+        }
+        _ => false,
       };
       if !verified && !origin_trusted(&request, &self.origins) {
         return Ok((StatusCode::FORBIDDEN, "CSRF token invalid").into_response());
@@ -109,19 +104,18 @@ impl StoredCsrf {
     if session.is_destroyed() {
       return Ok(response);
     }
-    if session.rotation_requested() {
-      identity = uuid::Uuid::new_v4().simple().to_string();
-      session.set(&self.identity_key, &identity);
-      session.remove(&self.session_key);
-    }
-    let token = if let Some(token) = session.get::<String>(&self.session_key)
-      && self.backend.validate(&identity, &token, false).await?
-    {
-      token
-    } else {
-      self.backend.issue(&identity, self.ttl).await?
+    // An identity and its first token are stored together, so requests that both start one
+    // cannot mix them.
+    let (identity, current) = match identity.filter(|_| !session.rotation_requested()) {
+      Some(identity) => (identity, session.get::<String>(&self.session_key)),
+      None => (uuid::Uuid::new_v4().simple().to_string(), None),
     };
-    session.set(&self.session_key, &token);
+    let token = match current {
+      Some(token) if self.backend.validate(&identity, &token, false).await? => token,
+      _ => self.backend.issue(&identity, self.ttl).await?,
+    };
+    session.set_relaxed(&self.identity_key, &identity);
+    session.set_relaxed(&self.session_key, &token);
     let retained = response
       .headers()
       .get_all(header::SET_COOKIE)
@@ -140,7 +134,7 @@ impl StoredCsrf {
       response.headers_mut().append(header::SET_COOKIE, value);
     }
     let cookie = build_cookie(&self.cookie_name, &token, self.secure, self.same_site);
-    session.defer_cookie(cookie.parse()?);
+    session.defer_cookie(&self.session_key, cookie.parse()?);
     Ok(response)
   }
 }

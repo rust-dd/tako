@@ -69,12 +69,12 @@ pub(crate) fn ensure_csrf_cookie(
   }
   let token = preferred_token.cloned().unwrap_or_else(generate_csrf_token);
   if bind_to_session && let Some(session) = session {
-    session.set(session_key, token.clone());
+    session.set_relaxed(session_key, token.clone());
   }
   let cookie = build_cookie(cookie_name, &token, secure, same_site);
   if let Ok(v) = HeaderValue::from_str(&cookie) {
     if bind_to_session && let Some(session) = session {
-      session.defer_cookie(v);
+      session.defer_cookie(session_key, v);
     } else {
       resp.headers_mut().append(http::header::SET_COOKIE, v);
     }

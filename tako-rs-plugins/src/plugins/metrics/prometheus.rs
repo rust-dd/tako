@@ -20,6 +20,7 @@ pub mod prometheus_backend {
   use prometheus::Opts;
   use prometheus::Registry;
   use prometheus::core::Collector;
+  use tako_rs_core::router::Completed;
   use tako_rs_core::signals::Signal;
 
   use super::super::recorder::route_label;
@@ -135,35 +136,22 @@ pub mod prometheus_backend {
   }
 
   impl MetricsBackend for Arc<PrometheusMetricsBackend> {
-    fn on_request_completed(&self, signal: &Signal) {
-      let method = signal.metadata.get("method").map_or("", String::as_str);
-      let route = route_label(signal);
-      let status = signal.metadata.get("status").map_or("", String::as_str);
-      self
-        .http_requests_total
-        .with_label_values(&[method, route, status])
-        .inc();
-      // `duration_us` is present only when latency tracking is on; Prometheus wants seconds.
-      if let Some(d_us) = signal
-        .metadata
-        .get("duration_us")
-        .and_then(|s| s.parse::<u64>().ok())
-      {
-        self
-          .http_request_duration
-          .with_label_values(&[method, route, status])
-          .observe((d_us as f64) / 1_000_000.0);
+    fn on_request_completed(&self, request: &Completed<'_>) {
+      let labels = [
+        request.method.as_str(),
+        route_label(request),
+        request.status.as_str(),
+      ];
+      self.http_requests_total.with_label_values(&labels).inc();
+      if request.route.is_some() {
+        (self.http_route_requests_total)
+          .with_label_values(&labels)
+          .inc();
       }
-    }
-
-    fn on_route_request_completed(&self, signal: &Signal) {
-      let method = signal.metadata.get("method").map_or("", String::as_str);
-      let route = route_label(signal);
-      let status = signal.metadata.get("status").map_or("", String::as_str);
-      self
-        .http_route_requests_total
-        .with_label_values(&[method, route, status])
-        .inc();
+      // Prometheus wants seconds; whole microseconds keep the sum's digits few.
+      (self.http_request_duration)
+        .with_label_values(&labels)
+        .observe(request.elapsed.as_micros() as f64 / 1_000_000.0);
     }
 
     fn on_connection_opened(&self, signal: &Signal) {

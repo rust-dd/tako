@@ -165,6 +165,8 @@ impl<M: Mode> Router<M> {
 
     #[cfg(all(feature = "signals", not(feature = "plugins")))]
     self.signals.merge_from(&child.signals);
+    #[cfg(not(feature = "plugins"))]
+    self.observers.merge_from(&child.observers);
 
     self.nested_routers.push(child);
     self

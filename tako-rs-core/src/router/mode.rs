@@ -152,9 +152,7 @@ macro_rules! impl_mode {
               let next = next.clone();
               async move { next.run(req).await }
             });
-            scope
-              .run_with_global_middlewares_for_endpoint(req, endpoint)
-              .await
+            scope.start_behind_middleware(req, endpoint).await
           })
         })
       }

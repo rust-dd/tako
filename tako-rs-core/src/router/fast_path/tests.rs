@@ -20,6 +20,7 @@ use crate::recycle;
 use crate::router::Router;
 use crate::router_state::MatchedPath;
 use crate::router_state::RouterState;
+use crate::router_state::StateEntry;
 use crate::types::Request;
 use crate::types::Response;
 
@@ -51,7 +52,7 @@ fn describe(req: &Request) -> String {
       .iter()
       .map(|(k, v)| format!("{k}={v}"))
       .collect::<Vec<_>>()),
-    extensions.get::<Arc<RouterState>>().is_some(),
+    (extensions.get::<StateEntry>()).is_some_and(|entry| entry.0.is_some()),
     extensions.get::<BodyLimit>().map(|limit| limit.0),
   )
 }
@@ -86,7 +87,7 @@ fn pool_stale_map() {
   let mut params = PathParams::default();
   params.0.push(("id".into(), "stale".to_owned()));
   used.insert(params);
-  used.insert(Arc::new(RouterState::new()));
+  used.insert(StateEntry(Some(Arc::new(RouterState::new()))));
   used.insert(BodyLimit(Some(1)));
   recycle::recycle_extensions(used);
 }
@@ -98,7 +99,7 @@ fn stale(req: &mut Request) {
   *req.extensions_mut() = recycle::take_extensions();
   assert_eq!(
     req.extensions().len(),
-    5,
+    6,
     "framework entries must survive recycling"
   );
 }
@@ -120,6 +121,7 @@ async fn run(router: &Router, req: Request, peer: Option<SocketAddr>) -> String 
   let resp = match router.begin(req, peer) {
     Dispatch::Handler(handler) => handler.await,
     Dispatch::Chain(middleware) => middleware.await,
+    Dispatch::Guarded(..) => unreachable!("no router here is guarded"),
     Dispatch::Full(req) => router.dispatch_full(req).await,
   };
   text(resp).await
@@ -137,7 +139,7 @@ fn plain_routes_start_their_handler_immediately() {
 }
 
 #[test]
-fn routes_with_middleware_or_timeouts_take_the_full_pipeline() {
+fn routes_with_middleware_or_timeouts_start_no_bare_handler() {
   let mut router = Router::new();
   router
     .get("/mw", || async { "ok" })
@@ -159,7 +161,7 @@ fn routes_with_middleware_or_timeouts_take_the_full_pipeline() {
 }
 
 #[test]
-fn head_unmatched_and_error_hooked_requests_take_the_full_pipeline() {
+fn head_unmatched_and_error_hooked_requests_start_no_bare_handler() {
   let mut router = Router::new();
   router.get("/", || async { "ok" });
   assert!(!is_handler(&router.begin(request(Method::HEAD, "/"), None)));

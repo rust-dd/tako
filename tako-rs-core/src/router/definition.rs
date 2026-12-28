@@ -67,6 +67,7 @@ pub struct Router<M: Mode = Shared> {
   pub(crate) plugins_initialized: OnceLock<Result<(), String>>,
   #[cfg(feature = "signals")]
   pub(crate) signals: SignalArbiter,
+  pub(crate) observers: super::observe::Observers,
   pub(crate) timeout: Option<Duration>,
   pub(crate) timeout_status: http::StatusCode,
   pub(crate) buffering: super::buffering::Buffering,
@@ -136,6 +137,7 @@ impl<M: Mode> Router<M> {
       plugins_initialized: OnceLock::new(),
       #[cfg(feature = "signals")]
       signals: SignalArbiter::new(),
+      observers: super::observe::Observers::default(),
       timeout: None,
       timeout_status: http::StatusCode::GATEWAY_TIMEOUT,
       buffering: super::buffering::Buffering::default(),

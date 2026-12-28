@@ -63,6 +63,7 @@ impl<M: Mode> Router<M> {
           child.setup_plugins_once()?;
           #[cfg(feature = "signals")]
           self.signals.merge_from(&child.signals);
+          self.observers.merge_from(&child.observers);
         }
         for plugin in &self.plugins {
           plugin.setup(self).map_err(|error| {
