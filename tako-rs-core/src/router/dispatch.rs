@@ -34,15 +34,18 @@ pub(crate) fn empty_status_response(status: StatusCode) -> Response {
 pub fn is_bodiless(method: &Method, status: StatusCode) -> bool {
   *method == Method::HEAD
     || status.is_informational()
-    || matches!(status, StatusCode::NO_CONTENT | StatusCode::NOT_MODIFIED)
+    || matches!(
+      status,
+      StatusCode::NO_CONTENT | StatusCode::RESET_CONTENT | StatusCode::NOT_MODIFIED
+    )
 }
 
-/// Drops the body that no response to a HEAD and no 204 or 304 may have, and the length of a 204.
-/// A HEAD gets the length that the body had, if it is known.
+/// Drops the body that no response to a HEAD and no 204, 205 or 304 may have, and the length that
+/// a 204 or 205 names. A HEAD gets the length that the body had, if it is known.
 #[inline]
 pub(crate) fn drop_forbidden(response: &mut Response, head: bool) {
   match response.status() {
-    StatusCode::NO_CONTENT => {
+    StatusCode::NO_CONTENT | StatusCode::RESET_CONTENT => {
       response.headers_mut().remove(http::header::CONTENT_LENGTH);
     }
     StatusCode::NOT_MODIFIED => {}
