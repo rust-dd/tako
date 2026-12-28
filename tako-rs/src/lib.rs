@@ -50,8 +50,8 @@ pub use tako_rs_core::router_state;
 pub use tako_rs_core::signals;
 pub use tako_rs_core::state;
 pub use tako_rs_core::time;
-#[cfg(any(feature = "tls", feature = "http3"))]
-#[cfg_attr(docsrs, doc(cfg(any(feature = "tls", feature = "http3"))))]
+#[cfg(feature = "tls")]
+#[cfg_attr(docsrs, doc(cfg(feature = "tls")))]
 pub use tako_rs_core::tls;
 #[cfg(feature = "tako-tracing")]
 #[cfg_attr(docsrs, doc(cfg(feature = "tako-tracing")))]

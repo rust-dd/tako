@@ -192,6 +192,11 @@ A type that also implements `FromRequest` by hand skips `FromRequestViaParts`.
 Both traits return a `Send` future, on [local routers](/docs/v3/local-router)
 too; the extracted value itself may be `!Send` there.
 
+The `Error` of every built-in extractor implements `std::error::Error`, so an
+extractor that wraps one can log it, or return it with `?` as an
+`anyhow::Error`. If the request body was too large, too slow, or over the
+memory budget, a `BodyReadError` is in its `source()` chain.
+
 `READY` says when the future completes on its first poll: `Ready::Always`, as
 for this one, which never awaits; `Ready::IfBuffered`, once the whole request
 body has arrived, as for the body extractors; or `Ready::Never`, the default.

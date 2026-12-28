@@ -20,25 +20,34 @@ pub enum FormBorrowedError {
   DeserializationError(String),
 }
 
+impl std::fmt::Display for FormBorrowedError {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    match self {
+      Self::InvalidContentType => {
+        f.write_str("invalid content type; expected application/x-www-form-urlencoded")
+      }
+      Self::BodyReadError(error) => write!(f, "failed to read request body: {error}"),
+      Self::InvalidUtf8 => f.write_str("request body contains invalid UTF-8"),
+      Self::DeserializationError(error) => write!(f, "failed to deserialize form: {error}"),
+    }
+  }
+}
+
+impl std::error::Error for FormBorrowedError {
+  fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+    match self {
+      Self::BodyReadError(error) => Some(error),
+      _ => None,
+    }
+  }
+}
+
 impl Responder for FormBorrowedError {
   fn into_response(self) -> tako_rs_core::types::Response {
+    let message = self.to_string();
     tako_rs_core::responder::FrameworkGenerated::mark(match self {
-      Self::InvalidContentType => (
-        StatusCode::BAD_REQUEST,
-        "invalid content type; expected application/x-www-form-urlencoded",
-      )
-        .into_response(),
-      Self::BodyReadError(e) => e.respond(format!("failed to read request body: {e}")),
-      Self::InvalidUtf8 => (
-        StatusCode::BAD_REQUEST,
-        "request body contains invalid UTF-8",
-      )
-        .into_response(),
-      Self::DeserializationError(e) => (
-        StatusCode::BAD_REQUEST,
-        format!("failed to deserialize form: {e}"),
-      )
-        .into_response(),
+      Self::BodyReadError(error) => error.respond(message),
+      _ => (StatusCode::BAD_REQUEST, message).into_response(),
     })
   }
 }

@@ -100,15 +100,27 @@ pub enum IpAddrError {
   NoIpFound,
 }
 
+impl IpAddrError {
+  fn message(&self) -> &'static str {
+    match self {
+      Self::NoIpFound => "No valid IP address found in request headers",
+    }
+  }
+}
+
+impl std::fmt::Display for IpAddrError {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    f.write_str(self.message())
+  }
+}
+
+impl std::error::Error for IpAddrError {}
+
 impl Responder for IpAddrError {
   fn into_response(self) -> tako_rs_core::types::Response {
-    tako_rs_core::responder::FrameworkGenerated::mark(match self {
-      IpAddrError::NoIpFound => (
-        StatusCode::BAD_REQUEST,
-        "No valid IP address found in request headers",
-      )
-        .into_response(),
-    })
+    tako_rs_core::responder::FrameworkGenerated::mark(
+      (StatusCode::BAD_REQUEST, self.message()).into_response(),
+    )
   }
 }
 

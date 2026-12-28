@@ -43,15 +43,21 @@ pub enum QueryBorrowedError {
   DeserializationError(String),
 }
 
+impl std::fmt::Display for QueryBorrowedError {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    match self {
+      Self::DeserializationError(error) => write!(f, "failed to deserialize query: {error}"),
+    }
+  }
+}
+
+impl std::error::Error for QueryBorrowedError {}
+
 impl Responder for QueryBorrowedError {
   fn into_response(self) -> tako_rs_core::types::Response {
-    tako_rs_core::responder::FrameworkGenerated::mark(match self {
-      Self::DeserializationError(e) => (
-        StatusCode::BAD_REQUEST,
-        format!("failed to deserialize query: {e}"),
-      )
-        .into_response(),
-    })
+    tako_rs_core::responder::FrameworkGenerated::mark(
+      (StatusCode::BAD_REQUEST, self.to_string()).into_response(),
+    )
   }
 }
 

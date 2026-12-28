@@ -82,20 +82,24 @@ pub enum CookieKeyExpansionError {
   DerivationFailed(String),
 }
 
+impl std::fmt::Display for CookieKeyExpansionError {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    match self {
+      Self::MissingConfig => {
+        f.write_str("Key expansion configuration not found in request extensions")
+      }
+      Self::DerivationFailed(error) => write!(f, "Key derivation failed: {error}"),
+    }
+  }
+}
+
+impl std::error::Error for CookieKeyExpansionError {}
+
 impl Responder for CookieKeyExpansionError {
   fn into_response(self) -> tako_rs_core::types::Response {
-    tako_rs_core::responder::FrameworkGenerated::mark(match self {
-      CookieKeyExpansionError::MissingConfig => (
-        StatusCode::INTERNAL_SERVER_ERROR,
-        "Key expansion configuration not found in request extensions",
-      )
-        .into_response(),
-      CookieKeyExpansionError::DerivationFailed(err) => (
-        StatusCode::INTERNAL_SERVER_ERROR,
-        format!("Key derivation failed: {err}"),
-      )
-        .into_response(),
-    })
+    tako_rs_core::responder::FrameworkGenerated::mark(
+      (StatusCode::INTERNAL_SERVER_ERROR, self.to_string()).into_response(),
+    )
   }
 }
 

@@ -78,7 +78,14 @@ impl std::fmt::Display for FormError {
   }
 }
 
-impl std::error::Error for FormError {}
+impl std::error::Error for FormError {
+  fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+    match self {
+      Self::BodyReadError(error) => Some(error),
+      _ => None,
+    }
+  }
+}
 
 impl Responder for FormError {
   /// # Examples

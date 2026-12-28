@@ -18,14 +18,22 @@ pub struct GraphQLProtocol(pub WebSocketProtocols);
 #[derive(Debug)]
 pub struct GraphQLProtocolRejection;
 
+impl GraphQLProtocolRejection {
+  const MESSAGE: &'static str = "Missing or invalid Sec-WebSocket-Protocol";
+}
+
+impl std::fmt::Display for GraphQLProtocolRejection {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    f.write_str(Self::MESSAGE)
+  }
+}
+
+impl std::error::Error for GraphQLProtocolRejection {}
+
 impl Responder for GraphQLProtocolRejection {
   fn into_response(self) -> Response {
     crate::responder::FrameworkGenerated::mark(
-      (
-        StatusCode::BAD_REQUEST,
-        "Missing or invalid Sec-WebSocket-Protocol",
-      )
-        .into_response(),
+      (StatusCode::BAD_REQUEST, Self::MESSAGE).into_response(),
     )
   }
 }

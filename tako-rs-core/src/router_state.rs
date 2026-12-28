@@ -221,11 +221,21 @@ impl<'a> crate::extractors::FromRequestParts<'a> for MatchedPath {
 #[derive(Debug)]
 pub struct MatchedPathMissing;
 
+impl MatchedPathMissing {
+  const MESSAGE: &'static str = "matched path is unavailable on this request";
+}
+
+impl std::fmt::Display for MatchedPathMissing {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    f.write_str(Self::MESSAGE)
+  }
+}
+
+impl std::error::Error for MatchedPathMissing {}
+
 impl crate::responder::Responder for MatchedPathMissing {
   fn into_response(self) -> crate::types::Response {
-    let mut res = crate::types::Response::new(crate::body::TakoBody::from(
-      "matched path is unavailable on this request",
-    ));
+    let mut res = crate::types::Response::new(crate::body::TakoBody::from(Self::MESSAGE));
     *res.status_mut() = http::StatusCode::INTERNAL_SERVER_ERROR;
     crate::responder::FrameworkGenerated::mark(res)
   }

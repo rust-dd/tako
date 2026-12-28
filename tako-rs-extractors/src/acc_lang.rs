@@ -35,21 +35,23 @@ pub enum AcceptLanguageError {
   ParseError(String),
 }
 
+impl std::fmt::Display for AcceptLanguageError {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    match self {
+      Self::MissingHeader => f.write_str("Missing Accept-Language header"),
+      Self::InvalidHeader => f.write_str("Invalid Accept-Language header"),
+      Self::ParseError(error) => write!(f, "Failed to parse Accept-Language header: {error}"),
+    }
+  }
+}
+
+impl std::error::Error for AcceptLanguageError {}
+
 impl Responder for AcceptLanguageError {
   fn into_response(self) -> tako_rs_core::types::Response {
-    tako_rs_core::responder::FrameworkGenerated::mark(match self {
-      AcceptLanguageError::MissingHeader => {
-        (StatusCode::BAD_REQUEST, "Missing Accept-Language header").into_response()
-      }
-      AcceptLanguageError::InvalidHeader => {
-        (StatusCode::BAD_REQUEST, "Invalid Accept-Language header").into_response()
-      }
-      AcceptLanguageError::ParseError(err) => (
-        StatusCode::BAD_REQUEST,
-        format!("Failed to parse Accept-Language header: {err}"),
-      )
-        .into_response(),
-    })
+    tako_rs_core::responder::FrameworkGenerated::mark(
+      (StatusCode::BAD_REQUEST, self.to_string()).into_response(),
+    )
   }
 }
 

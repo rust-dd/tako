@@ -47,14 +47,22 @@ pub struct ConnectInfo<T>(pub T);
 #[derive(Debug)]
 pub struct ConnectInfoMissing;
 
+impl ConnectInfoMissing {
+  const MESSAGE: &'static str = "connection info unavailable for this request";
+}
+
+impl std::fmt::Display for ConnectInfoMissing {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    f.write_str(Self::MESSAGE)
+  }
+}
+
+impl std::error::Error for ConnectInfoMissing {}
+
 impl Responder for ConnectInfoMissing {
   fn into_response(self) -> tako_rs_core::types::Response {
     tako_rs_core::responder::FrameworkGenerated::mark(
-      (
-        StatusCode::INTERNAL_SERVER_ERROR,
-        "connection info unavailable for this request",
-      )
-        .into_response(),
+      (StatusCode::INTERNAL_SERVER_ERROR, Self::MESSAGE).into_response(),
     )
   }
 }

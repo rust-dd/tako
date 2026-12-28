@@ -49,27 +49,39 @@ pub struct GraphQLOptions {
   pub multipart: MultipartOptions,
 }
 
+impl std::fmt::Display for GraphQLError {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    match self {
+      Self::BodyRead(error) => write!(f, "Failed to read body: {error}"),
+      Self::BodyTooLarge => f.write_str("GraphQL body exceeds the configured limit"),
+      Self::Refused(error) => error.fmt(f),
+      Self::Parse(error) => write!(f, "Invalid request: {error}"),
+      Self::UnsupportedMediaType(content_type) => {
+        write!(f, "Unsupported GraphQL content-type: {content_type}")
+      }
+    }
+  }
+}
+
+impl std::error::Error for GraphQLError {
+  fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+    match self {
+      Self::Refused(error) => Some(error),
+      _ => None,
+    }
+  }
+}
+
 impl Responder for GraphQLError {
   fn into_response(self) -> Response {
-    crate::responder::FrameworkGenerated::mark(match self {
-      GraphQLError::BodyRead(e) => {
-        (StatusCode::BAD_REQUEST, format!("Failed to read body: {e}")).into_response()
-      }
-      GraphQLError::BodyTooLarge => (
-        StatusCode::PAYLOAD_TOO_LARGE,
-        "GraphQL body exceeds the configured limit",
-      )
-        .into_response(),
-      GraphQLError::Refused(error) => error.into_response(),
-      GraphQLError::Parse(e) => {
-        (StatusCode::BAD_REQUEST, format!("Invalid request: {e}")).into_response()
-      }
-      GraphQLError::UnsupportedMediaType(ct) => (
-        StatusCode::UNSUPPORTED_MEDIA_TYPE,
-        format!("Unsupported GraphQL content-type: {ct}"),
-      )
-        .into_response(),
-    })
+    let message = self.to_string();
+    let status = match self {
+      Self::Refused(error) => return error.into_response(),
+      Self::BodyRead(_) | Self::Parse(_) => StatusCode::BAD_REQUEST,
+      Self::BodyTooLarge => StatusCode::PAYLOAD_TOO_LARGE,
+      Self::UnsupportedMediaType(_) => StatusCode::UNSUPPORTED_MEDIA_TYPE,
+    };
+    crate::responder::FrameworkGenerated::mark((status, message).into_response())
   }
 }
 

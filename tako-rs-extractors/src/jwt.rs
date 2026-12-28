@@ -79,28 +79,41 @@ pub enum JwtError {
   TokenNotYetValid,
 }
 
+impl JwtError {
+  fn message(&self) -> &'static str {
+    match self {
+      Self::MissingAuthHeader => "Missing Authorization header",
+      Self::InvalidAuthHeader => "Invalid Authorization header",
+      Self::InvalidBearerFormat => "Authorization header is not Bearer token",
+      Self::EmptyToken => "JWT token is empty",
+      Self::InvalidJwtFormat => "Invalid JWT token format",
+      Self::InvalidJwtHeader => "Invalid JWT header section",
+      Self::InvalidJwtClaims => "Invalid JWT claims section",
+      Self::InvalidJwtSignature => "Invalid JWT signature section",
+      Self::ClaimsDeserializationError(_) => "JWT claims deserialization failed",
+      Self::TokenExpired => "JWT token has expired",
+      Self::TokenNotYetValid => "JWT token is not yet valid",
+    }
+  }
+}
+
+impl std::fmt::Display for JwtError {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    f.write_str(self.message())?;
+    match self {
+      Self::ClaimsDeserializationError(reason) => write!(f, ": {reason}"),
+      _ => Ok(()),
+    }
+  }
+}
+
+impl std::error::Error for JwtError {}
+
 impl Responder for JwtError {
   fn into_response(self) -> tako_rs_core::types::Response {
-    let (status, message) = match self {
-      JwtError::MissingAuthHeader => (StatusCode::UNAUTHORIZED, "Missing Authorization header"),
-      JwtError::InvalidAuthHeader => (StatusCode::UNAUTHORIZED, "Invalid Authorization header"),
-      JwtError::InvalidBearerFormat => (
-        StatusCode::UNAUTHORIZED,
-        "Authorization header is not Bearer token",
-      ),
-      JwtError::EmptyToken => (StatusCode::UNAUTHORIZED, "JWT token is empty"),
-      JwtError::InvalidJwtFormat => (StatusCode::UNAUTHORIZED, "Invalid JWT token format"),
-      JwtError::InvalidJwtHeader => (StatusCode::UNAUTHORIZED, "Invalid JWT header section"),
-      JwtError::InvalidJwtClaims => (StatusCode::UNAUTHORIZED, "Invalid JWT claims section"),
-      JwtError::InvalidJwtSignature => (StatusCode::UNAUTHORIZED, "Invalid JWT signature section"),
-      JwtError::ClaimsDeserializationError(_) => (
-        StatusCode::UNAUTHORIZED,
-        "JWT claims deserialization failed",
-      ),
-      JwtError::TokenExpired => (StatusCode::UNAUTHORIZED, "JWT token has expired"),
-      JwtError::TokenNotYetValid => (StatusCode::UNAUTHORIZED, "JWT token is not yet valid"),
-    };
-    tako_rs_core::responder::FrameworkGenerated::mark((status, message).into_response())
+    tako_rs_core::responder::FrameworkGenerated::mark(
+      (StatusCode::UNAUTHORIZED, self.message()).into_response(),
+    )
   }
 }
 

@@ -77,6 +77,24 @@ pub enum ValidatedError<E> {
   Failed(String),
 }
 
+impl<E: std::fmt::Display> std::fmt::Display for ValidatedError<E> {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    match self {
+      Self::Inner(error) => error.fmt(f),
+      Self::Failed(detail) => write!(f, "validation failed: {detail}"),
+    }
+  }
+}
+
+impl<E: std::error::Error + 'static> std::error::Error for ValidatedError<E> {
+  fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+    match self {
+      Self::Inner(error) => Some(error),
+      Self::Failed(_) => None,
+    }
+  }
+}
+
 impl<E: Responder> Responder for ValidatedError<E> {
   fn into_response(self) -> tako_rs_core::types::Response {
     match self {

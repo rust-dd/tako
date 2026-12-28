@@ -86,6 +86,25 @@ impl GrpcError {
   }
 }
 
+impl std::fmt::Display for GrpcError {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    let (_, message) = self.status_parts();
+    match self {
+      Self::BodyReadError(reason) | Self::DecodeError(reason) => write!(f, "{message}: {reason}"),
+      _ => f.write_str(message),
+    }
+  }
+}
+
+impl std::error::Error for GrpcError {
+  fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+    match self {
+      Self::Refused(error) => Some(error),
+      _ => None,
+    }
+  }
+}
+
 impl From<BodyReadError> for GrpcError {
   fn from(error: BodyReadError) -> Self {
     match error {

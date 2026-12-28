@@ -8,14 +8,26 @@ pub enum CookieSignedError {
   MissingKey,
 }
 
+impl CookieSignedError {
+  fn message(&self) -> &'static str {
+    match self {
+      Self::MissingKey => "Signed cookie master key not found in request extensions",
+    }
+  }
+}
+
+impl std::fmt::Display for CookieSignedError {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    f.write_str(self.message())
+  }
+}
+
+impl std::error::Error for CookieSignedError {}
+
 impl Responder for CookieSignedError {
   fn into_response(self) -> tako_rs_core::types::Response {
-    tako_rs_core::responder::FrameworkGenerated::mark(match self {
-      CookieSignedError::MissingKey => (
-        StatusCode::INTERNAL_SERVER_ERROR,
-        "Signed cookie master key not found in request extensions",
-      )
-        .into_response(),
-    })
+    tako_rs_core::responder::FrameworkGenerated::mark(
+      (StatusCode::INTERNAL_SERVER_ERROR, self.message()).into_response(),
+    )
   }
 }
