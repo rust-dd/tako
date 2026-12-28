@@ -1,6 +1,6 @@
 ---
 title: API reference
-description: The in-source rustdoc is the canonical per-item API reference for tako. For the unreleased 3.0, build it from the v3 branch.
+description: Where to find the rustdoc of Tako 3.0, how to build it, and which crate holds what.
 category: reference
 since: 2.0.0
 status: stable
@@ -9,22 +9,16 @@ crate: tako-rs
 
 # API reference
 
-This site is the long-form *guide*. The canonical, per-item API reference is the
-in-source rustdoc. Every public type, trait, function, and feature flag is
-documented there, generated directly from the source, so it never drifts from
-the code.
-
-When this site and the rustdoc disagree about a single API, **the rustdoc
-wins**. This site wins for intent, recommended patterns, and how the pieces fit
-together.
+The rustdoc describes every public type, trait and function. Where it and this
+site disagree about one of them, the rustdoc is right.
 
 ## Building the 3.0 docs
 
 Tako 3.0 is not on crates.io yet, so [docs.rs/tako-rs](https://docs.rs/tako-rs)
-still shows the 2.8 API. Build the rustdoc from a checkout of the `v3` branch:
+still shows the 2.8 API. Build the rustdoc from a checkout:
 
 ```bash
-git clone --branch v3 https://github.com/rust-dd/tako
+git clone https://github.com/rust-dd/tako
 cd tako
 cargo doc -p tako-rs --no-deps --open
 ```
@@ -36,9 +30,8 @@ for the full flag list.
 
 ## Crates
 
-Application code depends only on the umbrella crate and reaches everything
-through the `tako::*` path, so its docs are the entry point. The sub-crates are
-implementation detail; you rarely name them.
+Applications depend on `tako-rs` alone and import from `tako::*`, for example
+`tako::router::Router`. The other crates are published because it needs them.
 
 | Crate | Owns |
 |---|---|
@@ -49,12 +42,3 @@ implementation detail; you rarely name them.
 | `tako-rs-proto` | Runtime-independent protocol engines, with no I/O |
 | `tako-rs-plugins` | Bundled middleware and plugins |
 | `tako-rs-macros` | The `#[tako::route]` / `#[tako::get]` attribute family |
-
-`tako-rs-streams` and `tako-rs-server-pt` are gone in 3.0: their code lives in
-`tako-rs-core` and `tako-rs-server`.
-
-<Callout type="info">
-Import from the umbrella (`tako::router::Router`), not the sub-crate
-(`tako_rs_core::...`). The [3.0 migration guide](/docs/v3/reference/migration-3-0)
-lists what moved.
-</Callout>

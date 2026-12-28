@@ -1,6 +1,6 @@
 ---
 title: Request metadata extractors
-description: Read URL, path, header, and connection metadata — Query, Path, Params, HeaderMap, Accept, AcceptLanguage, Range, and IpAddr.
+description: Read the query, path, host, headers, client address and connection of a request in a handler.
 category: extractor
 since: 2.0.0
 status: stable
@@ -9,16 +9,15 @@ crate: tako-rs-extractors
 
 # Request metadata extractors
 
-These extractors read the URL, path captures, headers, and connection
-info — never the body. They implement
-[`FromRequestParts`](https://docs.rs/tako-rs/latest/tako/extractors/trait.FromRequestParts.html),
-so any number of them can be combined in one handler, and they run before
-a [body extractor](/docs/v3/extractors/body).
+These extractors read the URL, the headers and the connection, never the body. A
+handler can take several of them, in any order, ahead of a
+[body extractor](/docs/v3/extractors/body). Unless a section says otherwise, a value
+that is missing or does not parse is answered with `400`.
 
 ## `Query<T>`
 
-Deserializes the URL query string into `T` (any `serde::Deserialize`).
-Optional fields map naturally to `Option<_>`.
+Deserializes the URL query string into `T` (any `serde::Deserialize`). A parameter
+that may be missing is an `Option<_>`.
 
 ```rust
 use serde::Deserialize;
@@ -37,45 +36,54 @@ async fn search(Query(query): Query<SearchQuery>) -> String {
 }
 ```
 
-`QueryError` distinguishes `MissingQueryString` and `DeserializationError`. A request without a query string reads as an empty
-one, so a struct whose fields are all `Option` still extracts;
-`MissingQueryString` is returned when it needs a field. For query strings with repeated keys (`?tag=a&tag=b`)
-reach for `QueryMulti<T>`.
+A request without a query string reads as an empty one, so a struct whose fields are
+all `Option` still extracts. If the struct needs a field, the error is
+`QueryError::MissingQueryString`; every other failure is a `DeserializationError`,
+such as a key that comes twice.
+
+## `QueryMulti<T>`
+
+Like `Query<T>`, but a key that is repeated fills a list, as in `?tag=a&tag=b`:
+
+```rust
+use serde::Deserialize;
+use tako::extractors::query_multi::QueryMulti;
+
+#[derive(Deserialize)]
+struct Filter {
+  #[serde(default)]
+  tag: Vec<String>,
+  page: Option<u32>,
+}
+
+async fn filter(QueryMulti(filter): QueryMulti<Filter>) -> String {
+  format!("{} tags, page {}", filter.tag.len(), filter.page.unwrap_or(1))
+}
+```
+
+Without `#[serde(default)]`, a query that has no `tag` at all fails.
 
 `?q=` is an empty value and not a missing one: both extractors give `Some("")`
 for an `Option<String>`. For an `Option` of a number or `bool`, `QueryMulti`
 gives `None` and `Query` fails with `400`.
 
-`QueryMultiOptions::csv_key("tag")` in the request extensions also splits
+`QueryMultiOptions::default().csv_key("tag")` in the request extensions also splits
 comma-separated values for that decoded key. Form decoding happens first:
 `+` and `%20` become spaces, `%2B` stays a literal plus, and `%2C` becomes a
 comma separator. Repeated and encoded keys combine in their original order;
 keys without CSV configuration keep commas inside their values.
 
-## `Host` and tenant subdomains
-
-`uri_parts::Host` resolves the `Host` header or the URI authority used by
-HTTP/2 and HTTP/3. It rejects missing or malformed authorities, user information,
-multiple Host values, and contradictory Host/authority pairs. Host names compare
-case-insensitively; the URI scheme supplies the default HTTP or HTTPS port.
-
-Forwarding headers take precedence only when the direct peer's IP appears in
-`UriPartsConfig::trusted_proxies`. The first `Forwarded` entry's `host` value,
-then the first `X-Forwarded-Host` value, can override a valid direct authority;
-forwarding does not bypass conflicting direct Host/authority checks. Configure
-trusted proxies through request extensions or router state.
-
-`TenantMiddleware::from_subdomain()` uses this same resolver and lowercases
-the first DNS label. IP literals and single-label hosts have no tenant;
-`.require(true)` rejects them with 400. Existing deployments that intentionally
-use a forwarded tenant name must configure their trusted proxy IPs explicitly.
-
 ## `Path<T>`
 
-Typed route path parameters (axum parity). `T` may be a single primitive
-(`Path<u64>`), a tuple (`Path<(u64, String)>`), a `Vec<_>` for repeated
-captures, an `Option<_>` (`None` when nothing matched), or a struct
-deriving `serde::Deserialize`.
+The parameters of the [route's path](/docs/v3/routing#dynamic-path-parameters). `T` is
+one of these:
+
+- a single value, such as `Path<u64>` or an enum without fields, on a route with
+  exactly one parameter
+- a tuple, such as `Path<(u64, String)>`, with one element per parameter, in the order
+  of the path
+- a struct that derives `serde::Deserialize`, with the names of the parameters as fields
+- a `HashMap<String, String>`, or a `Vec<_>` of the values
 
 ```rust
 use serde::Deserialize;
@@ -88,18 +96,27 @@ struct UserPath { id: u64 }
 async fn show_user(Path(p): Path<UserPath>) -> impl Responder {
   format!("user_id={}", p.id)
 }
+
+async fn show_post(Path((user, post)): Path<(u64, u64)>) -> String {
+  format!("user={user} post={post}")
+}
 ```
 
-The route must declare the matching capture, e.g.
-`router.route(Method::GET, "/users/{id}", show_user)` — see
-[Routing](/docs/v3/routing). For the verbatim request path (no captures, no
-decoding) use `RawPath`.
+A `bool` takes `true`, `false`, `1` and `0`.
+
+<Callout type="warn">
+Values are not percent-decoded. For `/users/a%20b`, a `Path<String>` holds `a%20b`.
+Decode text that can contain spaces or non-ASCII characters yourself, for example
+with the `percent-encoding` crate.
+</Callout>
+
+On a route without parameters, a `Path<Option<_>>` is `None`, so one handler can serve
+`/items` and `/items/{id}`. A type that needs a parameter fails there with `500`.
 
 ## `Params<T>`
 
-The dynamic path-params extractor. Like `Path<T>`, it deserializes the
-captured segments into `T`, and it is the form the `#[tako::route]` macro
-family materializes for `{name}` slots.
+The same extractor as `Path<T>`, under another name: it takes the same types and has
+the same error, `ParamsError`.
 
 ```rust
 use serde::Deserialize;
@@ -121,14 +138,73 @@ async fn list_posts(
 }
 ```
 
-`ParamsError` is either `MissingPathParams` (an internal routing error) or
-`DeserializationError`.
+`ParamsError` is `DeserializationError`, answered with `400`, or `MissingPathParams`,
+answered with `500`, when the route has no parameters and `T` needs one.
+
+## The URI
+
+| Extractor | Gives |
+| --- | --- |
+| `path::RawPath` | The path of the request, not decoded |
+| `uri_parts::OriginalUri` | The URI as it reached the router, before a middleware changed it |
+| `matched_path::MatchedPath` | The template of the matched route, such as `/users/{id}`. It suits metrics and logs, where the path itself would make one entry per user. A fallback handler has none, and gets a `500` |
+
+```rust
+use tako::extractors::matched_path::MatchedPath;
+use tako::extractors::path::RawPath;
+use tako::extractors::uri_parts::OriginalUri;
+
+async fn show(
+  RawPath(path): RawPath,
+  OriginalUri(uri): OriginalUri,
+  route: MatchedPath,
+) -> String {
+  format!("{path} of {uri} is served by {}", route.as_str())
+}
+```
+
+## `Host` and tenant subdomains
+
+`uri_parts::Host` resolves the `Host` header or the URI authority used by
+HTTP/2 and HTTP/3. It rejects missing or malformed authorities, user information,
+multiple Host values, and contradictory Host/authority pairs. Host names compare
+case-insensitively; the URI scheme supplies the default HTTP or HTTPS port.
+
+Forwarding headers take precedence only when the direct peer's IP appears in
+`UriPartsConfig::trusted_proxies`. The first `Forwarded` entry's `host` value,
+then the first `X-Forwarded-Host` value, can override a valid direct authority;
+forwarding does not bypass conflicting direct Host/authority checks. The
+configuration comes from the request extensions or the router's state:
+
+```rust
+use tako::extractors::uri_parts::{Host, Scheme, UriPartsConfig};
+use tako::router::Router;
+
+async fn canonical(Scheme(scheme): Scheme, Host(host): Host) -> String {
+  format!("{scheme}://{host}/")
+}
+
+fn app() -> Router {
+  let mut router = Router::new();
+  let proxy = "10.0.0.7".parse().expect("an IP address");
+  router.with_state(UriPartsConfig::default().with_trusted_proxy(proxy));
+  router.get("/", canonical);
+  router
+}
+```
+
+`uri_parts::Scheme` is the `X-Forwarded-Proto` of a trusted proxy, else the scheme of
+the URI, else `https` on a TLS connection and `http` on others. It does not read
+`Forwarded: proto=`.
+
+`TenantMiddleware::from_subdomain()` uses the same resolver as `Host` and lowercases
+the first DNS label. IP literals and single-label hosts have no tenant;
+`.require(true)` rejects them with 400. Behind a proxy that puts the tenant's name into
+a forwarding header, the proxy has to be in `trusted_proxies`.
 
 ## `HeaderMap`
 
-Gives a handler the full request header set. `HeaderMap(pub http::HeaderMap)`
-is owned, so you read values without lifetime juggling. Its error type is
-`Infallible`.
+All request headers, as an owned copy. It never fails.
 
 ```rust
 use tako::extractors::header_map::HeaderMap;
@@ -140,17 +216,38 @@ async fn inspect(HeaderMap(headers): HeaderMap) {
 }
 ```
 
-For a single strongly-typed header, the `typed-header` feature adds
-`TypedHeader<H>`.
-
 <RustExample path="examples/json-header-map/src/main.rs" />
+
+## `TypedHeader<H>`
+
+<Callout type="info">Requires the `typed-header` feature, and the `headers` crate among
+your dependencies.</Callout>
+
+One header, parsed into a type of the `headers` crate:
+
+```rust
+use headers::UserAgent;
+use tako::extractors::typed_header::TypedHeader;
+
+async fn agent(TypedHeader(agent): TypedHeader<UserAgent>) -> String {
+  format!("you are {agent}")
+}
+```
 
 ## `Accept`
 
-Parses the `Accept` header into a preference-sorted media-type list and
-exposes content-negotiation helpers: `prefers(mt)`, `accepts(mt)`,
-`preferred()`, and `types()`. Wildcards (`*/*`, `image/*`) are matched
-correctly — `image/*` matches `image/png` but not `imagezzz`.
+The media types of the `Accept` header, best first. It never fails: a request without
+the header accepts `*/*`.
+
+| Method | Answers |
+| --- | --- |
+| `prefers(mt)` | Whether no other type has a higher quality than `mt` |
+| `accepts(mt)` | Whether the client takes `mt` at all |
+| `preferred()` | The first entry |
+| `types()` | All entries, without those of quality 0 |
+
+`image/*` matches `image/png` but not `imagezzz`, and an exact entry counts more than
+a wildcard, so `text/html;q=0, */*` does not accept `text/html`.
 
 ```rust
 use tako::extractors::accept::Accept;
@@ -167,38 +264,43 @@ async fn negotiate(accept: Accept) -> impl Responder {
 
 ## `AcceptLanguage`
 
-Parses `Accept-Language` into a `Vec<LanguagePreference>` (each a
-`language` tag plus a `quality` from 0.0 to 1.0), sorted by quality per
-RFC 7231.
+Parses `Accept-Language` into a `Vec<LanguagePreference>`, best first. Each has a
+`language` tag and a `quality` from 0.0 to 1.0.
 
 ```rust
 use tako::extractors::acc_lang::AcceptLanguage;
 
 async fn localize(langs: AcceptLanguage) -> String {
-  match langs.languages.first() {
+  match langs.preferred() {
     Some(top) => format!("preferred language: {}", top.language),
     None => "no preference".to_string(),
   }
 }
 ```
 
-`AcceptLanguageError` distinguishes `MissingHeader`, `InvalidHeader`, and
-`ParseError`.
+A request without the header is rejected with `400`, as is one with a quality that is
+not a number from 0 to 1. `accepts("en")` compares the whole tag, so it is false for a
+client that sends only `en-US`, and true for `en;q=0`.
 
 ## `Range`
 
-Parses an RFC 9110 `bytes=` Range header into `Range { specs: Vec<RangeSpec> }`.
-Each `RangeSpec` is one of `Inclusive { start, end }`, `From { start }`, or
-`Suffix { length }`, and `RangeSpec::resolve(total_size)` turns a spec into
-a concrete inclusive `[start, end]` (or `None` when unsatisfiable).
-Multi-range requests populate the full `specs` list; single-range
-responders can take the first entry.
+The byte ranges of a `Range` header (RFC 9110). The extractor is `Option<Range>`:
+`None` when the header is missing. A header that is not `bytes=…`, that does not parse
+or that has more than 100 ranges is answered with `416`.
+
+Each entry of `specs` is `Inclusive { start, end }`, `From { start }` or
+`Suffix { length }`. `resolve(total_size)` turns it into the first and the last byte,
+or `None` when the range lies behind the end. `single()` gives the first entry, for a
+handler that serves one range at a time.
 
 ```rust
 use tako::extractors::range::Range;
 
-async fn serve_partial(range: Range) -> String {
-  match range.specs.first().and_then(|s| s.resolve(10_000)) {
+async fn serve_partial(range: Option<Range>) -> String {
+  let Some(range) = range else {
+    return "serving everything".to_string();
+  };
+  match range.single().and_then(|spec| spec.resolve(10_000)) {
     Some((start, end)) => format!("serving bytes {start}-{end}"),
     None => "range not satisfiable".to_string(),
   }
@@ -207,10 +309,9 @@ async fn serve_partial(range: Range) -> String {
 
 ## `IpAddr`
 
-Extracts the client IP. **By default it returns the transport-level peer
-IP** and ignores forwarded headers (`X-Forwarded-For`, `X-Real-IP`,
-`Forwarded`, …), because any direct client can forge them. It exposes
-inspection helpers like `is_private()`, `is_loopback()`, `is_ipv4()`.
+The client's IP address. By default this is the peer of the connection. Headers such
+as `X-Forwarded-For` are ignored, because any client can send them. Helpers include
+`is_private()` (loopback counts as private), `is_loopback()` and `is_ipv4()`.
 
 ```rust
 use tako::extractors::ipaddr::IpAddr;
@@ -224,21 +325,85 @@ async fn whoami(ip: IpAddr) -> String {
 }
 ```
 
-To honor forwarded headers behind a known proxy, store an `IpAddrConfig`
-with `trusted_proxies` listing your load-balancer fleet in the router's
-state with `Router::with_state`. Only when the direct peer is in that
-list are headers consulted, in priority order (`Forwarded`,
-`X-Forwarded-For`, `X-Real-IP`, `X-Client-IP`, `CF-Connecting-IP`,
-`True-Client-IP`).
+Behind a proxy, name the proxies that you trust in the router's state:
+
+```rust
+use tako::extractors::ipaddr::IpAddrConfig;
+use tako::router::Router;
+
+fn behind_a_proxy(router: &mut Router) {
+  let balancer = "203.0.113.10".parse().expect("an IP address");
+  let internal = "10.0.0.0/8".parse().expect("a network");
+  router.with_state(IpAddrConfig::new().trust(balancer).trust_network(internal));
+}
+```
+
+Headers are read only when the direct peer is one of them, and the first of these that
+is present decides: `Forwarded`, `X-Forwarded-For`, `X-Real-IP`, `X-Client-IP`,
+`CF-Connecting-IP`, `True-Client-IP`. The first two list every hop. There, the address
+is the last hop that is not a trusted proxy itself. If all hops are trusted, or a hop
+does not parse before one is found, it is the address of the peer.
+
+A connection without an IP address, as on a Unix socket, is rejected with `400`.
 
 A listener on `[::]` also takes IPv4 clients on Linux and macOS. They have their
 IPv4 address here, in `ConnInfo`, in the forwarded headers' entries and in
 `IpFilter`, so `10.0.0.0/8` matches them and `::/0` does not. On Windows such a
 listener takes IPv6 clients only; add a second one on `0.0.0.0`.
 
+## `ConnectInfo<T>`
+
+The connection itself, without looking at any header. `T` is `SocketAddr`, `PeerAddr`
+(an IP address or a Unix socket) or `ConnInfo`, which also has the transport and, on
+TLS connections, the protocol version, ALPN and SNI:
+
+```rust
+use tako::conn_info::ConnInfo;
+use tako::extractors::connect_info::ConnectInfo;
+
+async fn connection(ConnectInfo(conn): ConnectInfo<ConnInfo>) -> String {
+  let version = conn.tls.and_then(|tls| tls.version).unwrap_or("no TLS");
+  format!("{} over {version}", conn.peer)
+}
+```
+
+`ConnectInfo<SocketAddr>` on a Unix socket is answered with `500`.
+
+## `Extension<T>`
+
+A clone of a value that a middleware put into the request's extensions:
+
+```rust
+use tako::extractors::extension::Extension;
+use tako::middleware::Next;
+use tako::router::Router;
+use tako::types::{Request, Response};
+
+#[derive(Clone)]
+struct UserId(u64);
+
+async fn login(mut request: Request, next: Next) -> Response {
+  request.extensions_mut().insert(UserId(7));
+  next.run(request).await
+}
+
+async fn me(Extension(UserId(id)): Extension<UserId>) -> String {
+  format!("user {id}")
+}
+
+fn app() -> Router {
+  let mut router = Router::new();
+  router.get("/me", me).middleware(login);
+  router
+}
+```
+
+If no middleware put one there, the answer is a `500` that names the type, without its
+module. For values that are the same for every request, use
+[`State<T>`](/docs/v3/state).
+
 ## Related
 
-- Route capture syntax (`{name}`, `{*rest}`, typed `{name: T}`) —
-  [Routing](/docs/v3/routing).
-- Body inputs — [body extractors](/docs/v3/extractors/body).
-- Authorization headers and tokens — [auth extractors](/docs/v3/extractors/auth).
+- [Routing](/docs/v3/routing): the syntax of paths and typed parameters.
+- [Body extractors](/docs/v3/extractors/body): JSON, forms and uploads.
+- [Auth extractors](/docs/v3/extractors/auth): the `Authorization` header.

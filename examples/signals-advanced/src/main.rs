@@ -15,6 +15,7 @@ use tako::signals::SignalPayload;
 use tako::signals::app_signals;
 use tako::signals::ids;
 use tako::types::BuildHasher;
+use tokio::sync::broadcast::error::RecvError;
 use tokio::time::Duration;
 use tokio::time::sleep;
 
@@ -146,7 +147,15 @@ fn init_app_signals() {
   // Prefix subscription for all request.* signals
   let mut prefix_rx = arbiter.subscribe_prefix("request.");
   tokio::spawn(async move {
-    while let Ok(signal) = prefix_rx.recv().await {
+    loop {
+      let signal = match prefix_rx.recv().await {
+        Ok(signal) => signal,
+        Err(RecvError::Lagged(missed)) => {
+          println!("[advanced] missed {missed} signals");
+          continue;
+        }
+        Err(RecvError::Closed) => break,
+      };
       println!("[advanced][prefix] {} {:?}", signal.id, signal.metadata);
     }
   });

@@ -1,6 +1,6 @@
 ---
 title: Traffic
-description: Rate limiting, CORS, response compression, ETags, idempotency-key de-duplication, and Alt-Svc advertisement for Tako.
+description: Rate limiting, CORS, compression, ETags, idempotency keys, timeouts, circuit breakers, tenants and Alt-Svc.
 category: middleware
 crate: tako-rs-plugins
 since: 2.0.0
@@ -10,65 +10,81 @@ features: [plugins]
 
 # Traffic
 
-The traffic-shaping entries — rate limiter, CORS, compression, and idempotency
-— implement `TakoPlugin` and are
-registered with `Router::plugin` (global) or `Route::plugin` (per-route)
-to install their middleware. Idempotency can also be registered with
-`route.wrap(..)` for explicit ordering after authentication. All four require
-the `plugins` feature; compression's zstd path additionally needs `zstd`. The
-[`ETag`](#etag) and [`AltSvc`](#alt-svc) middleware need no feature.
+The rate limiter, CORS, compression and idempotency are [plugins](/docs/v3/plugins).
+Register them with `Router::plugin` or `Route::plugin`. They need the `plugins` feature,
+and zstd compression needs `zstd` too:
 
 ```toml
 [dependencies]
-tako-rs = { git = "https://github.com/rust-dd/tako", branch = "v3", features = ["plugins"] }
+tako-rs = { git = "https://github.com/rust-dd/tako", branch = "main", features = ["plugins"] }
 ```
 
-Each plugin implements `TakoPlugin<M>` for both router modes, so it also works
-on a [local router](/docs/v3/local-router).
+`ETag`, `Timeout`, `CircuitBreaker`, `TenantMiddleware` and `AltSvc` are middleware. They
+need no feature and are registered with `wrap`. All of them work on a
+[local router](/docs/v3/local-router) too.
 
 ## Rate limiter
 
-`plugins::rate_limiter::RateLimiterBuilder` builds a token-bucket (default) or
-GCRA limiter. The default key is the peer IP; `key_fn` composes per-route,
-per-tenant, or per-user buckets. It emits the IETF `RateLimit-Limit`,
-`RateLimit-Remaining`, `RateLimit-Reset`, and `Retry-After` headers.
+`plugins::rate_limiter::RateLimiterBuilder` builds a token-bucket or GCRA limiter:
 
 ```rust
 use tako::plugins::rate_limiter::{Algorithm, RateLimiterBuilder, UnkeyedBehavior};
 
 let limiter = RateLimiterBuilder::new()
   .requests_per_second(100)
-  .algorithm(Algorithm::TokenBucket)    // or Algorithm::Gcra
-  .on_unkeyed(UnkeyedBehavior::Reject)  // requests with no discoverable IP (or Allow)
+  .algorithm(Algorithm::TokenBucket)    // default; or Algorithm::Gcra
+  .on_unkeyed(UnkeyedBehavior::Reject)  // default: Allow
   .build();
 
 router.plugin(limiter);
 ```
 
-`requests_per_second(n)` and `requests_per_minute(n)` are shorthands over the
-lower-level `max_requests` / `refill_rate` / `refill_interval_ms` knobs.
+| Setting | Default | |
+|---|---|---|
+| `max_requests` | 60 | The burst: how many requests a full bucket holds |
+| `refill_rate`, `refill_interval_ms` | 60 per 1,000 ms | How many come back in each interval |
+| `requests_per_second(n)`, `requests_per_minute(n)` | | Set all three: a burst of `n`, and `n` back in that time |
+| `key_fn` | the address of the peer | Names the bucket of a request |
+| `client_ip` | `false` | Uses the client's address behind trusted proxies |
+| `ipv6_prefix` | 128 | Puts IPv6 clients of one prefix into one bucket, for example 64 |
+| `on_unkeyed` | `Allow` | What happens to a request without a key |
+| `status` | `429` | The status of a refusal |
+
+Responses carry `RateLimit-Limit`, `RateLimit-Remaining` and `RateLimit-Reset`, and refusals
+`Retry-After` as well. If two limiters handle a request, the headers are those of the inner
+one.
 
 <Callout type="warn">
-  `build()` panics on a zero `max_requests`, `refill_rate`, or
-  `refill_interval_ms` — a zero rate or cap would silently deny every request
-  or poison the GCRA arithmetic, so it is rejected at startup. For a hard
-  throttle use a deliberately tiny rate with a long interval.
+  The default key is the address of the connection. Behind a load balancer that is the
+  balancer, so all clients share one bucket. Set `.client_ip(true)` and name the trusted
+  proxies in an [`IpAddrConfig`](/docs/v3/extractors/request-meta#ipaddr). Without trusted
+  proxies the forwarded headers are ignored.
 </Callout>
+
+`key_fn` returns an `Option<String>`, for example the user that an auth middleware found. A
+value that the client chooses freely, such as a header nobody checked, gives it a new bucket
+whenever it wants one. `None` follows `on_unkeyed`.
+
+The buckets are in memory, and clones of one plugin share them. `.store(store)` uses a
+`RateLimitStore` shared by several instances. The store then owns the quota, and the rates
+and the algorithm of the builder do not apply. A store that fails gives `503`.
+
+`build()` panics if `max_requests` or `refill_rate` is zero, because such a limiter would
+refuse everything. An interval of zero counts as 1 ms.
 
 ## CORS
 
-`plugins::cors::CorsBuilder` handles preflight `OPTIONS` requests, validates
-origins, and adds the CORS response headers. Apply it router-wide or to a
-specific route for a tighter policy.
+`plugins::cors::CorsBuilder` answers preflight requests and adds the CORS headers:
 
 ```rust
-use http::Method;
+use tako::Method;
+use tako::header::CONTENT_TYPE;
 use tako::plugins::cors::CorsBuilder;
 
 let cors = CorsBuilder::new()
   .allow_origin("https://app.example.com")
   .allow_methods(&[Method::GET, Method::POST, Method::PUT])
-  .allow_headers(&[http::header::CONTENT_TYPE])
+  .allow_headers(&[CONTENT_TYPE])
   .allow_credentials(true)
   .max_age_secs(86_400)
   .build();
@@ -79,13 +95,32 @@ router.plugin(cors);
 An allowed origin gets `Access-Control-Allow-Origin` and, when configured,
 `Access-Control-Allow-Credentials` on every response. The allowed methods, the
 allowed headers and `Access-Control-Max-Age` are only sent in answer to a
-preflight, because browsers read them nowhere else.
+preflight, because browsers read them nowhere else. A preflight is answered with `204`.
+Unless every origin is allowed, all responses carry `Vary: Origin`, so a shared cache does
+not give one origin's response to another.
 
 `allow_origin` takes a scheme, a host and a port when it is not the default one.
 Without any origin or matcher, every origin is allowed. `allow_origin_suffix("example.com")`
-allows that host and every one below it, `allow_origin_predicate(closure)` decides
-per request, and `allow_private_network(true)` opts into the Private Network
-Access preflight.
+allows that host and every one below it, on any scheme and port,
+`allow_origin_predicate(closure)` decides by the `Origin` header, and
+`allow_private_network(true)` opts into the Private Network Access preflight.
+
+Without `allow_methods`, the answer lists GET, POST, PUT, PATCH, DELETE and OPTIONS. Without
+`allow_headers` it allows every header, with credentials by repeating those the browser asked
+for. `max_age_secs` is one hour by default.
+
+<Callout type="warn">
+  CORS tells browsers which pages may read a response. It does not keep anybody out: a
+  request from another origin still reaches the handler, and its response just lacks the
+  headers.
+</Callout>
+
+- A plugin of the router runs inside the router's own middleware, so an auth middleware
+  registered with `router.wrap(..)` refuses the preflight before CORS sees it. See
+  [Ordering](/docs/v3/middleware#ordering).
+- A plugin of a route sees only the requests of that route, and a preflight is an `OPTIONS`
+  request. Without an `OPTIONS` route on the same path that has the plugin too, the preflight
+  gets `405`.
 
 `build()` panics on a configuration that cannot work, such as credentials for
 every origin, `*` or a URL with a path as an origin. `try_build()` returns the
@@ -93,39 +128,56 @@ every origin, `*` or a URL with a path as an origin. `try_build()` returns the
 
 ## Compression
 
-`plugins::compression::CompressionBuilder` negotiates response compression from
-the client `Accept-Encoding` header. gzip, brotli, and deflate are available by
-default; zstd requires the `zstd` feature. Compression is applied selectively
-by content type, response size, and status. The plugin registers a
-[hook](/docs/v3/middleware#hooks), so a response it does not compress costs no
-allocation. A body in memory is compressed on the spot if it is smaller than
-`Config::blocking_threshold` (64 KiB) and on a blocking worker otherwise.
+`plugins::compression::CompressionBuilder` compresses responses with a coding from the
+client's `Accept-Encoding`:
 
 ```rust
 use tako::plugins::compression::CompressionBuilder;
 
 let compression = CompressionBuilder::new()
-  .enable_gzip(true)
-  .enable_brotli(true)
-  .enable_deflate(true)
-  .enable_stream(true)        // compress streaming bodies
-  .min_size(1024)             // skip bodies smaller than this
-  .brotli_level(9)
+  .enable_stream(true)        // default: false
+  .min_size(1024)             // default: smaller bodies are not compressed
+  .brotli_level(5)
   .build();
 
 router.plugin(compression);
 ```
 
-Per-algorithm levels are set with `gzip_level`, `brotli_level`,
-`deflate_level`, and `zstd_level`; gzip defaults to 1, Brotli to 3, DEFLATE to 5
-and zstd to 3. The highest `Accept-Encoding` q-value wins; equal ones prefer
+| Coding | On by default | Level | Highest level |
+|---|---|---|---|
+| gzip | yes | 1 | 9 |
+| Brotli | yes | 3 | 11 |
+| DEFLATE | yes | 5 | 9 |
+| zstd, feature `zstd` | no | 3 | 22 |
+
+Switch them with `enable_gzip`, `enable_brotli`, `enable_deflate` and `enable_zstd`, and set
+the levels with `gzip_level` and so on. The two methods for zstd exist only with the `zstd`
+feature. The highest `Accept-Encoding` q-value wins; equal ones prefer
 gzip, then Brotli, DEFLATE and zstd, since gzip is the cheapest to produce per
-request. Precompressed `.br` sidecars served by `ServeDir` are not affected. `content_types(policy)` controls which MIME
-types are compressed, and `protect_sensitive(true)` skips compression on
-responses that could be vulnerable to compression side-channels. To keep one
-response as it is, send it with `Cache-Control: no-transform`. A compressed
-response with a strong `ETag` gets the weak form of it, since a strong one names
-the exact bytes.
+request.
+
+A response is compressed if its status is `2xx` other than `204`, `205` and `206`, and its
+`Content-Type` is `text/*` or contains `json`, `javascript` or `xml`. `content_types(policy)`
+changes the types. These stay as they are:
+
+- responses with `Set-Cookie`, and those to requests with `Authorization`,
+  `Proxy-Authorization` or `Cookie`. Attackers can guess secrets from the size of a
+  compressed response that also has text of theirs (BREACH).
+- responses with `Content-Encoding`, such as the precompressed files of `ServeDir`, with
+  `Content-Range`, or with `Cache-Control: no-transform`
+
+<Callout type="info">
+  An API whose clients log in with a cookie or a token therefore gets no compression from this
+  plugin. `protect_sensitive(false)` switches the rule off, for an application that has another
+  protection.
+</Callout>
+
+A compressed response gets `Vary: Accept-Encoding`, and a strong `ETag` becomes the weak form
+of it, since a strong one names the exact bytes.
+
+The plugin is a [hook](/docs/v3/middleware#hooks), so a response it does not compress costs
+no allocation. A body in memory is compressed on the spot if it is smaller than
+`blocking_threshold` (64 KiB) and on a blocking worker otherwise.
 
 Each thread that compresses keeps the state of its encoders for the next
 response: 64 KiB for gzip and DEFLATE at level 1, about 370 KiB for each of the
@@ -133,22 +185,20 @@ two at any other level, and for zstd up to 1.3 MiB at level 3 and never more
 than 4 MiB.
 
 With `enable_stream(true)`, event streams, bodies that are not in memory and
-those from `Config::blocking_threshold` on are compressed while they are sent.
+those from `blocking_threshold` on are compressed while they are sent.
 What is ready at once is compressed together, up to 64 KiB, and goes out as soon
-as the body has nothing more ready, so an event never waits for the next one. Each open response has an encoder of its own:
+as the body has nothing more ready, so an event never waits for the next one. Each
+open response has an encoder of its own:
 
 | | Event stream | Other body |
 | --- | --- | --- |
 | gzip or DEFLATE at level 1 | up to 100 KiB | up to 100 KiB |
 | gzip or DEFLATE at other levels | 370 KiB | 370 KiB |
-| Brotli at level 3 | 540 KiB | up to 2.7 MiB |
+| Brotli at level 3 | up to 800 KiB | up to 2.7 MiB |
 | zstd at level 3 | 590 KiB | up to 3.6 MiB |
 
-<Callout type="warn">
-  `enable_zstd(true)` only has an effect when the crate is built with the
-  `zstd` feature; without it the zstd path is compiled out. See the
-  [feature reference](/docs/v3/reference/features).
-</Callout>
+Without `enable_stream(true)`, event streams and bodies of unknown length are sent as they
+are.
 
 ## ETag
 
@@ -169,27 +219,18 @@ is and gets no tag. Trailers stay with their body.
 
 ## Idempotency
 
-`plugins::idempotency::IdempotencyBuilder` implements server-side idempotency
-for configured methods (default `POST`), keyed by a caller-supplied header
-(default `Idempotency-Key`) and a trusted authenticated identity. Retries for
-the same identity replay a cached response within the TTL; other principals
-and tenants have independent operations, even when their keys match.
+`plugins::idempotency::IdempotencyBuilder` runs a request with an `Idempotency-Key` header
+once. A retry with the same key gets the stored response, and the handler does not run again.
+It covers `POST` by default. `methods(..)` and `header(..)` change the methods and the name of
+the header. A request without the header passes as if the plugin were not there.
 
-<Callout type="warn">
-  A keyed request now requires an `IdempotencyIdentity` extension by default.
-  Missing or empty identities return `401 Unauthorized` before the cache or
-  handler runs. The plugin does not infer identity from credentials, cookies,
-  or tenant headers. Existing public endpoints must explicitly opt into
-  `anonymous()`; authenticated endpoints must supply trusted identity.
-</Callout>
+A key belongs to an identity, so two users who send the same key do not see each other's
+responses. After an auth middleware has verified the credentials and authorized the
+operation, it inserts `IdempotencyIdentity::new(user_id).tenant(tenant_id)` into the request
+extensions. Use an id that survives a refresh of the credentials, and name the tenant
+whenever the operation belongs to one.
 
-After verifying credentials and authorizing the operation, authentication
-middleware can insert
-`IdempotencyIdentity::new(user_id).tenant(tenant_id)` into request extensions.
-Use a stable principal identifier so refreshing credentials preserves retries.
-Include the authenticated tenant whenever operations belong to a tenant.
-
-Use `identity_fn` to adapt an existing application identity type instead:
+`identity_fn` takes the identity from a type that the application already has:
 
 ```rust
 use tako::plugins::idempotency::{IdempotencyBuilder, IdempotencyIdentity, Scope};
@@ -206,58 +247,54 @@ let idempotency = IdempotencyBuilder::new()
       IdempotencyIdentity::new(user.id.clone()).tenant(user.tenant_id.clone())
     })
   })
-  .ttl_secs(3_600)
-  .scope(Scope::MethodAndPath)
-  .coalesce_inflight(true)
-  .verify_payload(true)
+  .ttl_secs(3_600)                // default: 24 hours
+  .scope(Scope::MethodAndPath)    // default
   .build();
 
 router.plugin(idempotency);
 ```
 
-The extractor must read identity established by earlier authentication and
-authorization middleware. Returning `None` or an empty principal or tenant
-returns `401`; it never falls back to anonymous scope or another identity
-source. Both `Scope::KeyOnly` and `Scope::MethodAndPath` include identity.
-
-Run authentication and authorization before every cache lookup, including
-retries, so revoked access cannot receive an earlier response. Use
-`router.plugin(idempotency)` only when every required check executes before
-that router's cache layer. Route plugins are prepended to route middleware,
-regardless of the order of the plugin and middleware builder calls.
-
 <Callout type="warn">
-  `Router::nest` wraps the child's global middleware into route middleware.
-  A route plugin or an ancestor router's cache can therefore run before the
-  child's authentication or authorization checks. An identity inserted by the
-  parent does not prove that the child has authorized the current request.
-  Keep the cache after all required checks; a missing-identity rejection cannot
-  catch this ordering mistake when an earlier layer has already supplied identity.
+  A request with a key but without an identity, or with an empty user or tenant, gets `401`.
+  The plugin does not derive an identity from credentials, cookies or tenant headers. An
+  endpoint without a login has to opt into [`anonymous()`](#public-operations).
 </Callout>
 
-For per-route checks, register idempotency with `wrap` after the checks so the
-order is explicit. Given your `authenticate_and_authorize` middleware and
-`charge` handler:
+Within an identity, the key counts for one method and path. With `Scope::KeyOnly` it counts
+for all of them.
+
+### After the checks
+
+Authentication and authorization have to run before the cache on every request, retries
+included, or somebody who has lost access still gets an earlier response. For checks on a
+route, register idempotency with `wrap` after them:
 
 ```rust
+use tako::plugins::idempotency::IdempotencyBuilder;
+
 router
   .post("/charge", charge)
   .middleware(authenticate_and_authorize)
   .wrap(IdempotencyBuilder::new().build());
 ```
 
-`wrap` turns the `IdempotencyPlugin` into an `IdempotencyLayer`. The 2.x form
-`.middleware(IdempotencyBuilder::new().build().into_middleware())` still
-compiles on the shared `Router`.
+- `router.plugin(idempotency)` runs after the router's own middleware but before that of the
+  routes. Use it only if all checks are the router's.
+- `route.plugin(idempotency)` runs before all middleware of the route, whatever the order of
+  the calls.
 
-The authentication and authorization middleware then runs on initial requests,
-cache replays, and requests waiting for an operation already in progress.
+<Callout type="warn">
+  `Router::nest` turns the child's global middleware into route middleware.
+  A route plugin or an ancestor router's cache can therefore run before the
+  child's checks. An identity inserted by the parent does not prove that the child has
+  authorized the request, so the missing-identity `401` does not catch this mistake.
+</Callout>
 
-For a nested router with parent authentication and child authorization, put
-idempotency on the child's route with `wrap`. The child's middleware then runs
-before the cache even after nesting:
+For a nested router with authentication in the parent and authorization in the child, put
+idempotency on the child's route, and none on the routers above:
 
 ```rust
+use tako::plugins::idempotency::IdempotencyBuilder;
 use tako::router::Router;
 
 let mut api = Router::new();
@@ -271,28 +308,30 @@ root.middleware(authenticate);
 root.nest("/api", api);
 ```
 
-Any additional route authorization must also precede the idempotency middleware.
-Keep ancestor routers free of an earlier idempotency layer for these operations.
+### Public operations
 
-For a public operation whose response can be shared by all callers, explicitly
-select a common anonymous scope:
+For an operation whose response every caller may see, use one scope for all of them:
 
 ```rust
+use tako::plugins::idempotency::IdempotencyBuilder;
+
 let public_idempotency = IdempotencyBuilder::new().anonymous().build();
 ```
 
-`anonymous()` intentionally ignores authenticated identity. Its entries are
-separate from authenticated entries, even when the backend store is shared.
+`anonymous()` ignores the identity of a request that has one. Its entries are separate from
+those with an identity, even in the same store.
 
-Behavior:
+### What a retry gets
 
-- The first request with a new key in its identity scope is processed and its
-  cacheable response stored.
-- Concurrent requests with the same identity and key wait for completion and
-  receive the cached result.
-- Replays within the TTL return the cached result immediately.
-- Reusing a key with a *different* payload returns `409 Conflict` (when
-  `verify_payload` is on).
+- The stored status, headers and body, for `ttl_secs` (default 24 hours). `Set-Cookie` and
+  the headers of the connection are not stored. A `4xx` or `5xx` from the handler is stored
+  too, so a retry gets the same error. `cache_error_statuses(false)` lets a retry run the
+  handler again.
+- While the first request is still running, a second one waits for its response.
+  `inflight_wait_timeout_ms(Some(ms))` limits the wait, and `coalesce_inflight(false)` does
+  not wait at all. Then the answer is `409` with `Retry-After`.
+- `409` if the payload differs: the method, the path and query, the `Content-Type` or the
+  body. `verify_payload(false)` compares the key alone.
 - A client that leaves while the handler runs cancels it and frees the key. Once
   the handler has run, its response is stored even if the client is gone.
 - A store that fails before the handler runs gives a `503`. If it fails
@@ -300,25 +339,101 @@ Behavior:
   times within 27 seconds. Until then, or until the lease ends, a retry gets a
   `409` rather than running the handler again.
 
-Bodies are buffered to compute a stable signature and to cache the response;
-`max_request_body_bytes` and `max_cached_body_bytes` bound that buffering.
-Unknown-length, oversized, and trailer-bearing responses pass through uncached.
-Storage is in-memory with periodic TTL cleanup, or a shared `IdempotencyStore`
-supplied through `store(...)`. Store keys hash the identity and request scope
-with unambiguous field boundaries; the store API is unchanged.
+The request body is read whole to compare it. One over `max_request_body_bytes` (default
+1 MiB) gets `413`. A response is not stored if its length is unknown, if it is over
+`max_cached_body_bytes` (default 1 MiB) or if it has trailers. It goes out as it is, and a
+retry runs the handler again.
 
-When migrating a shared cache, retire legacy writers and use a fresh backend
-namespace, or drain outstanding retries before clearing the old namespace.
-The new key prefix alone does not isolate legacy `KeyOnly` entries: old callers
-could supply any literal key, including a new-format key. Legacy responses have
-no trusted identity binding and must not be replayed into authenticated scope.
-Preserve business-level deduplication during the cutover, or let the previous
-retry window drain before switching; removing old records cannot preserve their
-idempotency guarantees for requests still being retried.
+Entries are in memory by default, or in an `IdempotencyStore` passed to `store(..)`. A running
+request holds its key with a lease of 5 minutes in the memory store. A handler that can take
+longer needs `MemoryIdempotencyStore::new().with_inflight_ttl(..)`, or a retry runs beside it.
+
+## Timeout
+
+`timeout::Timeout` answers `503` without a body when the rest of the chain takes too long, and
+drops the handler:
+
+```rust
+use std::time::Duration;
+use tako::StatusCode;
+use tako::middleware::timeout::Timeout;
+
+router.wrap(
+  Timeout::new(Duration::from_secs(30))
+    .status(StatusCode::GATEWAY_TIMEOUT)
+    .dynamic(|req| {
+      let export = req.uri().path().starts_with("/export");
+      (!export).then_some(Duration::from_secs(10))
+    }),
+);
+```
+
+`dynamic` replaces the duration for every request, and `None` means no limit. If one limit for
+the router or a route is enough, use
+[`router.timeout(..)`](/docs/v3/routing#timeouts), which needs no middleware.
+
+## Circuit breaker
+
+`circuit_breaker::CircuitBreaker` stops calling a handler that keeps failing, for example
+because the service behind it is down:
+
+```rust
+use std::time::Duration;
+use tako::middleware::circuit_breaker::CircuitBreaker;
+
+router.wrap(
+  CircuitBreaker::new()
+    .window(Duration::from_secs(60))      // default
+    .min_requests(20)                     // default
+    .failure_ratio(0.5)                   // default
+    .cool_down(Duration::from_secs(30)),  // default
+);
+```
+
+It counts the requests of each window. Once there are `min_requests` and the share of failures
+reaches `failure_ratio`, the breaker opens: requests get `503` with `Retry-After: 30` and do
+not reach the handler. After `cool_down` it lets one request through, which decides whether the
+breaker closes or stays open. `open_status` and `retry_after_secs` change the answer.
+
+A failure is a `5xx`, or what `.classifier(|response| ..)` says. Each route has its own
+breaker, by its template, and requests that no route matches share one. `.key_fn(|req| ..)`
+names the breakers differently. They are never removed, so do not make keys from what clients
+send.
+
+## Tenant
+
+`tenant::TenantMiddleware` finds the tenant of a request and puts it into the extensions as
+`Tenant`:
+
+```rust
+use tako::header::HeaderName;
+use tako::middleware::tenant::{Tenant, TenantMiddleware};
+use tako::types::Request;
+
+router.wrap(TenantMiddleware::from_header(HeaderName::from_static("x-tenant")).require(true));
+
+router.get("/whoami", |req: Request| async move {
+  req.extensions().get::<Tenant>().map(|tenant| tenant.0.clone()).unwrap_or_default()
+});
+```
+
+- `from_header(name)` reads a header.
+- `from_subdomain()` takes the first label of the host, in lower case. See
+  [`Host` and tenant subdomains](/docs/v3/extractors/request-meta#host-and-tenant-subdomains).
+- `from_path_segment(index)` takes a segment of the path, counted from 0.
+- `custom(closure)` returns an `Option<String>`.
+
+An id has at most 64 bytes, from ASCII letters, digits, `_`, `-` and `.`. Any other counts as
+missing. With `.require(true)`, a request without a tenant gets `400`.
+
+<Callout type="warn">
+  The client chooses all of these values. Check that the authenticated user belongs to the
+  tenant before you use it.
+</Callout>
 
 ## Alt-Svc
 
-`middleware::alt_svc::AltSvc` adds an `Alt-Svc` header to HTTP/1.1 and HTTP/2
+`alt_svc::AltSvc` adds an `Alt-Svc` header to HTTP/1.1 and HTTP/2
 responses, so browsers can move to an HTTP/3 endpoint. HTTP/3 responses are
 left alone, and a response that already carries `Alt-Svc` keeps its own value.
 
@@ -339,6 +454,3 @@ middleware does not start a QUIC listener. A server with an `H3` listener does
 not need it: it already adds `Alt-Svc` to the responses of its `Tls` listeners
 that carry none. Use `AltSvc` when another process or a load balancer serves
 HTTP/3. See [Server](/docs/v3/server#alt-svc).
-
-See the [middleware model](/docs/v3/middleware) for how plugins fit into the
-chain, and [Plugins](/docs/v3/plugins) for the plugin-vs-middleware distinction.

@@ -13,7 +13,7 @@ features: [sse, validator, ws]
 
 This tutorial goes through a small chat: people talk in rooms over WebSocket, and anyone
 can follow a room over Server-Sent Events. The code is the crate
-[`examples/live-chat`](https://github.com/rust-dd/tako/tree/v3/examples/live-chat).
+[`examples/live-chat`](https://github.com/rust-dd/tako/tree/main/examples/live-chat).
 
 | Request | Does |
 |---|---|
@@ -32,7 +32,7 @@ futures-util = "0.3"
 http = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-tako-rs = { git = "https://github.com/rust-dd/tako", branch = "v3", features = ["sse", "validator", "ws"] }
+tako-rs = { git = "https://github.com/rust-dd/tako", branch = "main", features = ["sse", "validator", "ws"] }
 tokio = { version = "1", features = ["macros", "sync"] }
 validator = { version = "0.21", features = ["derive"] }
 ```
@@ -41,30 +41,29 @@ validator = { version = "0.21", features = ["derive"] }
 
 ## 2. A room
 
-The usual way to send one message to many clients is a channel for each of them. That
-leaves a question for each: what happens when a client reads more slowly than the others
-write? An unbounded channel fills the memory, a bounded one drops messages or makes
-everybody wait.
-
-This room keeps its last 200 messages once, and a reader only remembers how far it is:
+With a channel for each client, one that reads more slowly than the others write is a
+problem: an unbounded channel fills the memory, and a bounded one drops messages or makes
+everybody wait. This room keeps its last 200 messages once, and a reader only remembers how
+far it is:
 
 <RustExample path="examples/live-chat/src/room.rs" />
 
-- **The `watch` channel carries only the number of the last message.** It wakes the readers
-  and never fills up. A reader that was busy takes everything it missed at once.
-- **A client that is more than 200 messages behind misses the oldest ones.** The room pays
-  the same for it as for any other.
-- **Each message is encoded once**, for both protocols. A `Message` and an `SseFrame` share
-  their bytes with their clones, so another listener costs no copy.
-- **The rooms are fixed.** If a request could make a new one, anyone could fill the memory
-  with rooms.
+The `watch` channel carries only the number of the last message. It wakes the readers and
+never fills up. A reader that was busy takes everything it missed at once, and one that is
+more than 200 messages behind misses the oldest ones.
+
+Each message is encoded once for each protocol. A `Message` and an `SseFrame` share their
+bytes with their clones, so another listener costs no copy.
+
+The rooms are fixed. If a request could make a new one, anyone could fill the memory with
+rooms.
 
 ## 3. The two ways in
 
 <RustExample path="examples/live-chat/src/app.rs" />
 
 `join` is an ordinary handler: its extractors run before the upgrade, so an unknown room
-is a `404` and a missing name a `400`, which a client can read. Then `WebSocketUpgrade`
+is a `404`, a missing name a `400` and an empty one a `422`. Then `WebSocketUpgrade`
 answers the handshake and runs `chat` on the connection.
 
 `chat` waits for two things at once. `recv` and the reader's `next` can both be dropped
@@ -72,9 +71,9 @@ while they wait without losing anything, which is what `tokio::select!` needs. T
 answers pings and the closing handshake itself. `send` queues a message, and the queue
 goes out when the loop waits again, so a burst leaves in one write.
 
-- `max_message_size(4096)` closes the connection of a client that sends more.
-- `keep_alive` pings a client that is silent for 30 seconds and lets go of one that does
-  not answer, such as a phone without network.
+`max_message_size(4096)` closes the connection of a client that sends a larger message,
+with the code `1009`. `keep_alive` pings a client that is silent for 30 seconds and closes
+the connection of one that does not answer, such as a phone without network.
 
 `follow` turns the same reader into a stream of events. Each one has the number of its
 message as its id. A browser that lost the connection sends the last id it saw as
@@ -84,7 +83,7 @@ message as its id. A browser that lost the connection sends the last id it saw a
 
 <RustExample path="examples/live-chat/src/main.rs" />
 
-At a shutdown tako closes each WebSocket with the code `1001`, and the page connects again,
+At a shutdown Tako closes each WebSocket with the code `1001`, and the page connects again,
 to the next process. An event stream has no such message, and one that never ends would
 keep the server waiting for the whole `drain_timeout`. `DrainSignal` tells `follow` to
 end its streams; see [Ending at shutdown](/docs/v3/transports/sse#ending-at-shutdown).
@@ -154,9 +153,9 @@ A WebSocket needs a connection, so test `chat` against
 ## WebSocket or Server-Sent Events
 
 If the data only flows from the server to the client, as in a progress feed or a ticker,
-[Server-Sent Events](/docs/v3/transports/sse) are enough: an ordinary response that every
-proxy understands, and a browser that connects again by itself. Take a WebSocket when the
-client also talks.
+[Server-Sent Events](/docs/v3/transports/sse) are enough. They are an ordinary HTTP
+response, and a browser connects again by itself. Take a WebSocket when the client also
+sends.
 
 <Callout type="info">
 This example waits with Tokio's `select!` and `watch`. Both also work on
@@ -166,7 +165,7 @@ This example waits with Tokio's `select!` and `watch`. Both also work on
 
 ## Next steps
 
-- [gRPC with background jobs](/docs/v3/tutorials/grpc-jobs) — the next tutorial.
-- [WebSocket transport](/docs/v3/transports/websocket) — every setting of the upgrade.
-- [Server-Sent Events](/docs/v3/transports/sse) — events, ids and keep-alive.
-- [Deployment](/docs/v3/deployment) — ship the binary.
+- [gRPC with background jobs](/docs/v3/tutorials/grpc-jobs): the next tutorial.
+- [WebSocket](/docs/v3/transports/websocket): the settings of the upgrade.
+- [Server-Sent Events](/docs/v3/transports/sse): events, ids and keep-alive.
+- [Deployment](/docs/v3/deployment): containers, load balancers and shutdown.

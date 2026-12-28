@@ -1,6 +1,6 @@
 ---
 title: Security
-description: CSRF protection, security response headers, body-size limits, and cookie sessions for Tako.
+description: CSRF tokens, cookie sessions, security headers, body limits, IP filters, request signatures and JSON Schema checks.
 category: middleware
 crate: tako-rs-plugins
 since: 2.0.0
@@ -9,80 +9,113 @@ status: stable
 
 # Security
 
-`tako-rs-plugins` bundles the hardening middleware most services need: CSRF
-protection, a curated set of security response headers, request body limits,
-and cookie sessions. Each is a builder; configure it and register it with
+Each middleware on this page is a builder. Configure it and register it with
 `router.wrap(..)` or `route.wrap(..)`.
 
 ## CSRF
 
-`csrf::Csrf` defaults to the **double-submit cookie** pattern: a random token
-is placed in a cookie and must be echoed back in a request header (default
-`x-csrf-token`). The middleware verifies the two match. When a `Session`
-extension is present, the token is also bound to the active session id, so a
-token minted under a previous session (for example before privilege rotation)
-is rejected.
+`csrf::Csrf` uses the **double-submit cookie** pattern: it puts a random token into a
+cookie, and the client sends the token back in a request header (default `x-csrf-token`).
+The two must match on every `POST`, `PUT`, `PATCH` and `DELETE`. Other methods are not
+checked.
+
+By default the token is also bound to the [session](#sessions): it is stored there, and
+the cookie must carry the session's token. This needs the session middleware *outside*
+`Csrf`. Without a session, every request that is checked gets `403`.
 
 ```rust
 use tako::middleware::csrf::Csrf;
-use tako::middleware::session::SameSite;
+use tako::middleware::session::{SameSite, SessionMiddleware};
 
 let csrf = Csrf::new()
-  .cookie_name("csrf_token")
-  .header_name("x-csrf-token")
-  .secure(true)                       // set the cookie Secure flag
+  .cookie_name("csrf_token")          // default
+  .header_name("x-csrf-token")        // default
   .same_site(SameSite::Strict)        // default
-  .exempt("/webhooks")                // bypass CSRF for a path prefix
-  .trust_origin("https://app.example.com");
+  .exempt("/webhooks");               // no check for this path and those below it
+
+router.wrap(SessionMiddleware::new()); // outside: opens the session
+router.wrap(csrf);                     // inside: binds the token to it
 ```
 
-Key knobs:
+- `bind_to_session(false)` compares only the cookie with the header, for an application
+  without sessions. An attacker who can set a cookie for your domain, for example from a
+  subdomain, can then set both.
+- `exempt(path)` is for endpoints that authenticate in another way, such as webhooks with a
+  signature. The path starts with `/`.
+- `trust_origin(origin)` lets a request pass whose token is missing or wrong if its `Origin`
+  or `Referer` names one of these origins. A session is still required, unless
+  `bind_to_session(false)` is set.
+- `secure(bool)` sets the `Secure` flag of the cookie, on by default. A cookie with
+  `SameSite::None` always has it. The session cookie is `Secure` by default too, so call
+  `.secure(false)` on both for plain HTTP on your own machine.
 
-- `secure(bool)` — toggles the cookie `Secure` flag (required when
-  `same_site = None`).
-- `same_site(...)` — `Strict` (default), `Lax`, or `None`.
-- `exempt(prefix)` — skip CSRF entirely for a path prefix (e.g. webhook
-  endpoints that authenticate by signature instead). It starts with `/`.
-- `trust_origin(origin)` — strict `Origin` / `Referer` allow-list used as a
-  fallback for legacy clients that send neither cookie nor header.
-- `bind_to_session(bool)` — defaults to `true`; bind the token to the session.
+The cookie is not `HttpOnly`, because scripts have to read the token. After
+`Session::rotate` the response brings a new token, so one from before a login does not work
+after it. A refused request gets `403` with a line of text that says why.
 
-Both CSRF and session cookies default to `Secure`. For local plain HTTP,
-explicitly call `.secure(false)`.
+### CSRF tokens in a store
 
-For shared CSRF state use `.store(backend)` with `CsrfTokenStore`, register
-session middleware first, and configure `.single_use(true)` for atomic token
-consumption. `.token_ttl(duration)` controls expiry. Backend failures return 503.
-
-```rust
-router.wrap(sessions); // outside: sets the `Session` extension
-router.wrap(csrf);     // inside: binds tokens to that session
-```
+`.store(backend)` keeps the tokens in a `CsrfTokenStore` instead of comparing cookie and
+session, for example `tako::stores::memory::MemoryCsrfTokenStore` or one shared by several
+instances. `.token_ttl(duration)` sets how long a token is valid (default 1 hour), and with
+`.single_use(true)` a token is good for one request. Every request then needs a session, a
+`GET` as well, or it gets `403`. A store that fails gives `503`.
 
 ## Sessions
 
-`session::SessionMiddleware` provides cookie-based sessions over an in-memory
-`MemorySessionStore` backend by default. Sessions are keyed by a random cookie value and carry
-arbitrary `serde`-compatible data.
+`session::SessionMiddleware` gives each visitor a session, named by a random id in a cookie
+and kept in a `MemorySessionStore` unless you pass another store. It holds values that
+implement `Serialize` and `Deserialize`.
 
 ```rust
 use tako::middleware::session::{SameSite, SessionMiddleware, SessionTtl};
 
 let sessions = SessionMiddleware::new()
   .cookie_name("tako_session")        // default
-  .ttl(SessionTtl { idle_secs: 3_600, absolute_secs: Some(86_400) })
-  .secure(true)
+  .ttl(SessionTtl { idle_secs: 3_600, absolute_secs: Some(86_400) }) // default
+  .secure(true)                       // default
   .http_only(true)                    // default
-  .same_site(SameSite::Lax)           // default;
+  .same_site(SameSite::Lax);          // default
 ```
 
-`SessionTtl` separates an **idle** timeout (default 1 h) from an **absolute**
-lifetime cap (default 24 h), so a stolen session id cannot be refreshed
-forever. A live session re-emits `Set-Cookie` with a refreshed
-`Max-Age` on every request (rolling refresh). `Session::rotate` swaps the
-session id while keeping the data — call it after login to defend against
-fixation. `SessionMiddleware::handle()` returns a handle with a `revoke_all`
-API for emergency purges.
+`path` (default `/`) and `domain` (default none) set the other attributes of the cookie. A
+combination for which browsers drop the cookie, such as `SameSite::None` without `Secure`,
+panics in `wrap`.
+
+The cookie is not signed. It holds nothing but the id, 122 random bits, and an id that the
+store does not know gets no session.
+
+Handlers and middleware find a `Session` in the request extensions:
+
+```rust
+use tako::StatusCode;
+use tako::middleware::session::Session;
+use tako::responder::Responder;
+use tako::types::Request;
+
+async fn login(req: Request) -> impl Responder {
+  let Some(session) = req.extensions().get::<Session>() else {
+    return StatusCode::INTERNAL_SERVER_ERROR;
+  };
+  session.rotate();
+  session.set("user", 42_u64);
+  StatusCode::NO_CONTENT
+}
+```
+
+- `get`, `set`, `remove` and `clear` work on the data. A value that does not serialize is
+  dropped, and `get` returns `None` for one that does not deserialize as the type asked for.
+- `rotate` gives the session a new id and keeps the data. Call it after a login or a change
+  of rights, so that an id planted before does not get the new rights (session fixation).
+- `destroy` deletes the session and its cookie. Use it to log out: `clear` keeps the id.
+
+`SessionTtl` has an **idle** timeout (default 1 hour) and an **absolute** lifetime (default
+24 hours), after which a session ends however often it is used. `None` removes the absolute
+limit. Each response of a live session sends the cookie again with a fresh `Max-Age`.
+
+With the memory store, `SessionMiddleware::handle()` returns a handle that ends sessions from
+outside a request: all of them with `revoke_all()`, or those whose data matches with
+`revoke_where(predicate)`.
 
 A session exists once a request stores something in it. A visitor whose requests
 only read theirs gets no cookie and takes no room in the store. `Csrf` stores its
@@ -96,8 +129,8 @@ write:
 - A request that only read its session, or set a key to the value it already
   had, writes no data. It extends the idle lifetime and refreshes the cookie.
 - When two requests change different keys, both changes are kept.
-- When two requests change the same key, the first is stored. The other gets
-  `409 Conflict` instead of its handler's response, and none of its session
+- When two requests change the same key, even to the same value, the first is
+  stored. The other gets `409 Conflict` instead of its handler's response, and none of its session
   changes are stored. The client can send the request again; its handler has
   run, so whatever else it did stands.
 - A request that changed a session which was rotated, destroyed, revoked or
@@ -110,8 +143,8 @@ write:
   the client would not know that its changes are lost. A request that changed
   nothing gets its response.
 
-A request sees the session as it was when the request started, so a value
-computed from a key another request changes meanwhile is not noticed unless
+A request sees the session as it was when the request started. If it computes a
+value from a key that another request changes meanwhile, nothing notices, unless
 both write that key.
 
 Requests of one page load often overlap. Do not `set` one key in each of them;
@@ -166,31 +199,27 @@ revocation must be atomic with rotation too. A backend error answers a generic
 `tako::stores::contract::session_store(&store)` checks all of this in a test. See
 [State and stores](/docs/v3/middleware#state-and-stores).
 
-<Callout type="info">
-  The default store is in-process and not shared across instances. For a
-  clustered deployment, back sessions with a shared store via the
-  `SessionMiddleware::new().store(backend)` builder and `tako::stores::SessionStore`.
-</Callout>
+Pass the store to `SessionMiddleware::new().store(backend)`. The default store is in the
+process, so instances behind a load balancer need a shared one.
 
 ## Security headers
 
-`security_headers::SecurityHeaders` emits a curated set of response headers
-following OWASP / MDN guidance. Three are always on; the rest are opt-in.
-
-Always emitted:
+`security_headers::SecurityHeaders` adds response headers. These three are always sent:
 
 - `X-Content-Type-Options: nosniff`
-- `X-Frame-Options: DENY`
-- `Referrer-Policy: strict-origin-when-cross-origin`
+- `X-Frame-Options: DENY`, changed with `frame_options`
+- `Referrer-Policy: strict-origin-when-cross-origin`, changed with `referrer_policy`
+
+The others are sent once you set them:
 
 ```rust
 use tako::middleware::security_headers::SecurityHeaders;
 
 let headers = SecurityHeaders::new()
   .hsts(true)
-  .hsts_max_age(31_536_000)
-  .hsts_include_subdomains(true)
-  .hsts_preload(true)
+  .hsts_max_age(31_536_000)           // default: one year
+  .hsts_include_subdomains(true)      // default
+  .hsts_preload(true)                 // default: false
   .csp("default-src 'self'")
   .frame_options("SAMEORIGIN")
   .coop("same-origin")
@@ -199,27 +228,39 @@ let headers = SecurityHeaders::new()
   .permissions_policy("geolocation=(), camera=()");
 ```
 
-For inline scripts, `csp_with_nonce(template)` generates a per-request nonce,
-exposes it as a `CspNonce` extension for handlers to interpolate, and
-substitutes it into the emitted header. `csp_report_only(template)` emits a
-report-only policy instead. Header values are one line, so a template with a
-line break is refused when it is set.
+The middleware replaces a header of the same name that the handler set. Do not turn on HSTS
+before every subdomain has TLS, or switch `hsts_include_subdomains` off: browsers keep the
+rule for the whole `max-age`.
 
-<Callout type="info">
-  `X-XSS-Protection` is intentionally **not** emitted — modern browsers ignore
-  it and OWASP recommends removing it. CSP is the authoritative replacement.
-</Callout>
+For inline scripts, `csp_with_nonce(template)` puts a new nonce into each response in place
+of `{nonce}` in the template. The handler reads it from the `CspNonce` extension:
+
+```rust
+use tako::middleware::security_headers::{CspNonce, SecurityHeaders};
+use tako::types::Request;
+
+let headers = SecurityHeaders::new()
+  .csp_with_nonce("script-src 'self' 'nonce-{nonce}'");
+
+async fn page(req: Request) -> String {
+  let nonce = req.extensions().get::<CspNonce>().map_or("", |nonce| &nonce.0);
+  format!(r#"<script nonce="{nonce}">start()</script>"#)
+}
+```
+
+`csp_report_only(template)` sends the same as `Content-Security-Policy-Report-Only`. There is
+one policy: the last call of the three sets it. Header values are one line, so a template
+with a line break panics when it is set.
+
+`X-XSS-Protection` is not sent. Browsers ignore it, and OWASP recommends against it.
 
 ## Body limit
 
-Buffered extractors already use a 2 MiB default router limit. Configure
-`router.body_limit(bytes)` or explicitly call `router.disable_body_limit()`.
-The middleware below can add route-dependent limits and early rejection.
+Extractors that read a whole body, such as `Json`, already stop at 2 MiB with `413`.
+`router.body_limit(bytes)` changes that limit and `router.disable_body_limit()` removes it.
 
-
-`body_limit::BodyLimit` rejects oversized request bodies before they are read,
-preventing resource-exhaustion attacks. It fast-rejects using `Content-Length`
-when present.
+`body_limit::BodyLimit` is for limits that depend on the route or the request, and for
+handlers that read the body as a stream, which the router's limit does not cover:
 
 ```rust
 use tako::middleware::body_limit::BodyLimit;
@@ -237,5 +278,106 @@ let dynamic = BodyLimit::with_dynamic_limit(|req| {
 });
 ```
 
-See the [middleware model](/docs/v3/middleware) for chain ordering — register
-body limit and security headers on the outside of the chain.
+A `Content-Length` over the limit gets `413` before any of the body is read. A body without
+one is counted while it is read: past the limit, the read fails with an error. Extractors
+answer it with `413`, and a handler that streams the body gets the error itself.
+
+`BodyLimit` cannot raise the router's limit. For the 50 MiB above to reach a `Json` or
+`Bytes` extractor, set `router.body_limit(..)` to as much.
+
+## IP filter
+
+`ip_filter::IpFilter` (feature `ip-filter`) allows and denies addresses. Each entry is a
+network or a single address:
+
+```rust
+use tako::middleware::ip_filter::IpFilter;
+
+let filter = IpFilter::new()
+  .allow("10.0.0.0/8")?
+  .allow("2001:db8::/32")?
+  .deny("10.0.13.0/24")?;
+
+router.wrap(filter);
+```
+
+`deny` wins over `allow`. As soon as one network is allowed, all others are refused, and so
+is a peer without an IP address, such as one on a Unix socket. Without any `allow`, such a
+peer passes unless `.deny_unknown(true)` is set. A refused request gets `403`, or the
+`.status(..)` you choose.
+
+<Callout type="warn">
+  The filter looks at the address of the connection. It ignores `X-Forwarded-For` and the
+  trusted proxies of the [`IpAddr`](/docs/v3/extractors/request-meta#ipaddr) extractor, so
+  behind an HTTP load balancer it sees the balancer's address for every client. Filter at the
+  balancer then, or use the [PROXY protocol](/docs/v3/transports/proxy-protocol), which
+  brings the client's address with the connection.
+</Callout>
+
+## Request signatures
+
+`hmac_signature::HmacSignature` (feature `hmac-signature`) checks an HMAC-SHA256 signature
+that the sender put into a header, for calls between services that share a secret:
+
+```rust
+use tako::header::HeaderName;
+use tako::middleware::hmac_signature::HmacSignature;
+
+let signed = HmacSignature::new(HeaderName::from_static("x-signature"), secret)
+  .timestamp_header(HeaderName::from_static("x-timestamp"));
+
+router.post("/events", receive).wrap(signed);
+```
+
+The sender signs these bytes and sends the digest as hex, or as base64 with `.hex(false)`:
+
+```text
+POST /events\n
+1767225600\n
+<body>
+```
+
+The second line is the value of the timestamp header, in Unix seconds. Without
+`timestamp_header`, it is the value of `X-Timestamp`, `X-Signature-Timestamp` or `Date` if
+the request has one of them, and is missing otherwise.
+
+- Without `timestamp_header`, the age of a request is not checked, so somebody who captured
+  one can send it again at any time. With it, a request whose time is more than
+  `max_clock_skew` away (default 5 minutes) gets `401`. Within that time it can still be
+  repeated.
+- The query string is not signed. If the handler reads it, sign it too with
+  `.canonical(|parts, body| ..)`, which returns the bytes to sign. Such a closure replaces the
+  default, so it has to include the timestamp as well.
+- The header holds the digest and nothing else. GitHub sends `sha256=<digest>` and Stripe
+  sends `t=..,v1=..`, which get `400`. Check those in a middleware of your own.
+- The body is read whole, up to `max_body_bytes` (default 1 MiB), and handed on. A larger one
+  gets `413`.
+
+A missing or wrong signature gets `401`, and one that is not hex or base64 `400`. An empty
+secret panics.
+
+## JSON Schema
+
+`json_schema::JsonSchema` (feature `json-schema`) checks JSON bodies against a schema:
+
+```rust
+use tako::middleware::json_schema::JsonSchema;
+
+let schema = serde_json::json!({
+  "type": "object",
+  "required": ["name"],
+  "properties": { "name": { "type": "string", "maxLength": 80 } }
+});
+
+router.post("/users", create_user).wrap(JsonSchema::for_request(schema)?);
+```
+
+A body that does not match, or is not JSON, gets `400` as `application/problem+json` before the
+handler runs. Its `errors` list up to 32 violations, or the first one if the body is over
+64 KiB. `for_response(schema)` checks what the handler returns and turns a response that does
+not match into a `500`.
+
+Only bodies whose `Content-Type` contains `json` are checked. A request that names another
+type reaches the handler unchecked, so use an extractor that insists on the type, as `Json`
+does. Bodies are read whole, up to `max_bytes` (default 1 MiB): a larger request gets `413`,
+and a larger response becomes a `500`.

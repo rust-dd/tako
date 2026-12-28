@@ -1,6 +1,6 @@
 ---
 title: HTTP/3
-description: Serve HTTP/3 over QUIC on Tokio or Compio with an H3 listener, mandatory TLS, Alt-Svc, congestion control, and stream caps.
+description: Serve HTTP/3 over QUIC on Tokio or Compio, find the right limits and windows, and record qlog traces.
 category: transport
 since: 2.0.0
 status: stable
@@ -12,23 +12,22 @@ features: [http3]
 # HTTP/3
 
 HTTP/3 runs over QUIC (UDP) behind the `http3` feature, on both Tokio and Compio.
-The same `Router` you use for HTTP/1.1 and HTTP/2 drives HTTP/3 unchanged, and
-handlers see a `ConnInfo` whose transport is `Http3`. Add an `H3(cert)` listener
-to any server.
+Add an `H3(cert)` listener to any server. It serves the same `Router` as the
+HTTP/1.1 and HTTP/2 listeners, and handlers see a `ConnInfo` whose transport is
+`Http3`.
 
 <Callout type="warn">
-TLS is **mandatory** for QUIC, so `H3` always takes a `TlsCert`. On a
+QUIC has no cleartext mode, so `H3` always takes a `TlsCert`. On a
 thread-per-core server, HTTP/3 and WebTransport also serve a
-[local router](/docs/v3/local-router). Enable
-`webtransport` to also accept [WebTransport sessions](/docs/v3/transports/webtransport)
-on the same listener.
+[local router](/docs/v3/local-router). With the `webtransport` feature the same
+listener accepts [WebTransport sessions](/docs/v3/transports/webtransport).
 </Callout>
 
 ## Quickstart
 
-QUIC binds a UDP socket, so the address of an `H3` listener is a UDP socket
-address: `"host:port"` or a `SocketAddr`. A Unix path or an already bound TCP
-listener is an error from `start`.
+The address of an `H3` listener is a UDP one: `"host:port"`, a `SocketAddr`, or a
+bound `std::net::UdpSocket`. A Unix path or a bound TCP listener is an error from
+`start`.
 
 ```rust
 use tako::Method;
@@ -56,9 +55,9 @@ On Compio, enable `compio` and write `Backend::Compio`; nothing else changes.
 The certificate loads and the UDP socket binds inside `serve` or `start`, so a
 bad certificate or a port in use is an error there.
 
-Test with a recent curl:
+Test with a curl that was built with HTTP/3:
 
-```
+```bash
 curl --http3 -k https://localhost:4433/
 ```
 
@@ -112,7 +111,7 @@ but the kernel gives all datagrams to one of them. A client that changes its add
 At `max_connections`, a new QUIC connection is refused at once, and none is
 accepted once shutdown starts. `ConnInfo` carries the SNI the client sent.
 
-The socket's driver polls request handlers in place, with no task per request.
+The driver of the socket polls request handlers in place, with no task per request.
 A handler that panics answers `500`, and a response body that panics resets its
 stream with `H3_INTERNAL_ERROR`, as a body that fails does. The panic is logged
 at error level, and the other requests on the connection go on, as on
@@ -122,24 +121,24 @@ with them.
 
 ## Tuning QUIC
 
-HTTP/3 knobs live on `ServerConfig` alongside the HTTP/1.1 and HTTP/2 settings and
-apply on both runtimes:
+These fields of `ServerConfig` apply to HTTP/3 on both runtimes:
 
 | Field | Purpose |
 |---|---|
 | `h3_max_concurrent_bidi_streams` | Cap on client-initiated bidirectional streams (default 100). |
 | `h3_max_concurrent_uni_streams` | Cap on client-initiated unidirectional streams (default 8, at least 3, which RFC 9114 needs). |
-| `h3_max_idle_timeout` | Idle timeout with no QUIC packets either direction (default 30 s). |
+| `h3_max_idle_timeout` | Closes a connection without QUIC packets in either direction (default 30 s, for `None` too; zero turns it off). |
 | `h3_send_window` | Most bytes a connection sends before the client acknowledges them (default 4 MiB). |
 | `h3_receive_window` | Most bytes a connection receives before they are read (default 8 MiB). |
 | `h3_stream_receive_window` | The part of `h3_receive_window` one stream may use (default 1 MiB). |
 | `h3_congestion` | Congestion controller: `Cubic` (default), `NewReno`, or `Bbr`. |
-| `h3_enable_datagrams` | Enable QUIC datagrams (RFC 9221) on the connection; always on with `webtransport`. |
-| `h3_use_retry` | Issue a QUIC Retry packet to validate source addresses (anti-amplification). |
-| `h3_goaway_grace` | Per-connection grace for in-flight streams after GOAWAY (default 10 s). |
+| `h3_enable_datagrams` | Negotiates QUIC datagrams (RFC 9221), off by default and always on with `webtransport`. Only [WebTransport sessions](/docs/v3/transports/webtransport#streams-and-datagrams) read them; others are dropped. |
+| `h3_use_retry` | Answers a new client address with a QUIC Retry packet before the handshake, against amplification with spoofed addresses; off by default, and it costs a new client one round trip. |
+| `h3_goaway_grace` | How long the requests of a connection may finish after its GOAWAY, and the streams of a WebTransport or raw QUIC session after its handler returned (default 10 s). |
 | `h3_socket_buffer` | `SO_RCVBUF` and `SO_SNDBUF` of each UDP socket (default 2 MiB; `None` keeps the kernel's). |
 
 ```rust
+use std::time::Duration;
 use tako::router::Router;
 use tako::server::H3;
 use tako::{Backend, H3Congestion, Server, ServerConfig, ServerError, TlsCert};
@@ -153,7 +152,7 @@ fn main() -> Result<(), ServerError> {
     .config(ServerConfig {
       h3_congestion: H3Congestion::Bbr,
       h3_use_retry: true,
-      h3_enable_datagrams: true,
+      h3_max_idle_timeout: Some(Duration::from_secs(60)),
       ..ServerConfig::default()
     })
     .listen(H3(TlsCert::pem_paths("cert.pem", "key.pem")), "[::]:4433")
@@ -161,17 +160,10 @@ fn main() -> Result<(), ServerError> {
 }
 ```
 
-`ServerConfig` and `H3Congestion` are both re-exported at the crate root, as
-`tako::ServerConfig` and `tako::H3Congestion`.
+The grace after GOAWAY is `min(h3_goaway_grace, drain_timeout)`. If requests need
+longer to finish at shutdown, raise both.
 
-The effective per-connection GOAWAY grace at runtime is
-`min(h3_goaway_grace, drain_timeout)` — a long per-connection grace cannot push
-the total shutdown past the global drain budget.
-
-<Callout type="info">
-`h3_goaway_grace` larger than `drain_timeout` is a no-op beyond the global
-ceiling. Raise `drain_timeout` too if you need a longer overall drain window.
-</Callout>
+A request head over 16 KiB is answered with `431`. No setting changes that limit.
 
 ### Certificate chains
 
@@ -256,13 +248,13 @@ sysctl -w net.core.rmem_max=4194304 net.core.wmem_max=4194304
 
 ## QUIC diagnostics with qlog
 
-Enable `http3-qlog` and call `.h3_qlog_dir(path)` on the builder to record QUIC
-packet and recovery events. The feature implies `http3`; add `compio` to select
-that runtime. Logging stays off until you configure a directory, even when the
-feature is enabled. `QLOGDIR` is not read automatically.
+Enable `http3-qlog` and call `.h3_qlog_dir(path)` on the builder to record the QUIC
+packet and recovery events of `H3` and raw `Quic` listeners. The feature implies
+`http3` and works on both runtimes. Without a directory nothing is recorded, and
+the `QLOGDIR` variable is not read.
 
 ```toml
-tako-rs = { git = "https://github.com/rust-dd/tako", branch = "v3", features = ["http3-qlog"] }
+tako-rs = { git = "https://github.com/rust-dd/tako", branch = "main", features = ["http3-qlog"] }
 ```
 
 ```rust
@@ -289,27 +281,27 @@ The directory must already exist and be writable; `start` checks it, so a missin
 directory is a startup error. Each accepted QUIC connection gets its own
 `.sqlog` JSON-sequence file, created without overwriting existing traces and
 with mode `0600` on Unix. [WebTransport](/docs/v3/transports/webtransport)
-traffic stays in the trace of its connection. These are QUIC transport events,
-not HTTP/3 frame or application-payload logs.
+traffic stays in the trace of its connection. The files hold QUIC transport events,
+without HTTP/3 frames or payloads.
 
 A trace can be incomplete: if writing falls behind or a file write fails, that
 trace stops with a warning and the connection continues, and shutdown or process
 termination can cut it short. Trace files contain connection metadata and grow
 for as long as a connection lives, so choose a private directory and manage disk
-limits and retention outside Tako.
+limits and retention yourself.
 
 ## Certificate provider
 
-When no rustls `CryptoProvider` is installed yet, Tako installs `aws-lc-rs` as the
+When no rustls `CryptoProvider` is installed yet, tako installs `aws-lc-rs` as the
 process-wide default the first time it builds a TLS config. To use another
-provider, such as `ring`, install it at startup with
-`rustls::crypto::ring::default_provider().install_default()` **before** starting
-any server; once a provider is installed, Tako uses it as-is.
+provider, such as `ring`, call
+`rustls::crypto::ring::default_provider().install_default()` before you start any
+server.
 
 ## Related
 
-- [Server](/docs/v3/server) — worker models, listeners, and shutdown.
-- [HTTP](/docs/v3/transports/http) — HTTP/1.1 and HTTP/2.
-- [WebTransport](/docs/v3/transports/webtransport) — browser WebTransport sessions on
-  the HTTP/3 server, behind `webtransport`, and raw QUIC listeners.
-- [Feature flags](/docs/v3/reference/features) — the `http3` and `http3-qlog` features.
+- [Server](/docs/v3/server): worker models, listeners, and shutdown.
+- [HTTP](/docs/v3/transports/http): HTTP/1.1 and HTTP/2.
+- [WebTransport](/docs/v3/transports/webtransport): browser sessions on the HTTP/3
+  server, and raw QUIC listeners.
+- [Feature flags](/docs/v3/reference/features): the `http3` and `http3-qlog` features.

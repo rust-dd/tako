@@ -14,7 +14,7 @@ features: [grpc, http2]
 Some work takes longer than a call should. This tutorial goes through a service that
 answers at once, does the work in the background and tells everyone who asks how far it
 is. The code is the crate
-[`examples/report-service`](https://github.com/rust-dd/tako/tree/v3/examples/report-service).
+[`examples/report-service`](https://github.com/rust-dd/tako/tree/main/examples/report-service).
 
 If you have not served a handler before, read the
 [Quickstart](/docs/v3/getting-started/quickstart) first.
@@ -40,7 +40,7 @@ second attempt would start a second report.
 [dependencies]
 futures-util = "0.3"
 prost = "0.14"
-tako-rs = { git = "https://github.com/rust-dd/tako", branch = "v3", features = ["grpc", "http2"] }
+tako-rs = { git = "https://github.com/rust-dd/tako", branch = "main", features = ["grpc", "http2"] }
 tokio = { version = "1", features = ["macros", "rt", "sync", "time"] }
 ```
 
@@ -58,17 +58,19 @@ and one that reads slowly skips the states in between.
 
 <RustExample path="examples/report-service/src/jobs.rs" />
 
-- **A job holds an id, not the report.** The worker reads the report when it runs, so it
-  never works on an old copy.
-- **`write` goes on where an earlier run stopped.** A job runs again after an error, and
-  with a [store](/docs/v3/queue#a-store-of-your-own) also after a crash, so a handler has
-  to expect the work of an earlier run.
-- **The observer marks the report as failed.** A handler cannot do that for itself: it does
-  not know whether an error was its last chance, and it never sees its own panic or a job
-  that a shutdown left over. A [`DeadLetter`](/docs/v3/queue#metrics) event comes in each
-  of these cases and carries the job.
-- **The limits keep the memory bounded.** With 1,000 jobs outstanding, `push` fails instead
-  of growing.
+A job holds only the id of its report. The worker reads the report when it runs, so it
+never works on an old copy.
+
+`write` goes on where an earlier run stopped. A job runs again after an error, and with a
+[store](/docs/v3/queue#a-store-of-your-own) also after a crash, so a handler has to expect
+the work of an earlier run.
+
+The observer marks the report as failed. The handler cannot do that itself: it does not know
+whether an error was its last chance, and it never sees its own panic or a job that a
+shutdown left over. A [`DeadLetter`](/docs/v3/queue#metrics) event comes in each of these
+cases and carries the job.
+
+With 1,000 jobs outstanding, `push` fails, so a backlog cannot fill the memory.
 
 ## 4. The calls
 
@@ -112,6 +114,9 @@ grpcurl -plaintext -proto proto/reports.proto \
 # { "id": "march", "pages": 3, "pagesDone": 2, "state": "RUNNING" }
 # { "id": "march", "pages": 3, "pagesDone": 3, "state": "DONE" }
 ```
+
+`grpcurl` prints each message over several lines. The first one is the state at the time of
+the call, so it depends on how soon after `Create` you watch.
 
 A report with the id `broken` fails at its third page. Watch it: the state stays at two
 pages for the retries and then becomes `FAILED`, with the error.
@@ -166,6 +171,6 @@ async fn a_report_gets_written() {
 
 ## Next steps
 
-- [gRPC](/docs/v3/transports/grpc) — error details, metadata, reflection and client streams.
-- [Queue](/docs/v3/queue) — priorities, delays, schedules and stores.
-- [Deployment](/docs/v3/deployment) — ship the binary.
+- [gRPC](/docs/v3/transports/grpc): error details, metadata, reflection and client streams.
+- [Queue](/docs/v3/queue): retries, delays, schedules and stores.
+- [Deployment](/docs/v3/deployment): containers, load balancers and shutdown.

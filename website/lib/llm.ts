@@ -15,10 +15,10 @@ const keyFacts: Record<string, string[]> = {
     '- Start servers with `Server::builder().build().try_spawn_http(listener, router)?`. The former `serve_*` free functions have been removed. With the `compio` feature, use `CompioServer` and Compio listeners. HTTP/1–3 and HTTP/3 WebTransport sessions support both runtimes; the raw QUIC API is Tokio-only.',
   ],
   v3: [
-    '- Tako 3.0 is unreleased. Depend on the `v3` branch: `tako-rs = { git = "https://github.com/rust-dd/tako", branch = "v3" }`. Tako requires Rust 1.95 or newer and edition 2024.',
+    '- Tako 3.0 is unreleased. Depend on the `main` branch: `tako-rs = { git = "https://github.com/rust-dd/tako", branch = "main" }`. Tako requires Rust 1.95 or newer and edition 2024.',
     '- Default features give Tokio with HTTP/1.1, raw TCP, Unix sockets, static files, and the core extractors and middleware. HTTP/2, HTTP/3, TLS, WebSocket (`ws`), SSE (`sse`), UDP, gRPC, and the bundled plugins are opt-in Cargo features.',
     '- Start every server from a plain `fn main` with one builder: `Server::builder().thread_per_core(Backend::Tokio).listen(Http, "0.0.0.0:8080").serve(router)?`. Listener protocols (`Http`, `Http1`, `H2c`, `Tls`, `H3`, `Proxy`, `Tcp`, `Udp`, `RawUnix`, `Quic`) live in `tako::server`. Inside `#[tokio::main]`, use `.multi_threaded(Backend::Tokio).on_current_runtime()` and `.serve(router).await`.',
-    '- The `compio` feature replaces Tokio: use `Backend::Compio` with `thread_per_core`. The 2.x `serve_*`/`spawn_*` methods, `CompioServer`, and the `per-thread` features are gone.',
+    '- The `compio` feature adds Compio next to Tokio: use `Backend::Compio` with `thread_per_core`. The 2.x `serve_*`/`spawn_*` methods, `CompioServer`, and the `per-thread` features are gone.',
     '- Use `tako::time::{sleep, timeout}` in handlers, middleware, and plugins; they run on either runtime.',
   ],
 };

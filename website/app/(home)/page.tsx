@@ -43,7 +43,7 @@ const faqs: { question: string; answer: string; link?: { href: string; label: st
   {
     question: 'How does Tako compare to Axum and Actix Web?',
     answer:
-      'Axum and Actix Web are mature HTTP frameworks with larger ecosystems. Tako focuses on running several transports (HTTP/3, WebSocket, SSE, gRPC, raw sockets) behind one router, with auth, sessions, rate limiting, and metrics built in.',
+      'Axum and Actix Web are older and have larger ecosystems. Tako adds HTTP/3, WebTransport, gRPC and raw sockets to HTTP and WebSocket, and includes auth, sessions, rate limiting and metrics.',
     link: { href: `${stableDocsUrl}/concepts/comparison`, label: 'Read the comparison' },
   },
   {
@@ -116,10 +116,9 @@ export default function HomePage() {
         </p>
         <h1 className="text-5xl font-bold tracking-tight sm:text-6xl">🐙 tako</h1>
         <p className="mt-6 text-lg text-fd-muted-foreground">
-          Tako is a Rust web framework for services that speak more than HTTP.
-          One router, one middleware stack, and one observability model cover
-          HTTP/1.1, HTTP/2, HTTP/3, WebSocket, SSE, gRPC, TCP, UDP, Unix
-          sockets, and WebTransport, on Tokio or Compio.
+          Tako is a Rust web framework. It serves HTTP/1.1, HTTP/2, HTTP/3,
+          WebSocket, SSE, gRPC and WebTransport from one router, and raw TCP,
+          UDP, QUIC and Unix sockets next to them, on Tokio or Compio.
         </p>
 
         <div className="mt-10 flex flex-wrap items-center justify-center gap-4">
@@ -165,28 +164,28 @@ export default function HomePage() {
 
       <section className="mt-24 grid w-full max-w-5xl grid-cols-1 gap-6 text-left sm:grid-cols-2 lg:grid-cols-3">
         <Feature
-          title="Multi-transport by design"
-          body="HTTP/1.1, HTTP/2, HTTP/3 (QUIC), WebSocket, WebTransport, SSE, gRPC, raw TCP / UDP, Unix sockets, and PROXY protocol — all behind one Router and one middleware stack."
+          title="Transports"
+          body="HTTP/1.1, HTTP/2, HTTP/3, WebSocket, WebTransport, SSE and gRPC share a router and its middleware. Raw TCP, UDP, QUIC and Unix sockets have handlers of their own."
         />
         <Feature
-          title="Two runtimes, one model"
-          body="The same framework style on Tokio or Compio, including TLS and HTTP/2 on both sides where supported. Pick the runtime that fits the deployment, keep the code."
+          title="Tokio or Compio"
+          body="Handlers, extractors and middleware are the same on both. Compio uses io_uring on Linux and IOCP on Windows."
         />
         <Feature
-          title="Typed extraction"
-          body="22+ extractors for JSON (with optional SIMD), form, query, path, headers, cookies, JWT claims, API keys, Accept, Range, protobuf, and multipart."
+          title="Extractors"
+          body="JSON, forms, query, path, headers, cookies, JWT claims, Accept, Range, protobuf and multipart. JSON can use sonic-rs or simd-json."
         />
         <Feature
-          title="Middleware & auth included"
-          body="JWT / Basic / Bearer / API-key auth, CSRF, sessions, security headers, request IDs, body limits, rate limiting, CORS, idempotency, and compression — part of the framework, not glue."
+          title="Middleware"
+          body="JWT, Basic, Bearer and API-key auth, CSRF, sessions, security headers, request IDs, body limits, rate limits, CORS, idempotency keys and compression."
         />
         <Feature
-          title="Realtime-ready"
-          body="Streaming responses, SSE, WebSockets, GraphQL subscriptions, HTTP/3, and WebTransport under one crate. Background queue, in-process signals, and graceful shutdown ship in the box."
+          title="Background work"
+          body="A job queue with retries and cron schedules, in-process signals, and a shutdown that lets open requests finish."
         />
         <Feature
-          title="Performance paths"
-          body="SIMD JSON (sonic-rs / simd-json), optional zero-copy extractors, brotli / gzip / deflate / zstd compression, and jemalloc support — without fragmenting the API."
+          title="Observability"
+          body="Prometheus and OpenTelemetry metrics, access logs, W3C trace context, health checks and qlog traces for HTTP/3."
         />
       </section>
 

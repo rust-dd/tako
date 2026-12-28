@@ -1,6 +1,6 @@
 ---
 title: Using Tako with AI assistants
-description: Point coding agents at the Tako 3.0 llms.txt and Markdown docs, and give them project rules so they write code for the unreleased v3 branch.
+description: The Tako 3.0 docs as llms.txt and Markdown for coding agents, and project rules that keep them from writing Axum or 2.x code.
 category: guide
 since: 2.2.0
 status: stable
@@ -8,37 +8,31 @@ status: stable
 
 # Using Tako with AI assistants
 
-Tako is younger than the Rust frameworks most language models learned from, so
-coding assistants tend to write Axum code, call APIs that do not exist, or add
-the wrong crate. Tako 3.0 also changes how servers start, and models trained on
-2.x code write the removed `spawn_*` calls. Give them the 3.0 docs and a few
-project rules and they write working code for the `v3` branch.
+Coding assistants know Axum better than Tako. They tend to write Axum code, call Tako
+APIs that do not exist, or add the wrong crate. Models that have seen Tako 2.x write
+its `spawn_*` calls, which 3.0 does not have. Give them the 3.0 docs and the project
+rules below.
 
 ## Machine-readable docs
 
 | URL | Contents |
 | --- | --- |
 | [`/v3/llms.txt`](/v3/llms.txt) | Index of every 3.0 docs page with a one-line summary, in the [llms.txt](https://llmstxt.org) format |
-| [`/v3/llms-full.txt`](/v3/llms-full.txt) | The whole 3.0 guide as one Markdown file, with the runnable examples inlined |
+| [`/v3/llms-full.txt`](/v3/llms-full.txt) | All 3.0 pages as one Markdown file, with the runnable examples inlined |
 | `/docs/v3/<page>.mdx` | Any 3.0 page as Markdown, for example [`/docs/v3/routing.mdx`](https://tako.rust-dd.com/docs/v3/routing.mdx) |
-| `cargo doc --open` | The rustdoc API reference, built from your checkout of the `v3` branch |
 
-[`/llms.txt`](/llms.txt) and [`/llms-full.txt`](/llms-full.txt) cover the current
-release, 2.8, and [docs.rs](https://docs.rs/tako-rs/latest/tako/) has the released
-crate only, so point agents that write 3.0 code at the `/v3/` files.
+[`/llms.txt`](/llms.txt) and [`/llms-full.txt`](/llms-full.txt) cover 2.8, the
+current release, and so does [docs.rs](https://docs.rs/tako-rs/latest/tako/). For the
+rustdoc of 3.0, run `cargo doc --open -p tako-rs` in a project that depends on it.
 
 Docs pages also return Markdown when a request prefers it with
-`Accept: text/markdown`, and every page has a **Copy Markdown** button plus
-links that open the page in ChatGPT, Claude, or Cursor.
+`Accept: text/markdown`. Every page has a **Copy Markdown** button, and links that
+open the page in ChatGPT, Claude or Cursor.
 
 ## Context7
 
-[Context7](https://context7.com/rust-dd/tako) indexes the Tako docs and examples
-under the library ID `/rust-dd/tako`. Its index can lag behind the `v3` branch, so
-prefer the `/v3/` files above for 3.0 code. With the Context7 MCP server installed,
-add "use library /rust-dd/tako" to a prompt to pull those docs in. The
-crate named `tako` on crates.io belongs to a different project, so pick the
-`rust-dd` entry.
+[Context7](https://context7.com/rust-dd/tako) has the Tako docs under the library ID
+`/rust-dd/tako`. It indexes the 2.x pages, so use the `/v3/` files above for 3.0 code.
 
 ## Project rules
 
@@ -49,8 +43,8 @@ project that uses Tako:
 ## Tako (Rust web framework)
 
 - Depend on `tako-rs` and import it as `tako`. Never add the crate named
-  `tako`; it is an unrelated project. Tako 3.0 is unreleased, so use
-  `tako-rs = { git = "https://github.com/rust-dd/tako", branch = "v3" }`.
+  `tako`; it is an unrelated project. Tako 3.0 is not on crates.io yet, so use
+  `tako-rs = { git = "https://github.com/rust-dd/tako", branch = "main" }`.
 - Target Tako 3.0. Register routes on a mutable router
   (`let mut router = Router::new(); router.get("/", handler);`) and start
   servers from a plain `fn main` with one builder:
@@ -60,11 +54,15 @@ project that uses Tako:
   `tako::server`. Inside `#[tokio::main]`, use
   `.multi_threaded(Backend::Tokio).on_current_runtime()` and
   `.serve(router).await`. The 2.x `spawn_*`, `serve_*` and `CompioServer` APIs
-  are gone.
-- Handlers are async functions. Extractors live in `tako::extractors::*`
-  (`Path`, `Query`, `Json`, `State`, `HeaderMap`), and responses implement
+  do not exist.
+- Handlers are async functions. Extractors live in modules of
+  `tako::extractors` (`path::Path`, `query::Query`, `json::Json`,
+  `state::State`, `header_map::HeaderMap`), and responses implement
   `tako::responder::Responder`, not `IntoResponse`. Only the last handler
   argument may consume the body.
+- State comes from the router: `router.with_state(value)`, once per type, and
+  `State<T>` in the handler. The server does not start while a route lacks the
+  state that its handler takes.
 - Transports and integrations are Cargo features: `http2`, `http3`, `tls`,
   `ws`, `sse`, `grpc`, `plugins`, `compio`. Enable the feature before using its
   module. `compio` adds `Backend::Compio`; `Backend::Tokio` stays.
@@ -73,16 +71,17 @@ project that uses Tako:
 - Tako is not Tower-compatible. Use `router.middleware(...)`,
   `router.wrap(...)` with a `tako::middleware::Middleware` type, and the bundled
   plugins instead of `tower-http` layers.
+- Test with `tako::testing::TestClient::new(router)`; it needs no port.
 - Docs: https://tako.rust-dd.com/v3/llms.txt and
   https://tako.rust-dd.com/v3/llms-full.txt
 ```
 
 ## Checking generated code
 
-- Run `cargo check` with the features the code uses; a missing feature shows up
+- Run `cargo check` with the features that the code uses. A missing feature shows up
   as an unresolved import.
-- Compare against the runnable crates in
-  [`examples/`](https://github.com/rust-dd/tako/tree/v3/examples) of the `v3`
-  branch, one per transport and integration.
-- Porting from Axum? [Coming from Axum](/docs/v3/getting-started/coming-from-axum)
+- Compare with the runnable crates in
+  [`examples/`](https://github.com/rust-dd/tako/tree/main/examples), which CI builds
+  against the current code.
+- For a port from Axum, [Coming from Axum](/docs/v3/getting-started/coming-from-axum)
   maps each building block.

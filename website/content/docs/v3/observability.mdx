@@ -1,6 +1,6 @@
 ---
 title: Observability
-description: Logs, metrics, traces, and health checks with swappable defaults for production deployments.
+description: Logs, metrics, trace context and health checks for a server in production, and what each of them costs.
 category: guide
 since: 2.0.0
 status: stable
@@ -8,9 +8,8 @@ status: stable
 
 # Observability
 
-Tako covers the three usual pillars — logs, metrics, traces — plus
-health checks, with sensible defaults that you can swap when the
-deployment demands something specific.
+A server with request IDs, an access log, trace context, health checks and metrics for
+Prometheus:
 
 ```rust
 use tako::Method;
@@ -53,53 +52,94 @@ fn main() -> anyhow::Result<()> {
 }
 ```
 
-The pieces:
+It needs the `metrics-prometheus` feature, and `tako-tracing` or a `tracing` subscriber of
+your own for the log lines.
 
-- **Logs** — `AccessLog` middleware emits one structured line per
-  request, once its response body has ended. The line has the size of the body,
-  whether it was sent to its end, the time until the answer was ready
-  (`duration_us`) and the time until the end of the body (`total_us`). A request
-  that was dropped without an answer has a line without a status. The default sink is `tracing::info!`; supply a custom sink
-  via `.sink(|record| { ... })` for JSON / OTLP / file rotation. The record
-  borrows from the request, so copy what has to outlive the call. The sink runs
-  on the worker that served the request: hand the line to another thread if
-  writing it can block.
-- **Metrics** — `PrometheusMetricsConfig::install(&mut router)` (feature
-  `metrics-prometheus`) wires a Prometheus scrape endpoint and a
-  request-latency histogram with `with_buckets(..)` overrides. The
-  matched-route label is bounded so cardinality stays finite. For
-  OpenTelemetry OTLP export, use
-  `OtelMetricsConfig::default().with_endpoint(..).install(&mut router)?`
-  from the `metrics-opentelemetry` feature. The jobs of a queue have
-  [metrics of their own](/docs/v3/middleware/metrics#queues). See the
-  [metrics middleware](/docs/v3/middleware/metrics) reference for details.
-- **Tracing** — `Traceparent` parses W3C Trace Context and stores a
-  `TraceContext` extension. `TraceContext::headers()` gives the headers for
-  outbound calls and for [the jobs of a queue](/docs/v3/queue#headers-and-traces),
-  whose handlers go on with `TraceContext::from_headers(..)`. Its ids display
-  as lowercase hex.
-- **Health** — `Healthcheck::new()` exposes `/live`, `/ready`,
-  `/__drain` with configurable paths via
-  `.live_path(..)`, `.ready_path(..)`, `.drain_path(..)`.
-  `HealthcheckHandle::drain()` flips the gate so `/ready` starts
-  returning `503`; call it in the server's `on_shutdown`, as
-  [Leaving a load balancer](/docs/v3/deployment#leaving-a-load-balancer)
-  shows. Probes added with `.probe(..)` run side by side for each `/ready`
-  request, and one that takes longer than `.probe_timeout(..)`, 5 seconds
-  by default, counts as failed.
+## Logs
 
-See:
+Tako logs with the `tracing` crate and prints nothing without a subscriber. With the
+`tako-tracing` feature, the server installs one when it starts, unless the application has
+installed its own. It writes a line for each event from level `DEBUG` up, with file and line
+number. Change the level before the start:
 
-- [`examples/health`](https://github.com/rust-dd/tako/tree/v3/examples/health)
-  for readiness with a probe and a shutdown that a load balancer sees,
-- [`examples/metrics-opentelemetry`](https://github.com/rust-dd/tako/tree/v3/examples/metrics-opentelemetry)
-  for OTLP export.
+```rust
+use tako::tracing::{LevelFilter, set_tracing_level};
 
-For QUIC packet and recovery diagnostics, enable `http3-qlog` and configure
-`.h3_qlog_dir(...)` on the server builder. It writes a separate trace for each
-HTTP/3 connection, including WebTransport traffic, on either runtime. See
+set_tracing_level(LevelFilter::INFO);
+```
+
+It does not read `RUST_LOG`. For filters by target or another format, install a subscriber from
+`tracing-subscriber` yourself. Tako's events have the module as their target, so they start with
+`tako_rs_`, for example `tako_rs_server`. The
+[access log](/docs/v3/middleware/metrics#access-log) has the target `tako::access`.
+
+`AccessLog` writes one line for each request once its response body has ended, with the status,
+the size of the body and the time taken. A closure passed to `.sink(..)` writes it another way.
+
+## Metrics
+
+`PrometheusMetricsConfig` and `OtelMetricsConfig` export counts and latencies of requests,
+response streams and connections, and the state of the memory budget. The jobs of a queue have
+[metrics of their own](/docs/v3/middleware/metrics#queues). See
+[Metrics export](/docs/v3/middleware/metrics#metrics-export) for the names and labels.
+
+## Traces
+
+`Traceparent` reads the W3C headers of a request and gives the handler a `TraceContext`, whose
+`headers()` go with outbound calls and queue jobs. Tako opens no spans itself. See
+[Trace context](/docs/v3/middleware/metrics#trace-context).
+
+## Health checks
+
+`healthcheck::Healthcheck` is a middleware that answers three paths itself:
+
+| Request | Answer |
+|---|---|
+| `GET /live` | `200`, as long as the server handles requests |
+| `GET /ready` | `200`, or `503` with `Retry-After` while the server drains or a probe fails |
+| `GET /__drain` | `200` and whether the server drains |
+| `POST /__drain`, `DELETE /__drain` | Start and end draining. `401` without the right `X-Drain-Token`. |
+
+`.live_path(..)`, `.ready_path(..)` and `.drain_path(..)` change the paths, and
+`.retry_after_secs(..)` the 30 seconds in `Retry-After`.
+
+```rust
+use std::time::Duration;
+use tako::middleware::healthcheck::{Healthcheck, Probe};
+
+let health = Healthcheck::new()
+  .probe(Probe::new("database", || async {
+    ping_database().await.map_err(|error| error.to_string())
+  }))
+  .probe_timeout(Duration::from_secs(2))
+  .drain_token(drain_token);
+```
+
+The probes run side by side for each `GET /ready`. One that takes longer than `probe_timeout`, 5
+seconds by default, counts as failed.
+
+- `HealthcheckHandle::drain()`, from `handle()`, makes `/ready` answer `503`. Call it in the
+  server's `on_shutdown`, as [Leaving a load balancer](/docs/v3/deployment#leaving-a-load-balancer)
+  shows. `undrain()` takes it back.
+- Without a `drain_token`, `POST` and `DELETE` always get `401`, and only the handle can drain.
+- Draining changes the answer of `/ready` and nothing else. The server goes on serving requests.
+
+<Callout type="warn">
+  The answer of `/ready` has the name of each failed probe and the text of its error. Keep the
+  path from the outside, or leave addresses and credentials out of the errors. A middleware
+  registered before `Healthcheck`, such as one for authentication, also applies to these paths.
+</Callout>
+
+[`examples/health`](https://github.com/rust-dd/tako/tree/main/examples/health) has a probe and a
+shutdown that a load balancer sees.
+
+## QUIC diagnostics
+
+With the `http3-qlog` feature, `.h3_qlog_dir(...)` on the server builder writes a trace of the
+packets and the loss recovery of each HTTP/3 connection, WebTransport included, on either
+runtime. See
 [HTTP/3 qlog configuration](/docs/v3/transports/http3#quic-diagnostics-with-qlog)
-for directory requirements, buffering limits, and retention.
+for the directory, the limits of its buffers and how long files are kept.
 
 ## What it costs
 

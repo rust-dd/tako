@@ -1,6 +1,6 @@
-Tako is a multi-transport Rust web framework: one router, middleware stack, and
-observability model for HTTP/1.1, HTTP/2, HTTP/3, WebSocket, SSE, gRPC, TCP,
-UDP, and Unix sockets, on Tokio or Compio.
+Tako is a Rust web framework for HTTP/1.1, HTTP/2, HTTP/3, WebSocket, SSE, gRPC
+and WebTransport behind one router, on Tokio or Compio. The same server can also
+listen for raw TCP, UDP, QUIC and Unix sockets.
 
 The package on crates.io is `tako-rs`; the library it provides is `tako`. The
 separate `tako` crate on crates.io is an unrelated project.
@@ -9,7 +9,7 @@ separate `tako` crate on crates.io is an unrelated project.
 
 ```toml
 [dependencies]
-tako-rs = { git = "https://github.com/rust-dd/tako", branch = "v3" }
+tako-rs = { git = "https://github.com/rust-dd/tako", branch = "main" }
 ```
 
 ```rust,no_run
@@ -117,21 +117,25 @@ lists every flag.
 
 - [Guide](https://tako.rust-dd.com/docs/v3), also as
   [llms.txt](https://tako.rust-dd.com/v3/llms.txt) for AI assistants
-- [Runnable examples](https://github.com/rust-dd/tako/tree/v3/examples)
+- [Runnable examples](https://github.com/rust-dd/tako/tree/main/examples)
 - [Coming from Axum](https://tako.rust-dd.com/docs/v3/getting-started/coming-from-axum)
 
 # Crate layout
 
-This umbrella crate stitches together the workspace sub-crates:
+This crate re-exports the workspace crates:
 
 - `tako-rs-core`: routing, handlers, middleware and plugin traits, body and
   request types, state, signals, queue, WebSocket, SSE, file streaming, static
   file serving, plus GraphQL, gRPC, and `OpenAPI` helpers
 - `tako-rs-extractors`: concrete request extractors (cookies, form, query,
   path, JWT, multipart, SIMD JSON, …)
-- `tako-rs-server`: HTTP/1, TLS, HTTP/3, WebTransport, raw TCP, UDP, QUIC, and
-  Unix sockets, PROXY protocol, plus the Compio variants
+- `tako-rs-server`: the server builder and its listeners for HTTP/1.1, HTTP/2,
+  TLS, HTTP/3, WebTransport, raw TCP, UDP, QUIC and Unix sockets, and the PROXY
+  protocol, on Tokio and Compio
+- `tako-rs-proto`: the HTTP/1.1, HTTP/2, HTTP/3 and PROXY protocol engines,
+  without I/O
 - `tako-rs-plugins`: built-in middleware (auth, CSRF, sessions, …) and plugins
   (CORS, compression, rate limiting, idempotency, metrics)
+- `tako-rs-macros`: the `#[tako::route]` attribute family and `#[tako::handler]`
 
 Public APIs are re-exported under `tako::*` according to the selected features.

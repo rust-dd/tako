@@ -1,25 +1,25 @@
 ---
 title: Metrics & Observability
-description: Prometheus / OpenTelemetry metrics export, request-ID propagation, and upload-progress callbacks.
+description: Metrics for Prometheus and OpenTelemetry, request IDs, access logs, W3C Trace Context and upload progress.
 category: middleware
 crate: tako-rs-plugins
 since: 2.0.0
 status: stable
-features: [plugins]
+features: [metrics-prometheus, metrics-opentelemetry]
 ---
 
 # Metrics & Observability
 
-`tako-rs-plugins` provides the observability hooks: a metrics plugin that
-exports to Prometheus or OpenTelemetry, request-ID propagation, and
-upload-progress tracking. See [Observability](/docs/v3/observability) for the
-broader story.
+This page covers the middleware and plugins that tell what the server does. Health checks and
+a setup with all of the parts are on [Observability](/docs/v3/observability). Only the metrics
+need a cargo feature.
 
 ## Metrics export
 
 The metrics plugin counts requests with
 [`Router::observe`](/docs/v3/signals#observing-requests-without-signals) and
-connections with Tako's signals.
+connections with Tako's signals. It works on a router only: on a route, the server does not
+start. The Prometheus and the OpenTelemetry backend have the same metrics:
 
 | Metric | Type | Labels |
 |---|---|---|
@@ -50,24 +50,27 @@ when the stream returned an error or panicked, or `dropped` when the client left
 before the end. Bytes are those of the body the router gives to the server, so
 after compression, and without the framing of HTTP.
 
-Requests are labelled with method, route template and status. A request no route
+The `route` is the template of the route, such as `/users/{id}`. A request no route
 matched has the route `unmatched`, and its method is `_OTHER` unless it is a
-standard one, so clients cannot create series by making up names.
+standard one, so clients cannot create series by making up names. The `transport` of a
+connection is `tcp`, `tls`, `h3` or `unix`.
+
+The buckets of `tako_http_request_duration_seconds` go from 1 ms to 10 s
+(`DEFAULT_LATENCY_BUCKETS_SEC`): 0.001, 0.0025, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1,
+2.5, 5 and 10. `with_buckets(vec)` on either config replaces them. Those of
+`tako_http_response_stream_duration_seconds` go up to 30 minutes and are fixed.
 
 The memory budget is the one that all routers of the process share. A refusal is a
 request that got `503`, or a WebSocket that closed, because the
-[budget](/docs/v3/deployment#memory-budget) was used up: alert on it, or on
+[budget](/docs/v3/deployment#memory-budget) was used up. Alert on it, or on
 `held` near `limit`. A budget that is `off` has the largest number there is as
 its limit.
 
-Two backends ship behind feature flags, each with a config type that installs
-the plugin and wires up the export path in one call.
-
 ### Prometheus
 
-Requires the `metrics-prometheus` feature. `PrometheusMetricsConfig::install`
-registers the plugin and mounts a scrape endpoint (default `/metrics`),
-returning the `Arc<Registry>`.
+With the `metrics-prometheus` feature, `PrometheusMetricsConfig::install` registers the
+plugin, adds a route for the scraper (default `GET /metrics`) and returns the
+`Arc<Registry>`, for metrics of your own.
 
 ```rust
 use tako::plugins::metrics::PrometheusMetricsConfig;
@@ -79,17 +82,16 @@ let registry = PrometheusMetricsConfig::default()  // endpoint_path = "/metrics"
   .install(&mut router);
 ```
 
-`with_buckets(vec)` overrides the latency histogram bucket schedule. The scrape
-endpoint encodes the registry in the Prometheus text format and returns `500`
-(not a `200` with an error body) if encoding fails, so scraper alerting fires
-correctly.
+The field `endpoint_path` changes the path. The endpoint sends the Prometheus text format, or
+`500` if the metrics cannot be encoded, so that the scraper notices. It is a route like any
+other: whoever reaches the server can read it, unless a load balancer or a middleware of the
+router keeps them out.
 
 ### OpenTelemetry
 
-Requires the `metrics-opentelemetry` feature. `OtelMetricsConfig::install`
-registers the plugin with an OTLP exporter and returns the `SdkMeterProvider`,
-which you keep alive for the process lifetime and `shutdown()` during graceful
-shutdown.
+With the `metrics-opentelemetry` feature, `OtelMetricsConfig::install` registers the plugin
+with an exporter for OTLP over HTTP, makes its `SdkMeterProvider` the global one and returns
+it. Keep it, and call `shutdown()` when the server has stopped, which sends what is left.
 
 ```rust
 use tako::plugins::metrics::OtelMetricsConfig;
@@ -98,7 +100,7 @@ use tako::router::Router;
 let mut router = Router::new();
 
 let meter_provider = OtelMetricsConfig::default()
-  .with_endpoint("http://localhost:4318/v1/metrics")
+  .with_endpoint("http://localhost:4318/v1/metrics") // default
   .install(&mut router)?;
 
 // ... serve ...
@@ -112,8 +114,7 @@ collector that is slow, broken or gone does not hold up requests. `shutdown()`
 does wait for it, up to 5 seconds, and returns an error when the last export did
 not arrive. Count that into the time your platform gives a process to stop.
 
-`with_meter_name(name)` sets the meter name (default `"tako"`), and
-`with_buckets(vec)` overrides the latency histogram bucket schedule. Each thread
+`with_meter_name(name)` sets the meter name (default `"tako"`). Each thread
 hands its latencies to the SDK in batches, and the rest just before an export.
 The SDK looks up the labels of every latency, so a request costs more here than
 with the Prometheus backend, which counts them in its own buckets.
@@ -147,46 +148,61 @@ provider, for example `opentelemetry::global::meter("tako")` after `install`.
 | `tako_queue_lag_seconds` | gauge | `queue` |
 | `tako_queue_dead_letter_evictions_total` | counter | `queue` |
 
-- **Pushes** end as `queued`, `duplicate`, `full` or `failed`. The pushes of a
+- The outcome of a push is `queued`, `duplicate`, `full` or `failed`. The pushes of a
   cron schedule count too.
-- **Runs** end as `completed`, `retried`, `dead_letter` or `lost`, which means that
+- The outcome of a run is `completed`, `retried`, `dead_letter` or `lost`, which means that
   the store hands the job out again.
-- **Waiting** starts when a job can run, so a delay does not count. With a store,
+- The wait starts when a job can run, so a delay does not count. With a store,
   it is known only if the store reports it.
-- **Lag** is how long the next job in line could have run already. Alert on it:
+- The lag is how long the next job in line could have run already. Alert on it:
   the histogram of waiting times gets no new values while all workers are stuck.
-- **States** are `waiting`, `running` and `dead_letter` for jobs, and `outstanding`
-  and `dead_letter` for bytes. These four last metrics are of jobs in memory. With a
+- The states are `waiting`, `running` and `dead_letter` for jobs, and `outstanding`
+  and `dead_letter` for bytes. The last four metrics are of jobs in memory. With a
   store, only `running` counts.
 
 Job names beyond the first 256 of a queue share the name `_OTHER`, so names made
 from data cannot create series without end. Observing a queue does not keep it
-alive. `with_buckets` replaces the buckets, which go up to 30 minutes.
+alive. `with_buckets` replaces the buckets, which go from 1 ms to 30 minutes
+(`DEFAULT_JOB_BUCKETS_SEC`).
 
 ### Your own backend
 
-`MetricsPlugin::new(backend)` takes any `MetricsBackend`:
-`on_request_completed` gets a `Completed` with the method, the route template
-(`None` when no route matched), the outcome and the duration,
-`on_request_started` gets the method and the route, and
-`on_connection_opened` and `on_connection_closed` get the connection's signal.
-The methods run on the request's worker or the signal bus, so they must not
-block. For jobs, use [`Queue::observe`](/docs/v3/queue#metrics).
+`MetricsPlugin::new(backend)` takes any `MetricsBackend`. These methods are required:
 
-<Callout type="info">
-  Both backends depend on the signal system, so the metrics features enable
-  `signals` transitively. See the [feature reference](/docs/v3/reference/features)
-  for the full flag graph.
-</Callout>
+- `on_request_completed` gets a `Completed` with the method, the route template
+  (`None` when no route matched), the outcome, the duration and the size of the body.
+- `on_connection_opened` and `on_connection_closed` get the connection's
+  [signal](/docs/v3/signals).
+
+Two have an empty default: `on_request_started`, with the method and the route, and
+`on_stream_ended`, with an `EndedStream` for a response body that was a stream. All of them
+run on the request's worker or where the signal is emitted, so they must not block. For jobs,
+use [`Queue::observe`](/docs/v3/queue#metrics).
+
+The plugin also puts the bundled metrics into a Prometheus registry that the application already
+has. `install` takes the shared `Router`, so this is the way for a
+[local router](/docs/v3/local-router) too:
+
+```rust
+use std::sync::Arc;
+use tako::plugins::metrics::MetricsPlugin;
+use tako::plugins::metrics::prometheus_backend::PrometheusMetricsBackend;
+
+let backend = Arc::new(PrometheusMetricsBackend::new(registry.clone()));
+router.plugin(MetricsPlugin::new(backend));
+```
+
+For an OpenTelemetry meter, pass `opentelemetry_backend::OtelMetricsBackend::new(meter)` to
+`MetricsPlugin::new`, without the `Arc`.
 
 ## Request ID
 
-`request_id::RequestId` generates or propagates a unique request identifier via
-the `X-Request-ID` header. If the incoming request already carries the header
-it is preserved (capped at 256 bytes); otherwise a UUID v4 is generated. The ID
-is inserted into the request extensions as `RequestIdValue`, which holds an
-`Arc<str>`, and echoed in the response header. Each UUID is read from the
-system's random source, so a forked process never repeats an ID.
+`request_id::RequestId` gives each request an ID. It takes the one in the `X-Request-ID`
+header, or generates a UUID v4 if the header is missing, empty, longer than 256 bytes or not
+visible ASCII. The ID goes into the response header of the same name, and into the request
+extensions as `RequestIdValue`, which holds an `Arc<str>`. Clients can send any ID, so do not
+rely on it being unique. Each UUID is read from the system's random source, so a forked
+process never repeats one.
 
 ```rust
 use tako::middleware::request_id::RequestId;
@@ -203,19 +219,90 @@ let custom = RequestId::new()
   .generator(|| ulid_like_id());
 ```
 
-Register it globally so every request — and every log line and tracing span
-that reads `RequestIdValue` — is correlated:
+Register it before the middleware that read the ID, such as [`AccessLog`](#access-log):
 
 ```rust
+use tako::middleware::request_id::RequestId;
+
 router.wrap(RequestId::new());
 ```
 
+Tako does not open a `tracing` span for a request. To have the ID on the log lines of a
+handler, open a span with it in a middleware of your own.
+
+## Access log
+
+`access_log::AccessLog` writes one record for each request:
+
+```rust
+use tako::middleware::access_log::AccessLog;
+
+router.wrap(AccessLog::new());
+```
+
+By default the record is a `tracing` event at level `INFO` with the target `tako::access` and
+the message `access`. It needs a subscriber, see
+[Logs](/docs/v3/observability#logs). The fields:
+
+| Field | |
+|---|---|
+| `method`, `path`, `version` | Of the request. The path is without the query. |
+| `status` | Missing for a request that was dropped before its answer was ready. `500` if the handler panicked. |
+| `duration_us` | Microseconds until the answer was ready |
+| `total_us` | Microseconds until the end of the body |
+| `bytes` | The size of the body, or what was sent of it |
+| `body` | `complete`, `failed` or `dropped`, when the client left before the end |
+| `request_id` | Only if [`RequestId`](#request-id) is registered before `AccessLog` |
+| `peer` | The address of the connection. Behind a load balancer that is the balancer. |
+
+The record is written when the response body has ended, so that of a long stream comes late.
+
+`sink` replaces the event, for example to write JSON:
+
+```rust
+use tako::middleware::access_log::AccessLog;
+
+router.wrap(AccessLog::new().sink(|record| {
+  println!("{} {} {:?} {}us", record.method, record.path, record.status, record.duration_us);
+}));
+```
+
+The sink gets an `&AccessRecord` that borrows from the request, so copy what has to outlive the
+call. It runs on the worker that served the request. If writing can block, hand the line to
+another thread.
+
+## Trace context
+
+`traceparent::Traceparent` reads the [W3C Trace Context](https://www.w3.org/TR/trace-context/)
+headers. A valid `traceparent` continues its trace with a new span ID. Without one, a new trace
+starts, which is not marked as sampled. The result is a `TraceContext` in the request
+extensions, and the response gets the `traceparent` and `tracestate` headers.
+`.skip_tracestate()` leaves out the second.
+
+```rust
+use tako::middleware::traceparent::{TraceContext, Traceparent};
+use tako::types::Request;
+
+router.wrap(Traceparent::new());
+
+router.get("/report", |req: Request| async move {
+  let trace = req.extensions().get::<TraceContext>().expect("Traceparent is registered");
+  // Send these with the calls to other services.
+  let headers = trace.headers();
+  format!("trace {} span {}, {} headers", trace.trace_id, trace.span_id, headers.len())
+});
+```
+
+`headers()` gives the two headers for outbound calls and for
+[the jobs of a queue](/docs/v3/queue#headers-and-traces), whose handlers go on with
+`TraceContext::from_headers(..)`. The IDs display as lowercase hex. The middleware only passes
+the context on: to record spans, make them with your tracing library from these IDs.
+
 ## Upload progress
 
-`upload_progress::UploadProgress` wraps the request body to track bytes
-received, reporting through a callback and through request extensions. The
-`ProgressState` passed to the callback carries `bytes_read`, `total_bytes`
-(from `Content-Length`, when known), and a `percent()` helper.
+`upload_progress::UploadProgress` counts the bytes of the request body while the handler reads
+it. The callback gets a `ProgressState` with `bytes_read`, `total_bytes` (from
+`Content-Length`, if the client sent one) and `percent()`.
 
 ```rust
 use tako::middleware::upload_progress::UploadProgress;
@@ -225,14 +312,16 @@ let progress = UploadProgress::new()
     let pct = state.percent().map(|p| format!("{p}%")).unwrap_or_else(|| "?%".into());
     println!("{pct}: {} / {:?} bytes", state.bytes_read, state.total_bytes);
   })
-  .min_notify_interval_bytes(1024)   // throttle callbacks to ~once per KiB;
+  .min_notify_interval_bytes(1024); // default: 0, a call for every chunk
+
+router.wrap(progress);
 ```
 
-Register it with `router.wrap(progress)` or `route.wrap(progress)`; the example
-below uses the equivalent `route.middleware(progress.into_middleware())`.
+The callback runs while the body is read, so it must not block. A last call comes at the end
+of the body.
 
-Inside a handler, the live tracker is available as a `ProgressTracker`
-extension, exposing `bytes_read()`, `total_bytes()`, and `percent()`:
+A handler finds the same numbers in the `ProgressTracker` extension, with `bytes_read()`,
+`total_bytes()` and `percent()`:
 
 ```rust
 use tako::middleware::upload_progress::ProgressTracker;
@@ -245,7 +334,3 @@ let pct = req
 ```
 
 <RustExample path="examples/upload-progress/src/main.rs" />
-
-See the [middleware model](/docs/v3/middleware) for chain ordering and
-[Observability](/docs/v3/observability) for signals, tracing, and the broader
-metrics pipeline.

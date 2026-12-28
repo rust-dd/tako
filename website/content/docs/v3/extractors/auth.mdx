@@ -1,6 +1,6 @@
 ---
 title: Auth extractors
-description: Pull credentials and identity from a request — Basic, Bearer, ApiKey, and unverified vs verified JWT claims.
+description: Read Basic credentials, bearer tokens and JWT claims from the Authorization header, and claims that JwtAuth has verified.
 category: extractor
 since: 2.0.0
 status: stable
@@ -9,147 +9,134 @@ crate: tako-rs-extractors
 
 # Auth extractors
 
-These extractors read credentials and identity out of a request. Most are
-header-only ([`FromRequestParts`](https://docs.rs/tako-rs/latest/tako/extractors/trait.FromRequestParts.html)),
-so they compose freely with the other extractors. They **extract and
-shape** credentials — enforcing a policy (rejecting unauthenticated
-requests for a whole route group, verifying a signature) is the job of the
-[auth middleware](/docs/v3/middleware/auth).
+These extractors read the `Authorization` header and parse it. They do not decide
+whether the credentials are good: that is up to the handler, or to the
+[auth middleware](/docs/v3/middleware/auth), which guards routes before a handler runs.
+
+| Need | Use |
+|---|---|
+| User name and password | `Basic` |
+| Opaque token, or one in a format of your own | `Bearer` |
+| Claims that can be trusted | `JwtAuth` middleware and `JwtClaimsVerified<T>` |
+| A look into a token that nobody has verified | `JwtClaimsUnverified<T>` or `Jwt` |
+| API key | [`ApiKeyAuth`](/docs/v3/middleware/auth#api-key-auth) middleware |
+
+A header that is missing or malformed is answered with `401` and a message that says
+what is wrong. The extractors send no `WWW-Authenticate` header, so a browser does not
+ask for a password; the `BasicAuth` middleware makes it ask.
 
 ## `Basic`
 
-HTTP Basic credentials (RFC 7617), referred to as `BasicAuth` in the
-catalog. The Base64 token is decoded and split on the first colon into
-`username` and `password`; the raw token is preserved.
+HTTP Basic credentials (RFC 7617), decoded and split at the first colon into
+`username` and `password`. `raw` is the header's value as it was sent.
 
 ```rust
+use tako::StatusCode;
 use tako::extractors::basic::Basic;
+use tako::extractors::state::State;
 
-async fn protected(basic: Basic) -> String {
-  // Validate against your user store — do not hardcode in production.
-  format!("authenticated user: {}", basic.username)
+async fn protected(basic: Basic, State(users): State<Users>) -> Result<String, StatusCode> {
+  if !users.verify(&basic.username, &basic.password).await {
+    return Err(StatusCode::UNAUTHORIZED);
+  }
+  Ok(format!("hello, {}", basic.username))
 }
 ```
 
-`BasicAuthError` covers the missing / malformed / non-Basic / bad-Base64 /
-bad-UTF-8 / missing-colon cases.
+`BasicAuthError` tells a missing header, another scheme, bad Base64, bad UTF-8 and a
+missing colon apart.
 
 ## `Bearer`
 
-A Bearer token (RFC 6750), referred to as `BearerAuth` in the catalog.
-`token` holds the value without the `Bearer ` prefix; `with_bearer` keeps
-the full header value.
+A bearer token (RFC 6750). `token` is the value without the scheme, and `with_bearer`
+the whole header.
 
 ```rust
+use tako::StatusCode;
 use tako::extractors::bearer::Bearer;
+use tako::extractors::state::State;
 
-async fn api(bearer: Bearer) -> String {
-  // Verify the token (JWT signature, opaque-token lookup, …) here.
-  format!("token: {}", bearer.token)
+async fn api(bearer: Bearer, State(tokens): State<Tokens>) -> Result<String, StatusCode> {
+  let owner = tokens.owner_of(&bearer.token).ok_or(StatusCode::UNAUTHORIZED)?;
+  Ok(format!("hello, {owner}"))
 }
 ```
 
-`BearerAuthError` distinguishes missing / invalid / non-Bearer header
-forms.
-
-## `ApiKey`
-
-API-key authentication is provided as the `ApiKeyAuth` middleware in
-`tako-rs-plugins`, not as a standalone extractor. It validates a key
-pulled from a configurable location — `ApiKeyLocation::Header(name)`,
-`Query(name)`, or `HeaderOrQuery(header, query)` — against a fixed key, a
-set of keys, or a custom verify closure.
-
-```rust
-use tako::middleware::api_key_auth::{ApiKeyAuth, ApiKeyLocation};
-
-// Single key from a custom header.
-let auth = ApiKeyAuth::new("secret-api-key").header_name("X-Custom-Key");
-
-// Multiple keys, read from a query parameter.
-let multi = ApiKeyAuth::from_keys(["key1", "key2"])
-  .location(ApiKeyLocation::Query("api_key"));
-
-// Dynamic verification.
-let dynamic = ApiKeyAuth::with_verify(|key| key.starts_with("live_"));
-```
-
-Attach it like any other middleware — see the
-[auth middleware](/docs/v3/middleware/auth) page.
+`BearerAuthError` tells a missing header, an invalid one, another scheme and an empty
+token apart. All extractors on this page match the name of the scheme in any case.
 
 ## `JwtClaimsUnverified<T>`
 
-Decodes the claims segment of a JWT into `T` (any `serde::Deserialize`)
-without checking the signature, `exp`, or `nbf`.
+Decodes the claims of a JWT into `T` (any `serde::Deserialize`).
 
 <Callout type="warn">
-`JwtClaimsUnverified<T>` does **NOT** verify the token signature. It only
-base64-decodes the claims. Treat its output as untrusted unless an upstream middleware
-has already verified the signature for this request. For trusted claims,
-use [`JwtClaimsVerified<T>`](#jwtclaimsverifiedt).
+`JwtClaimsUnverified<T>` does **not** check the signature, `exp` or `nbf`. Anyone can
+write such a token, so do not base a decision on it. For claims that you can trust, use
+[`JwtClaimsVerified<T>`](#jwtclaimsverifiedt).
 </Callout>
 
 ```rust
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use tako::extractors::jwt::JwtClaimsUnverified;
 
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Debug, Deserialize)]
 struct UserClaims {
   sub: String,
-  exp: u64,
   email: String,
-  role: String,
 }
 
-// Inspection of an untrusted payload only.
 async fn inspect(JwtClaimsUnverified(claims): JwtClaimsUnverified<UserClaims>) -> String {
-  format!("claimed email (unverified): {}", claims.email)
+  format!("claims to be {} ({})", claims.sub, claims.email)
 }
 ```
 
-The lower-level `Jwt` extractor (`token`, `header`) exposes the raw token
-and the decoded `header()` / `claims()` / `signature()` segments, with the
-same no-signature-check caveat. `JwtError` maps every failure to a `401`.
+Claims that do not fit `T` are a `401` too.
+
+## `Jwt`
+
+The token itself, as `token`, with methods for its parts. `header()`, `claims()` and
+`signature()` decode them, and `validate_format()` checks that there are three.
+`validate_expiration()` and `validate_not_before()` compare `exp` and `nbf` with the
+clock, if the token has them. None of them checks the signature.
+
+```rust
+use tako::extractors::jwt::{Jwt, JwtError};
+
+async fn key_id(jwt: Jwt) -> Result<String, JwtError> {
+  let header = jwt.header()?;
+  Ok(format!("signed with key {}", header["kid"]))
+}
+```
 
 ## `JwtClaimsVerified<T>`
 
-The verifying counterpart, from `tako-rs-plugins`. It does not parse the
-token itself — it reads the claims that the
-[`JwtAuth`](/docs/v3/middleware/auth) middleware inserted into request
-extensions **after** verifying the signature (against a JWKS / shared key)
-and applying the verifier’s time checks and configured issuer/audience constraints. `T` (here `C`) must be the
-verifier's `Claims` type.
+The claims of a token that the [`JwtAuth`](/docs/v3/middleware/auth#jwt-auth)
+middleware has accepted; it puts them into the request's extensions. `T` must be the
+`Claims` type of its verifier. For the bundled `MultiKeyVerifier<C>`, which checks the
+signature, the time and the configured issuer and audience, that is
+`jwt_simple::claims::JWTClaims<C>`, with your own claims in its `custom` field.
 
 ```rust
-use serde::{Deserialize, Serialize};
 use tako::extractors::jwt::JwtClaimsVerified;
+use tako::middleware::jwt_auth::{JwtAuth, JwtVerifier};
+use tako::router::Router;
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone)]
 struct Claims {
   sub: String,
   role: String,
 }
 
 async fn dashboard(JwtClaimsVerified(claims): JwtClaimsVerified<Claims>) -> String {
-  format!("trusted user {} ({})", claims.sub, claims.role)
+  format!("user {} ({})", claims.sub, claims.role)
+}
+
+fn app(verifier: impl JwtVerifier<Claims = Claims>) -> Router {
+  let mut router = Router::new();
+  router.get("/dashboard", dashboard).wrap(JwtAuth::new(verifier));
+  router
 }
 ```
 
-If the `JwtAuth` middleware did not run for the request — a typical wiring
-mistake — extraction fails with `UnverifiedClaims`, returning
-`401 Unauthorized` ("request was not authenticated by JwtAuth
-middleware"). Wire the middleware on the route or group that uses this
-extractor; see [auth middleware](/docs/v3/middleware/auth).
-
-## Choosing between them
-
-| Need | Use |
-|---|---|
-| Inspect an untrusted token payload | `JwtClaimsUnverified<T>` |
-| Trusted, signature-checked claims | `JwtAuth` middleware + `JwtClaimsVerified<T>` |
-| Raw user/password | `Basic` |
-| Opaque or custom bearer token | `Bearer` |
-| Shared API key | `ApiKeyAuth` middleware |
-
-See also the [auth middleware](/docs/v3/middleware/auth) for enforcing these
-across a route group.
+On a route without the middleware, every request gets a `401` with the text
+`request was not authenticated by JwtAuth middleware`.

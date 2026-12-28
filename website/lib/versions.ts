@@ -25,7 +25,7 @@ const v3: DocsVersion = {
   title: 'Tako 3.0',
   label: 'unreleased',
   released: false,
-  gitRef: 'v3',
+  gitRef: 'main',
 };
 
 export const docsVersions = [v2, v3];

@@ -1,23 +1,28 @@
 ---
 title: Body extractors
-description: Read and deserialize request bodies — Json, Form, raw Bytes, Protobuf, SIMD JSON, and multipart uploads.
+description: Read JSON, forms, uploads, Protocol Buffers, GraphQL and raw bodies in a handler, and limit their size, memory and time.
 category: extractor
 since: 2.0.0
 status: stable
 crate: tako-rs-extractors
-features: [protobuf, simd, multipart, async-graphql]
+features: [protobuf, simd, simd-sonic, simd-json-impl, multipart, async-graphql, validator, garde]
 ---
 
 # Body extractors
 
-Body extractors consume the request body and deserialize it into a typed
-handler argument. They implement
-[`FromRequest`](https://docs.rs/tako-rs/latest/tako/extractors/trait.FromRequest.html),
-so a handler may take **at most one** of them, and it must come after any
-[request-metadata extractors](/docs/v3/extractors/request-meta) — the body is
-read once. On a content-type mismatch or a deserialization failure the
-extractor's error type becomes a `400 Bad Request` response and the
-handler is skipped.
+A body can be read once, so a handler takes one of these extractors, as its last
+argument, after any [request metadata extractors](/docs/v3/extractors/request-meta).
+
+A body that cannot be read is answered without calling the handler:
+
+| Status | Reason |
+| --- | --- |
+| `400` | The `Content-Type` is missing or wrong, or the body does not parse as `T`. The parser's message is in the response |
+| `408` | The body arrived too slowly |
+| `413` | The body is too large |
+| `503` | The server holds too many unfinished bodies |
+
+GraphQL extractors answer a wrong `Content-Type` with `415`.
 
 ## Buffering limits
 
@@ -37,18 +42,39 @@ middleware can then replace `BodyLimit` for that request. Direct extraction
 uses the request's extension, falling back to the default when absent.
 
 `router.disable_body_limit()` or a `BodyLimit(None)` extension disables only
-this shared aggregate cap. Additional extractor limits still apply:
+this shared limit. Some extractors have limits of their own:
 
 | Extractor | Additional limit | Shared `BodyLimit` |
 | --- | --- | --- |
 | `GrpcRequest<T>` | 4 MiB per protobuf message | Entire DATA body, including frame prefix |
 | `GraphQLRequest`, `GraphQLBatchRequest` | 4 MiB POST body, plus multipart options | Entire POST body |
-| `TakoTypedMultipart` | `MultipartConfig` total and per-part caps | Entire multipart body, including boundaries |
-| `TakoMultipart` | `MultipartConfig` total and per-part caps | No aggregate shared cap |
-| `GrpcClientStream`, `GrpcBidi` | 4 MiB per message | No aggregate shared cap |
+| `TakoTypedMultipart` | `MultipartConfig` total and per-part limits | Entire multipart body, including boundaries |
+| `TakoMultipart` | `MultipartConfig` total and per-part limits | Does not apply |
+| `GrpcClientStream`, `GrpcBidi` | 4 MiB per message | Does not apply |
 
-Where several caps apply, the smallest wins. The borrowed `Bytes<'_>` stream
-and other manually consumed streams are responsible for their own limits.
+Where several limits apply, the smallest wins. A handler that reads the body of a
+`Request` itself has no limit but its own.
+
+To lower the limit for one route, wrap its extractor in `ContentLengthLimit`, here with
+16 KiB. It cannot raise the limit above that of the router:
+
+```rust
+use serde::Deserialize;
+use tako::extractors::content_length_limit::ContentLengthLimit;
+use tako::extractors::json::Json;
+
+#[derive(Deserialize)]
+struct Comment { text: String }
+
+async fn comment(
+  ContentLengthLimit(Json(comment)): ContentLengthLimit<Json<Comment>, 16384>,
+) -> String {
+  comment.text
+}
+```
+
+The [body limit middleware](/docs/v3/middleware/security#body-limit) decides by request
+instead.
 
 ### Memory budget
 
@@ -105,9 +131,8 @@ To size the budget for a container or a fleet, see
 
 ## `Json<T>`
 
-The default JSON body extractor. `T` must implement `serde::Deserialize`.
-`Json<T>` also implements `Responder`, so handlers can return it to emit a
-JSON response with `Content-Type: application/json`.
+Reads a JSON body into any `T` that implements `serde::Deserialize`. As a handler's
+result, `Json<T>` writes `T` as JSON.
 
 ```rust
 use serde::{Deserialize, Serialize};
@@ -125,10 +150,19 @@ async fn create_user(Json(user): Json<CreateUser>) -> Json<CreateUser> {
 }
 ```
 
-With the `simd` feature on, `Json<T>` automatically dispatches to a
-SIMD-accelerated parser for large payloads; the threshold is configurable
-per route via `Route::simd_json(SimdJsonMode)`. For an unconditional SIMD
-path, use [`SimdJson<T>`](#simdjsont) below.
+The `Content-Type` has to be `application/json` or a type such as
+`application/vnd.api+json`. `JsonError` is `InvalidContentType`, `BodyReadError` or
+`DeserializationError`. The last one tells the client what was wrong:
+
+```text
+Failed to deserialize JSON: missing field `email` at line 1 column 14
+```
+
+With the `simd-sonic` feature, `Json<T>` parses bodies of 2 MiB and more with
+`sonic-rs`. That is as large as the default body limit allows, so on most routes it
+changes nothing until you set another threshold with
+`route.simd_json(SimdJsonMode::Threshold(bytes))`. `Always` and `Never` are the other
+modes; prefer `Never` for bodies from clients that you do not trust.
 
 Every parser reads a fraction as the exact double it names. For `serde_json`,
 tako enables its `float_roundtrip` feature, which Cargo applies to the whole
@@ -136,11 +170,8 @@ application.
 
 ## `Form<T>`
 
-Parses an `application/x-www-form-urlencoded` body.
-`T` must implement `serde::Deserialize`. The extractor checks that the
-`Content-Type` starts with `application/x-www-form-urlencoded` (the
-`; charset=utf-8` variant is accepted) and otherwise returns
-`FormError::InvalidContentType`.
+Parses an `application/x-www-form-urlencoded` body, with or without a `charset`, into
+any `T` that implements `serde::Deserialize`.
 
 ```rust
 use serde::Deserialize;
@@ -157,42 +188,60 @@ async fn login(Form(form): Form<LoginForm>) {
 }
 ```
 
-`FormError` covers `InvalidContentType`, `BodyReadError`, `InvalidUtf8`, and
-`DeserializationError`; all map to `400 Bad Request`.
+`FormError` is `InvalidContentType`, `InvalidUtf8` or `DeserializationError`, all
+answered with `400`, or `BodyReadError`, which has the status of its reason.
 
-## `Bytes`
+## `String`, `Bytes` and `Request`
 
-Raw access to the underlying body stream, without buffering. `Bytes<'a>`
-wraps `&'a mut TakoBody`, so you drive the read yourself (for streaming,
-custom framing, or hashing). Its error type is `Infallible`.
+`String` and `tako::Bytes` are the whole body, whatever its `Content-Type`. They keep
+to the limits above, and a `String` that is not UTF-8 is a `400`:
 
 ```rust
-use http_body_util::BodyExt;
-use tako::extractors::bytes::Bytes;
+use tako::Bytes;
 
-async fn raw_body(Bytes(body): Bytes<'_>) {
-  let collected = body.collect().await.unwrap().to_bytes();
-  println!("read {} bytes", collected.len());
+async fn echo(body: Bytes) -> Bytes {
+  body
+}
+
+async fn shout(body: String) -> String {
+  body.to_uppercase()
 }
 ```
 
-<Callout type="info">
-This `Bytes<'a>` is a body **reference**, distinct from the refcounted
-buffer `bytes::Bytes` from the `bytes` crate. In a handler that needs
-both, import it aliased:
-`use tako::extractors::bytes::Bytes as BytesBody;`.
-</Callout>
+To read a body piece by piece, for example to hash it or to pass it on, take the
+`Request`. None of the limits apply then, so count the bytes yourself. `BodyExt` comes
+from the `http-body-util` crate:
+
+```rust
+use http_body_util::BodyExt;
+use tako::StatusCode;
+use tako::types::Request;
+
+async fn count(request: Request) -> Result<String, StatusCode> {
+  let mut body = request.into_body();
+  let mut bytes = 0;
+  while let Some(frame) = body.frame().await {
+    let frame = frame.map_err(|_| StatusCode::BAD_REQUEST)?;
+    bytes += frame.data_ref().map_or(0, |data| data.len());
+    if bytes > 100 << 20 {
+      return Err(StatusCode::PAYLOAD_TOO_LARGE);
+    }
+  }
+  Ok(format!("{bytes} bytes"))
+}
+```
+
+`tako::extractors::bytes::Bytes<'_>` is another type of the same name: a borrowed
+`&mut TakoBody`. It cannot be a handler argument, only the result of
+`Bytes::from_request(&mut request)`.
 
 ## `Protobuf<T>`
 
 <Callout type="info">Requires the `protobuf` feature.</Callout>
 
-Decodes a Protocol Buffers body into a `prost::Message`. The extractor
-accepts `application/x-protobuf` or `application/protobuf` (with optional
-parameters) and rejects everything else with
-`ProtobufError::InvalidContentType`. `Protobuf<T>` also implements
-`Responder`, encoding the message back out with
-`Content-Type: application/x-protobuf`.
+Decodes a Protocol Buffers body into a `prost::Message`. The `Content-Type` has to be
+`application/x-protobuf` or `application/protobuf`. As a handler's result,
+`Protobuf<T>` encodes the message with `Content-Type: application/x-protobuf`.
 
 A `bytes` field that `prost` declares as `Bytes` shares the memory of the request
 body instead of a copy of its own, here and in gRPC messages. Copy such a field
@@ -217,13 +266,12 @@ async fn create_user(Protobuf(req): Protobuf<CreateUserRequest>) -> String {
 
 ## `SimdJson<T>`
 
-<Callout type="info">Requires the `simd` feature.</Callout>
+<Callout type="info">`SimdJson<T>` requires the `simd-json-impl` feature and
+`SonicJson<T>` the `simd-sonic` feature. `simd` turns on both.</Callout>
 
-Forces SIMD-accelerated JSON parsing regardless of payload size, backed by
-the `simd_json` crate. The sibling `SonicJson<T>` uses the `sonic_rs`
-backend with the same API. Both validate the JSON content type and read the
-full body. As responses they are written like `Json<T>`, whose writer copies and
-escapes strings sixteen bytes at a time.
+`SimdJson<T>` parses every body with the `simd-json` crate, and `SonicJson<T>` with
+`sonic-rs`, whatever its size. Both check the `Content-Type` like `Json<T>`, and as
+results they are written like it.
 
 ```rust
 use serde::{Deserialize, Serialize};
@@ -242,22 +290,19 @@ async fn create_user(SimdJson(user): SimdJson<User>) -> SimdJson<User> {
 }
 ```
 
-`SimdJsonError` distinguishes `InvalidContentType`, `BodyReadError`, and
-`DeserializationError`, all mapping to `400 Bad Request`.
+Both reject with a `SimdJsonError`, which has the same three variants as `JsonError`.
 
 ## `Multipart`
 
 <Callout type="info">Requires the `multipart` feature.</Callout>
 
-Two extractors handle `multipart/form-data` (file uploads and mixed
-forms):
+Two extractors read `multipart/form-data`, the format of file uploads.
+`TakoTypedMultipart<T, F>` reads the whole form into `T`, and `TakoMultipart` hands out
+one part after the other.
 
-- **`TakoMultipart`** — streaming access through `MultipartFields`, whose
-  `next_field()` gives one `Field` after the other. The stream keeps enforcing
-  limits when accessed through `.0` or `into_inner()`.
-- **`TakoTypedMultipart<T, F>`** — strongly typed. Deserializes every part into
-  `T`, using the file-field type `F` (one of `UploadedFile`, `InMemoryFile`, or
-  `BufferedUploadedFile`) for parts that carry a filename.
+### Typed forms
+
+Parts with a file name become an `F`, all others a string:
 
 ```rust
 use serde::Deserialize;
@@ -266,7 +311,7 @@ use tako::extractors::multipart::{TakoTypedMultipart, UploadedFile};
 #[derive(Deserialize)]
 struct FileUploadForm {
   title: String,
-  description: String,
+  description: Option<String>,
   file: UploadedFile,
 }
 
@@ -278,13 +323,30 @@ async fn upload(
 }
 ```
 
-`UploadedFile` streams to a temp file whose on-disk name is a fresh UUID —
-the client-supplied filename is preserved only in `UploadedFile.file_name`
-and never influences the path, which closes off path-traversal. The temp
-file is removed on drop (RAII); call `persist(dest)` or `disarm_cleanup()`
-to keep it. While one batch is written, the next one is received.
+The text of a part is always a string, so a field such as `age: u32` fails with a
+`400`. Declare it as a `String` and parse it, or give it a
+`#[serde(deserialize_with = "...")]`. When a name comes twice, the last part counts;
+for several files under one name, use `TakoMultipart`.
 
-A `Field` has `name()`, `file_name()`, `content_type()` and `headers()`, and its
+`F` is one of these, or a type of your own that implements `FromMultipartField`:
+
+| Type | Keeps the file |
+| --- | --- |
+| `UploadedFile` | in a temporary file |
+| `InMemoryFile` | in memory |
+| `BufferedUploadedFile` | in memory up to the `disk_spill_threshold` of the configuration, else in a temporary file. Without a threshold, always in memory |
+
+The temporary file of an `UploadedFile` has a random UUID for a name. The name that the
+client sent is only in `file_name` and never part of the path; do not build a path from
+it yourself. The file is deleted when the `UploadedFile` is dropped. `persist(dest)`
+renames it to `dest`, which has to be on the same file system, and keeps it;
+`disarm_cleanup()` keeps it where it is. While one batch of the data is written, the next
+one is received.
+
+### Part by part
+
+`TakoMultipart` holds the `MultipartFields`, whose `next_field()` gives one `Field` after
+the other and enforces the limits. A `Field` has `name()`, `file_name()`, `content_type()` and `headers()`, and its
 data come from `chunk()`, `bytes()` or `text()`, which takes UTF-8 only. It is a
 `Stream` too:
 
@@ -307,23 +369,37 @@ form holds no more than one received frame, so a slow handler slows its client
 down instead of filling memory. Dropping a field skips the rest of it. A piece
 keeps its whole frame in memory: copy a small one that you store.
 
-Limits come from a `MultipartConfig`, looked up in the request extensions,
-then the router's state (`Router::with_state`): `total_size_limit`,
-`per_part_size_limit` (default 1 MiB), `max_parts`, `allowed_content_types`,
-`disk_spill_threshold`, and `field_chunk_timeout`. `Field::config()` returns
-the ones in force. Both extractors enforce the size limits and `max_parts`
-(413 when exceeded), and the content-type allow-list (415 when rejected). A form
-that is malformed or ends early is a 400.
-The typed extractor also applies `field_chunk_timeout`; manual field
-processing is responsible for its own read deadline.
+### Limits
 
-Typed multipart has a finite 2 MiB whole-body cap through `BodyLimit`, even
-when `MultipartConfig::total_size_limit` is `None`. The smaller of these two
-caps applies. An aggregate size rejection returns `413 Payload Too Large`, and
-temporary files created earlier in the request are removed. Disabling
-`BodyLimit` leaves the configured multipart caps active. Raw `TakoMultipart`
-uses only `MultipartConfig`; configure `total_size_limit` or `max_parts` when
-the stream needs a finite aggregate budget.
+Both extractors look for a `MultipartConfig` in the request extensions, then in the
+router's state. `Field::config()` returns the one in force.
+
+| Setting | Default | |
+| --- | --- | --- |
+| `per_part_size_limit` | 1 MiB | The largest part, files included. Past it, `413` |
+| `total_size_limit` | none | The largest form. Past it, `413` |
+| `max_parts` | none | The most parts. Past it, `413` |
+| `allowed_content_types` | any | The types that a part may have, without wildcards. Other parts, and parts without a `Content-Type`, are a `415`. Browsers send none for text fields |
+| `disk_spill_threshold` | none | Where `BufferedUploadedFile` goes to disk |
+| `field_chunk_timeout` | none | The longest that one whole field may take, not one chunk of it. `TakoTypedMultipart` only |
+
+```rust
+use tako::extractors::multipart::MultipartConfig;
+use tako::router::Router;
+
+fn photos() -> Router {
+  let mut router = Router::new();
+  router.body_limit(50 << 20);
+  router.with_state(MultipartConfig::new().per_part_size_limit(10 << 20).max_parts(5));
+  router
+}
+```
+
+`TakoTypedMultipart` keeps to the shared [`BodyLimit`](#buffering-limits) as well, so a
+form has at most 2 MiB until you raise it, as above. Temporary files that were written
+before a form is refused are removed. `TakoMultipart` has only the limits of its
+configuration: set `total_size_limit` or `max_parts` when a form must end somewhere. A
+form that is malformed or ends early is a `400`.
 
 <RustExample path="examples/multipart/src/main.rs" />
 
@@ -353,11 +429,12 @@ router.post("/graphql", {
 ```
 
 POST bodies obey the shared `BodyLimit` and the 4 MiB
-`MAX_GRAPHQL_BODY_SIZE` ceiling. The smaller cap applies, even with missing or
+`MAX_GRAPHQL_BODY_SIZE` ceiling. The smaller one applies, even with missing or
 false `Content-Length`. `BodyLimit(None)` leaves the 4 MiB ceiling active.
-JSON is deserialized directly from the collected bytes; multipart options
-come from `attach_graphql_options`, else from router state. Empty bodies, invalid JSON, or non-UTF-8 raw queries return 400;
-size-limit failures return 413.
+JSON is deserialized directly from the collected bytes. Multipart options come from
+`attach_graphql_options`, which a middleware calls, else from a `GraphQLOptions` in the
+router's state. Empty bodies, invalid JSON, and raw queries that are not UTF-8 return
+400; a body over a limit returns 413.
 
 With Apollo Persisted Queries a client sends the hash of a query in its place.
 `tako::graphql::apq::process(request, &store)` looks such a query up, and keeps
@@ -413,7 +490,7 @@ answers `422` with a problem document that names each field:
   "status": 422,
   "detail": "password: does not meet `length` (min: 12)",
   "errors": [
-    { "field": "password", "code": "length", "message": "does not meet `length` (min: 12)" }
+    { "code": "length", "field": "password", "message": "does not meet `length` (min: 12)" }
   ]
 }
 ```
@@ -425,12 +502,7 @@ answers `422` with a problem document that names each field:
 - A body that does not parse is still answered by the extractor inside, with a `400`.
 - With the `garde` feature alone, `Validated` checks with `garde`, whose errors have no
   `code`. With both features it checks with `validator`, and `Garded` with `garde`.
-- A type that uses neither crate can implement `tako::extractors::validate::Validate`
-  itself.
-
-## Related
-
-- Return-side encoding and the `Responder` trait — see [Routing](/docs/v3/routing).
-- Bound body sizes per handler with `ContentLengthLimit<T, N>`, or globally
-  with the [Body Limit middleware](/docs/v3/middleware).
-- Non-body inputs — [request metadata extractors](/docs/v3/extractors/request-meta).
+  Only `garde` types whose context is `()` work.
+- For rules that the derive cannot express, implement `validator::Validate` or
+  `garde::Validate` on the type by hand. An extractor of your own works inside
+  `Validated` when it implements `tako::extractors::validate::Validate` itself.

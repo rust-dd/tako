@@ -1,6 +1,6 @@
 ---
 title: Server-Sent Events
-description: Stream text/event-stream responses from any HTTP handler with the Sse responder, structured events, and proxy-safe keep-alive.
+description: Send Server-Sent Events from an HTTP handler, keep idle streams open, end them at shutdown, and resume after a reconnect.
 category: transport
 since: 2.0.0
 status: stable
@@ -11,13 +11,10 @@ features: [sse]
 
 # Server-Sent Events
 
-Server-Sent Events (SSE) push a one-way, long-lived stream of `text/event-stream`
-frames from the server to the browser's `EventSource`. In Tako an SSE response is
-just a [`Responder`](/docs/v3/routing) returned from an ordinary HTTP handler, so it
-flows through the same [`Router`](/docs/v3/routing), middleware, and listeners as the
-rest of your app. `tako::sse::Sse` lives in `tako-rs-core`, sits behind the
-`sse` feature, and works on every HTTP listener, HTTP/3 included, on both the
-**tokio** and **compio** runtimes.
+Server-Sent Events (SSE) are a one-way, long-lived `text/event-stream` response
+that the browser reads with `EventSource`. A handler returns `tako::sse::Sse` like
+any other response, so routing and middleware apply as usual. It needs the `sse`
+feature and works on every HTTP listener, HTTP/3 included, on both runtimes.
 
 `Sse::new(stream)` takes any `Send + 'static` stream whose items convert into an
 `SseFrame`:
@@ -71,28 +68,24 @@ es.onmessage = (e) => console.log(e.data);
 
 ## Response headers
 
-The response is a `200 OK` with headers tuned for streaming
-through reverse proxies:
+`Sse` answers `200 OK` with these headers:
 
 - `Content-Type: text/event-stream`
 - `Cache-Control: no-cache, no-store, must-revalidate`
-- `X-Accel-Buffering: no` — disables nginx response buffering, which would
-  otherwise hold frames until the connection closes.
-
-You do not set these yourself; the `Responder` impl builds the response.
+- `X-Accel-Buffering: no`, which stops nginx from holding events in its response
+  buffer
 
 ## Structured events
 
-For named events, reconnection ids, or retry hints, build a `Stream<Item = SseEvent>`
-and hand it to `Sse::new`. `SseEvent` is a builder:
+For named events, ids or retry hints, pass `Sse::new` a stream of `SseEvent`:
 
-- `SseEvent::data(d)` — a `data:` payload (multi-line strings are split into one
-  `data:` field per line).
-- `SseEvent::comment(c)` — a `:` comment line, invisible to the `EventSource`.
-- `SseEvent::retry(duration)` — a `retry:` reconnection-delay hint.
-- `.event(name)` — sets the `event:` field so the client can `addEventListener(name, …)`.
-- `.id(value)` — sets the `id:` field, which the browser echoes back as
-  `Last-Event-ID` on reconnect.
+| Method | Field |
+|---|---|
+| `SseEvent::data(d)` | `data:`, one field per line of `d` |
+| `SseEvent::comment(c)` | a `:` comment line, which `EventSource` ignores |
+| `SseEvent::retry(duration)` | `retry:`, how long the browser waits before it reconnects |
+| `.event(name)` | `event:`, which the client receives with `addEventListener(name, …)` |
+| `.id(value)` | `id:`, which the browser sends back as `Last-Event-ID` when it reconnects |
 
 ```rust
 use std::time::Duration;
@@ -114,7 +107,7 @@ async fn feed(_: Request) -> impl Responder {
 Text from users is safe in all of them. A line of the protocol ends at `\n`, `\r\n`
 or `\r`, so each line of the data gets a `data:` field of its own, and the client
 puts them together again with `\n` between them. In `event:` and `id:`, which hold
-one line, a line break becomes a space.
+one line, each `\r` and `\n` becomes a space.
 
 <Callout type="warn">
 `SseFrame::encoded(bytes)` sends a frame that you encoded yourself as it is.
@@ -123,8 +116,9 @@ Untrusted text in such a frame can start fields and events of its own.
 
 ### One event for many clients
 
-An `SseFrame` is an event that is already encoded. Its clones share the bytes, so a broadcast encodes each event once and
-not once per client:
+An `SseFrame` is an event that is already encoded. Its clones share the bytes, so a
+broadcast encodes each event only once. `BroadcastStream` comes from the
+`tokio-stream` crate with its `sync` feature:
 
 ```rust
 use futures_util::StreamExt;
@@ -145,10 +139,9 @@ fn subscribe(feed: &broadcast::Sender<SseFrame>) -> impl Responder + use<> {
 
 ## Keep-alive
 
-Idle SSE connections can be closed by intermediaries that enforce read timeouts.
-Call `.keep_alive(period)` to interleave a `:keepalive\n\n`
-comment frame whenever the inner stream has been silent for `period`. The timer
-resets every time a real event is emitted, so active streams pay nothing.
+Proxies often close a connection that carries nothing for a while.
+`.keep_alive(period)` sends the comment `:keepalive\n\n` whenever the stream has been
+silent for `period`. Every event starts the period again. A period of zero panics.
 
 ```rust
 use std::time::Duration;
@@ -168,8 +161,9 @@ they can drive one.
 ## Ending at shutdown
 
 An open stream counts as a request in flight, so one client that listens holds
-the shutdown for the whole `drain_timeout`. A feed without an end should stop by
-itself. Give the server a `DrainSignal` and the handler a clone of it:
+the shutdown for the whole `drain_timeout`, or on HTTP/3 for `h3_goaway_grace` if
+that is shorter. A feed without an end should stop by itself. Give the server a
+`DrainSignal` and the handler a clone of it:
 
 ```rust
 use futures_util::{Stream, StreamExt};
@@ -208,13 +202,13 @@ the answer of a language model: it has the `drain_timeout` to finish.
 
 ## Honoring reconnection
 
-When a client reconnects it sends the last `id:` it saw back as the `Last-Event-ID`
-request header. Two helpers read it so you can resume from the right cursor:
+A client that reconnects sends the last `id:` it saw in the `Last-Event-ID` request
+header. Two helpers read it:
 
-- `tako::sse::last_event_id(headers)` — returns the trimmed value as `String` when
-  it is valid UTF-8.
-- `tako::sse::last_event_id_bytes(headers)` — returns the raw trimmed bytes,
-  preserving non-UTF-8 (e.g. opaque binary cursors) that the UTF-8 helper would drop.
+- `tako::sse::last_event_id(headers)` returns the trimmed value as a `String`, or
+  `None` when it holds anything but visible ASCII.
+- `tako::sse::last_event_id_bytes(headers)` returns the trimmed bytes of any value,
+  such as an id with accented letters.
 
 ```rust
 use tako::responder::Responder;
@@ -231,16 +225,15 @@ async fn resume(req: Request) -> impl Responder {
 }
 ```
 
-## When to reach for something else
+## Other ways to stream
 
-SSE is one-way (server → client), text-framed, and rides on a normal HTTP request,
-which makes it ideal for live tickers, log tails, and progress feeds. For
-full-duplex messaging use a [WebSocket](/docs/v3/transports/websocket); for binary,
-datagram-style channels over QUIC use [WebTransport](/docs/v3/transports/webtransport).
-SSE also works over [HTTP/3](/docs/v3/transports/http3) — see the `http3-sse` example.
+SSE goes one way, from server to client, and carries text. For messages in both
+directions use a [WebSocket](/docs/v3/transports/websocket). For binary streams and
+datagrams over QUIC use [WebTransport](/docs/v3/transports/webtransport). For a
+response body in another format see [Streams](/docs/v3/streams).
 
 ## Examples
 
-- `examples/streams` — `Sse::new` ticker alongside hand-rolled `text/event-stream` bodies.
-- `examples/streams-compio` — the same streams on Compio.
-- `examples/http3-sse` — SSE served over an `H3` listener.
+- `examples/streams`: an `Sse` ticker next to other streamed response bodies.
+- `examples/streams-compio`: the same streams on Compio.
+- `examples/http3-sse`: SSE served over an `H3` listener.

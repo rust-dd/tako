@@ -1,6 +1,6 @@
 ---
 title: Signals
-description: Subscribe to application, router, and route events, observe listener shutdown, and use typed RPC with the in-process signal arbiter.
+description: Listen to the events of the server, its connections, requests and queue jobs, send events of your own, and call typed RPCs in the same process.
 category: guide
 since: 2.0.0
 status: stable
@@ -10,10 +10,9 @@ features: [signals]
 
 # Signals
 
-Signals are Tako's in-process pub/sub bus for framework-internal events
-and application-level RPC. The framework emits well-known signals on
-every request, connection, and queue job; you subscribe to the IDs
-that matter.
+Signals tell other parts of the same process that something happened. Tako emits them for
+listeners, connections, requests and queue jobs, and an application can add its own. A
+listener names the ids that it wants. The `signals` feature turns them on.
 
 ```rust
 use tako::Method;
@@ -23,25 +22,30 @@ use tako::server::Http;
 use tako::signals::{Signal, app_signals, ids};
 use tako::types::Request;
 use tako::{Backend, Server};
+use tokio::sync::broadcast::error::RecvError;
 
 async fn hello(_: Request) -> impl Responder { "hi" }
 
 fn install_listeners() {
   let arbiter = app_signals();
 
-  // One-shot callback when the server starts up.
+  // A handler, called for each listener that starts.
   arbiter.on(ids::SERVER_STARTED, |sig: Signal| async move {
     println!("server.started: {:?}", sig.metadata);
   });
 
-  // Long-running listener that logs every completed request.
+  // A subscription, read by a task of its own.
   let mut rx = arbiter.subscribe(ids::REQUEST_COMPLETED);
   tokio::spawn(async move {
-    while let Ok(sig) = rx.recv().await {
-      let method = sig.metadata.get("method").cloned().unwrap_or_default();
-      let path   = sig.metadata.get("path").cloned().unwrap_or_default();
-      let status = sig.metadata.get("status").cloned().unwrap_or_default();
-      println!("request.completed: {method} {path} -> {status}");
+    loop {
+      match rx.recv().await {
+        Ok(sig) => {
+          let get = |key: &str| sig.metadata.get(key).cloned().unwrap_or_default();
+          println!("{} {} -> {}", get("method"), get("path"), get("status"));
+        }
+        Err(RecvError::Lagged(missed)) => println!("missed {missed} requests"),
+        Err(RecvError::Closed) => break,
+      }
     }
   });
 }
@@ -66,44 +70,66 @@ The listener task needs a running Tokio runtime, so this example serves from
 `#[tokio::main]` with `on_current_runtime()`. See
 [Server](/docs/v3/server#inside-an-existing-tokio-runtime).
 
-`app_signals()` returns the process-wide arbiter. Delivery follows the owning scope:
+A `SignalArbiter` delivers the signals. Each route and each router has one, and
+`app_signals()` returns the one of the process. An event reaches these:
 
-| Event | Recipients |
-|---|---|
-| `request.started`, `request.completed` | Owning router and application |
-| `route.request.started`, `route.request.completed` | Matching route, owning router, and application |
-| `server.started`, `server.stopped` | Application; once per listener, and on a thread-per-core server once per worker and listener |
-| Transport connection lifecycle events | Application |
-| Custom events | The arbiter on which you explicitly emit them |
+| Event | Arbiters | Metadata |
+|---|---|---|
+| `request.started` | Router, application | `method`, `path`, `route` |
+| `request.completed` | Router, application | the same, `status` and `duration_us` |
+| `route.request.started`, `route.request.completed` | Matching route, router, application | as for `request.*` |
+| `server.started`, `server.stopped` | Application | `addr`, `transport`, `tls` |
+| `connection.opened`, `connection.closed` | Application | `remote_addr`, `tls`, and `protocol` over QUIC |
+| [`queue.job.*`](/docs/v3/queue#signals) | Application | `name`, `id`, and `attempt` except for `queued` |
 
-`request.completed` carries method, path, status, matched route, and
-`duration_us`. Listen with `router.on_signal(...)` for one service or
-`app_signals().on(...)` for all routers. `server.stopped` follows the
-listener's drain; a `ServerHandle::shutdown` deadline that aborts the workers
-skips it.
-`ROUTER_HOT_RELOAD` is an application-defined convention, not an automatic event.
+The metadata are strings. `route` is the path that the route was registered with, or
+`unmatched`. Listen with `router.on_signal(...)` for one service or `app_signals().on(...)`
+for all routers.
+
+The server events come once per listener, and on a thread-per-core server once per worker
+and listener. `server.stopped` follows the listener's drain; a `ServerHandle::shutdown`
+deadline that aborts the workers skips it.
+
+## Events of your own
+
+`emit` sends a signal to the listeners of one arbiter and waits for its handlers:
+
+```rust
+use tako::signals::{Signal, app_signals};
+
+async fn order_paid(order: u64) {
+  let signal = Signal::new("order.paid").meta("order", order.to_string());
+  app_signals().emit(signal).await;
+}
+```
+
+An id that was subscribed to keeps its channel for as long as the arbiter lives. Use few
+ids and put what differs from one event to the next into the metadata. A type that
+implements `SignalPayload` turns into a signal with `Signal::from_payload`, and
+`once(id).await` waits for the next signal with an id.
+
+The constant `ids::ROUTER_HOT_RELOAD` is reserved for applications that change their
+routes. Tako does not emit it.
 
 ## Request hooks and deadlines
 
-Router and route timeouts cover request-start hooks, middleware, the handler,
-and request-completion hooks under one deadline, which starts when the first of
-them waits. A pending hook is dropped when
-the deadline expires or the caller cancels dispatch; no observer task is detached.
-The configured timeout response replaces any response waiting on completion hooks.
+The [timeout](/docs/v3/routing#timeouts) of a router or a route is one deadline for the
+handlers of the started events, the middleware, the handler of the route and the handlers
+of the completed events. It starts when the first of them waits. When it expires, or when
+the client goes away, what still waits is dropped. The timeout response then replaces a
+response that was waiting for the completed events.
 
-Delivery is at most once. Cancellation can leave a started event without a
-completion event, or stop completion delivery between arbiters. Events already
-delivered are not replayed. A completion event records the response available
-before its hooks run; a later hook timeout can still replace that response.
+A signal is delivered at most once. A request that is cancelled can have a started event
+without a completed one, or a completed event that reached only some of the arbiters. The
+completed event has the status from before its handlers ran, so a handler that runs into
+the timeout can still change what the client gets.
 
-A custom `timeout_fallback` receives a metadata-only request after cancellation.
-It runs outside the expired deadline and must finish independently. The default
-timeout response needs no further asynchronous work.
+A `timeout_fallback` gets the request without its body. It runs after the deadline and has
+none of its own, so it must not wait for long.
 
 ## Slow and failing listeners
 
-Signals tell other parts of the same process that something happened. They are
-not a message broker: what nobody takes in time is gone.
+Signals are not stored: what nobody takes in time is gone.
 
 | Listener | Runs | When it is slow | When it panics |
 |---|---|---|---|
@@ -112,8 +138,8 @@ not a message broker: what nobody takes in time is gone.
 | Subscription: `subscribe`, `subscribe_prefix`, `subscribe_all` | On its own | Loses the oldest signals past 64; `recv()` then returns `Lagged` with their number | Is dropped like any receiver |
 | `subscribe_filtered` | On its own | Loses the newest signals past 1,024, uncounted | As above |
 
-`SignalArbiter::set_global_broadcast_capacity(n)` changes the 64 for the
-subscriptions made after it.
+`SignalArbiter::set_global_broadcast_capacity(n)` changes the 64, up to 1,048,576, for the
+prefix subscriptions made after it and for each id that nobody has subscribed to yet.
 
 `on`, `on_signal` and `register_exporter` return a `Registration`. Its `remove()`
 takes the listener off, also from the routers that its router was merged into.
@@ -121,10 +147,10 @@ Dropping it changes nothing.
 
 ## Observing requests without signals
 
-A signal carries strings, so a request with a listener builds them for each
-event something listens to, and runs through the router's full pipeline. Code that only needs the method, the
-route, the outcome and the duration of each request can use `Router::observe`,
-which allocates nothing:
+Tako builds a signal only if something listens to its event. For a request that means the
+strings of its metadata and the router's full pipeline. Code that only needs the method,
+the route, the outcome and the duration of each request can use `Router::observe`, which
+allocates nothing:
 
 ```rust
 router.observe(|done| {
@@ -174,13 +200,9 @@ Observers of a nested router see every request of the router it is nested in,
 as its signal handlers do. The [metrics plugin](/docs/v3/middleware/metrics) is
 built on this.
 
-Listeners of other events, such as `connection.opened`, do not slow requests
-down. The same holds for connections and [queue jobs](/docs/v3/queue): an event
-without a listener is not built.
-
 ## RPC over signals
 
-The same arbiter doubles as a typed RPC bus:
+An arbiter can also call a function by its id, with typed arguments:
 
 ```rust
 use std::sync::Arc;
@@ -208,22 +230,27 @@ async fn main() {
 }
 ```
 
-`register_rpc` installs a typed handler; `call_rpc` /
-`call_rpc_timeout` / `call_rpc_result` invoke it. Errors are reported
-via the `RpcError` enum.
+The calls differ in what they return:
 
-## Forwarding events
+| Method | Returns |
+|---|---|
+| `call_rpc` | The response, or `None` for any error |
+| `call_rpc_result` | The response or an `RpcError`: `NoHandler`, or `TypeMismatch` for the response type |
+| `call_rpc_timeout` | The response or an `RpcTimeoutError`: `Timeout`, or `Rpc` with the `RpcError` |
+| `call_rpc_arc` | An `Arc` of a response that need not be `Clone`, or `None` |
 
-Register a callback or exporter on an arbiter to forward selected events.
+A second handler for an id replaces the first. A call whose request type is not that of
+the handler panics.
 
-See:
+## Examples
 
-- [`examples/signals-basic`](https://github.com/rust-dd/tako/tree/v3/examples/signals-basic)
-  — subscribe to `request.completed`,
-- [`examples/signals-route`](https://github.com/rust-dd/tako/tree/v3/examples/signals-route)
-  — per-router arbiter and custom IDs,
-- [`examples/signals-rpc`](https://github.com/rust-dd/tako/tree/v3/examples/signals-rpc)
-  — typed RPC handlers,
-- [`examples/signals-advanced`](https://github.com/rust-dd/tako/tree/v3/examples/signals-advanced)
-  and [`examples/signals-complex`](https://github.com/rust-dd/tako/tree/v3/examples/signals-complex)
-  — wildcard subscriptions and exporters.
+- [`signals-basic`](https://github.com/rust-dd/tako/tree/main/examples/signals-basic):
+  a handler for `server.started` and a subscription to `request.completed`.
+- [`signals-route`](https://github.com/rust-dd/tako/tree/main/examples/signals-route):
+  events of your own on the arbiter of a router.
+- [`signals-rpc`](https://github.com/rust-dd/tako/tree/main/examples/signals-rpc):
+  an RPC, and waiting for one event.
+- [`signals-advanced`](https://github.com/rust-dd/tako/tree/main/examples/signals-advanced):
+  an exporter, prefix and filtered subscriptions, a typed event and an RPC with a timeout.
+- [`signals-complex`](https://github.com/rust-dd/tako/tree/main/examples/signals-complex):
+  several of these in one server.
