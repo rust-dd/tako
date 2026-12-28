@@ -810,6 +810,15 @@ one. Stored sessions stay readable. While 2.8 and 3.0 replicas share a store, th
 old ones can still overwrite a change; roll them together where that matters. See
 [Custom session stores](/docs/v3/middleware/security#custom-session-stores).
 
+## Token keys
+
+- `VerificationKey` is made with `VerificationKey::new(algorithm, bytes)` and read with
+  `algorithm()` and `bytes()`; it had public fields. Clones share the key, and the
+  verifier decodes it once instead of for every request.
+- Its `Debug` output no longer has the bytes, which are the secret of an HMAC key.
+- [`JwksCache`](/docs/v3/middleware/auth#keys-of-an-issuer) replaces a hand-written
+  `JwksProvider` that fetches the keys of an issuer.
+
 ## Queue
 
 `push` stays, and one method takes every option. In 2.8:
