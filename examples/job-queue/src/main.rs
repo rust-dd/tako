@@ -9,6 +9,7 @@ use tako::Server;
 use tako::extractors::json::Json;
 use tako::extractors::state::State;
 use tako::queue::Job;
+use tako::queue::PushOptions;
 use tako::queue::Queue;
 use tako::queue::QueueError;
 use tako::queue::RetryPolicy;
@@ -89,15 +90,11 @@ async fn send_webhook_handler(
 async fn delayed_handler(queue: State<Queue>) -> impl Responder {
   match queue
     .0
-    .push_delayed(
-      "send_email",
-      &EmailPayload {
+    .push_with("send_email", &EmailPayload {
         to: "delayed@example.com".into(),
         subject: "Delayed email".into(),
         body: "This was sent after a 5s delay".into(),
-      },
-      Duration::from_secs(5),
-    )
+      }, PushOptions::default().delay(Duration::from_secs(5)))
     .await
   {
     Ok(id) => format!("Delayed job queued (id: {id}), will run in 5s\n"),

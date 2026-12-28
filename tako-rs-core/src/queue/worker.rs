@@ -180,6 +180,7 @@ async fn run(inner: &QueueInner, job: PendingJob) {
   {
     let mut pending = inner.pending.lock();
     if inner.shutdown.load(Ordering::SeqCst) {
+      inner.lifecycle.waiting.fetch_add(1, Ordering::SeqCst);
       inner.dead_letter(job, next_attempt, "queue shutdown before retry ran".into());
     } else {
       pending.push(job);
@@ -222,6 +223,11 @@ impl Drop for Inflight<'_> {
     if self.job.is_some() {
       let job = self.take();
       let attempts = job.attempt + 1;
+      self
+        .inner
+        .lifecycle
+        .cancelled
+        .fetch_add(1, Ordering::SeqCst);
       self
         .inner
         .dead_letter(job, attempts, "job cancelled before completion".into());

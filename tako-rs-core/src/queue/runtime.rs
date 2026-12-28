@@ -13,6 +13,7 @@ use tokio::sync::Notify;
 
 use super::DeadJob;
 use super::Job;
+use super::JobId;
 use super::QueueBuilder;
 use super::QueueError;
 use super::QueueHandle;
@@ -146,6 +147,11 @@ impl Queue {
 
   pub fn clear_dead_letters(&self) {
     self.inner.dead_letters.lock().clear();
+  }
+
+  /// Discards a dead letter; [`requeue_dead_letter`](Self::requeue_dead_letter) runs it again.
+  pub fn remove_dead_letter(&self, id: JobId) -> Option<Arc<DeadJob>> {
+    self.inner.dead_letters.lock().remove(|dead| dead.id == id)
   }
 
   /// Jobs waiting to run, delayed ones included.

@@ -7,17 +7,23 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 use std::time::Instant;
 
+use bytes::Bytes;
 use futures_util::future::Either;
 use futures_util::future::select;
 use parking_lot::RwLock;
 
+use super::EnqueueError;
 use super::Job;
+use super::QueueError;
 use super::backend::BackendError;
 use super::backend::Lease;
+use super::backend::PushOptions;
+use super::backend::Pushed;
 use super::backend::QueueBackend;
 use super::backend::ReservedJob;
 #[cfg(feature = "signals")]
 use super::emit_queue_signal;
+use super::pending::after;
 use super::runtime::QueueInner;
 use super::worker::execute;
 use super::worker::yield_now;
@@ -59,7 +65,10 @@ pub(crate) async fn worker_loop(inner: Arc<QueueInner>) {
     match remote.backend.reserve(&names, remote.lease).await {
       Ok(Some(job)) => {
         pause = FIRST_PAUSE;
+        let mut inflight = Inflight::new(&inner);
         run(&inner, remote, job).await;
+        inflight.ended = true;
+        drop(inflight);
         yield_now().await;
       }
       Ok(None) => {
@@ -98,7 +107,6 @@ impl QueueInner {
 }
 
 async fn run(inner: &QueueInner, remote: &Remote, job: ReservedJob) {
-  let _inflight = Inflight::new(inner);
   let (held, attempt) = (job.lease, job.attempt);
   let (name, id) = (job.queue.as_str(), held.id);
   let handler = inner.handlers.read().get(name).cloned();
@@ -174,6 +182,34 @@ async fn answer_by(
 }
 
 impl Remote {
+  /// Pushes a job, again and again while the store is full or down and `options.wait` allows.
+  pub(crate) async fn push(
+    &self,
+    inner: &QueueInner,
+    name: &str,
+    payload: Bytes,
+    options: PushOptions,
+  ) -> Result<Pushed, EnqueueError> {
+    let until = after(options.wait.unwrap_or_default());
+    let mut pause = FIRST_PAUSE;
+    loop {
+      let pushed = self.backend.push(name, payload.clone(), options.clone());
+      let error = match pushed.await {
+        Err(error @ (BackendError::Capacity(_) | BackendError::Unavailable(_))) => error,
+        ended => return Ok(ended?),
+      };
+      let left = until.saturating_duration_since(Instant::now());
+      if left.is_zero() {
+        return Err(error.into());
+      }
+      crate::rt::sleep(pause.min(left)).await;
+      if inner.shutdown.load(Ordering::SeqCst) {
+        return Err(QueueError::Shutdown.into());
+      }
+      pause = (pause * 2).min(Duration::from_secs(1));
+    }
+  }
+
   /// Extends the lease again and again; returns once it is lost.
   async fn keep(&self, held: &Lease) {
     let mut until = Instant::now() + self.lease;
@@ -221,17 +257,26 @@ impl Remote {
   }
 }
 
-struct Inflight<'a>(&'a QueueInner);
+struct Inflight<'a> {
+  inner: &'a QueueInner,
+  ended: bool,
+}
 
 impl<'a> Inflight<'a> {
   fn new(inner: &'a QueueInner) -> Self {
     inner.inflight.fetch_add(1, Ordering::SeqCst);
-    Self(inner)
+    Self {
+      inner,
+      ended: false,
+    }
   }
 }
 
 impl Drop for Inflight<'_> {
   fn drop(&mut self) {
-    self.0.inflight.fetch_sub(1, Ordering::SeqCst);
+    if !self.ended {
+      (self.inner.lifecycle.cancelled).fetch_add(1, Ordering::SeqCst);
+    }
+    self.inner.inflight.fetch_sub(1, Ordering::SeqCst);
   }
 }

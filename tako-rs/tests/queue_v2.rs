@@ -26,9 +26,18 @@ async fn dedup_key_collapses_in_pending() {
   });
 
   // Pushed before the workers start, so all three are pending when dedup runs.
-  let id_a = queue.push_dedup("noop", &(), "key-1").await.unwrap();
-  let id_b = queue.push_dedup("noop", &(), "key-1").await.unwrap();
-  let id_c = queue.push_dedup("noop", &(), "key-1").await.unwrap();
+  let id_a = queue
+    .push_with("noop", &(), PushOptions::default().dedup_key("key-1"))
+    .await
+    .unwrap();
+  let id_b = queue
+    .push_with("noop", &(), PushOptions::default().dedup_key("key-1"))
+    .await
+    .unwrap();
+  let id_c = queue
+    .push_with("noop", &(), PushOptions::default().dedup_key("key-1"))
+    .await
+    .unwrap();
   assert_eq!(id_a, id_b);
   assert_eq!(id_a, id_c);
 

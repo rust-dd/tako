@@ -29,10 +29,22 @@ the example below runs in `#[tokio::main]` and starts the server there with
 The builder gives you a fluent way to set worker count and retry
 policy. Job handlers are registered by name with
 `queue.register(name, handler)`; each handler returns `Result<(),
-QueueError>`. Push jobs with `queue.push(name, payload)`,
-`queue.push_delayed(name, payload, duration)`, or
-`queue.push_dedup(name, payload, key)` to collapse duplicate pending
-jobs by an idempotency key.
+QueueError>`. Push jobs with `queue.push(name, payload)`, or with
+`queue.push_with(name, payload, options)` to delay a job, to collapse
+duplicates by a key, or to [wait for room](#waiting-for-room):
+
+```rust
+use std::time::Duration;
+use tako::queue::PushOptions;
+
+let options = PushOptions::default()
+  .delay(Duration::from_secs(5))
+  .dedup_key("user-42");
+queue.push_with("reindex", &42, options).await?;
+```
+
+Both return the job's `JobId` or an `EnqueueError`. In a job handler, `?` turns
+that into the `QueueError` that the handler returns.
 
 A key collapses jobs of one name that wait, for their first run or for a retry.
 Once a job runs, a push with its key adds a new one, because the running job may
@@ -72,6 +84,11 @@ later `result()` calls. Call `join()` after a timeout to await cleanup. Cancella
 preserves unfinished jobs in the dead-letter queue, including a running handler's
 payload. Handlers must yield to the runtime for cancellation to run; synchronous
 blocking code cannot be interrupted.
+
+`handle.unfinished()` counts what shutdown left undone: the jobs that were still
+`waiting`, and those `cancelled` while they ran. The queue also logs both as a
+warning. With a store, only the cancelled ones are counted, since the others wait
+there for the next process.
 
 Job handler panics are recorded as failed jobs and leave the worker available.
 An unexpected worker panic produces `QueueRunError::WorkerPanicked`; a dropped
@@ -126,7 +143,7 @@ let queue = Queue::builder()
   )
   .build();
 
-match queue.try_push("send_email", &"user@example.com").await {
+match queue.push("send_email", &"user@example.com").await {
   Ok(id) => println!("queued {id}"),
   Err(EnqueueError::Capacity(limit)) => eprintln!("busy: {limit}"),
   Err(error) => eprintln!("enqueue failed: {error}"),
@@ -140,11 +157,36 @@ job's serialized JSON payload once. It also stops serialization when one payload
 would exceed the entire budget. It is not a bound on total process memory:
 handler-owned copies, job metadata, and caller-held snapshots are excluded.
 
-`try_push`, `try_push_delayed`, and `try_push_dedup` return immediately when there
-is no capacity, with `EnqueueError::Capacity`. Rejected work is not queued.
-Pending duplicates return the existing id without using another reservation.
-The existing `push` methods enforce the same limits but return capacity failures
-as `QueueError::HandlerError` to preserve their error type.
+Without room, `push` returns `EnqueueError::Capacity` at once and queues nothing.
+A duplicate of a waiting job returns its id and takes no room.
+
+### Waiting for room
+
+A producer that would rather slow down than lose the job sets a limit on the
+wait:
+
+```rust
+let options = PushOptions::default().wait(Duration::from_secs(2));
+queue.push_with("send_email", &"user@example.com", options).await?;
+```
+
+Producers get room in the order in which they came. While one waits, `push`
+without a wait is refused, so small jobs cannot keep a large one out. The wait
+ends with `EnqueueError::Capacity` when its time is over, and with
+`QueueError::Shutdown` when the queue stops. After that, or if the caller drops
+the push, the job takes no room and never runs. A job that could never fit is
+refused at once.
+
+With [a store of your own](#a-store-of-your-own), the queue asks again while the
+store is full or `Unavailable`, less and less often down to once a second, and
+other processes may take the room first. It does not repeat a push whose outcome
+is `Uncertain`.
+
+### Dead letters
+
+`requeue_dead_letter(id)` queues a dead letter again, with its id and all of its
+retries. It needs room like any job, and stays a dead letter if there is none.
+`remove_dead_letter(id)` discards one, and `clear_dead_letters()` all of them.
 
 Dead-letter limits are independent of the active-job budget. Retention evicts
 the oldest entries first; an entry larger than the entire byte limit is discarded
