@@ -57,14 +57,20 @@ pub(crate) fn fill_jar_from_header(jar: &mut RawJar, headers: &HeaderMap) {
 pub(crate) fn append_delta(jar: &RawJar, mut response: Response) -> Response {
   for cookie in jar.delta() {
     if !valid_response_cookie(cookie) {
-      return (StatusCode::INTERNAL_SERVER_ERROR, "Invalid response cookie").into_response();
+      return invalid_cookie();
     }
     let Ok(value) = HeaderValue::from_str(&cookie.to_string()) else {
-      return (StatusCode::INTERNAL_SERVER_ERROR, "Invalid response cookie").into_response();
+      return invalid_cookie();
     };
     response.headers_mut().append(SET_COOKIE, value);
   }
   response
+}
+
+fn invalid_cookie() -> Response {
+  tako_rs_core::responder::FrameworkGenerated::mark(
+    (StatusCode::INTERNAL_SERVER_ERROR, "Invalid response cookie").into_response(),
+  )
 }
 
 fn valid_response_cookie(cookie: &Cookie<'_>) -> bool {

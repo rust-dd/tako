@@ -17,14 +17,18 @@ pub struct JwtClaimsVerified<C>(pub C);
 #[derive(Debug)]
 pub struct UnverifiedClaims;
 
+impl std::fmt::Display for UnverifiedClaims {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    f.write_str("request was not authenticated by JwtAuth middleware")
+  }
+}
+
+impl std::error::Error for UnverifiedClaims {}
+
 impl Responder for UnverifiedClaims {
   fn into_response(self) -> tako_rs_core::types::Response {
     tako_rs_core::responder::FrameworkGenerated::mark(
-      (
-        StatusCode::UNAUTHORIZED,
-        "request was not authenticated by JwtAuth middleware",
-      )
-        .into_response(),
+      (StatusCode::UNAUTHORIZED, self.to_string()).into_response(),
     )
   }
 }
