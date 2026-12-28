@@ -114,6 +114,7 @@ guides first, up to [2.6](/docs/v2/reference/migration-2-6), then the
 | `mount_all_into` inside a `scope` | the prefix of the scope is left out | both prefixes count |
 | `openapi::utoipa::routes!` inside a `scope` | the document has the paths without the prefix | with it |
 | `generate_openapi_from_routes` | catch-alls as `{*name}`; undescribed path parameters and responses are missing | a valid document: `{name}`, a string parameter, a `default` response |
+| Path parameters, such as `a%20b` | passed on as they were sent | [percent-decoded](#path-parameters) |
 | `State<T>` without a `T` in the router | reads the process-global `T` | [the server does not start](/docs/v3/state#state-that-is-missing); the error names the type and the routes |
 | `State<T>`'s field | `Arc<T>` | `StateRef<T>`, which derefs to `T` |
 
@@ -456,6 +457,15 @@ A server does not start while a route lacks the state its handler takes. State
 that used to be added after the start needs a holder from the beginning, such as
 an `Arc<OnceLock<T>>`. Custom extractors that read state can list it in the new
 `const STATE`, which defaults to none.
+
+### Path parameters
+
+`Path`, `Params` and the typed parameters of the route macros are percent-decoded, as in
+Axum: for `/users/a%20b` they hold `a b`. Remove a decoding step of your own, or `%2520`
+is decoded twice. A value can now contain `/`, sent as `%2F`; check it before it becomes
+part of a file path or of the URL of another service. A value that is not UTF-8 gets `400`,
+and `TypedParamsError` has the new variant `InvalidUtf8`. `RawPath` still has the path as it
+was sent.
 
 ### Empty query values
 

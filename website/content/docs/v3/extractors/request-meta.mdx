@@ -104,10 +104,15 @@ async fn show_post(Path((user, post)): Path<(u64, u64)>) -> String {
 
 A `bool` takes `true`, `false`, `1` and `0`.
 
+Values are percent-decoded: for `/users/a%20b`, a `Path<String>` holds `a b`. A value that
+is not UTF-8 after that is answered with `400`. The route is matched before, on the path as
+it was sent, so `%2F` does not split a segment. [`RawPath`](#the-uri) has the path without
+any decoding.
+
 <Callout type="warn">
-Values are not percent-decoded. For `/users/a%20b`, a `Path<String>` holds `a%20b`.
-Decode text that can contain spaces or non-ASCII characters yourself, for example
-with the `percent-encoding` crate.
+A decoded value can contain any character, also `/`, `..` and line breaks. Do not build a
+file path from it; [`ServeDir`](/docs/v3/streams#file-serving) checks the paths that it
+serves.
 </Callout>
 
 On a route without parameters, a `Path<Option<_>>` is `None`, so one handler can serve

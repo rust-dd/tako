@@ -1,6 +1,7 @@
 //! Starts plain routes' handlers without the full pipeline; entries on a recycled extension
 //! map are rewritten in place, so no request sees those of the request before it.
 
+use std::borrow::Cow;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -16,6 +17,7 @@ use super::observe::Observed;
 use crate::conn_info::ConnInfo;
 use crate::extractors::Entries;
 use crate::extractors::body::BodyLimit;
+use crate::extractors::params::InvalidPathParam;
 use crate::extractors::params::PathParams;
 use crate::handler::HandlerFuture;
 use crate::middleware::Next;
@@ -405,7 +407,7 @@ fn drop_unset(extensions: &mut Extensions, set: Entries) {
   }
 }
 
-/// Stores the matched parameters, reusing a recycled entry and its strings.
+/// Stores the matched parameters decoded, reusing a recycled entry and its strings.
 pub(super) fn set_params<M: Mode>(
   extensions: &mut Extensions,
   route: &Route<M>,
@@ -418,16 +420,32 @@ pub(super) fn set_params<M: Mode>(
   let stored = &mut extensions.get_or_insert_with(PathParams::default).0;
   stored.truncate(params.len());
   for (index, (key, value)) in params.iter().enumerate() {
+    let Some(value) = decoded(value) else {
+      extensions.remove::<PathParams>();
+      extensions.insert(InvalidPathParam(route.parameter_key(key)));
+      return;
+    };
     if let Some((stored_key, stored_value)) = stored.get_mut(index) {
       if **stored_key != *key {
         *stored_key = route.parameter_key(key);
       }
       stored_value.clear();
-      stored_value.push_str(value);
+      stored_value.push_str(&value);
     } else {
-      stored.push((route.parameter_key(key), value.to_owned()));
+      stored.push((route.parameter_key(key), value.into_owned()));
     }
   }
+}
+
+/// `value` with its percent escapes resolved, `None` if that is not UTF-8.
+#[inline]
+fn decoded(value: &str) -> Option<Cow<'_, str>> {
+  if !value.as_bytes().contains(&b'%') {
+    return Some(Cow::Borrowed(value));
+  }
+  percent_encoding::percent_decode_str(value)
+    .decode_utf8()
+    .ok()
 }
 
 /// Points the request's `MatchedPath` at `route`, reusing a recycled entry.

@@ -10,6 +10,7 @@ use crate::extractors::Entries;
 use crate::extractors::FromRequest;
 use crate::extractors::FromRequestParts;
 use crate::extractors::Ready;
+use crate::extractors::params::InvalidPathParam;
 use crate::extractors::params::PathParams;
 use crate::responder::Responder;
 use crate::types::Request;
@@ -35,8 +36,10 @@ pub enum TypedParamsError {
   /// A placeholder declared by the typed struct was absent from the matched
   /// route. Usually indicates a typo in a hand-written `impl TypedParamsStruct`.
   MissingField(&'static str),
-  /// The placeholder's raw value failed `FromStr` parsing.
+  /// The placeholder's value failed `FromStr` parsing.
   Parse(&'static str, String),
+  /// The named placeholder's value does not percent-decode to UTF-8.
+  InvalidUtf8(String),
 }
 
 impl fmt::Display for TypedParamsError {
@@ -45,6 +48,7 @@ impl fmt::Display for TypedParamsError {
       Self::Missing => f.write_str("path parameters not found in request extensions"),
       Self::MissingField(name) => write!(f, "missing path param '{name}'"),
       Self::Parse(name, err) => write!(f, "invalid path param '{name}': {err}"),
+      Self::InvalidUtf8(name) => write!(f, "invalid path param '{name}': not valid UTF-8"),
     }
   }
 }
@@ -59,9 +63,21 @@ impl Responder for TypedParamsError {
         "Path parameters not found in request extensions",
       )
         .into_response(),
-      Self::MissingField(_) | Self::Parse(_, _) => {
+      Self::MissingField(_) | Self::Parse(_, _) | Self::InvalidUtf8(_) => {
         (StatusCode::BAD_REQUEST, self.to_string()).into_response()
       }
+    })
+  }
+}
+
+impl<T: TypedParamsStruct> TypedParams<T> {
+  fn extract(extensions: &http::Extensions) -> Result<Self, TypedParamsError> {
+    if let Some(params) = extensions.get::<PathParams>() {
+      return T::from_path_params(params).map(Self);
+    }
+    Err(match extensions.get::<InvalidPathParam>() {
+      Some(InvalidPathParam(name)) => TypedParamsError::InvalidUtf8(name.to_string()),
+      None => TypedParamsError::Missing,
     })
   }
 }
@@ -77,11 +93,7 @@ where
   fn from_request_parts(
     parts: &'a mut Parts,
   ) -> impl core::future::Future<Output = Result<Self, Self::Error>> + Send + 'a {
-    let result: Result<Self, Self::Error> = match parts.extensions.get::<PathParams>() {
-      Some(pp) => T::from_path_params(pp).map(TypedParams),
-      None => Err(TypedParamsError::Missing),
-    };
-    futures_util::future::ready(result)
+    futures_util::future::ready(Self::extract(&parts.extensions))
   }
 }
 
@@ -96,10 +108,6 @@ where
   fn from_request(
     req: &'a mut Request,
   ) -> impl core::future::Future<Output = Result<Self, Self::Error>> + Send + 'a {
-    let result: Result<Self, Self::Error> = match req.extensions().get::<PathParams>() {
-      Some(pp) => T::from_path_params(pp).map(TypedParams),
-      None => Err(TypedParamsError::Missing),
-    };
-    futures_util::future::ready(result)
+    futures_util::future::ready(Self::extract(req.extensions()))
   }
 }

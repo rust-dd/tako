@@ -230,9 +230,6 @@ here. Axum strips the prefix and shows `/users/7`. The fallback and the error ha
 a nested router are not used: a path that nothing matches goes to the outer router's
 fallback.
 
-Axum decodes percent escapes in path parameters. Tako passes them on as they were sent, so
-a `Path<String>` for `/users/a%20b` holds `a%20b`.
-
 ## Serving and shutdown
 
 Axum hands the router to `axum::serve`:
