@@ -163,6 +163,11 @@ impl Quic {
     }
   }
 
+  /// The client's address as the application sees it; sending needs the socket's own form.
+  pub(crate) fn peer(&self) -> std::net::SocketAddr {
+    tako_rs_core::conn_info::canonical(self.inner.remote_address())
+  }
+
   /// The next event. QUIC alone would give all room to the stream that asked last, until its body
   /// ends; here streams take turns, and one that just began to wait goes first.
   pub(crate) fn poll(&mut self) -> Option<Event> {

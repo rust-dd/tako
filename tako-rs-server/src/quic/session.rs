@@ -121,7 +121,7 @@ impl Session {
       ..State::default()
     };
     Self {
-      remote: quic.remote_address(),
+      remote: quic.peer(),
       state: Mutex::new(state),
       driver,
       ended: CancellationToken::new(),

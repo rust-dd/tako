@@ -79,17 +79,28 @@ impl IpAddrConfig {
 
   /// Whether `ip` is a trusted proxy or inside a trusted network.
   pub fn is_trusted(&self, ip: &StdIpAddr) -> bool {
-    self.trusted_proxies.contains(ip)
-      || self
-        .trusted_networks
-        .iter()
-        .any(|network| network.contains(ip))
+    let ip = ip.to_canonical();
+    (self.trusted_proxies.iter()).any(|proxy| proxy.to_canonical() == ip)
+      || (self.trusted_networks.iter()).any(|network| within(network, ip))
   }
 
   /// Replaces `trusted_proxies`; `trusted_networks` stays.
   pub fn with_trusted_proxies(mut self, ips: Vec<StdIpAddr>) -> Self {
     self.trusted_proxies = ips;
     self
+  }
+}
+
+/// Whether `network` has the canonical `ip`. An IPv4 network may be written with IPv6 addresses,
+/// as `::ffff:10.0.0.0/104`.
+#[doc(hidden)]
+#[must_use]
+pub fn within(network: &ipnet::IpNet, ip: StdIpAddr) -> bool {
+  match (network, ip) {
+    (ipnet::IpNet::V6(network), StdIpAddr::V4(ip)) => {
+      network.prefix_len() >= 96 && network.contains(&ip.to_ipv6_mapped())
+    }
+    _ => network.contains(&ip),
   }
 }
 
@@ -227,6 +238,7 @@ impl IpAddr {
       .ok()
       .or_else(|| SocketAddr::from_str(node).ok().map(|addr| addr.ip()))
       .or_else(|| node.strip_prefix('[')?.strip_suffix(']')?.parse().ok())
+      .map(|ip| ip.to_canonical())
   }
 }
 
@@ -234,10 +246,10 @@ fn peer_ip_from_extensions(ext: &http::Extensions) -> Option<StdIpAddr> {
   if let Some(info) = ext.get::<ConnInfo>()
     && let PeerAddr::Ip(sa) = &info.peer
   {
-    return Some(sa.ip());
+    return Some(sa.ip().to_canonical());
   }
   if let Some(sa) = ext.get::<SocketAddr>() {
-    return Some(sa.ip());
+    return Some(sa.ip().to_canonical());
   }
   None
 }

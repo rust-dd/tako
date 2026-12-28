@@ -227,6 +227,11 @@ list are headers consulted, in priority order (`Forwarded`,
 `X-Forwarded-For`, `X-Real-IP`, `X-Client-IP`, `CF-Connecting-IP`,
 `True-Client-IP`).
 
+A listener on `[::]` also takes IPv4 clients on Linux and macOS. They have their
+IPv4 address here, in `ConnInfo`, in the forwarded headers' entries and in
+`IpFilter`, so `10.0.0.0/8` matches them and `::/0` does not. On Windows such a
+listener takes IPv6 clients only; add a second one on `0.0.0.0`.
+
 ## Related
 
 - Route capture syntax (`{name}`, `{*rest}`, typed `{name: T}`) —
