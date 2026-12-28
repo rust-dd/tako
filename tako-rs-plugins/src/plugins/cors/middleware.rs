@@ -101,19 +101,19 @@ impl CorsLayer {
 
   /// Allows `origin`; `false` when it is refused, whose response gets no CORS headers.
   fn allow(&self, origin: Origin, headers: &mut HeaderMap) -> bool {
+    // `Config::validate` keeps `*` away from credentials.
+    if let Origin::Any = origin {
+      headers.insert(ACCESS_CONTROL_ALLOW_ORIGIN, HeaderValue::from_static("*"));
+      return true;
+    }
+    // Also on a refusal, or a shared cache would give that response to an allowed origin.
+    headers.append(VARY, HeaderValue::from_static("Origin"));
     let value = match origin {
-      Origin::Refused => return false,
-      // `Config::validate` keeps `*` away from credentials.
-      Origin::Any => {
-        headers.insert(ACCESS_CONTROL_ALLOW_ORIGIN, HeaderValue::from_static("*"));
-        return true;
-      }
+      Origin::Any | Origin::Refused => return false,
       Origin::Listed(index) => self.origins[index].get(),
       Origin::Matched(origin) => *origin,
     };
     headers.insert(ACCESS_CONTROL_ALLOW_ORIGIN, value);
-    // A mirrored origin varies the response, so shared caches must key on it.
-    headers.append(VARY, HeaderValue::from_static("Origin"));
     true
   }
 

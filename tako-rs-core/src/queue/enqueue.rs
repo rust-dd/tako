@@ -221,8 +221,11 @@ impl QueueInner {
       let payload = payload.clone();
       self.admit(name.to_owned(), |_| Ok(payload), options.clone(), first)
     };
+    let bytes = payload.len() + options.headers.bytes();
+    let fits =
+      self.limits.jobs != Some(0) && self.limits.payload_bytes.is_none_or(|limit| bytes <= limit);
     let refused = match admit(false) {
-      Err(EnqueueError::Capacity(error)) if self.limits.jobs != Some(0) => error,
+      Err(EnqueueError::Capacity(error)) if fits => error,
       ended => return ended,
     };
     let room = async {

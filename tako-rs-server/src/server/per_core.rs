@@ -78,14 +78,14 @@ impl<B: Runtime> super::mode::Sealed for ThreadPerCore<B> {
 impl<B: Runtime> super::Mode for ThreadPerCore<B> {}
 
 impl<B: Runtime> ServerBuilder<ThreadPerCore<B>> {
-  /// Number of worker threads; the number of logical CPUs by default.
+  /// Number of worker threads; by default one per CPU the process may use.
   pub fn workers(mut self, workers: usize) -> Self {
     self.mode.workers = workers;
     self
   }
 
-  /// Pins worker N to core N (`affinity` feature). Off by default: a pinned worker cannot leave
-  /// a core another pinning process keeps busy, so use it when the server owns the machine.
+  /// Pins worker N to the Nth CPU the process may use. Off by default: a pinned worker cannot
+  /// leave a CPU another process keeps busy, so use it when the server owns the machine.
   pub fn pin_to_core(mut self, pin: bool) -> Self {
     self.mode.pin_to_core = pin;
     self
@@ -111,12 +111,9 @@ impl<B: Runtime> ServerBuilder<ThreadPerCore<B>> {
     router: Router<M>,
   ) -> Result<(ThreadPerCore<B>, super::Prepared<B, M>), ServerError> {
     let Self { mut mode, common } = self;
-    let invalid = |message| ServerError::from(io::Error::new(io::ErrorKind::InvalidInput, message));
     if mode.workers == 0 {
-      return Err(invalid("workers must be positive"));
-    }
-    if mode.backlog <= 0 {
-      return Err(invalid("backlog must be positive"));
+      let error = io::Error::new(io::ErrorKind::InvalidInput, "workers must be positive");
+      return Err(error.into());
     }
     let listeners = std::mem::take(&mut mode.listeners);
     let workers = mode.workers;

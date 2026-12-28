@@ -57,9 +57,12 @@ where
   T: DeserializeOwned,
 {
   fn extract_params(extensions: &http::Extensions) -> Result<Params<T>, ParamsError> {
-    let path_params = extensions
-      .get::<PathParams>()
-      .ok_or(ParamsError::MissingPathParams)?;
+    let Some(path_params) = extensions.get::<PathParams>() else {
+      // A route without parameters suits only a `T` that needs none, such as an `Option`.
+      return T::deserialize(PathParamsDeserializer(&[]))
+        .map(Params)
+        .map_err(|_| ParamsError::MissingPathParams);
+    };
 
     let parsed = T::deserialize(PathParamsDeserializer(&path_params.0))
       .map_err(|e| ParamsError::DeserializationError(e.to_string()))?;

@@ -58,7 +58,7 @@ impl<M: Mode> Route<M> {
     self
   }
 
-  /// Adds a plugin for this route only; its `setup` runs on the route's first request.
+  /// Adds a plugin for this route only; its `setup` runs when the server starts.
   ///
   /// # Examples
   ///
@@ -66,7 +66,7 @@ impl<M: Mode> Route<M> {
   /// # #[cfg(feature = "plugins")]
   /// use tako::{router::Router, Method, responder::Responder, types::Request};
   /// # #[cfg(feature = "plugins")]
-  /// use tako::plugins::cors::CorsBuilder;
+  /// use tako::plugins::rate_limiter::RateLimiterBuilder;
   ///
   /// # #[cfg(feature = "plugins")]
   /// # async fn handler(_req: Request) -> impl Responder {
@@ -78,11 +78,8 @@ impl<M: Mode> Route<M> {
   /// let mut router = Router::new();
   /// let route = router.route(Method::GET, "/api/data", handler);
   ///
-  /// // Apply CORS only to this route
-  /// let cors = CorsBuilder::new()
-  ///     .allow_origin("https://example.com")
-  ///     .build();
-  /// route.plugin(cors);
+  /// // Limit only this route
+  /// route.plugin(RateLimiterBuilder::new().max_requests(10).build());
   /// # }
   /// ```
   #[cfg(feature = "plugins")]

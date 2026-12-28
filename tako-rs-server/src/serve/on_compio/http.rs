@@ -35,7 +35,7 @@ pub(crate) struct HttpServing<M: Mode> {
   #[cfg(feature = "tls")]
   acceptor: Option<tokio_rustls::TlsAcceptor>,
   upgrades: UpgradeSupervisor,
-  /// Ends the handshakes and PROXY headers still being read once the listener stops.
+  /// Ends the waits for a handshake, a PROXY header or a first request once the listener stops.
   cancel: CancellationToken,
 }
 
@@ -119,7 +119,9 @@ impl<M: Mode> HttpServing<M> {
       #[cfg(feature = "http2")]
       Protocol::Http => {
         let mut io = Leased::new(Socket::new(stream)?, lease);
-        let Some((wire, prefix)) = crate::serve::sniff_http(&mut io, &self.settings).await else {
+        let Some((wire, prefix)) =
+          crate::serve::sniff_http(&mut io, &self.settings, &self.cancel).await
+        else {
           return Ok(());
         };
         self

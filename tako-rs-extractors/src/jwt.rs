@@ -127,7 +127,10 @@ impl Jwt {
       .to_str()
       .map_err(|_| JwtError::InvalidAuthHeader)?;
 
-    if !auth_str.starts_with("Bearer ") {
+    if !auth_str
+      .get(..7)
+      .is_some_and(|scheme| scheme.eq_ignore_ascii_case("Bearer "))
+    {
       return Err(JwtError::InvalidBearerFormat);
     }
 

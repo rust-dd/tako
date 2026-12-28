@@ -1,5 +1,5 @@
-//! HMAC-SHA256 request signatures (Stripe and GitHub webhook style), compared in constant
-//! time. Without `timestamp_header`, a captured request stays replayable indefinitely.
+//! HMAC-SHA256 request signatures, a bare hex or base64 digest compared in constant time.
+//! Without `timestamp_header`, a captured request stays replayable indefinitely.
 
 use std::future::Future;
 use std::sync::Arc;
