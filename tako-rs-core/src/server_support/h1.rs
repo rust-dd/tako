@@ -38,6 +38,7 @@ use crate::types::Request;
 use crate::types::Response;
 use crate::upgrade::Upgraded;
 
+mod batch;
 mod file;
 mod half_close;
 mod input;
@@ -58,9 +59,6 @@ pub use socket::SocketCalls;
 use upload::Failure;
 use upload::Upload;
 
-/// Response bytes waiting for the socket before another pipelined request is read; the
-/// socket's own buffer keeps a reading client busy, so this only bounds one that stopped.
-const PIPELINE_BUFFER: usize = 4 << 10;
 /// Pipelined requests answered before their responses are written.
 const PIPELINE_BATCH: usize = 64;
 /// A body up to this size that is already buffered goes to the handler whole.
@@ -193,7 +191,7 @@ where
     let mut fields = h1::FieldList::new();
     for _ in 0..PIPELINE_BATCH {
       if self.exchange.is_none() {
-        if self.closing || self.output.backlog() >= PIPELINE_BUFFER {
+        if self.closing || self.output.is_batch() {
           self.want_input(false);
           return progress;
         }
