@@ -64,8 +64,8 @@ simd-sonic = ["tako-rs/simd-sonic", "dep:sonic-rs", "tako-rs-core/simd-sonic"]
 simd-json-impl = ["tako-rs/simd-json-impl", "dep:simd-json", "tako-rs-core/simd-json-impl"]
 zero-copy-extractors = ["tako-rs/zero-copy-extractors"]
 typed-header = ["tako-rs/typed-header", "dep:headers"]
-validator = ["tako-rs/validator", "dep:validator"]
-garde = ["tako-rs/garde", "dep:garde"]
+validator = ["tako-rs/validator", "dep:validator", "tako-rs-core/validator"]
+garde = ["tako-rs/garde", "dep:garde", "tako-rs-core/garde"]
 
 [lints]
 workspace = true

@@ -28,6 +28,36 @@ use http::request::Parts;
 
 use crate::router_state::StateType;
 
+/// Lets the validation crates look through an extractor at the value it holds.
+#[doc(hidden)]
+#[macro_export]
+macro_rules! validate_inner {
+  ($extractor:ident<$value:ident $(, $other:ident)*>, $field:tt) => {
+    #[cfg(feature = "validator")]
+    impl<$value: validator::Validate $(, $other)*> validator::Validate
+      for $extractor<$value $(, $other)*>
+    {
+      fn validate(&self) -> Result<(), validator::ValidationErrors> {
+        self.$field.validate()
+      }
+    }
+
+    #[cfg(feature = "garde")]
+    impl<$value: garde::Validate $(, $other)*> garde::Validate for $extractor<$value $(, $other)*> {
+      type Context = $value::Context;
+
+      fn validate_into(
+        &self,
+        context: &Self::Context,
+        parent: &mut dyn FnMut() -> garde::Path,
+        report: &mut garde::Report,
+      ) {
+        self.$field.validate_into(context, parent, report);
+      }
+    }
+  };
+}
+
 /// Whether `Content-Type` is `application/json` or an `application/*+json` type.
 #[doc(hidden)]
 pub fn is_json_content_type(headers: &http::HeaderMap) -> bool {

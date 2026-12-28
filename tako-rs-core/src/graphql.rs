@@ -5,8 +5,8 @@
 //! Tako does not wrap `DataLoader`; attach one to each request's `Data` to batch resolvers:
 //!
 //! ```rust,ignore
-//! use std::sync::Arc;
-//! use async_graphql::{Context, dataloader::*};
+//! use std::{collections::HashMap, sync::Arc};
+//! use async_graphql::dataloader::{DataLoader, Loader};
 //!
 //! struct UserLoader(/* db handle */);
 //!
@@ -26,7 +26,7 @@
 //! ```
 //!
 //! ```rust,ignore
-//! use async_graphql::Object;
+//! use async_graphql::{Context, Object, dataloader::DataLoader};
 //!
 //! struct Query;
 //!

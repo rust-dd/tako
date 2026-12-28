@@ -20,6 +20,8 @@ pub struct PathParams(pub SmallVec<[(std::sync::Arc<str>, String); 4]>);
 #[doc(alias = "params")]
 pub struct Params<T>(pub T);
 
+crate::validate_inner!(Params<T>, 0);
+
 impl<'a, T> FromRequest<'a> for Params<T>
 where
   T: DeserializeOwned + Send + 'a,

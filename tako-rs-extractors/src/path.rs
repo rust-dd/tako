@@ -100,6 +100,8 @@ impl<'a> FromRequestParts<'a> for RawPath {
 #[doc(alias = "path")]
 pub struct Path<T>(pub T);
 
+tako_rs_core::validate_inner!(Path<T>, 0);
+
 impl<'a, T> FromRequest<'a> for Path<T>
 where
   T: DeserializeOwned + Send + 'a,

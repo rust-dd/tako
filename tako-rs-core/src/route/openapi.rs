@@ -137,6 +137,7 @@ impl<M: crate::router::Mode> Route<M> {
   ///         description: Some("User data to create".to_string()),
   ///         required: true,
   ///         content_type: "application/json".to_string(),
+  ///         schema_properties: Vec::new(),
   ///     });
   /// ```
   #[cfg_attr(docsrs, doc(cfg(any(feature = "utoipa", feature = "vespera"))))]

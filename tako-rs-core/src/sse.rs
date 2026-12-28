@@ -6,7 +6,6 @@
 //! ```rust,ignore
 //! use std::time::Duration;
 //! use tako::sse::{Sse, SseEvent};
-//! use tokio_stream::StreamExt as _;
 //! use futures_util::stream;
 //!
 //! let events = stream::iter([

@@ -25,6 +25,8 @@ pub trait TypedParamsStruct: Sized {
 /// Extractor wrapper that delegates to [`TypedParamsStruct::from_path_params`].
 pub struct TypedParams<T>(pub T);
 
+crate::validate_inner!(TypedParams<T>, 0);
+
 /// Errors produced by [`TypedParams`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TypedParamsError {

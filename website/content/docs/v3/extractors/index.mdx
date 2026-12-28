@@ -146,7 +146,8 @@ with its own reference page.
 The crate also bundles `QueryMulti<T>` (repeated keys), `RawPath` /
 `RawQuery`, `MatchedPath`, `OriginalUri`, `Host`, `Scheme`,
 `TypedHeader<H>`, `Extension<T>`, `ConnectInfo<T>`, `ContentLengthLimit<T, N>`,
-and `Validated<T>` (behind the `validator` / `garde` features). The
+and [`Validated<T>`](/docs/v3/extractors/body#validation) (behind the `validator` /
+`garde` features). The
 `zero-copy-extractors` feature enables borrowing variants of the body and
 header extractors for hot-path handlers. See the
 [crate rustdoc](https://docs.rs/tako-rs/latest/tako/extractors/) for the
