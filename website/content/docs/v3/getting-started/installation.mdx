@@ -69,6 +69,8 @@ tako-rs = { git = "https://github.com/rust-dd/tako", branch = "v3", features = [
 ```
 
 The server then uses `Backend::Compio` where a Tokio server uses `Backend::Tokio`.
+On Linux it needs io_uring, which Docker refuses by default; see
+[Compio in a container](/docs/v3/deployment#compio-in-a-container).
 
 ## Key feature flags
 

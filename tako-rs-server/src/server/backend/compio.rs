@@ -55,7 +55,10 @@ impl super::sealed::Sealed for Compio {
 
     let runtime = compio::runtime::RuntimeBuilder::new()
       .build()
-      .map_err(|error| WorkerError::new(id, WorkerErrorKind::Startup, error))?;
+      .map_err(|error| WorkerError::new(id, WorkerErrorKind::Startup, name_io_uring(error)))?;
+    if cfg!(target_os = "linux") && id == 0 && runtime.driver_type().is_polling() {
+      tracing::info!("io_uring is not available here; Compio runs on epoll");
+    }
     runtime.block_on(async move {
       tako_rs_core::rt::enter_worker();
       supervisor.running(id);
@@ -98,6 +101,29 @@ impl super::sealed::Sealed for Compio {
 }
 
 impl super::Runtime for Compio {}
+
+/// The system's own errors, such as "Operation not permitted", do not name `io_uring`.
+fn name_io_uring(error: io::Error) -> io::Error {
+  use io::ErrorKind::OutOfMemory;
+  use io::ErrorKind::PermissionDenied;
+  use io::ErrorKind::Unsupported;
+
+  if !cfg!(target_os = "linux") {
+    return error;
+  }
+  let hint = match error.kind() {
+    PermissionDenied | Unsupported => {
+      "allow it, or enable the `polling` feature of `compio` to run on epoll"
+    }
+    // Since Linux 6.14 the ring of each worker counts as locked memory of the user.
+    OutOfMemory => "raise the user's limit of locked memory (`ulimit -l`), or start fewer workers",
+    _ => return error,
+  };
+  io::Error::new(
+    error.kind(),
+    format!("this system refuses io_uring ({error}); {hint}"),
+  )
+}
 
 /// Serves `socket` on compio until `stop` resolves.
 async fn serve_socket<M: ServeMode>(

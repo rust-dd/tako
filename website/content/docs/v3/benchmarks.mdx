@@ -150,7 +150,8 @@ Linux, so measure thread-per-core throughput there. See
 [Thread-per-core](/docs/v3/deployment#thread-per-core) for the settings.
 
 `thread_per_core(Backend::Compio)` is not in the tables: the container blocks
-io_uring, so its runtime cannot start there.
+io_uring, so its runtime cannot start there without
+[a fallback](/docs/v3/deployment#compio-in-a-container).
 
 ## Methodology
 
