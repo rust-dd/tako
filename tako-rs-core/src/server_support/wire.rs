@@ -267,6 +267,9 @@ impl PollDate {
 /// How long a closing connection waits for more input, and how long it lingers at most.
 const LINGER_QUIET: Duration = Duration::from_millis(200);
 const LINGER_MAX: Duration = Duration::from_secs(2);
+/// The same for a peer that owes an answer, which takes it a round trip.
+const ANSWER_QUIET: Duration = Duration::from_secs(1);
+const ANSWER_MAX: Duration = Duration::from_secs(5);
 /// Input a connection closing on a protocol error drops at most: a peer that keeps sending past
 /// it is flooding, and reading on at full speed only grows its receive buffer.
 const LINGER_BYTES: usize = 64 << 10;
@@ -278,6 +281,7 @@ const LINGER_BYTES: usize = 64 << 10;
 pub(crate) struct Linger {
   shut: bool,
   capped: bool,
+  answer: bool,
   dropped: usize,
   quiet: Option<crate::rt::Sleep>,
   until: Option<std::time::Instant>,
@@ -287,6 +291,12 @@ impl Linger {
   /// Also stops once `LINGER_BYTES` were dropped, for a peer that broke the protocol or a limit.
   pub(crate) fn cap(&mut self) {
     self.capped = true;
+  }
+
+  /// Waits longer, for a peer that has to answer before it closes.
+  #[cfg(feature = "ws")]
+  pub(crate) fn expect_answer(&mut self) {
+    self.answer = true;
   }
 
   pub(crate) fn poll<S: AsyncRead + AsyncWrite + Unpin>(
@@ -302,7 +312,12 @@ impl Linger {
       self.shut = true;
     }
     let now = crate::rt::now();
-    let until = *self.until.get_or_insert(now + LINGER_MAX);
+    let (quiet, max) = if self.answer {
+      (ANSWER_QUIET, ANSWER_MAX)
+    } else {
+      (LINGER_QUIET, LINGER_MAX)
+    };
+    let until = *self.until.get_or_insert(now + max);
     let mut scratch = [0u8; 2048];
     loop {
       let mut buf = ReadBuf::new(&mut scratch);
@@ -319,9 +334,9 @@ impl Linger {
         Poll::Pending => break,
       }
     }
-    let quiet = self
+    let timer = self
       .quiet
-      .get_or_insert_with(|| crate::rt::sleep_until((now + LINGER_QUIET).min(until)));
-    quiet.poll_deadline(cx).map(|()| Ok(()))
+      .get_or_insert_with(|| crate::rt::sleep_until((now + quiet).min(until)));
+    timer.poll_deadline(cx).map(|()| Ok(()))
   }
 }

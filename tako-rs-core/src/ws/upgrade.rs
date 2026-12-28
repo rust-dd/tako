@@ -32,7 +32,8 @@ mod tests;
 
 /// Answers an HTTP/1.1 upgrade request and runs `handler` on the WebSocket connection, on any
 /// thread for a [`Shared`] session or on the accepting worker for a [`Local`] one.
-/// Invalid buffer sizes or limits that exceed addressable allocation sizes return HTTP 500.
+/// Invalid buffer sizes, limits that exceed addressable allocation sizes and a `keep_alive` of
+/// zero return HTTP 500.
 pub struct WebSocketUpgrade<H, Fut, L = Shared> {
   request: Request,
   handler: H,
@@ -151,6 +152,15 @@ impl<H, Fut, L> WebSocketUpgrade<H, Fut, L> {
     self
   }
 
+  /// Pings a peer that has been silent for `period`, and closes the connection with 1001 when it
+  /// stays silent for another one. The handler is dropped then, as by [`max_lifetime`].
+  ///
+  /// [`max_lifetime`]: Self::max_lifetime
+  pub fn keep_alive(mut self, period: Duration) -> Self {
+    self.config.keep_alive = Some(period);
+    self
+  }
+
   /// Closes the connection with 1001 once it has been open this long.
   pub fn max_lifetime(mut self, d: Duration) -> Self {
     self.max_lifetime = Some(d);
@@ -159,7 +169,7 @@ impl<H, Fut, L> WebSocketUpgrade<H, Fut, L> {
 
   pub(super) fn accept(self) -> (Response, Option<Session<H, L>>) {
     if !self.config.is_valid() {
-      tracing::error!(config = ?self.config, "invalid WebSocket buffer configuration");
+      tracing::error!(config = ?self.config, "invalid WebSocket configuration");
       return (
         handshake::rejection(StatusCode::INTERNAL_SERVER_ERROR),
         None,

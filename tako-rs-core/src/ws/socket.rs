@@ -6,8 +6,11 @@ use std::task::Context;
 use std::task::Poll;
 use std::task::Waker;
 use std::task::ready;
+use std::time::Duration;
+use std::time::Instant;
 
 use bytes::Buf;
+use bytes::Bytes;
 use bytes::BytesMut;
 use futures_util::Sink;
 use futures_util::Stream;
@@ -31,6 +34,8 @@ use crate::extractors::body::Intake;
 use crate::extractors::body::Terms;
 use crate::router::Locality;
 use crate::router::Shared;
+use crate::rt;
+use crate::server_support::Linger;
 use crate::server_support::Writer;
 use crate::server_support::buffers;
 use crate::upgrade::Upgraded;
@@ -40,6 +45,7 @@ pub(crate) struct Config {
   pub limits: Limits,
   pub read_buffer_size: usize,
   pub write_buffer_size: usize,
+  pub keep_alive: Option<Duration>,
 }
 
 impl Config {
@@ -50,6 +56,7 @@ impl Config {
       && self.write_buffer_size <= max
       && self.limits.max_frame_size <= max
       && self.limits.max_message_size <= max
+      && self.keep_alive != Some(Duration::ZERO)
   }
 }
 
@@ -62,6 +69,7 @@ impl Default for Config {
       },
       read_buffer_size: 4 * 1024,
       write_buffer_size: 64 * 1024,
+      keep_alive: None,
     }
   }
 }
@@ -83,6 +91,10 @@ pub(crate) struct Core {
   read_done: bool,
   // Sticky, so a handler that only sends learns of a dead peer on its next send.
   write_failed: Option<io::ErrorKind>,
+  /// The peer's last sign of life, only with `keep_alive`.
+  heard: Option<Instant>,
+  /// The socket took no more output the last time.
+  stalled: bool,
   read_wake: Fanout,
   write_wake: Fanout,
   pub(crate) owner: Owner,
@@ -104,6 +116,8 @@ impl Core {
       intake: None,
       read_done: false,
       write_failed: None,
+      heard: config.keep_alive.map(|_| rt::now()),
+      stalled: false,
       read_wake: Fanout::default(),
       write_wake: Fanout::default(),
       owner: Owner::default(),
@@ -132,6 +146,53 @@ impl Core {
     self.writer = Writer::default();
     self.write_buf = BytesMut::new();
     self.wake_waiting();
+  }
+
+  pub(crate) fn keep_alive(&self) -> Option<Duration> {
+    self.config.keep_alive
+  }
+
+  /// When the peer was last heard of, or `None` once the handler has read the end. After a
+  /// quiet `period` this also reads for a handler that is busy or only sends.
+  pub(crate) fn heard(
+    &mut self,
+    now: Instant,
+    period: Duration,
+    cx: &mut Context<'_>,
+  ) -> Option<Instant> {
+    if self.read_done {
+      return None;
+    }
+    let heard = self.heard?;
+    if now.saturating_duration_since(heard) < period {
+      return Some(heard);
+    }
+    if self.read_buf.len() < MAX_READ_AHEAD {
+      let _ = rt::poll_past_budget(rt::is_spent(), cx, |cx| self.poll_listen(cx));
+    } else if !self.stalled {
+      // The handler ignores its input, which may hide a pong.
+      self.heard = Some(now);
+    }
+    self.heard
+  }
+
+  fn poll_listen(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+    let read = ready!(self.poll_read_more(cx))?;
+    if let Some(intake) = &mut self.intake {
+      intake.receive(read);
+    }
+    self.protocol.skip_pongs(&mut self.read_buf);
+    if self.read_buf.is_empty() {
+      buffers::give_back(&mut self.read_buf);
+    }
+    // A transport wakes only its last caller, which was not the task in `recv`.
+    self.read_wake.wake_all();
+    Poll::Ready(Ok(()))
+  }
+
+  pub(crate) fn ping(&mut self, cx: &mut Context<'_>) {
+    let _ = self.start_send(Message::Ping(Bytes::new()));
+    let _ = rt::poll_past_budget(rt::is_spent(), cx, |cx| self.poll_write_out(cx));
   }
 
   pub(crate) fn wake_waiting(&self) {
@@ -258,6 +319,9 @@ impl Core {
     let filled = filled?;
     // SAFETY: the transport initialized `filled` bytes of the spare capacity.
     unsafe { self.read_buf.set_len(self.read_buf.len() + filled) };
+    if filled > 0 && self.heard.is_some() {
+      self.heard = Some(rt::now());
+    }
     Poll::Ready(Ok(filled))
   }
 
@@ -301,6 +365,20 @@ impl Core {
   }
 
   pub(crate) fn poll_write_out(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), Error>> {
+    if self.heard.is_none() {
+      return self.poll_write(cx);
+    }
+    let queued = self.queued();
+    let polled = self.poll_write(cx);
+    // A full socket takes more only after the peer has read some of it.
+    if self.stalled && self.queued() < queued {
+      self.heard = Some(rt::now());
+    }
+    self.stalled = polled.is_pending();
+    polled
+  }
+
+  fn poll_write(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), Error>> {
     let Some(io) = &mut self.io else {
       return Poll::Ready(Err(Error::Closed));
     };
@@ -340,14 +418,28 @@ impl Core {
     Poll::Ready(result.map_err(Error::Io))
   }
 
-  pub(crate) fn poll_shutdown(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), Error>> {
-    let Some(io) = &mut self.io else {
-      return Poll::Ready(Ok(()));
-    };
+  /// How to wait for the peer once everything is written.
+  pub(crate) fn linger(&self) -> Linger {
+    let mut linger = Linger::default();
+    if self.protocol.failed() {
+      linger.cap();
+    } else {
+      linger.expect_answer();
+    }
+    linger
+  }
 
-    let mut proxy = Context::from_waker(self.write_wake.register(cx));
-    ready!(Pin::new(io).poll_shutdown(&mut proxy))?;
-    Poll::Ready(Ok(()))
+  /// Closes the sending side, then waits for the peer unless it closed first.
+  pub(crate) fn poll_finish(&mut self, linger: &mut Linger, cx: &mut Context<'_>) -> Poll<()> {
+    let Some(io) = &mut self.io else {
+      return Poll::Ready(());
+    };
+    let finished = if self.protocol.peer_closed() {
+      Pin::new(io).poll_shutdown(cx)
+    } else {
+      linger.poll(io, cx)
+    };
+    finished.map(drop)
   }
 }
 

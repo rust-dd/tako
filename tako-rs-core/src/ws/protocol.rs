@@ -36,6 +36,9 @@ pub(crate) struct Protocol {
   state: State,
   pending_pong: Option<Bytes>,
   pending_close: Option<Bytes>,
+  /// The peer sent Close, after which it may send nothing.
+  peer_closed: bool,
+  failed: bool,
 }
 
 impl Protocol {
@@ -45,6 +48,8 @@ impl Protocol {
       state: State::Open,
       pending_pong: None,
       pending_close: None,
+      peer_closed: false,
+      failed: false,
     }
   }
 
@@ -58,6 +63,18 @@ impl Protocol {
 
   pub(crate) fn held(&self) -> usize {
     self.receiver.held()
+  }
+
+  pub(crate) fn peer_closed(&self) -> bool {
+    self.peer_closed
+  }
+
+  pub(crate) fn failed(&self) -> bool {
+    self.failed
+  }
+
+  pub(crate) fn skip_pongs(&self, buf: &mut BytesMut) {
+    self.receiver.skip_pongs(buf);
   }
 
   /// Next message for the user; queues the automatic Pong and Close replies.
@@ -140,6 +157,7 @@ impl Protocol {
       self.pending_close = Some(encoded_close(error.close_code()));
     }
     self.pending_pong = None;
+    self.failed = true;
     self.state = State::Closed;
   }
 
@@ -162,6 +180,7 @@ impl Protocol {
 
   fn peer_close(&mut self, close: Option<CloseFrame>) -> Message {
     self.pending_pong = None;
+    self.peer_closed = true;
     if self.state == State::CloseSent {
       self.state = State::Closed;
       return Message::Close(close);
