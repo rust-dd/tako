@@ -226,6 +226,39 @@ fn main() -> Result<(), ServerError> {
 To keep `#[tokio::main]`, use
 `.multi_threaded(Backend::Tokio).on_current_runtime()` and `.serve(router).await`.
 
+### A rustls configuration of your own
+
+`TlsCert::rustls` takes it unchanged, so set its ALPN protocols as before. In 2.8:
+
+```rust
+use std::sync::Arc;
+use tako::{ServerConfig, router::Router, server_tls::serve_tls_with_rustls_config};
+use tokio::net::TcpListener;
+
+async fn run(router: Router, mut tls: rustls::ServerConfig) -> std::io::Result<()> {
+    tls.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
+    let listener = TcpListener::bind("0.0.0.0:443").await?;
+    serve_tls_with_rustls_config(listener, router, Arc::new(tls), ServerConfig::default()).await;
+    Ok(())
+}
+```
+
+In 3.0:
+
+```rust
+use std::sync::Arc;
+use tako::server::Tls;
+use tako::{Backend, Server, ServerError, TlsCert, router::Router};
+
+fn run(router: Router, mut tls: rustls::ServerConfig) -> Result<(), ServerError> {
+    tls.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
+    Server::builder()
+        .thread_per_core(Backend::Tokio)
+        .listen(Tls(TlsCert::rustls(Arc::new(tls))), "0.0.0.0:443")
+        .serve(router)
+}
+```
+
 ## Local routers
 
 Routers take a mode: `Router<M: Mode = Shared>`. `Router` still names the shared
@@ -364,6 +397,52 @@ tako::state::get_or_init_state(|| MultipartConfig::new().max_parts(20));
 router.with_state(MultipartConfig::new().max_parts(20));
 ```
 
+### State of nested routers
+
+A child router still finds its own state first, then its parent's. Only a value that
+was in the global store has to move, to the router that all its users are nested in.
+In 2.8:
+
+```rust
+use tako::extractors::state::State;
+use tako::{router::Router, state::get_or_init_state};
+
+async fn users(State(db): State<Db>) -> &'static str {
+    "users"
+}
+
+fn app() -> Router {
+    get_or_init_state(connect);
+    let mut api = Router::new();
+    api.get("/users", users);
+    let mut root = Router::new();
+    root.nest("/api", api);
+    root
+}
+```
+
+In 3.0:
+
+```rust
+use tako::extractors::state::State;
+use tako::router::Router;
+
+async fn users(State(db): State<Db>) -> &'static str {
+    "users"
+}
+
+fn app() -> Router {
+    let mut api = Router::new();
+    api.get("/users", users);
+    let mut root = Router::new();
+    root.with_state(connect());
+    root.nest("/api", api);
+    root
+}
+```
+
+A server does not start while a route asks for a state that none of its routers has.
+
 `get_state` and `get_or_init_state` still work where you call them yourself. The
 first router no longer stores its `SignalArbiter` there; for
 `State<SignalArbiter>`, add `router.with_state(router.signal_arbiter())`.
@@ -492,6 +571,39 @@ Unfinished bodies now share a [memory budget](/docs/v3/deployment#memory-budget)
 - `BodyReadError` is `#[non_exhaustive]` and gains `Overloaded` and `TooSlow`.
   `GrpcError`, `GraphQLError` and `TypedMultipartError` gain `Refused`, which
   holds one of these.
+
+### A response body that is a stream
+
+`TakoBody::from_stream` and `from_try_stream` are the same in 3.0. A body from hyper's
+client, as in a proxy, goes through `TakoBody::new`. In 2.8:
+
+```rust
+use tako::{body::TakoBody, types::Response};
+
+async fn pass_on(answer: Backend) -> Response {
+    let (head, body) = answer.into_parts();
+    Response::from_parts(head, TakoBody::incoming(body))
+}
+```
+
+In 3.0:
+
+```rust
+use tako::body::{BodyOutcome, TakoBody};
+use tako::types::Response;
+
+async fn pass_on(answer: Backend) -> Response {
+    let (head, body) = answer.into_parts();
+    let body = TakoBody::new(body).on_end(|end| {
+        if !matches!(end.outcome, BodyOutcome::Complete) {
+            tracing::warn!("the client did not get the whole answer");
+        }
+    });
+    Response::from_parts(head, body)
+}
+```
+
+`on_end` is new and optional: it tells how the body ended.
 
 ## ServerConfig
 
@@ -826,6 +938,51 @@ one. Stored sessions stay readable. While 2.8 and 3.0 replicas share a store, th
 old ones can still overwrite a change; roll them together where that matters. See
 [Custom session stores](/docs/v3/middleware/security#custom-session-stores).
 
+### A session store of your own
+
+The two methods on Postgres, in 2.8:
+
+```rust
+use std::time::Duration;
+use tako::stores::StoreResult;
+
+pub struct Sessions(tokio_postgres::Client);
+
+impl Sessions {
+    async fn update(&self, id: &str, version: &str, data: Vec<u8>, ttl: Duration) -> StoreResult<bool> {
+        let sql = "UPDATE sessions SET data = $3, expires = now() + $4 * interval '1 second'
+             WHERE id = $1 AND version = $2 AND expires > now()";
+        Ok(self.0.execute(sql, &[&id, &version, &data, &ttl.as_secs_f64()]).await? == 1)
+    }
+}
+```
+
+In 3.0:
+
+```rust
+use std::time::Duration;
+use tako::stores::StoreResult;
+
+pub struct Sessions(tokio_postgres::Client);
+
+impl Sessions {
+    async fn update(&self, id: &str, version: &str, data: Vec<u8>, ttl: Duration) -> StoreResult<bool> {
+        let sql = "UPDATE sessions SET data = $3, version = gen_random_uuid()::text,
+             expires = now() + $4 * interval '1 second'
+             WHERE id = $1 AND version = $2 AND expires > now()";
+        Ok(self.0.execute(sql, &[&id, &version, &data, &ttl.as_secs_f64()]).await? == 1)
+    }
+
+    async fn touch(&self, id: &str, version: &str, ttl: Duration) -> StoreResult<bool> {
+        let sql = "UPDATE sessions SET expires = now() + $3 * interval '1 second'
+             WHERE id = $1 AND version = $2 AND expires > now()";
+        Ok(self.0.execute(sql, &[&id, &version, &ttl.as_secs_f64()]).await? == 1)
+    }
+}
+```
+
+`tako::stores::contract::session_store(&store)` checks the whole store in a test.
+
 ## Token keys
 
 - `VerificationKey` is made with `VerificationKey::new(algorithm, bytes)` and read with
@@ -923,6 +1080,32 @@ bodies of a few KiB, and gives output of about the same size. The compressed byt
 can differ from 2.8 and decode to the same body. The compression API and its
 defaults do not change. A strong `ETag` becomes a weak one when its response is
 compressed.
+
+## Rolling out and going back
+
+Replicas on 2.8.1 and 3.0 can serve side by side, so you can replace them one by
+one and go back to 2.8.1 the same way. What replicas share has the same form in
+both versions:
+
+| What is shared | Between 2.8.1 and 3.0 |
+| --- | --- |
+| Signed and private cookies, also with a `KeyRing` | each version reads the other's |
+| Sessions in a `SessionStore` of your own | each version reads, changes and rotates the other's; [a slow request on 2.8](#sessions) can still undo a change |
+| CSRF tokens, with or without a store | each version accepts the other's |
+| Idempotency keys in a shared store | a retry gets the stored response, whichever version ran the handler |
+| Rate limits in a shared store | both versions take from one budget |
+| Jobs in a `QueueBackend` | not shared: the trait and its tables change. Finish the jobs before, also when you go back |
+
+What a replica keeps in memory ends with its process, as with every restart.
+
+1. Put your stores on the traits of 3.0 without changing the format of their records.
+   The `touch` of a `SessionStore` moves the expiry only.
+2. If you have a `QueueBackend`, stop its producers and let the workers finish.
+3. Replace one replica. Metrics [count more requests](#metrics) in 3.0, so compare its
+   error rate with its own past rather than with the other replicas.
+4. Replace the others, and keep the 2.8.1 build until you no longer want to go back.
+   Give clients time to [leave each replica](/docs/v3/deployment#leaving-a-load-balancer)
+   first.
 
 ## Custom servers on `tako-rs-core`
 
