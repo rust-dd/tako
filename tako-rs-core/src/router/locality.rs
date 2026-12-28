@@ -25,8 +25,12 @@ pub trait Locality: sealed::Sealed + Sized + Send + Sync + 'static {
   type Cell<T>: Clone + Unpin;
   #[doc(hidden)]
   type Guard<'a, T: 'a>: DerefMut<Target = T>;
+  /// A boxed task, such as a session handler its driver polls.
   #[doc(hidden)]
   type Task: Future<Output = ()> + 'static;
+  /// Whether its tasks may be `!Send`.
+  #[doc(hidden)]
+  const LOCAL: bool;
 
   #[doc(hidden)]
   fn cell<T>(value: T) -> Self::Cell<T>;
@@ -34,9 +38,13 @@ pub trait Locality: sealed::Sealed + Sized + Send + Sync + 'static {
   #[doc(hidden)]
   fn lock<T>(cell: &Self::Cell<T>) -> Self::Guard<'_, T>;
 
-  /// Runs `task` in the background; a local task fails off a thread-per-core worker.
+  /// A `Send` task as one of this locality's; it coerces, with no new box.
   #[doc(hidden)]
-  fn spawn(task: Self::Task) -> Result<(), NotLocal>;
+  fn task(task: Pin<Box<dyn Future<Output = ()> + Send>>) -> Self::Task;
+
+  /// A `!Send` task as one of this locality's, which [`Shared`] refuses.
+  #[doc(hidden)]
+  fn local_task(task: Pin<Box<dyn Future<Output = ()>>>) -> Result<Self::Task, NotLocal>;
 }
 
 impl sealed::Sealed for Shared {}
@@ -45,6 +53,7 @@ impl Locality for Shared {
   type Cell<T> = Arc<Mutex<T>>;
   type Guard<'a, T: 'a> = std::sync::MutexGuard<'a, T>;
   type Task = Pin<Box<dyn Future<Output = ()> + Send>>;
+  const LOCAL: bool = false;
 
   fn cell<T>(value: T) -> Self::Cell<T> {
     Arc::new(Mutex::new(value))
@@ -55,9 +64,12 @@ impl Locality for Shared {
     cell.lock().unwrap_or_else(PoisonError::into_inner)
   }
 
-  fn spawn(task: Self::Task) -> Result<(), NotLocal> {
-    crate::rt::spawn(task);
-    Ok(())
+  fn task(task: Pin<Box<dyn Future<Output = ()> + Send>>) -> Self::Task {
+    task
+  }
+
+  fn local_task(_: Pin<Box<dyn Future<Output = ()>>>) -> Result<Self::Task, NotLocal> {
+    Err(NotLocal)
   }
 }
 
@@ -67,6 +79,7 @@ impl Locality for Local {
   type Cell<T> = Rc<RefCell<T>>;
   type Guard<'a, T: 'a> = std::cell::RefMut<'a, T>;
   type Task = Pin<Box<dyn Future<Output = ()>>>;
+  const LOCAL: bool = true;
 
   fn cell<T>(value: T) -> Self::Cell<T> {
     Rc::new(RefCell::new(value))
@@ -76,7 +89,11 @@ impl Locality for Local {
     cell.borrow_mut()
   }
 
-  fn spawn(task: Self::Task) -> Result<(), NotLocal> {
-    crate::rt::spawn_local(task)
+  fn task(task: Pin<Box<dyn Future<Output = ()> + Send>>) -> Self::Task {
+    task
+  }
+
+  fn local_task(task: Pin<Box<dyn Future<Output = ()>>>) -> Result<Self::Task, NotLocal> {
+    Ok(task)
   }
 }

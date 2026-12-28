@@ -36,7 +36,6 @@ use crate::proxy_protocol::ProxyHeader;
 pub(crate) mod mode;
 #[cfg(feature = "compio")]
 pub(crate) mod on_compio;
-#[cfg(not(feature = "compio"))]
 pub(crate) mod on_tokio;
 #[cfg(feature = "http2")]
 pub(crate) mod sniff;
@@ -118,10 +117,7 @@ pub(crate) enum Peer {
     proxy: SocketAddr,
   },
   /// A transport without a socket address, such as vsock.
-  #[cfg_attr(
-    not(all(target_os = "linux", feature = "vsock", not(feature = "compio"))),
-    allow(dead_code)
-  )]
+  #[cfg_attr(not(all(target_os = "linux", feature = "vsock")), allow(dead_code))]
   Other(String),
 }
 

@@ -2,7 +2,6 @@
 
 #[cfg(feature = "compio")]
 mod compio;
-#[cfg(not(feature = "compio"))]
 pub(super) mod tokio;
 
 #[cfg(feature = "compio")]
@@ -13,13 +12,11 @@ pub(crate) use self::compio::CompioTcpHandler;
 pub(crate) use self::compio::CompioUdpHandler;
 #[cfg(all(unix, feature = "compio"))]
 pub(crate) use self::compio::CompioUnixHandler;
-#[cfg(not(feature = "compio"))]
 pub use self::tokio::Tokio;
-#[cfg(not(feature = "compio"))]
 pub(crate) use self::tokio::TokioTcpHandler;
-#[cfg(all(feature = "udp", not(feature = "compio")))]
+#[cfg(feature = "udp")]
 pub(crate) use self::tokio::TokioUdpHandler;
-#[cfg(all(unix, not(feature = "compio")))]
+#[cfg(unix)]
 pub(crate) use self::tokio::TokioUnixHandler;
 
 /// Picks a server's runtime: `Backend::Tokio`, or `Backend::Compio` with the `compio` feature.
@@ -31,7 +28,6 @@ pub struct Backend;
   reason = "they read as enum variants where a server picks its runtime"
 )]
 impl Backend {
-  #[cfg(not(feature = "compio"))]
   pub const Tokio: Tokio = Tokio;
   #[cfg(feature = "compio")]
   pub const Compio: Compio = Compio;
@@ -63,6 +59,10 @@ pub(crate) mod sealed {
 
     /// Whether a worker can hand an accepted connection to another one.
     const MOVES_CONNECTIONS: bool;
+
+    /// Whether it has vsock sockets, which compio lacks.
+    #[cfg(all(target_os = "linux", feature = "vsock"))]
+    const VSOCK: bool;
 
     /// Runs worker `id` on a runtime of its own until its listeners stop.
     fn run_worker<M: ServeMode>(

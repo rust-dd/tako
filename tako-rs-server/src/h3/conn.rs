@@ -7,7 +7,6 @@ use std::time::Instant;
 
 use bytes::Bytes;
 use bytes::BytesMut;
-use futures_util::stream::FuturesUnordered;
 use http::HeaderValue;
 use quinn_proto::Dir;
 use quinn_proto::Event as QuicEvent;
@@ -32,7 +31,7 @@ use super::varint;
 use crate::quic::Io;
 use crate::quic::Ready;
 use crate::quic::StreamMap;
-use crate::quic::Task;
+use crate::quic::Tasks;
 
 /// What a connection's streams share.
 pub(super) struct Core<M: Mode> {
@@ -61,7 +60,7 @@ pub(super) struct Ctx<'a, 'b, M: Mode> {
     not(any(feature = "signals", feature = "webtransport")),
     allow(dead_code)
   )]
-  pub(super) tasks: &'a mut FuturesUnordered<Task>,
+  pub(super) tasks: &'a mut dyn Tasks,
 }
 
 impl<'a, 'b, M: Mode> Ctx<'a, 'b, M> {
@@ -329,7 +328,7 @@ impl<M: Mode> Conn<M> {
   }
 
   #[cfg(feature = "signals")]
-  fn signal(&mut self, opened: bool, tasks: &mut FuturesUnordered<Task>) {
+  fn signal(&mut self, opened: bool, tasks: &mut dyn Tasks) {
     let peer = self.core.quic.remote_address();
     crate::quic::signal(tasks, &mut self.opened, peer, opened, "h3");
   }

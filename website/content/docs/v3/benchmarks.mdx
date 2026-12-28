@@ -208,7 +208,7 @@ cargo run --release --manifest-path examples/Cargo.toml -p bench-pt -- pt-tokio 
 # multi-threaded Tokio
 cargo run --release --manifest-path examples/Cargo.toml -p bench-pt -- multi 127.0.0.1:8080
 # thread-per-core on Compio, 4 workers
-cargo run --release --manifest-path examples/Cargo.toml -p bench-pt --features compio -- pt-compio 127.0.0.1:8080 4
+cargo run --release --manifest-path examples/Cargo.toml -p bench-pt -- pt-compio 127.0.0.1:8080 4
 # in another terminal:
 wrk -t4 -c100 -d15s --latency http://127.0.0.1:8080/
 ```

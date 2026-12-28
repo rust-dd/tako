@@ -1,20 +1,20 @@
 //! Where `WebTransport::on_session` leaves its callback for the HTTP/3 driver, which finds it
 //! once the router answered the CONNECT request.
 
-use std::future::Future;
-use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::PoisonError;
 
 use super::WebTransportSession;
+use crate::quic::LocalTask;
+use crate::quic::SendTask;
 
-#[cfg(not(feature = "compio"))]
-pub(crate) type SessionFuture = Pin<Box<dyn Future<Output = ()> + Send>>;
-#[cfg(feature = "compio")]
-pub(crate) type SessionFuture = Pin<Box<dyn Future<Output = ()>>>;
-
-pub(crate) type SessionHandler = Box<dyn FnOnce(WebTransportSession) -> SessionFuture + Send>;
+/// A session's handler: from `on_session` it runs on any server, from `on_session_local` only on
+/// a thread-per-core worker.
+pub(crate) enum SessionHandler {
+  Shared(Box<dyn FnOnce(WebTransportSession) -> SendTask + Send>),
+  Local(Box<dyn FnOnce(WebTransportSession) -> LocalTask + Send>),
+}
 
 #[derive(Clone, Default)]
 pub(crate) struct SessionSlot(Arc<Mutex<Option<SessionHandler>>>);

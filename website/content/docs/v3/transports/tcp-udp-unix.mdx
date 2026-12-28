@@ -18,9 +18,9 @@ or local IPC. Unix sockets also carry ordinary HTTP: any HTTP listener accepts a
 `Unix(path)` address.
 
 Raw TCP and Unix sockets are part of the default build; raw UDP needs the `udp`
-feature. Every listener runs on both runtimes: with the `compio` feature the
-handler receives Compio stream types and reads and writes through Compio's
-owned-buffer I/O. Unix sockets are **Unix-only** and compile out on other
+feature. Every listener runs on both runtimes: on a Compio server the handler
+receives Compio stream types and reads and writes through Compio's owned-buffer
+I/O. Unix sockets are **Unix-only** and compile out on other
 platforms.
 
 | Listener | Address | Handler receives |

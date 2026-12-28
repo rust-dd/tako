@@ -242,7 +242,7 @@ where
       }
       Either::Left((Err(err), _)) => {
         tracing::warn!("accept on {label} failed: {err}; backing off");
-        let sleep = std::pin::pin!(compio::time::sleep(backoff.current_and_grow()));
+        let sleep = std::pin::pin!(backoff.sleep_and_grow());
         match futures_util::future::select(sleep, stop.as_mut()).await {
           Either::Left(_) => continue,
           Either::Right(_) => break,

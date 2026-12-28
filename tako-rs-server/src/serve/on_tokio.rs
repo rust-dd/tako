@@ -6,6 +6,7 @@ use std::io;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use tako_rs_core::router::Locality;
 #[cfg(feature = "signals")]
 use tako_rs_core::signals::transport as signal_tx;
 use tako_rs_core::types::BoxError;
@@ -142,24 +143,16 @@ impl Listener for tokio_vsock::VsockListener {
   }
 }
 
-/// How a listener's connections become tasks.
-#[derive(Clone, Copy)]
-pub(crate) enum Spawn {
-  /// On the multi-thread runtime, where any worker may steal them.
-  Shared,
-  /// On the current thread's `LocalSet`, as a per-core worker does.
-  Local,
-}
-
-impl Spawn {
-  pub(crate) fn run<F>(self, connections: &mut JoinSet<()>, connection: F)
-  where
-    F: Future<Output = ()> + Send + 'static,
-  {
-    match self {
-      Self::Shared => connections.spawn(connection),
-      Self::Local => connections.spawn_local(connection),
-    };
+/// Spawns a listener's connection: a shared one where any worker may steal it, a local one on the
+/// current thread's `LocalSet`, as a per-core worker does.
+pub(crate) fn spawn<Loc: Locality>(
+  connections: &mut JoinSet<()>,
+  connection: impl Future<Output = ()> + Send + 'static,
+) {
+  if Loc::LOCAL {
+    connections.spawn_local(connection);
+  } else {
+    connections.spawn(connection);
   }
 }
 
@@ -175,10 +168,9 @@ pub(crate) trait Serving<S>: Send + Sync + 'static {
   }
 
   /// Spawns the task serving one connection, which holds `lease` until it ends.
-  fn start<G: Send + 'static>(
+  fn start<Loc: Locality, G: Send + 'static>(
     &self,
     connections: &mut JoinSet<()>,
-    spawn: Spawn,
     connection: (S, Peer, G),
     cancel: &CancellationToken,
   );
@@ -208,15 +200,14 @@ impl Serving<TcpStream> for RawTcp {
     "raw TCP"
   }
 
-  fn start<G: Send + 'static>(
+  fn start<Loc: Locality, G: Send + 'static>(
     &self,
     connections: &mut JoinSet<()>,
-    spawn: Spawn,
     (stream, peer, lease): (TcpStream, Peer, G),
     _: &CancellationToken,
   ) {
     let handler = Arc::clone(&self.0);
-    spawn.run(connections, async move {
+    spawn::<Loc>(connections, async move {
       let _lease = lease;
       let Peer::Tcp(addr) = peer else { return };
       if let Err(err) = handler(stream, addr).await {
@@ -232,15 +223,14 @@ impl Serving<tokio::net::UnixStream> for RawUnix {
     "raw Unix"
   }
 
-  fn start<G: Send + 'static>(
+  fn start<Loc: Locality, G: Send + 'static>(
     &self,
     connections: &mut JoinSet<()>,
-    spawn: Spawn,
     (stream, peer, lease): (tokio::net::UnixStream, Peer, G),
     _: &CancellationToken,
   ) {
     let handler = Arc::clone(&self.0);
-    spawn.run(connections, async move {
+    spawn::<Loc>(connections, async move {
       let _lease = lease;
       let Peer::Unix(peer) = peer else { return };
       if let Err(err) = handler(stream, peer).await {
@@ -250,15 +240,16 @@ impl Serving<tokio::net::UnixStream> for RawUnix {
   }
 }
 
-/// Serves `listener` until `stop` resolves, then drains for at most `config.drain_timeout`.
-pub(crate) async fn accept_loop<L, H>(
+/// Serves `listener` until `stop` resolves, then drains for at most `config.drain_timeout`; its
+/// connections have locality `Loc`.
+pub(crate) async fn accept_loop<Loc, L, H>(
   mut listener: L,
   serving: H,
   config: &ServerConfig,
   stop: impl Future<Output = ()>,
-  spawn: Spawn,
 ) -> Result<(), BoxError>
 where
+  Loc: Locality,
   L: Listener,
   H: Serving<L::Stream>,
 {
@@ -310,7 +301,7 @@ where
     };
 
     let connection = (stream, peer, (guard, permit));
-    serving.start(&mut connections, spawn, connection, &cancel);
+    serving.start::<Loc, _>(&mut connections, connection, &cancel);
     while connections.try_join_next().is_some() {}
   }
 

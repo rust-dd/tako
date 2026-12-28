@@ -144,7 +144,7 @@ impl<M: Mode> HttpServing<M> {
         let header = {
           let read = std::pin::pin!(compio::time::timeout(
             self.settings.proxy_read_timeout,
-            crate::proxy_protocol::read_proxy_protocol(&mut stream),
+            crate::proxy_protocol::read_proxy_protocol_compio(&mut stream),
           ));
           let cancelled = std::pin::pin!(cancel.cancelled());
           match futures_util::future::select(cancelled, read).await {

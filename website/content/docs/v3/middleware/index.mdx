@@ -214,8 +214,3 @@ Beyond the grouped catalog, `tako-rs-plugins` ships several more middleware:
 `problem_json::ProblemJson`, `healthcheck::Healthcheck`, plus the feature-gated
 `ip_filter::IpFilter` (`ip-filter`), `hmac_signature::HmacSignature`
 (`hmac-signature`), and `json_schema::JsonSchema` (`json-schema`).
-
-<Callout type="warn">
-  `timeout::Timeout` is not built with the `compio` feature. Use
-  `Router::timeout` or `Route::timeout`, which run on either runtime.
-</Callout>

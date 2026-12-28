@@ -306,7 +306,7 @@ impl Exchange {
   ) {
     self.handler = None;
     #[cfg(feature = "webtransport")]
-    let (response, open) = self.accept(core, response);
+    let (response, open) = self.accept(core, response, ctx.tasks.is_local());
     let out = Out::new(response, &mut ctx.scratch.buf, &mut ctx.scratch.date);
     #[cfg(feature = "webtransport")]
     let out = if open { out.keep_open() } else { out };

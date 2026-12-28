@@ -1,12 +1,14 @@
 //! WebTransport on the driver: one session per connection on its CONNECT stream, over the QUIC
 //! session queues and stream pumps that raw QUIC uses too.
 
+use std::future::Future;
 use std::sync::Arc;
 use std::time::Instant;
 
 use bytes::Bytes;
 use bytes::BytesMut;
 use futures_util::future::AbortHandle;
+use futures_util::future::AbortRegistration;
 use futures_util::future::Abortable;
 use quinn_proto::Dir;
 use quinn_proto::StreamId;
@@ -24,6 +26,18 @@ use crate::webtransport::WebTransportClose;
 use crate::webtransport::WebTransportSession;
 use crate::webtransport::session;
 use crate::webtransport::upgrade::SessionHandler;
+
+const WHAT: &str = "WebTransport session handler";
+
+/// Runs a session's handler until it returns or is aborted, then lets the session close.
+async fn finished(
+  run: impl Future<Output = ()>,
+  registration: AbortRegistration,
+  done: Arc<session::Shared>,
+) {
+  let _ = Abortable::new(run, registration).await;
+  done.quic.handler_finished();
+}
 
 /// The session a connection carries, and where it is in its end.
 pub(super) struct Session {
@@ -90,13 +104,24 @@ impl<M: Mode> Conn<M> {
     let queues = crate::quic::Session::new(&mut self.core.quic, ctx.ready.waker(ctx.key, connect));
     let shared = session::Shared::new(connect.into(), queues);
     let session = WebTransportSession::new(Arc::clone(&shared));
-    let run = guard::run("WebTransport session handler", move || handler(session));
     let (handle, registration) = AbortHandle::new_pair();
     let done = Arc::clone(&shared);
-    ctx.tasks.push(Box::pin(async move {
-      let _ = Abortable::new(run, registration).await;
-      done.quic.handler_finished();
-    }));
+    let pushed = match handler {
+      SessionHandler::Shared(handler) => {
+        let run = guard::run(WHAT, move || handler(session));
+        ctx.tasks.push(Box::pin(finished(run, registration, done)));
+        Ok(())
+      }
+      SessionHandler::Local(handler) => {
+        let run = guard::run(WHAT, move || handler(session));
+        ctx
+          .tasks
+          .push_local(Box::pin(finished(run, registration, done)))
+      }
+    };
+    if pushed.is_err() {
+      shared.quic.handler_finished();
+    }
     self.session = Some(Session {
       connect,
       shared,

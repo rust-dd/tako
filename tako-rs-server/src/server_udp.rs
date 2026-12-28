@@ -1,18 +1,12 @@
-//! Raw UDP loops that hand each datagram to a `Udp` listener's handler, on Tokio or compio.
+//! Raw UDP loops that hand each datagram to a `Udp` listener's handler, one per runtime.
 
 use std::future::Future;
 use std::net::SocketAddr;
 use std::pin::Pin;
 use std::sync::Arc;
 
-#[cfg(feature = "compio")]
-use futures_util::FutureExt;
-#[cfg(feature = "compio")]
-use futures_util::StreamExt;
-
 use crate::ServerConfig;
 
-#[cfg(not(feature = "compio"))]
 pub(crate) async fn run_socket<F, S>(
   socket: tokio::net::UdpSocket,
   handler: F,
@@ -107,7 +101,7 @@ where
 }
 
 #[cfg(feature = "compio")]
-pub(crate) async fn run_socket<F, S>(
+pub(crate) async fn run_socket_compio<F, S>(
   socket: compio::net::UdpSocket,
   handler: F,
   signal: S,
@@ -120,6 +114,9 @@ where
     + 'static,
   S: Future<Output = ()> + 'static,
 {
+  use futures_util::FutureExt;
+  use futures_util::StreamExt;
+
   config.validate()?;
 
   // compio is thread-per-core; the Arc<UdpSocket> never crosses threads.
@@ -161,7 +158,7 @@ where
           Err(err) if socket.local_addr().is_err() => return Err(err),
           Err(err) => {
             tracing::warn!("UDP receive on {local} failed: {err}; backing off");
-            let sleep = std::pin::pin!(compio::time::sleep(backoff.current_and_grow()));
+            let sleep = std::pin::pin!(backoff.sleep_and_grow());
             match futures_util::future::select(sleep, &mut signal).await {
               futures_util::future::Either::Left(_) => continue,
               futures_util::future::Either::Right(_) => break,

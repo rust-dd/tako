@@ -1,36 +1,26 @@
 //! What a worker does differently for a shared or a local router: each mode spawns its own
 //! connections, so the compiler checks `Send` only where a shared router needs it.
 
-#[cfg(not(feature = "compio"))]
 use std::sync::Arc;
 
 #[cfg(local_router)]
 use tako_rs_core::router::Local;
+use tako_rs_core::router::Locality;
 use tako_rs_core::router::Mode;
 use tako_rs_core::router::Shared;
-#[cfg(not(feature = "compio"))]
 use tokio::io::AsyncRead;
-#[cfg(not(feature = "compio"))]
 use tokio::io::AsyncWrite;
-#[cfg(not(feature = "compio"))]
 use tokio::task::JoinSet;
-#[cfg(not(feature = "compio"))]
 use tokio_util::sync::CancellationToken;
 
-#[cfg(not(feature = "compio"))]
 use super::Peer;
-#[cfg(not(feature = "compio"))]
 use super::on_tokio::HttpServing;
-#[cfg(not(feature = "compio"))]
-use super::on_tokio::Spawn;
 
 pub(crate) trait ServeMode: Mode {
-  /// Spawns the task serving one HTTP connection of a Tokio listener.
-  #[cfg(not(feature = "compio"))]
-  fn spawn_http<S, G>(
+  /// Spawns the task serving one HTTP connection of a Tokio listener with locality `Loc`.
+  fn spawn_http<Loc: Locality, S, G>(
     serving: &Arc<HttpServing<Self>>,
     connections: &mut JoinSet<()>,
-    spawn: Spawn,
     connection: (S, Peer, G),
     cancel: &CancellationToken,
   ) where
@@ -39,11 +29,9 @@ pub(crate) trait ServeMode: Mode {
 }
 
 impl ServeMode for Shared {
-  #[cfg(not(feature = "compio"))]
-  fn spawn_http<S, G>(
+  fn spawn_http<Loc: Locality, S, G>(
     serving: &Arc<HttpServing<Self>>,
     connections: &mut JoinSet<()>,
-    spawn: Spawn,
     (stream, peer, lease): (S, Peer, G),
     cancel: &CancellationToken,
   ) where
@@ -51,17 +39,15 @@ impl ServeMode for Shared {
     G: Send + 'static,
   {
     let connection = serving.serve(stream, peer, lease, cancel);
-    spawn.run(connections, connection);
+    super::on_tokio::spawn::<Loc>(connections, connection);
   }
 }
 
 #[cfg(local_router)]
 impl ServeMode for Local {
-  #[cfg(not(feature = "compio"))]
-  fn spawn_http<S, G>(
+  fn spawn_http<Loc: Locality, S, G>(
     serving: &Arc<HttpServing<Self>>,
     connections: &mut JoinSet<()>,
-    _: Spawn,
     (stream, peer, lease): (S, Peer, G),
     cancel: &CancellationToken,
   ) where

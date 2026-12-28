@@ -7,8 +7,5 @@ edition = "2024"
 name = "bench-pt"
 path = "src/main.rs"
 
-[features]
-compio = ["tako-rs/compio"]
-
 [dependencies]
-tako-rs = { workspace = true }
+tako-rs = { workspace = true, features = ["compio"] }

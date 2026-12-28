@@ -36,10 +36,8 @@ pub(crate) trait Socket {
   fn local_addr(&self) -> io::Result<SocketAddr>;
 }
 
-#[cfg(not(feature = "compio"))]
 pub(crate) struct TokioSocket(tokio::net::UdpSocket);
 
-#[cfg(not(feature = "compio"))]
 impl TokioSocket {
   /// Must run inside the Tokio runtime that drives it.
   pub(crate) fn new(socket: std::net::UdpSocket) -> io::Result<Self> {
@@ -48,7 +46,6 @@ impl TokioSocket {
   }
 }
 
-#[cfg(not(feature = "compio"))]
 impl Socket for TokioSocket {
   fn poll_io<R>(
     &self,
