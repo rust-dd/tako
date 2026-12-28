@@ -58,6 +58,8 @@ guides first, up to [2.6](/docs/v2/reference/migration-2-6), then the
 | Middleware without a boxed future | none | `Hook<M>` and `router.hook(..)` |
 | CORS headers on responses other than preflights | methods, headers and max age included | only the origin and credentials |
 | `RequestIdValue`'s field | `String` | `Arc<str>` |
+| `RevocationList::is_revoked`, `JwtAuth::introspect` | return a `bool` | return a `StoreResult<bool>`; an error answers `503` |
+| `IntrospectionFn`, `JtiExtractorFn`, `RevocationCheck` | public type aliases | gone; `JwtAuth` takes closures |
 | `MemorySessionStore::remove` of an expired session | `true` | `false`, as for every other write |
 | `AccessLog::sink` | `Fn(AccessRecord)` with owned strings | `Fn(&AccessRecord<'_>)` with borrowed fields |
 | `AccessLog`'s line | written when the answer is ready; none for a request without an answer | written when the response body has ended; one for every request |

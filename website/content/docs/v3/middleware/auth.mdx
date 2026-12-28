@@ -147,9 +147,13 @@ Capabilities:
   closed** if constraints are set but the verifier cannot enforce them.
 - **Revocation** — `.revocation(list, extractor)` checks a `RevocationList`
   (the bundled `InMemoryRevocationList` is keyed by `jti`) after signature
-  verification.
+  verification. `revoke_until(jti, expires)` keeps an id until its token has
+  expired, `revoke(jti)` for good.
 - **Introspection** — `.introspect(closure)` runs an async callback on every
   request, the correct hook for opaque tokens or tenant-scoped revocation.
+
+A list or an introspection that cannot tell returns an error, which answers `503`.
+A `401` would make clients throw away tokens that are still good.
 
 <Callout type="warn">
   A `VerifyConstraints` set on `JwtAuth` only takes effect if the verifier
