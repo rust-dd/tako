@@ -12,7 +12,6 @@ compio = ["tako-rs/compio"]
 
 [dependencies]
 tako-rs = { workspace = true }
-tokio = { workspace = true }
 
 
 [profile.release]
@@ -23,4 +22,3 @@ codegen-units = 1
 
 [workspace.dependencies]
 tako-rs = { path = "../../tako-rs" }
-tokio = { version = "1", features = ["full"] }

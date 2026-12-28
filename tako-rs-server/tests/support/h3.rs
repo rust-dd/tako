@@ -6,6 +6,9 @@ use std::time::Duration;
 use bytes::Bytes;
 use rustls::pki_types::CertificateDer;
 use tako_rs_core::router::Router;
+use tako_rs_server::Backend;
+use tako_rs_server::H3;
+use tako_rs_server::Server;
 use tako_rs_server::TlsCert;
 
 pub struct Client {
@@ -67,39 +70,22 @@ where
   let key = rustls::pki_types::PrivatePkcs8KeyDer::from(identity.signing_key.serialize_der());
   let cert = TlsCert::der(vec![certificate.clone()], key.into());
   #[cfg(not(feature = "compio"))]
+  let builder = Server::builder()
+    .multi_threaded(Backend::Tokio)
+    .on_current_runtime();
+  #[cfg(feature = "compio")]
+  let builder = Server::builder()
+    .thread_per_core(Backend::Compio)
+    .workers(1);
   tokio::runtime::Runtime::new().unwrap().block_on(async {
-    let server = tako_rs_server::Server::builder()
-      .tls(cert)
-      .build()
-      .try_spawn_h3("127.0.0.1:0", router)
+    let server = builder
+      .listen(H3(cert), "127.0.0.1:0")
+      .start(router)
       .unwrap();
     let client = Client::new(server.local_addr().unwrap(), certificate).await;
     tokio::time::timeout(Duration::from_secs(5), test(client))
       .await
       .unwrap();
     server.shutdown(Duration::from_secs(1)).await;
-  });
-  #[cfg(feature = "compio")]
-  compio::runtime::Runtime::new().unwrap().block_on(async {
-    let server = tako_rs_server::CompioServer::builder()
-      .tls(cert)
-      .build()
-      .try_spawn_h3("127.0.0.1:0", router)
-      .unwrap();
-    let address = server.local_addr().unwrap();
-    let (done, received) = tokio::sync::oneshot::channel();
-    let thread = std::thread::spawn(move || {
-      tokio::runtime::Runtime::new().unwrap().block_on(async {
-        let client = Client::new(address, certificate).await;
-        tokio::time::timeout(Duration::from_secs(5), test(client))
-          .await
-          .unwrap();
-      });
-      let _ = done.send(());
-    });
-    let result = compio::time::timeout(Duration::from_secs(8), received).await;
-    server.shutdown(Duration::from_secs(1)).await;
-    thread.join().unwrap();
-    result.unwrap().unwrap();
   });
 }

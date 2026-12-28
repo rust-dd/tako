@@ -5,10 +5,13 @@ use std::time::Duration;
 use bytes::Bytes;
 use tako_rs_core::body::TakoBody;
 use tako_rs_core::router::Router;
-use tako_rs_server::Server;
+use tako_rs_server::Http1;
 use tako_rs_server::ServerConfig;
 use tokio::io::AsyncReadExt;
 use tokio::io::AsyncWriteExt;
+
+#[path = "support/server.rs"]
+mod server;
 
 #[tokio::test]
 async fn header_deadline_must_not_truncate_a_buffered_response() {
@@ -37,17 +40,17 @@ async fn exercise_backpressure(streamed: bool) {
       .body(body)
       .unwrap()
   });
-  let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-  let address = listener.local_addr().unwrap();
-  let server = Server::builder()
+  let server = server::builder()
     .config(ServerConfig {
       header_read_timeout: Some(Duration::from_millis(20)),
       ..ServerConfig::default()
     })
-    .build()
-    .try_spawn_http(listener, router)
+    .listen(Http1, "127.0.0.1:0")
+    .start(router)
     .unwrap();
-  let mut client = tokio::net::TcpStream::connect(address).await.unwrap();
+  let mut client = tokio::net::TcpStream::connect(server.local_addr().unwrap())
+    .await
+    .unwrap();
   client
     .write_all(b"GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
     .await

@@ -26,6 +26,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::Peer;
 use super::Protocol;
+use super::Service;
 use super::Settings;
 use super::Wire;
 use super::serve_http;
@@ -72,14 +73,23 @@ impl Listener for compio::net::TcpListener {
 pub(crate) struct UnixSocket {
   inner: compio::net::UnixListener,
   path: PathBuf,
+  /// Whether this copy removes the socket file after shutdown.
+  owner: bool,
 }
 
 #[cfg(unix)]
 impl UnixSocket {
-  /// Binds `path`, replacing a stale socket file; `@`-prefixed paths are Linux abstract names.
-  pub(crate) fn bind(path: PathBuf) -> io::Result<Self> {
-    let inner = compio::net::UnixListener::from_std(crate::unix_path::bind_listener(&path)?)?;
-    Ok(Self { inner, path })
+  /// Takes a bound listener; must run inside the compio runtime that drives it.
+  pub(crate) fn from_std(
+    listener: std::os::unix::net::UnixListener,
+    path: PathBuf,
+    owner: bool,
+  ) -> io::Result<Self> {
+    Ok(Self {
+      inner: compio::net::UnixListener::from_std(listener)?,
+      path,
+      owner,
+    })
   }
 }
 
@@ -104,47 +114,16 @@ impl Listener for UnixSocket {
   }
 
   fn finish(&self) {
-    if !crate::unix_path::is_abstract_path(&self.path) {
+    if self.owner && !crate::unix_path::is_abstract_path(&self.path) {
       let _ = std::fs::remove_file(&self.path);
     }
   }
 }
 
-/// Validates `config`, sets the router up, and serves `listener` on the current runtime.
-pub(crate) async fn run<L>(
-  listener: L,
-  router: Router,
-  protocol: Protocol,
-  stop: impl Future<Output = ()>,
-  config: ServerConfig,
-  upgrades: UpgradeSupervisor,
-) -> Result<(), BoxError>
-where
-  L: Listener,
-  <L::Stream as Splittable>::ReadHalf: AsyncRead + Unpin,
-  <L::Stream as Splittable>::WriteHalf: AsyncWrite + Unpin,
-{
-  config.validate()?;
-  #[cfg(feature = "tako-tracing")]
-  tako_rs_core::tracing::init_tracing();
-  #[cfg(feature = "plugins")]
-  router.setup_plugins_once()?;
-  accept_loop(
-    listener,
-    Arc::new(router),
-    protocol,
-    &config,
-    stop,
-    upgrades,
-  )
-  .await
-}
-
 /// Serves `listener` until `stop` resolves, then drains for at most `config.drain_timeout`.
 pub(crate) async fn accept_loop<L>(
   listener: L,
-  router: Arc<Router>,
-  protocol: Protocol,
+  service: Service,
   config: &ServerConfig,
   stop: impl Future<Output = ()>,
   upgrades: UpgradeSupervisor,
@@ -154,6 +133,11 @@ where
   <L::Stream as Splittable>::ReadHalf: AsyncRead + Unpin,
   <L::Stream as Splittable>::WriteHalf: AsyncWrite + Unpin,
 {
+  let Service {
+    router,
+    protocol,
+    alt_svc,
+  } = service;
   let label = listener.label();
   #[cfg(feature = "signals")]
   signal_tx::emit_server_started(&label, listener.kind(), protocol.is_tls()).await;
@@ -163,7 +147,10 @@ where
     listener.kind()
   );
 
-  let settings = Settings::new(config, upgrades.registry());
+  let mut settings = Settings::new(config, upgrades.registry());
+  if protocol.is_tls() {
+    settings.alt_svc = alt_svc;
+  }
   let serving = std::rc::Rc::new(Serving::new(router, protocol, settings));
   let semaphore = config
     .max_connections
@@ -211,7 +198,7 @@ where
     while connections.next().now_or_never().flatten().is_some() {}
   }
 
-  tracing::info!("{label}: shutting down, draining connections");
+  tracing::debug!("{label}: shutting down, draining connections");
   cancel.cancel();
   serving.settings.stopping.trigger();
   upgrades.trigger();
@@ -278,6 +265,16 @@ impl Serving {
     let result = match &self.protocol {
       Protocol::Http1 => self.plain(stream, Wire::Http1, peer, permit).await,
       #[cfg(feature = "http2")]
+      Protocol::Http => {
+        let mut io = Leased::new(HyperStream::new_plain(stream).compat(), permit);
+        let Some((wire, prefix)) = super::sniff_http(&mut io, &self.settings).await else {
+          return;
+        };
+        self
+          .served(super::sniff::Prefixed::new(prefix, io), wire, peer)
+          .await
+      }
+      #[cfg(feature = "http2")]
       Protocol::H2c => self.plain(stream, Wire::H2, peer, permit).await,
       #[cfg(feature = "tls")]
       Protocol::Tls(_) => self.tls(stream, peer, permit, &cancel).await,
@@ -310,17 +307,7 @@ impl Serving {
           proxy,
         };
         let io = Leased::new(HyperStream::new_plain(stream).compat(), permit);
-        let sleep = compio::time::sleep;
-        serve_http(
-          io,
-          Wire::Http1,
-          peer,
-          None,
-          &self.router,
-          &self.settings,
-          sleep,
-        )
-        .await
+        serve_http(io, Wire::Http1, peer, None, &self.router, &self.settings).await
       }
     };
     if let Err(err) = result {
@@ -340,15 +327,22 @@ impl Serving {
     S::ReadHalf: AsyncRead + Unpin,
     S::WriteHalf: AsyncWrite + Unpin,
   {
+    let io = Leased::new(HyperStream::new_plain(stream).compat(), permit);
+    self.served(io, wire, peer).await
+  }
+
+  /// Serves cleartext HTTP on a connection already adapted to Tokio's I/O traits.
+  async fn served<S>(&self, io: S, wire: Wire, peer: Peer) -> io::Result<()>
+  where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
+  {
     #[cfg(feature = "signals")]
     let label = peer.signal_label();
     #[cfg(feature = "signals")]
     if let Some(label) = &label {
       signal_tx::emit_connection_opened(label, false, None).await;
     }
-    let io = Leased::new(HyperStream::new_plain(stream).compat(), permit);
-    let sleep = compio::time::sleep;
-    let result = serve_http(io, wire, peer, None, &self.router, &self.settings, sleep).await;
+    let result = serve_http(io, wire, peer, None, &self.router, &self.settings).await;
     #[cfg(feature = "signals")]
     if let Some(label) = &label {
       signal_tx::emit_connection_closed(label, false, None).await;
@@ -404,17 +398,7 @@ impl Serving {
       signal_tx::emit_connection_opened(label, true, None).await;
     }
     let io = Leased::new(HyperStream::new_tls(stream).compat(), permit);
-    let sleep = compio::time::sleep;
-    let result = serve_http(
-      io,
-      wire,
-      peer,
-      Some(tls),
-      &self.router,
-      &self.settings,
-      sleep,
-    )
-    .await;
+    let result = serve_http(io, wire, peer, Some(tls), &self.router, &self.settings).await;
     #[cfg(feature = "signals")]
     if let Some(label) = &label {
       signal_tx::emit_connection_closed(label, true, None).await;

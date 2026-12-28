@@ -1,12 +1,4 @@
-#![cfg(all(
-  feature = "ws",
-  any(
-    unix,
-    feature = "proxy-protocol",
-    all(feature = "tls", not(feature = "compio")),
-    feature = "compio-tls"
-  )
-))]
+#![cfg(all(feature = "ws", any(unix, feature = "proxy-protocol", feature = "tls")))]
 
 use std::future::Future;
 use std::io::Read;
@@ -16,12 +8,14 @@ use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
-#[cfg(feature = "compio")]
-use tako::CompioServer as Server;
-#[cfg(not(feature = "compio"))]
+use tako::Backend;
 use tako::Server;
 use tako::ServerHandle;
 use tako::router::Router;
+#[cfg(any(unix, feature = "proxy-protocol"))]
+use tako::server::Http1;
+use tako::server::IntoAddress;
+use tako::server::Listen;
 use tako::types::Request;
 use tako::ws::WebSocketUpgrade;
 use tokio::sync::mpsc;
@@ -58,6 +52,34 @@ fn endpoint() -> (Router, mpsc::Receiver<()>, Arc<AtomicBool>) {
   });
 
   (router, received, dropped)
+}
+
+#[cfg(not(feature = "compio"))]
+fn start(
+  protocol: impl Listen<tako::server::Tokio>,
+  address: impl IntoAddress,
+  router: Router,
+) -> ServerHandle {
+  Server::builder()
+    .multi_threaded(Backend::Tokio)
+    .on_current_runtime()
+    .listen(protocol, address)
+    .start(router)
+    .unwrap()
+}
+
+#[cfg(feature = "compio")]
+fn start(
+  protocol: impl Listen<tako::server::Compio>,
+  address: impl IntoAddress,
+  router: Router,
+) -> ServerHandle {
+  Server::builder()
+    .thread_per_core(Backend::Compio)
+    .workers(1)
+    .listen(protocol, address)
+    .start(router)
+    .unwrap()
 }
 
 async fn within<F: Future>(future: F) -> F::Output {
@@ -110,11 +132,7 @@ async fn check_shutdown<C, S>(
   assert_eq!(result.unwrap().unwrap(), [0x88, 2, 0x03, 0xE9]);
 }
 
-#[cfg(any(
-  feature = "proxy-protocol",
-  all(feature = "tls", not(feature = "compio")),
-  feature = "compio-tls"
-))]
+#[cfg(any(feature = "proxy-protocol", feature = "tls"))]
 fn connect_tcp(address: std::net::SocketAddr) -> std::io::Result<std::net::TcpStream> {
   let stream = std::net::TcpStream::connect_timeout(&address, DEADLINE)?;
   stream.set_read_timeout(Some(DEADLINE))?;
@@ -128,11 +146,7 @@ fn connect_tcp(address: std::net::SocketAddr) -> std::io::Result<std::net::TcpSt
 async fn unix_websocket_shutdown_sends_going_away_and_drops_the_handler() {
   let path = std::env::temp_dir().join(format!("tako-ws-stop-{}.sock", std::process::id()));
   let (router, started, dropped) = endpoint();
-  let server = Server::builder()
-    .build()
-    .try_spawn_unix_http(path.clone(), router)
-    .await
-    .unwrap();
+  let server = start(Http1, tako::server::Unix(path.clone()), router);
 
   check_shutdown(server, started, dropped, move || {
     let stream = std::os::unix::net::UnixStream::connect(path)?;
@@ -147,16 +161,9 @@ async fn unix_websocket_shutdown_sends_going_away_and_drops_the_handler() {
 #[cfg_attr(not(feature = "compio"), tokio::test)]
 #[cfg_attr(feature = "compio", compio::test)]
 async fn proxy_websocket_shutdown_sends_going_away_and_drops_the_handler() {
-  #[cfg(not(feature = "compio"))]
-  let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-  #[cfg(feature = "compio")]
-  let listener = compio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-  let address = listener.local_addr().unwrap();
   let (router, started, dropped) = endpoint();
-  let server = Server::builder()
-    .build()
-    .try_spawn_proxy_protocol(listener, router)
-    .unwrap();
+  let server = start(tako::server::Proxy(Http1), "127.0.0.1:0", router);
+  let address = server.local_addr().unwrap();
 
   check_shutdown(server, started, dropped, move || {
     let mut stream = connect_tcp(address)?;
@@ -166,7 +173,7 @@ async fn proxy_websocket_shutdown_sends_going_away_and_drops_the_handler() {
   .await;
 }
 
-#[cfg(any(all(feature = "tls", not(feature = "compio")), feature = "compio-tls"))]
+#[cfg(feature = "tls")]
 #[cfg_attr(not(feature = "compio"), tokio::test)]
 #[cfg_attr(feature = "compio", compio::test)]
 async fn tls_websocket_shutdown_sends_going_away_and_drops_the_handler() {
@@ -179,17 +186,10 @@ async fn tls_websocket_shutdown_sends_going_away_and_drops_the_handler() {
   let key = rustls::pki_types::PrivatePkcs8KeyDer::from(
     include_bytes!("fixtures/websocket-shutdown-key.der").to_vec(),
   );
-  #[cfg(not(feature = "compio"))]
-  let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-  #[cfg(feature = "compio")]
-  let listener = compio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-  let address = listener.local_addr().unwrap();
   let (router, started, dropped) = endpoint();
-  let server = Server::builder()
-    .tls(tako::TlsCert::der(vec![certificate.clone()], key.into()))
-    .build()
-    .try_spawn_tls(listener, router)
-    .unwrap();
+  let cert = tako::TlsCert::der(vec![certificate.clone()], key.into());
+  let server = start(tako::server::Tls(cert), "127.0.0.1:0", router);
+  let address = server.local_addr().unwrap();
 
   let mut roots = rustls::RootCertStore::empty();
   roots.add(certificate).unwrap();

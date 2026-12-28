@@ -13,6 +13,11 @@ use tako_rs_core::conn_info::ConnInfo;
 use tako_rs_core::conn_info::UnixPeerAddr;
 use tako_rs_core::router::Router;
 use tako_rs_core::types::Request;
+use tako_rs_server::Http1;
+use tako_rs_server::Unix;
+
+#[path = "support/server.rs"]
+mod server;
 
 fn socket_path(name: &str) -> PathBuf {
   static NEXT: AtomicUsize = AtomicUsize::new(0);
@@ -66,43 +71,60 @@ fn echo(path: &Path) -> Vec<u8> {
   panic!("raw unix server never accepted a connection");
 }
 
+#[tokio::test]
+async fn serves_http_and_cleans_up_the_socket() {
+  let path = socket_path("http");
+  leave_stale_socket(&path);
+  let handle = server::builder()
+    .listen(Http1, Unix(&path))
+    .start(router())
+    .unwrap();
+  let client_path = path.clone();
+  let response = tokio::time::timeout(
+    Duration::from_secs(5),
+    tokio::task::spawn_blocking(move || get(&client_path, "/peer")),
+  )
+  .await
+  .expect("unix client timed out")
+  .unwrap();
+  assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+  assert!(response.ends_with("Unix peer=true"), "{response}");
+  tokio::time::timeout(
+    Duration::from_secs(2),
+    handle.shutdown(Duration::from_secs(1)),
+  )
+  .await
+  .expect("unix server did not shut down");
+  assert!(!path.exists());
+}
+
+#[tokio::test]
+async fn refuses_to_replace_a_regular_file() {
+  let path = socket_path("file");
+  std::fs::write(&path, b"not a socket").unwrap();
+  let error = server::builder()
+    .listen(Http1, Unix(&path))
+    .start(router())
+    .expect_err("binding over a regular file must fail");
+  assert!(error.to_string().contains("not a unix socket"), "{error}");
+  std::fs::remove_file(&path).unwrap();
+}
+
+#[tokio::test]
+async fn refuses_a_socket_that_is_in_use() {
+  let path = socket_path("busy");
+  let _live = std::os::unix::net::UnixListener::bind(&path).unwrap();
+  let error = server::builder()
+    .listen(Http1, Unix(&path))
+    .start(router())
+    .expect_err("binding over a live socket must fail");
+  assert!(error.to_string().contains("already in use"), "{error}");
+  std::fs::remove_file(&path).unwrap();
+}
+
 #[cfg(not(feature = "compio"))]
 mod tokio_runtime {
-  use tako_rs_server::Server;
-
   use super::*;
-
-  #[tokio::test]
-  async fn serves_http_and_cleans_up_the_socket() {
-    let path = socket_path("tokio");
-    leave_stale_socket(&path);
-    let handle = Server::builder()
-      .build()
-      .try_spawn_unix_http(&path, router())
-      .await
-      .unwrap();
-    let client_path = path.clone();
-    let response = tokio::task::spawn_blocking(move || get(&client_path, "/peer"))
-      .await
-      .unwrap();
-    assert!(response.starts_with("HTTP/1.1 200"), "{response}");
-    assert!(response.ends_with("Unix peer=true"), "{response}");
-    handle.shutdown(Duration::from_secs(1)).await;
-    assert!(!path.exists());
-  }
-
-  #[tokio::test]
-  async fn refuses_to_replace_a_regular_file() {
-    let path = socket_path("tokio-file");
-    std::fs::write(&path, b"not a socket").unwrap();
-    let error = Server::builder()
-      .build()
-      .try_spawn_unix_http(&path, router())
-      .await
-      .expect_err("binding over a regular file must fail");
-    assert!(error.to_string().contains("not a unix socket"), "{error}");
-    std::fs::remove_file(&path).unwrap();
-  }
 
   #[tokio::test]
   async fn raw_handler_echoes_and_drains() {
@@ -110,101 +132,33 @@ mod tokio_runtime {
     use tokio::io::AsyncWriteExt;
 
     let path = socket_path("tokio-raw");
-    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
-    let server_path = path.clone();
-    let server = tokio::spawn(async move {
-      tako_rs_server::server_unix::serve_unix_with_shutdown(
-        &server_path,
-        |mut stream, _addr| {
-          Box::pin(async move {
-            let mut buf = [0u8; 4];
-            stream.read_exact(&mut buf).await?;
-            stream.write_all(&buf).await
-          })
-        },
-        async move {
-          let _ = stopped.await;
-        },
+    let handler = |mut stream: tokio::net::UnixStream, _: tako_rs_server::UnixPeerAddr| async move {
+      let mut buf = [0u8; 4];
+      stream.read_exact(&mut buf).await?;
+      stream.write_all(&buf).await
+    };
+    let server = tako_rs_server::Server::builder()
+      .multi_threaded(tako_rs_server::Backend::Tokio)
+      .on_current_runtime()
+      .listen(
+        tako_rs_server::RawUnix(handler),
+        tako_rs_server::Unix(path.clone()),
       )
-      .await
-    });
+      .start(tako_rs_core::router::Router::new())
+      .unwrap();
     let client_path = path.clone();
     let echoed = tokio::task::spawn_blocking(move || echo(&client_path))
       .await
       .unwrap();
     assert_eq!(&echoed, b"ping");
-    stop.send(()).unwrap();
-    server.await.unwrap().unwrap();
+    server.trigger();
+    server.result().await.unwrap();
   }
 }
 
 #[cfg(feature = "compio")]
 mod compio_runtime {
-  use tako_rs_server::CompioServer;
-
   use super::*;
-
-  #[test]
-  fn serves_http_and_cleans_up_the_socket() {
-    compio::runtime::Runtime::new().unwrap().block_on(async {
-      let path = socket_path("compio");
-      leave_stale_socket(&path);
-      let handle = CompioServer::builder()
-        .build()
-        .try_spawn_unix_http(&path, router())
-        .await
-        .unwrap();
-      let (sender, received) = tokio::sync::oneshot::channel();
-      let client_path = path.clone();
-      let client = std::thread::spawn(move || {
-        sender.send(get(&client_path, "/peer")).unwrap();
-      });
-      let response = compio::time::timeout(Duration::from_secs(5), received)
-        .await
-        .expect("unix client timed out")
-        .unwrap();
-      client.join().unwrap();
-      assert!(response.starts_with("HTTP/1.1 200"), "{response}");
-      assert!(response.ends_with("Unix peer=true"), "{response}");
-      compio::time::timeout(
-        Duration::from_secs(2),
-        handle.shutdown(Duration::from_secs(1)),
-      )
-      .await
-      .expect("unix server did not shut down");
-      assert!(!path.exists());
-    });
-  }
-
-  #[test]
-  fn refuses_to_replace_a_regular_file() {
-    compio::runtime::Runtime::new().unwrap().block_on(async {
-      let path = socket_path("compio-file");
-      std::fs::write(&path, b"not a socket").unwrap();
-      let error = CompioServer::builder()
-        .build()
-        .try_spawn_unix_http(&path, router())
-        .await
-        .expect_err("binding over a regular file must fail");
-      assert!(error.to_string().contains("not a unix socket"), "{error}");
-      std::fs::remove_file(&path).unwrap();
-    });
-  }
-
-  #[test]
-  fn refuses_a_socket_that_is_in_use() {
-    compio::runtime::Runtime::new().unwrap().block_on(async {
-      let path = socket_path("compio-busy");
-      let _live = std::os::unix::net::UnixListener::bind(&path).unwrap();
-      let error = CompioServer::builder()
-        .build()
-        .try_spawn_unix_http(&path, router())
-        .await
-        .expect_err("binding over a live socket must fail");
-      assert!(error.to_string().contains("already in use"), "{error}");
-      std::fs::remove_file(&path).unwrap();
-    });
-  }
 
   #[test]
   fn raw_handler_echoes_and_drains() {
@@ -213,26 +167,20 @@ mod compio_runtime {
 
     compio::runtime::Runtime::new().unwrap().block_on(async {
       let path = socket_path("compio-raw");
-      let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
-      let server_path = path.clone();
-      let server = compio::runtime::spawn(async move {
-        tako_rs_server::server_unix::serve_unix_with_shutdown(
-          &server_path,
-          |mut stream, peer| {
-            Box::pin(async move {
-              assert!(peer.path.is_none());
-              let compio::BufResult(result, buf) = stream.read_exact(vec![0u8; 4]).await;
-              result?;
-              let compio::BufResult(result, _) = stream.write_all(buf).await;
-              result
-            })
-          },
-          async move {
-            let _ = stopped.await;
-          },
-        )
-        .await
-      });
+      let handler =
+        |mut stream: compio::net::UnixStream, peer: tako_rs_server::UnixPeerAddr| async move {
+          assert!(peer.path.is_none());
+          let compio::BufResult(result, buf) = stream.read_exact(vec![0u8; 4]).await;
+          result?;
+          let compio::BufResult(result, _) = stream.write_all(buf).await;
+          result
+        };
+      let server = tako_rs_server::Server::builder()
+        .thread_per_core(tako_rs_server::Backend::Compio)
+        .workers(1)
+        .listen(tako_rs_server::RawUnix(handler), tako_rs_server::Unix(path.clone()))
+        .start(tako_rs_core::router::Router::new())
+        .unwrap();
       let (sender, received) = tokio::sync::oneshot::channel();
       let client_path = path.clone();
       let client = std::thread::spawn(move || sender.send(echo(&client_path)).unwrap());
@@ -242,11 +190,10 @@ mod compio_runtime {
         .unwrap();
       client.join().unwrap();
       assert_eq!(&echoed, b"ping");
-      stop.send(()).unwrap();
-      compio::time::timeout(Duration::from_secs(2), server)
+      server.trigger();
+      compio::time::timeout(Duration::from_secs(2), server.result())
         .await
         .expect("raw unix server did not stop")
-        .unwrap()
         .unwrap();
     });
   }

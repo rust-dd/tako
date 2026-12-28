@@ -1,9 +1,12 @@
+use tako::Backend;
+use tako::Server;
 use tako::delete;
 use tako::extractors::typed_params::TypedParams;
 use tako::get;
 use tako::post;
 use tako::responder::Responder;
 use tako::router::Router;
+use tako::server::Http1;
 
 #[get("/users/{id: u64}")]
 async fn get_user(TypedParams(p): TypedParams<GetUserParams>) -> impl Responder {
@@ -30,18 +33,15 @@ async fn delete_user(TypedParams(p): TypedParams<DeleteUserParams>) -> impl Resp
   format!("deleted user={}\n", p.id)
 }
 
-#[tokio::main]
-async fn main() -> anyhow::Result<()> {
+fn main() -> anyhow::Result<()> {
   let mut router = Router::new();
   router.mount_all();
 
-  let listener = tako::bind_with_port_fallback("127.0.0.1:3000").await?;
+  let listener = tako::bind_with_port_fallback("127.0.0.1:3000")?;
   println!("listening on {}", listener.local_addr()?);
-  tako::Server::builder()
-    .build()
-    .spawn_http(listener, router)
-    .result()
-    .await
-    .expect("HTTP server failed");
+  Server::builder()
+    .thread_per_core(Backend::Tokio)
+    .listen(Http1, listener)
+    .serve(router)?;
   Ok(())
 }

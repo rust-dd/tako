@@ -2,8 +2,12 @@
 
 use std::time::Duration;
 
+use tako::Backend;
 use tako::Method;
+use tako::Server;
+use tako::TlsCert;
 use tako::responder::Responder;
+use tako::server::Tls;
 use tako::types::Request;
 use tako::ws::Message;
 use tako::ws::WebSocketUpgrade;
@@ -47,21 +51,18 @@ pub async fn ws_tick(req: Request) -> impl Responder {
   })
 }
 
-#[tokio::main]
-async fn main() {
-  let listener = tokio::net::TcpListener::bind("127.0.0.1:8080")
-    .await
-    .unwrap();
+fn main() {
   let mut router = tako::router::Router::new();
 
   router.route(Method::GET, "/ws/echo", ws_echo);
   router.route(Method::GET, "/ws/tick", ws_tick);
 
-  tako::Server::builder()
-    .tls(tako::TlsCert::pem_paths("cert.pem", "key.pem"))
-    .build()
-    .spawn_tls(listener, router)
-    .result()
-    .await
+  Server::builder()
+    .thread_per_core(Backend::Tokio)
+    .listen(
+      Tls(TlsCert::pem_paths("cert.pem", "key.pem")),
+      "127.0.0.1:8080",
+    )
+    .serve(router)
     .expect("TLS server failed");
 }

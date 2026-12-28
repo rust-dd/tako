@@ -8,15 +8,15 @@ use std::time::Duration;
 
 use rustls::pki_types::CertificateDer;
 use tako_rs_core::router::Router;
-#[cfg(feature = "compio")]
-use tako_rs_server::CompioServer as Server;
-#[cfg(not(feature = "compio"))]
-use tako_rs_server::Server;
+use tako_rs_server::H3;
+use tako_rs_server::ServerError;
 use tako_rs_server::TlsCert;
 
 #[path = "support/h3.rs"]
 #[allow(dead_code)]
 mod h3;
+#[path = "support/server.rs"]
+mod server;
 
 #[test]
 fn each_connection_writes_a_distinct_usable_trace() {
@@ -98,12 +98,7 @@ fn invalid_destinations_fail_before_starting_the_server() {
   let file = directory.0.join("file");
   std::fs::write(&file, b"keep").unwrap();
   for path in [file.clone(), directory.0.join("missing"), "".into()] {
-    let (_, tls) = identity();
-    let result = Server::builder()
-      .tls(tls)
-      .h3_qlog_dir(path)
-      .build()
-      .try_spawn_h3("127.0.0.1:0", Router::new());
+    let result = start_with_qlog_dir(&path);
     assert!(result.is_err(), "invalid qlog destination was accepted");
   }
   assert_eq!(std::fs::read(file).unwrap(), b"keep");
@@ -123,12 +118,7 @@ fn a_read_only_directory_is_rejected_at_startup() {
     std::fs::set_permissions(&directory.0, std::fs::Permissions::from_mode(0o700)).unwrap();
     return;
   }
-  let (_, tls) = identity();
-  let result = Server::builder()
-    .tls(tls)
-    .h3_qlog_dir(&directory.0)
-    .build()
-    .try_spawn_h3("127.0.0.1:0", Router::new());
+  let result = start_with_qlog_dir(&directory.0);
   std::fs::set_permissions(&directory.0, std::fs::Permissions::from_mode(0o700)).unwrap();
   assert!(result.is_err(), "read-only qlog directory was accepted");
 }
@@ -142,6 +132,19 @@ fn a_destination_failure_does_not_interrupt_http3() {
     request(h3::Client::new(address, certificate).await).await;
   });
   assert!(!directory.0.exists());
+}
+
+/// Starts a server whose qlog directory is `path`, and stops it again if it started.
+fn start_with_qlog_dir(path: &Path) -> Result<(), ServerError> {
+  let (_, tls) = identity();
+  tokio::runtime::Runtime::new().unwrap().block_on(async {
+    let server = server::builder()
+      .h3_qlog_dir(path)
+      .listen(H3(tls), "127.0.0.1:0")
+      .start(Router::new())?;
+    server.shutdown(Duration::from_secs(1)).await;
+    Ok(())
+  })
 }
 
 async fn request(mut client: h3::Client) {
@@ -177,12 +180,10 @@ where
   Fut: Future<Output = ()> + Send + 'static,
 {
   let (certificate, tls) = identity();
-  let mut builder = Server::builder()
-    .tls(tls)
-    .config(tako_rs_server::ServerConfig {
-      h3_use_retry: true,
-      ..tako_rs_server::ServerConfig::default()
-    });
+  let mut builder = server::builder().config(tako_rs_server::ServerConfig {
+    h3_use_retry: true,
+    ..tako_rs_server::ServerConfig::default()
+  });
   if let Some(directory) = directory {
     builder = builder.h3_qlog_dir(directory);
   }
@@ -205,9 +206,11 @@ where
       })
     },
   );
-  #[cfg(not(feature = "compio"))]
   tokio::runtime::Runtime::new().unwrap().block_on(async {
-    let server = builder.build().try_spawn_h3("127.0.0.1:0", router).unwrap();
+    let server = builder
+      .listen(H3(tls), "127.0.0.1:0")
+      .start(router)
+      .unwrap();
     assert_no_startup_files(directory);
     tokio::time::timeout(
       Duration::from_secs(10),
@@ -217,26 +220,6 @@ where
     .unwrap();
     server.trigger();
     server.result().await.unwrap();
-  });
-  #[cfg(feature = "compio")]
-  compio::runtime::Runtime::new().unwrap().block_on(async {
-    let server = builder.build().try_spawn_h3("127.0.0.1:0", router).unwrap();
-    assert_no_startup_files(directory);
-    let address = server.local_addr().unwrap();
-    let (done, received) = tokio::sync::oneshot::channel();
-    let thread = std::thread::spawn(move || {
-      tokio::runtime::Runtime::new().unwrap().block_on(async {
-        tokio::time::timeout(Duration::from_secs(10), test(address, certificate))
-          .await
-          .unwrap();
-      });
-      let _ = done.send(());
-    });
-    let result = compio::time::timeout(Duration::from_secs(15), received).await;
-    server.trigger();
-    server.result().await.unwrap();
-    thread.join().unwrap();
-    result.unwrap().unwrap();
   });
 }
 

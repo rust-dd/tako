@@ -8,13 +8,14 @@ use async_graphql::Object;
 use async_graphql::Schema;
 use async_graphql::Subscription;
 use futures_util::Stream;
+use tako::Backend;
 use tako::Server;
+use tako::server::Http1;
 use tako_rs_core::graphql::GraphQLSubscription;
 use tako_rs_core::router::Router;
 use tako_rs_core::types::Request;
 use tokio::io::AsyncReadExt;
 use tokio::io::AsyncWriteExt;
-use tokio::net::TcpListener;
 use tokio::net::TcpStream;
 use tokio::time::timeout;
 
@@ -91,11 +92,14 @@ async fn subscriptions_run_over_the_websocket() {
     let schema = schema.clone();
     async move { GraphQLSubscription::new(req, schema) }
   });
-  let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-  let address = listener.local_addr().unwrap();
-  let handle = Server::builder().build().spawn_http(listener, router);
+  let handle = Server::builder()
+    .multi_threaded(Backend::Tokio)
+    .on_current_runtime()
+    .listen(Http1, "127.0.0.1:0")
+    .start(router)
+    .unwrap();
 
-  let mut stream = connect(address).await;
+  let mut stream = connect(handle.local_addr().unwrap()).await;
   stream
     .write_all(&text_frame(r#"{"type":"connection_init"}"#))
     .await

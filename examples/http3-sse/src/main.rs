@@ -2,9 +2,13 @@ use anyhow::Result;
 use bytes::Bytes;
 use futures_util::StreamExt;
 use futures_util::stream;
+use tako::Backend;
 use tako::Method;
+use tako::Server;
+use tako::TlsCert;
 use tako::responder::Responder;
 use tako::router::Router;
+use tako::server::H3;
 use tako::sse::Sse;
 
 async fn ticker() -> impl Responder {
@@ -26,8 +30,7 @@ async fn counter() -> impl Responder {
   Sse::new(s)
 }
 
-#[tokio::main]
-async fn main() -> Result<()> {
+fn main() -> Result<()> {
   let mut router = Router::new();
   router.route(Method::GET, "/events", ticker);
   router.route(Method::GET, "/count", counter);
@@ -36,13 +39,10 @@ async fn main() -> Result<()> {
   println!("Test with the client: cargo run --bin client [::1]:4433 /count");
   println!("Or for events: cargo run --bin client [::1]:4433 /events");
 
-  tako::Server::builder()
-    .tls(tako::TlsCert::pem_paths("cert.pem", "key.pem"))
-    .build()
-    .spawn_h3("[::]:4433", router)
-    .result()
-    .await
-    .expect("HTTP/3 server failed");
+  Server::builder()
+    .thread_per_core(Backend::Tokio)
+    .listen(H3(TlsCert::pem_paths("cert.pem", "key.pem")), "[::]:4433")
+    .serve(router)?;
 
   Ok(())
 }

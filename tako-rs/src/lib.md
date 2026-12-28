@@ -10,32 +10,50 @@ separate `tako` crate on crates.io is an unrelated project.
 ```toml
 [dependencies]
 tako-rs = "2.8"
-tokio = { version = "1", features = ["macros", "net", "rt-multi-thread"] }
 ```
 
 ```rust,no_run
 # #[cfg(not(feature = "compio"))]
 # mod quickstart {
-use tako::{router::Router, types::BoxError, Server};
-use tokio::net::TcpListener;
+use tako::{router::Router, server::Http, Backend, Server, ServerError};
 
-#[tokio::main]
-async fn main() -> Result<(), BoxError> {
+fn main() -> Result<(), ServerError> {
     let mut router = Router::new();
     router.get("/", || async { "Hello, Tako!" });
 
-    let listener = TcpListener::bind("127.0.0.1:8080").await?;
     Server::builder()
-        .build()
-        .try_spawn_http(listener, router)?
-        .result()
-        .await?;
-
-    Ok(())
+        .thread_per_core(Backend::Tokio)
+        .listen(Http, "127.0.0.1:8080")
+        .serve(router)
 }
 # }
 # fn main() {}
 ```
+
+`Http` serves HTTP/1.1 and, with the `http2` feature, HTTP/2 with prior knowledge on one
+port. `serve` blocks until Ctrl+C or SIGTERM and then drains. Every listener of one server
+shares its router and shutdown, so one server can speak HTTP/1.1, TLS and HTTP/3 on
+three addresses:
+
+```rust,no_run
+# #[cfg(all(feature = "tls", feature = "http3", not(feature = "compio")))]
+# fn run(router: tako::router::Router, cert: tako::TlsCert) -> Result<(), tako::ServerError> {
+use tako::server::{Http, Tls, H3};
+use tako::{Backend, Server};
+
+let handle = Server::builder()
+    .thread_per_core(Backend::Tokio)
+    .workers(8)
+    .listen(Http, "0.0.0.0:8080")
+    .listen(Tls(cert.clone()), "0.0.0.0:8443")
+    .listen(H3(cert), "0.0.0.0:8443")
+    .start(router)?;
+handle.wait()
+# }
+```
+
+`multi_threaded(Backend::Tokio)` runs one work-stealing runtime instead, and
+`.on_current_runtime()` puts it on the runtime of `#[tokio::main]`.
 
 # Handlers and extractors
 

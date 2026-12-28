@@ -1,5 +1,5 @@
 //! Local HTTP/1 keepalive/pipelining control with separate client and server runtimes.
-//! Uses the standard Tokio server; this is not the Arena per-thread server profile.
+//! Uses the multi-threaded Tokio server, not the thread-per-core profile the Arena runs.
 
 #[cfg(not(feature = "compio"))]
 mod tokio_benchmark {
@@ -10,12 +10,12 @@ mod tokio_benchmark {
   use bytes::Bytes;
   use bytes::BytesMut;
   use tako_rs_core::router::Router;
+  use tako_rs_server::Backend;
+  use tako_rs_server::Http1;
   use tako_rs_server::Server;
   use tokio::io::AsyncReadExt;
   use tokio::io::AsyncWriteExt;
-  use tokio::net::TcpListener;
   use tokio::net::TcpStream;
-  use tokio::sync::oneshot;
 
   const REQUEST: &[u8] = b"GET /baseline HTTP/1.1\r\nHost: localhost\r\n\r\n";
 
@@ -89,26 +89,15 @@ mod tokio_benchmark {
     let rounds = setting("ROUNDS", 5);
     let workers = setting("WORKERS", 4);
     assert!(connections > 0 && pipeline > 0 && requests > 0 && rounds > 0 && workers > 0);
-    let (address_tx, address_rx) = std::sync::mpsc::channel();
-    let (stop_tx, stop_rx) = oneshot::channel();
-    let server_thread = std::thread::spawn(move || {
-      tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(workers)
-        .enable_all()
-        .build()
-        .unwrap()
-        .block_on(async move {
-          let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-          let address = listener.local_addr().unwrap();
-          let mut router = Router::new();
-          router.get("/baseline", || async { "ok" });
-          let server = Server::builder().build().spawn_http(listener, router);
-          address_tx.send(address).unwrap();
-          stop_rx.await.unwrap();
-          server.shutdown(Duration::from_secs(5)).await;
-        });
-    });
-    let address = address_rx.recv().unwrap();
+    let mut router = Router::new();
+    router.get("/baseline", || async { "ok" });
+    let server = Server::builder()
+      .multi_threaded(Backend::Tokio)
+      .worker_threads(workers)
+      .listen(Http1, "127.0.0.1:0")
+      .start(router)
+      .unwrap();
+    let address = server.local_addr().unwrap();
     tokio::runtime::Builder::new_multi_thread()
       .worker_threads(workers)
       .enable_all()
@@ -141,9 +130,8 @@ mod tokio_benchmark {
           );
         }
         drop(clients);
+        server.shutdown(Duration::from_secs(5)).await;
       });
-    stop_tx.send(()).unwrap();
-    server_thread.join().unwrap();
   }
 
   async fn run(clients: &mut Vec<Client>, batch: &Bytes, pipeline: usize, requests: usize) {

@@ -7,13 +7,15 @@ use futures_util::stream;
 use http::StatusCode;
 use http::header;
 use http_body::Frame;
+use tako::Backend;
 use tako::Method;
+use tako::Server;
 use tako::body::TakoBody;
 use tako::responder::Responder;
 use tako::router::Router;
+use tako::server::Http1;
 use tako::sse::Sse;
 use tako::types::Request;
-use tokio::net::TcpListener;
 
 async fn numbers(_: Request) -> impl Responder {
   let s = stream::iter(0u8..=9)
@@ -67,20 +69,15 @@ async fn ticker(_: Request) -> impl Responder {
   Sse::new(s)
 }
 
-#[tokio::main]
-async fn main() -> Result<()> {
-  let listener = TcpListener::bind("127.0.0.1:8080").await?;
-
+fn main() -> Result<()> {
   let mut router = Router::new();
   router.route(Method::GET, "/", numbers);
   router.route(Method::GET, "/json", json_ticks);
   router.route(Method::GET, "/events", ticker);
 
-  tako::Server::builder()
-    .build()
-    .spawn_http(listener, router)
-    .result()
-    .await
-    .expect("HTTP server failed");
+  Server::builder()
+    .thread_per_core(Backend::Tokio)
+    .listen(Http1, "127.0.0.1:8080")
+    .serve(router)?;
   Ok(())
 }

@@ -1,44 +1,4 @@
-//! Raw TCP servers that hand each accepted stream to a handler, on Tokio or compio.
-//!
-//! # Examples
-//!
-//! ```rust,no_run
-//! use tako::server_tcp::serve_tcp;
-//! # #[cfg(not(feature = "compio"))]
-//! # async fn example() -> std::io::Result<()> {
-//! use tokio::io::{AsyncReadExt, AsyncWriteExt};
-//! serve_tcp("0.0.0.0:9001", |mut stream, _addr| {
-//!     Box::pin(async move {
-//!         let mut buf = vec![0u8; 1024];
-//!         loop {
-//!             let n = stream.read(&mut buf).await?;
-//!             if n == 0 { break; }
-//!             stream.write_all(&buf[..n]).await?;
-//!         }
-//!         Ok(())
-//!     })
-//! }).await?;
-//! # Ok(())
-//! # }
-//! # #[cfg(feature = "compio")]
-//! # async fn example() -> std::io::Result<()> {
-//! # use compio::io::{AsyncRead, AsyncWriteExt};
-//! # serve_tcp("0.0.0.0:9001", |mut stream, _addr| Box::pin(async move {
-//! #     let mut buf = vec![0u8; 1024];
-//! #     loop {
-//! #         let compio::BufResult(result, mut returned) = stream.read(buf).await;
-//! #         let n = result?;
-//! #         if n == 0 { break; }
-//! #         returned.truncate(n);
-//! #         let compio::BufResult(result, mut returned) = stream.write_all(returned).await;
-//! #         result?;
-//! #         returned.resize(1024, 0);
-//! #         buf = returned;
-//! #     }
-//! #     Ok(())
-//! # })).await
-//! # }
-//! ```
+//! Raw TCP accept loops that hand each stream to a `Tcp` listener's handler, on Tokio or compio.
 
 use std::future::Future;
 use std::net::SocketAddr;
@@ -46,118 +6,6 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 use crate::ServerConfig;
-
-/// Runs `handler` for every accepted connection until an accept error, which it returns.
-///
-/// # Examples
-///
-/// ```rust,no_run
-/// use tako::server_tcp::serve_tcp;
-/// use tokio::io::{AsyncReadExt, AsyncWriteExt};
-///
-/// # async fn example() -> std::io::Result<()> {
-/// serve_tcp("0.0.0.0:9001", |mut stream, addr| {
-///     Box::pin(async move {
-///         println!("Connection from {addr}");
-///         let mut buf = vec![0u8; 4096];
-///         let n = stream.read(&mut buf).await?;
-///         stream.write_all(&buf[..n]).await?;
-///         Ok(())
-///     })
-/// }).await?;
-/// # Ok(())
-/// # }
-/// ```
-#[cfg(not(feature = "compio"))]
-pub async fn serve_tcp<F>(addr: &str, handler: F) -> std::io::Result<()>
-where
-  F: Fn(
-      tokio::net::TcpStream,
-      SocketAddr,
-    ) -> Pin<Box<dyn Future<Output = std::io::Result<()>> + Send>>
-    + Send
-    + Sync
-    + 'static,
-{
-  serve_tcp_with_config(
-    addr,
-    handler,
-    std::future::pending(),
-    ServerConfig::default(),
-  )
-  .await
-}
-
-/// Stops accepting once `signal` resolves and drains connections for up to 30 seconds; use
-/// [`serve_tcp_with_shutdown_and_drain`] for another bound.
-#[cfg(not(feature = "compio"))]
-pub async fn serve_tcp_with_shutdown<F, S>(addr: &str, handler: F, signal: S) -> std::io::Result<()>
-where
-  F: Fn(
-      tokio::net::TcpStream,
-      SocketAddr,
-    ) -> Pin<Box<dyn Future<Output = std::io::Result<()>> + Send>>
-    + Send
-    + Sync
-    + 'static,
-  S: Future<Output = ()> + Send + 'static,
-{
-  serve_tcp_with_shutdown_and_drain(addr, handler, signal, std::time::Duration::from_secs(30)).await
-}
-
-/// Like [`serve_tcp_with_shutdown`] with an explicit drain timeout.
-#[cfg(not(feature = "compio"))]
-pub async fn serve_tcp_with_shutdown_and_drain<F, S>(
-  addr: &str,
-  handler: F,
-  signal: S,
-  drain_timeout: std::time::Duration,
-) -> std::io::Result<()>
-where
-  F: Fn(
-      tokio::net::TcpStream,
-      SocketAddr,
-    ) -> Pin<Box<dyn Future<Output = std::io::Result<()>> + Send>>
-    + Send
-    + Sync
-    + 'static,
-  S: Future<Output = ()> + Send + 'static,
-{
-  serve_tcp_with_config(
-    addr,
-    handler,
-    signal,
-    ServerConfig {
-      drain_timeout,
-      ..ServerConfig::default()
-    },
-  )
-  .await
-}
-
-/// Enforces the configured connection limit and drain timeout.
-#[cfg(not(feature = "compio"))]
-pub async fn serve_tcp_with_config<F, S>(
-  addr: &str,
-  handler: F,
-  signal: S,
-  config: ServerConfig,
-) -> std::io::Result<()>
-where
-  F: Fn(
-      tokio::net::TcpStream,
-      SocketAddr,
-    ) -> Pin<Box<dyn Future<Output = std::io::Result<()>> + Send>>
-    + Send
-    + Sync
-    + 'static,
-  S: Future<Output = ()> + Send + 'static,
-{
-  config.validate()?;
-
-  let listener = tokio::net::TcpListener::bind(addr).await?;
-  run_listener(listener, handler, signal, config).await
-}
 
 #[cfg(not(feature = "compio"))]
 pub(crate) async fn run_listener<F, S>(
@@ -178,7 +26,7 @@ where
 {
   config.validate()?;
 
-  tracing::info!("TCP server listening on {}", listener.local_addr()?);
+  tracing::debug!("TCP server listening on {}", listener.local_addr()?);
 
   #[cfg(feature = "signals")]
   tako_rs_core::signals::transport::emit_server_started(
@@ -197,7 +45,7 @@ where
     tokio::select! {
       biased;
       () = &mut signal => {
-        tracing::info!("TCP server shutting down, draining {} connections", join_set.len());
+        tracing::debug!("TCP server shutting down, draining {} connections", join_set.len());
         break;
       }
       _ = join_set.join_next(), if !join_set.is_empty() => {}
@@ -234,86 +82,6 @@ where
   Ok(())
 }
 
-/// Runs `handler` for every accepted connection until an accept error, which it returns.
-#[cfg(feature = "compio")]
-pub async fn serve_tcp<F>(addr: &str, handler: F) -> std::io::Result<()>
-where
-  F: Fn(compio::net::TcpStream, SocketAddr) -> Pin<Box<dyn Future<Output = std::io::Result<()>>>>
-    + Send
-    + Sync
-    + 'static,
-{
-  serve_tcp_with_config(
-    addr,
-    handler,
-    std::future::pending(),
-    ServerConfig::default(),
-  )
-  .await
-}
-
-/// Stops accepting once `signal` resolves and drains connections for up to 30 seconds; use
-/// [`serve_tcp_with_shutdown_and_drain`] for another bound.
-#[cfg(feature = "compio")]
-pub async fn serve_tcp_with_shutdown<F, S>(addr: &str, handler: F, signal: S) -> std::io::Result<()>
-where
-  F: Fn(compio::net::TcpStream, SocketAddr) -> Pin<Box<dyn Future<Output = std::io::Result<()>>>>
-    + Send
-    + Sync
-    + 'static,
-  S: Future<Output = ()> + 'static,
-{
-  serve_tcp_with_shutdown_and_drain(addr, handler, signal, std::time::Duration::from_secs(30)).await
-}
-
-/// Like [`serve_tcp_with_shutdown`] with an explicit drain timeout.
-#[cfg(feature = "compio")]
-pub async fn serve_tcp_with_shutdown_and_drain<F, S>(
-  addr: &str,
-  handler: F,
-  signal: S,
-  drain_timeout: std::time::Duration,
-) -> std::io::Result<()>
-where
-  F: Fn(compio::net::TcpStream, SocketAddr) -> Pin<Box<dyn Future<Output = std::io::Result<()>>>>
-    + Send
-    + Sync
-    + 'static,
-  S: Future<Output = ()> + 'static,
-{
-  serve_tcp_with_config(
-    addr,
-    handler,
-    signal,
-    ServerConfig {
-      drain_timeout,
-      ..ServerConfig::default()
-    },
-  )
-  .await
-}
-
-/// Enforces the configured connection limit and drain timeout.
-#[cfg(feature = "compio")]
-pub async fn serve_tcp_with_config<F, S>(
-  addr: &str,
-  handler: F,
-  signal: S,
-  config: ServerConfig,
-) -> std::io::Result<()>
-where
-  F: Fn(compio::net::TcpStream, SocketAddr) -> Pin<Box<dyn Future<Output = std::io::Result<()>>>>
-    + Send
-    + Sync
-    + 'static,
-  S: Future<Output = ()> + 'static,
-{
-  config.validate()?;
-
-  let listener = compio::net::TcpListener::bind(addr).await?;
-  run_listener(listener, handler, signal, config).await
-}
-
 #[cfg(feature = "compio")]
 pub(crate) async fn run_listener<F, S>(
   listener: compio::net::TcpListener,
@@ -333,7 +101,7 @@ where
 
   config.validate()?;
 
-  tracing::info!("TCP server listening on {}", listener.local_addr()?);
+  tracing::debug!("TCP server listening on {}", listener.local_addr()?);
 
   #[cfg(feature = "signals")]
   tako_rs_core::signals::transport::emit_server_started(
@@ -379,7 +147,7 @@ where
         }));
       }
       futures_util::future::Either::Left(_) => {
-        tracing::info!(
+        tracing::debug!(
           "TCP server shutting down, draining {} connections",
           connections.len()
         );

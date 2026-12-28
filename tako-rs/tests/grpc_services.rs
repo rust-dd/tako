@@ -53,12 +53,13 @@ async fn exercise(address: SocketAddr, health: HealthRegistry, dropped: Arc<Atom
 async fn standard_grpc_services_on_tokio() {
   let health = HealthRegistry::new();
   let dropped = Arc::new(AtomicUsize::new(0));
-  let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-  let address = listener.local_addr().unwrap();
   let handle = tako::Server::builder()
-    .build()
-    .try_spawn_h2c(listener, router(&health, &dropped))
+    .multi_threaded(tako::Backend::Tokio)
+    .on_current_runtime()
+    .listen(tako::server::H2c, "127.0.0.1:0")
+    .start(router(&health, &dropped))
     .unwrap();
+  let address = handle.local_addr().unwrap();
   tokio::time::timeout(Duration::from_secs(15), exercise(address, health, dropped))
     .await
     .expect("standard gRPC services timed out");
@@ -71,12 +72,13 @@ fn standard_grpc_services_on_compio() {
   compio::runtime::Runtime::new().unwrap().block_on(async {
     let health = HealthRegistry::new();
     let dropped = Arc::new(AtomicUsize::new(0));
-    let listener = compio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
-    let handle = tako::CompioServer::builder()
-      .build()
-      .try_spawn_h2c(listener, router(&health, &dropped))
+    let handle = tako::Server::builder()
+      .thread_per_core(tako::Backend::Compio)
+      .workers(1)
+      .listen(tako::server::H2c, "127.0.0.1:0")
+      .start(router(&health, &dropped))
       .unwrap();
+    let address = handle.local_addr().unwrap();
     let (done, finished) = tokio::sync::oneshot::channel();
     let client = std::thread::spawn(move || {
       tokio::runtime::Builder::new_current_thread()

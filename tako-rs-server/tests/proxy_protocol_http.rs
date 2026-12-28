@@ -9,8 +9,13 @@ use std::time::Duration;
 use tako_rs_core::conn_info::ConnInfo;
 use tako_rs_core::router::Router;
 use tako_rs_core::types::Request;
+use tako_rs_server::Http1;
+use tako_rs_server::Proxy;
 use tako_rs_server::ServerConfig;
 use tako_rs_server::proxy_protocol::ProxyHeader;
+
+#[path = "support/server.rs"]
+mod server;
 
 const REQUEST: &[u8] =
   b"GET /peer HTTP/1.1\r\nHost: localhost\r\nX-Forwarded-For: 6.6.6.6\r\nConnection: close\r\n\r\n";
@@ -92,47 +97,26 @@ fn run_clients(address: SocketAddr) -> Vec<String> {
   ]
 }
 
-#[cfg(not(feature = "compio"))]
 #[tokio::test]
-async fn tokio_proxy_protocol_names_the_real_client() {
-  let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-  let address = listener.local_addr().unwrap();
-  let handle = tako_rs_server::Server::builder()
+async fn proxy_protocol_names_the_real_client() {
+  let handle = server::builder()
     .config(config())
-    .build()
-    .try_spawn_proxy_protocol(listener, router())
+    .listen(Proxy(Http1), "127.0.0.1:0")
+    .start(router())
     .unwrap();
-  let responses = tokio::task::spawn_blocking(move || run_clients(address))
-    .await
-    .unwrap();
+  let address = handle.local_addr().unwrap();
+  let responses = tokio::time::timeout(
+    Duration::from_secs(10),
+    tokio::task::spawn_blocking(move || run_clients(address)),
+  )
+  .await
+  .expect("PROXY clients timed out")
+  .unwrap();
   check_responses(&responses);
-  handle.shutdown(Duration::from_secs(1)).await;
-}
-
-#[cfg(feature = "compio")]
-#[test]
-fn compio_proxy_protocol_names_the_real_client() {
-  compio::runtime::Runtime::new().unwrap().block_on(async {
-    let listener = compio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
-    let handle = tako_rs_server::CompioServer::builder()
-      .config(config())
-      .build()
-      .try_spawn_proxy_protocol(listener, router())
-      .unwrap();
-    let (sender, received) = tokio::sync::oneshot::channel();
-    let client = std::thread::spawn(move || sender.send(run_clients(address)).unwrap());
-    let responses = compio::time::timeout(Duration::from_secs(10), received)
-      .await
-      .expect("PROXY clients timed out")
-      .unwrap();
-    client.join().unwrap();
-    check_responses(&responses);
-    compio::time::timeout(
-      Duration::from_secs(2),
-      handle.shutdown(Duration::from_secs(1)),
-    )
-    .await
-    .expect("PROXY server did not shut down");
-  });
+  tokio::time::timeout(
+    Duration::from_secs(2),
+    handle.shutdown(Duration::from_secs(1)),
+  )
+  .await
+  .expect("PROXY server did not shut down");
 }

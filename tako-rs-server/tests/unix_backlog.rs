@@ -11,6 +11,11 @@ use socket2::SockAddr;
 use socket2::Socket;
 use socket2::Type;
 use tako_rs_core::router::Router;
+use tako_rs_server::Http1;
+use tako_rs_server::Unix;
+
+#[path = "support/server.rs"]
+mod server;
 
 struct BackloggedSocket {
   path: PathBuf,
@@ -79,44 +84,19 @@ impl Drop for BackloggedSocket {
   }
 }
 
-#[cfg(not(feature = "compio"))]
-#[test]
-fn overloaded_listener_is_preserved() {
+#[tokio::test]
+async fn overloaded_listener_is_preserved() {
   let mut socket = BackloggedSocket::new();
-  tokio::runtime::Runtime::new().unwrap().block_on(async {
-    let replacement = tako_rs_server::Server::builder()
-      .build()
-      .try_spawn_unix_http(&socket.path, Router::new())
-      .await;
-    let replaced = replacement.is_ok();
-    if let Ok(server) = replacement {
-      server.shutdown(Duration::from_secs(1)).await;
-    }
-    assert!(
-      !replaced,
-      "a full listener backlog must not permit replacement"
-    );
-  });
-  socket.assert_preserved();
-}
-
-#[cfg(feature = "compio")]
-#[test]
-fn overloaded_listener_is_preserved() {
-  let mut socket = BackloggedSocket::new();
-  compio::runtime::Runtime::new().unwrap().block_on(async {
-    let replacement = tako_rs_server::CompioServer::builder()
-      .build()
-      .try_spawn_unix_http(&socket.path, Router::new())
-      .await;
-    let replaced = replacement.is_ok();
-    if let Ok(server) = replacement {
-      server.shutdown(Duration::from_secs(1)).await;
-    }
-    assert!(
-      !replaced,
-      "a full listener backlog must not permit replacement"
-    );
-  });
+  let replacement = server::builder()
+    .listen(Http1, Unix(&socket.path))
+    .start(Router::new());
+  let replaced = replacement.is_ok();
+  if let Ok(server) = replacement {
+    server.shutdown(Duration::from_secs(1)).await;
+  }
+  assert!(
+    !replaced,
+    "a full listener backlog must not permit replacement"
+  );
   socket.assert_preserved();
 }

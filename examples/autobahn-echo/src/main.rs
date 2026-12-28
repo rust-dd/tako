@@ -2,8 +2,11 @@
 //!
 //! Listens on `127.0.0.1:9001` and echoes every text and binary message.
 
+use tako::Backend;
 use tako::Method;
+use tako::Server;
 use tako::responder::Responder;
+use tako::server::Http1;
 use tako::types::Request;
 use tako::ws::WebSocketUpgrade;
 
@@ -17,19 +20,14 @@ async fn echo(req: Request) -> impl Responder {
   })
 }
 
-#[tokio::main]
-async fn main() {
-  let listener = tokio::net::TcpListener::bind("127.0.0.1:9001")
-    .await
-    .expect("bind 127.0.0.1:9001");
+fn main() {
   let mut router = tako::router::Router::new();
   router.route(Method::GET, "/", echo);
 
   println!("autobahn-echo listening on ws://127.0.0.1:9001");
-  tako::Server::builder()
-    .build()
-    .spawn_http(listener, router)
-    .result()
-    .await
+  Server::builder()
+    .thread_per_core(Backend::Tokio)
+    .listen(Http1, "127.0.0.1:9001")
+    .serve(router)
     .expect("HTTP server failed");
 }

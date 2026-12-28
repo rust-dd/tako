@@ -12,9 +12,10 @@ mod tokio_benchmark {
   use futures_util::stream::FuturesUnordered;
   use h3::client::SendRequest;
   use tako_rs_core::router::Router;
+  use tako_rs_server::Backend;
+  use tako_rs_server::H3;
   use tako_rs_server::Server;
   use tako_rs_server::TlsCert;
-  use tokio::sync::oneshot;
 
   fn setting(name: &str, default: usize) -> usize {
     std::env::var(name).map_or(default, |value| value.parse().expect("positive integer"))
@@ -31,29 +32,18 @@ mod tokio_benchmark {
     let identity = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
     let certificate = identity.cert.der().clone();
     let key = rustls::pki_types::PrivatePkcs8KeyDer::from(identity.signing_key.serialize_der());
-    let server_certificate = certificate.clone();
-    let (address_tx, address_rx) = std::sync::mpsc::channel();
-    let (stop_tx, stop_rx) = oneshot::channel();
-    let server_thread = std::thread::spawn(move || {
-      tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(workers)
-        .enable_all()
-        .build()
-        .unwrap()
-        .block_on(async move {
-          let mut router = Router::new();
-          router.get("/baseline", || async { "ok" });
-          let server = Server::builder()
-            .tls(TlsCert::der(vec![server_certificate], key.into()))
-            .build()
-            .try_spawn_h3("127.0.0.1:0", router)
-            .unwrap();
-          address_tx.send(server.local_addr().unwrap()).unwrap();
-          stop_rx.await.unwrap();
-          server.shutdown(Duration::from_secs(5)).await;
-        });
-    });
-    let address = address_rx.recv().unwrap();
+    let mut router = Router::new();
+    router.get("/baseline", || async { "ok" });
+    let server = Server::builder()
+      .multi_threaded(Backend::Tokio)
+      .worker_threads(workers)
+      .listen(
+        H3(TlsCert::der(vec![certificate.clone()], key.into())),
+        "127.0.0.1:0",
+      )
+      .start(router)
+      .unwrap();
+    let address = server.local_addr().unwrap();
     tokio::runtime::Builder::new_multi_thread()
       .worker_threads(workers)
       .enable_all()
@@ -109,9 +99,8 @@ mod tokio_benchmark {
           driver.await.unwrap();
         }
         endpoint.wait_idle().await;
+        server.shutdown(Duration::from_secs(5)).await;
       });
-    stop_tx.send(()).unwrap();
-    server_thread.join().unwrap();
   }
 
   async fn run(

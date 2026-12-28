@@ -6,7 +6,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use tako_rs_core::router::Router;
-use tako_rs_server::CompioServer;
+use tako_rs_server::Backend;
+use tako_rs_server::Http1;
+use tako_rs_server::Server;
 use tako_rs_server::ServerConfig;
 
 #[test]
@@ -17,15 +19,17 @@ fn compio_idle_shutdown_and_header_timer_work() {
       let mut router = Router::new();
       router.with_state(state.clone());
       router.get("/", || async { "ok" });
-      let listener = compio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+      let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
       let address = listener.local_addr().unwrap();
-      let handle = CompioServer::builder()
+      let handle = Server::builder()
+        .thread_per_core(Backend::Compio)
+        .workers(1)
         .config(ServerConfig {
           header_read_timeout: Some(Duration::from_millis(30)),
           ..ServerConfig::default()
         })
-        .build()
-        .try_spawn_http(listener, router)
+        .listen(Http1, listener)
+        .start(router)
         .unwrap();
       assert_eq!(handle.local_addr(), Some(address));
       let (ready, received) = tokio::sync::oneshot::channel();

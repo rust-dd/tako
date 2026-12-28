@@ -12,7 +12,9 @@ use tako_rs_core::body::TakoBody;
 use tako_rs_core::conn_info::ConnInfo;
 use tako_rs_core::router::Router;
 use tako_rs_core::types::Request;
-use tako_rs_server::CompioServer;
+use tako_rs_server::Backend;
+use tako_rs_server::H2c;
+use tako_rs_server::Server;
 use tako_rs_server::ServerConfig;
 
 fn h2c_get(address: std::net::SocketAddr, paths: &[&str]) -> Vec<(StatusCode, Version, String)> {
@@ -56,15 +58,17 @@ fn compio_h2c_serves_prior_knowledge_requests() {
       let info = req.extensions().get::<ConnInfo>().unwrap();
       format!("{:?} tls={}", info.transport, info.tls.is_some())
     });
-    let listener = compio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap();
-    let handle = CompioServer::builder()
+    let handle = Server::builder()
+      .thread_per_core(Backend::Compio)
+      .workers(1)
       .config(ServerConfig {
         h2_keep_alive_interval: Some(Duration::from_millis(10)),
         ..ServerConfig::default()
       })
-      .build()
-      .try_spawn_h2c(listener, router)
+      .listen(H2c, listener)
+      .start(router)
       .unwrap();
     assert_eq!(handle.local_addr(), Some(address));
 

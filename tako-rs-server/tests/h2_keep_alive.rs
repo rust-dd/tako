@@ -9,16 +9,16 @@ use hyper_util::rt::TokioExecutor;
 use hyper_util::rt::TokioIo;
 use tako_rs_core::body::TakoBody;
 use tako_rs_core::router::Router;
-use tako_rs_server::Server;
+use tako_rs_server::H2c;
 use tako_rs_server::ServerConfig;
-use tokio::net::TcpListener;
 use tokio::net::TcpStream;
+
+#[path = "support/server.rs"]
+mod server;
 
 #[tokio::test]
 async fn h2c_keep_alive_has_a_timer_and_serves_requests() {
   tokio::time::timeout(Duration::from_secs(3), async {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
     let mut router = Router::new();
     router.get("/ping", || async { "ok" });
     let config = ServerConfig {
@@ -26,11 +26,14 @@ async fn h2c_keep_alive_has_a_timer_and_serves_requests() {
       drain_timeout: Duration::from_millis(100),
       ..ServerConfig::default()
     };
-    let server = Server::builder()
+    let server = server::builder()
       .config(config)
-      .build()
-      .spawn_h2c(listener, router);
-    let stream = TcpStream::connect(address).await.unwrap();
+      .listen(H2c, "127.0.0.1:0")
+      .start(router)
+      .unwrap();
+    let stream = TcpStream::connect(server.local_addr().unwrap())
+      .await
+      .unwrap();
     let (mut client, connection) =
       hyper::client::conn::http2::handshake(TokioExecutor::new(), TokioIo::new(stream))
         .await

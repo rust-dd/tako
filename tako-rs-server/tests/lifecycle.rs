@@ -7,12 +7,14 @@ use http_body_util::BodyExt;
 use hyper_util::rt::TokioIo;
 use tako_rs_core::body::TakoBody;
 use tako_rs_core::router::Router;
-use tako_rs_server::Server;
+use tako_rs_server::Http1;
 use tako_rs_server::ServerConfig;
 use tokio::io::AsyncReadExt;
 use tokio::io::AsyncWriteExt;
-use tokio::net::TcpListener;
 use tokio::net::TcpStream;
+
+#[path = "support/server.rs"]
+mod server;
 
 #[tokio::test]
 async fn idle_http1_shutdown_finishes_promptly_and_releases_router_state() {
@@ -20,9 +22,12 @@ async fn idle_http1_shutdown_finishes_promptly_and_releases_router_state() {
   let mut router = Router::new();
   router.with_state(state.clone());
   router.get("/", || async { "ok" });
-  let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+  let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
   let address = listener.local_addr().unwrap();
-  let handle = Server::builder().build().spawn_http(listener, router);
+  let handle = server::builder()
+    .listen(Http1, listener)
+    .start(router)
+    .unwrap();
   assert_eq!(handle.local_addr(), Some(address));
   assert!(
     tokio::time::timeout(Duration::from_millis(5), handle.result())
@@ -54,33 +59,32 @@ async fn idle_http1_shutdown_finishes_promptly_and_releases_router_state() {
 
 #[cfg(feature = "tls")]
 #[tokio::test]
-async fn missing_tls_and_bind_errors_are_returned_without_panicking() {
-  let server = Server::builder().build();
-  let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-  let handle = server.spawn_tls(listener, Router::new());
-  assert!(
-    handle
-      .result()
-      .await
-      .unwrap_err()
-      .to_string()
-      .contains("certificate")
-  );
-  let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-  assert!(server.try_spawn_tls(listener, Router::new()).is_err());
-  let occupied = TcpListener::bind("127.0.0.1:0").await.unwrap();
-  let result = server.try_spawn_tcp_raw(occupied.local_addr().unwrap().to_string(), |_, _| {
-    Box::pin(async { Ok(()) })
-  });
+async fn unreadable_tls_and_bind_errors_are_returned_without_panicking() {
+  let missing = std::env::temp_dir().join(format!("tako-missing-{}.pem", std::process::id()));
+  let missing = missing.to_str().unwrap();
+  let error = server::builder()
+    .listen(
+      tako_rs_server::Tls(tako_rs_server::TlsCert::pem_paths(missing, missing)),
+      "127.0.0.1:0",
+    )
+    .start(Router::new())
+    .unwrap_err();
+  assert!(error.to_string().contains("certificate"), "{error}");
+  let occupied = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+  let result = server::builder()
+    .listen(
+      tako_rs_server::Tcp(|_, _| async { Ok(()) }),
+      occupied.local_addr().unwrap(),
+    )
+    .start(Router::new());
   assert!(result.is_err());
 }
 
 #[tokio::test]
 async fn completion_reports_success_after_the_listener_stops() {
-  let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-  let handle = Server::builder()
-    .build()
-    .try_spawn_http(listener, Router::new())
+  let handle = server::builder()
+    .listen(Http1, "127.0.0.1:0")
+    .start(Router::new())
     .unwrap();
   handle.trigger();
   tokio::time::timeout(Duration::from_secs(1), handle.result())
@@ -107,9 +111,11 @@ async fn explicit_shutdown_budget_cancels_a_hung_handler() {
       response
     }
   });
-  let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-  let address = listener.local_addr().unwrap();
-  let handle = Server::builder().build().spawn_http(listener, router);
+  let handle = server::builder()
+    .listen(Http1, "127.0.0.1:0")
+    .start(router)
+    .unwrap();
+  let address = handle.local_addr().unwrap();
   let mut stream = TcpStream::connect(address).await.unwrap();
   stream
     .write_all(b"GET / HTTP/1.1\r\nHost: localhost\r\n\r\n")
@@ -134,15 +140,15 @@ async fn explicit_shutdown_budget_cancels_a_hung_handler() {
 
 #[tokio::test]
 async fn incomplete_headers_observe_the_configured_deadline() {
-  let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-  let address = listener.local_addr().unwrap();
-  let handle = Server::builder()
+  let handle = server::builder()
     .config(ServerConfig {
       header_read_timeout: Some(Duration::from_millis(25)),
       ..ServerConfig::default()
     })
-    .build()
-    .spawn_http(listener, Router::new());
+    .listen(Http1, "127.0.0.1:0")
+    .start(Router::new())
+    .unwrap();
+  let address = handle.local_addr().unwrap();
   let mut stream = TcpStream::connect(address).await.unwrap();
   stream.write_all(b"GET / HTTP/1.1\r\nHost:").await.unwrap();
   let mut response = Vec::new();
@@ -156,11 +162,13 @@ async fn incomplete_headers_observe_the_configured_deadline() {
 #[cfg(feature = "http2")]
 #[tokio::test]
 async fn idle_h2_shutdown_sends_goaway_without_waiting_for_the_drain_deadline() {
-  let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-  let address = listener.local_addr().unwrap();
   let mut router = Router::new();
   router.get("/", || async { "ok" });
-  let handle = Server::builder().build().spawn_h2c(listener, router);
+  let handle = server::builder()
+    .listen(tako_rs_server::H2c, "127.0.0.1:0")
+    .start(router)
+    .unwrap();
+  let address = handle.local_addr().unwrap();
   let (mut client, connection) = hyper::client::conn::http2::handshake(
     hyper_util::rt::TokioExecutor::new(),
     TokioIo::new(TcpStream::connect(address).await.unwrap()),

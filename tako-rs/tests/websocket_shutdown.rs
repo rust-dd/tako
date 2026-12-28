@@ -9,8 +9,11 @@ use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
+use tako::Backend;
+use tako::Server;
 use tako::ServerHandle;
 use tako::router::Router;
+use tako::server::Http1;
 use tako::types::Request;
 use tako::ws::WebSocketUpgrade;
 use tokio::sync::oneshot;
@@ -20,23 +23,16 @@ Connection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\
 Sec-WebSocket-Version: 13\r\n\r\n";
 const CLIENT_TIMEOUT: Duration = Duration::from_secs(5);
 
-async fn serve(router: Router) -> ServerHandle {
+fn serve(router: Router) -> ServerHandle {
   #[cfg(not(feature = "compio"))]
-  {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    tako::Server::builder()
-      .build()
-      .try_spawn_http(listener, router)
-      .unwrap()
-  }
+  let server = Server::builder()
+    .multi_threaded(Backend::Tokio)
+    .on_current_runtime();
   #[cfg(feature = "compio")]
-  {
-    let listener = compio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    tako::CompioServer::builder()
-      .build()
-      .try_spawn_http(listener, router)
-      .unwrap()
-  }
+  let server = Server::builder()
+    .thread_per_core(Backend::Compio)
+    .workers(1);
+  server.listen(Http1, "127.0.0.1:0").start(router).unwrap()
 }
 
 fn client(
@@ -81,7 +77,7 @@ async fn shutdown_sends_going_away_and_closes_the_session() {
       while let Some(Ok(_)) = ws.recv().await {}
     })
   });
-  let server = serve(router).await;
+  let server = serve(router);
   let (thread, ready, done) = client(server.local_addr().unwrap());
   ready.await.unwrap();
 
@@ -112,7 +108,7 @@ async fn forced_shutdown_closes_a_socket_retained_by_another_task() {
       })
     }
   });
-  let server = serve(router).await;
+  let server = serve(router);
   let (thread, ready, done) = client(server.local_addr().unwrap());
   ready.await.unwrap();
   started_rx.recv().await.unwrap();
@@ -151,7 +147,7 @@ async fn shutdown_returns_only_after_the_session_handler_is_dropped() {
       })
     }
   });
-  let server = serve(router).await;
+  let server = serve(router);
   let (thread, upgraded, done) = client(server.local_addr().unwrap());
   upgraded.await.unwrap();
   ready.recv().await.unwrap();
@@ -179,7 +175,7 @@ async fn a_handler_constructor_panic_closes_a_retained_socket() {
       panic!("handler construction failed");
     })
   });
-  let server = serve(router).await;
+  let server = serve(router);
   let (thread, ready, done) = client(server.local_addr().unwrap());
   ready.await.unwrap();
   let frames = done.await.unwrap().unwrap();

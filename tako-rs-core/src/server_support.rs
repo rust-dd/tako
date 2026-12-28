@@ -17,15 +17,8 @@ use std::sync::Arc;
 pub use date::http_date;
 pub use graceful::Graceful;
 pub use h1::H1Options;
-pub use h1::serve_h1;
-pub use h1::serve_h1_fn;
-pub use h1::serve_h1_with;
 #[cfg(feature = "http2")]
 pub use h2::H2Options;
-#[cfg(feature = "http2")]
-pub use h2::serve_h2;
-#[cfg(feature = "http2")]
-pub use h2::serve_h2_with;
 pub use headers::sanitize_response;
 pub use http::dispatch_with_info;
 pub use http::respond;
@@ -37,6 +30,52 @@ pub(crate) use upgrades::UpgradeSession;
 pub use upgrades::UpgradeSupervisor;
 
 use crate::router::Router;
+
+/// What a connection speaks, with its settings.
+#[derive(Clone)]
+pub enum Http {
+  Http1(H1Options),
+  #[cfg(feature = "http2")]
+  Http2(H2Options),
+}
+
+/// Serves one connection until it closes, upgrades, or `stopping` drains it; `start` answers each
+/// request. Timers run on the calling thread's runtime, Tokio or compio.
+///
+/// ```no_run
+/// # use std::sync::Arc;
+/// # use tako_rs_core::conn_info::ConnInfo;
+/// # use tako_rs_core::router::Router;
+/// # use tako_rs_core::server_support::{Http, H1Options, ShutdownSignal};
+/// # use tako_rs_core::server_support::{connection_router, respond, serve_connection};
+/// # async fn run(io: tokio::net::TcpStream, router: Arc<Router>, info: ConnInfo) -> std::io::Result<()> {
+/// let router = connection_router(&router);
+/// let start = move |req| respond(Arc::clone(&router), req, &info);
+/// let stopping = Arc::new(ShutdownSignal::default());
+/// serve_connection(io, Http::Http1(H1Options::default()), stopping, start).await
+/// # }
+/// ```
+///
+/// # Errors
+///
+/// The socket's I/O error, if reading or writing failed.
+pub async fn serve_connection<S, M, F>(
+  io: S,
+  http: Http,
+  stopping: Arc<ShutdownSignal>,
+  start: M,
+) -> std::io::Result<()>
+where
+  S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
+  M: FnMut(crate::types::Request) -> F + Unpin,
+  F: std::future::Future<Output = crate::types::Response>,
+{
+  match http {
+    Http::Http1(options) => h1::serve(io, options, stopping, start).await,
+    #[cfg(feature = "http2")]
+    Http::Http2(options) => h2::serve(io, options, stopping, start).await,
+  }
+}
 
 /// Gives one connection its own handle to the router, so per-request clones bump this count
 /// instead of the router's, whose cache line every worker thread would contend on.

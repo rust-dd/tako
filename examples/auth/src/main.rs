@@ -1,9 +1,12 @@
 use anyhow::Result;
+use tako::Backend;
 use tako::Method;
+use tako::Server;
 use tako::middleware::IntoMiddleware;
 use tako::middleware::basic_auth;
 use tako::middleware::bearer_auth;
 use tako::responder::Responder;
+use tako::server::Http1;
 use tako::types::Request;
 
 async fn basic_auth_route(_: Request) -> impl Responder {
@@ -22,11 +25,7 @@ async fn bearer_auth_with_verify(_: Request) -> impl Responder {
   "Bearer Auth Route with Verify"
 }
 
-#[tokio::main]
-async fn main() -> Result<()> {
-  let listener = tokio::net::TcpListener::bind("127.0.0.1:8080")
-    .await
-    .unwrap();
+fn main() -> Result<()> {
   let mut router = tako::router::Router::new();
 
   let basic = basic_auth::BasicAuth::single("admin", "pw")
@@ -55,12 +54,10 @@ async fn main() -> Result<()> {
     .route_with_tsr(Method::POST, "/bearer_with_verify", bearer_auth_with_verify)
     .middleware(bearer_with_verify);
 
-  tako::Server::builder()
-    .build()
-    .spawn_http(listener, router)
-    .result()
-    .await
-    .expect("HTTP server failed");
+  Server::builder()
+    .thread_per_core(Backend::Tokio)
+    .listen(Http1, "127.0.0.1:8080")
+    .serve(router)?;
 
   Ok(())
 }

@@ -21,7 +21,8 @@ impl std::fmt::Debug for ClientAuth {
   }
 }
 
-/// Certificate source for `spawn_tls` and `spawn_h3`; `Der` and `Resolver` need the `tls` feature.
+/// Certificate source of a `Tls` or `H3` listener; every variant but `PemPaths` needs the `tls`
+/// feature.
 #[derive(Clone)]
 pub enum TlsCert {
   /// Filesystem paths for cert + key PEM files.
@@ -53,6 +54,9 @@ pub enum TlsCert {
     /// Optional mTLS policy.
     client_auth: Option<ClientAuth>,
   },
+  /// A rustls config used as it is, ALPN and client authentication included.
+  #[cfg(feature = "tls")]
+  Rustls(Arc<rustls::ServerConfig>),
 }
 
 impl std::fmt::Debug for TlsCert {
@@ -76,6 +80,11 @@ impl std::fmt::Debug for TlsCert {
       TlsCert::Resolver { client_auth, .. } => f
         .debug_struct("Resolver")
         .field("client_auth", client_auth)
+        .finish_non_exhaustive(),
+      #[cfg(feature = "tls")]
+      TlsCert::Rustls(config) => f
+        .debug_struct("Rustls")
+        .field("alpn_protocols", &config.alpn_protocols)
         .finish_non_exhaustive(),
     }
   }
@@ -128,13 +137,21 @@ impl TlsCert {
     }
   }
 
-  /// Replaces the mTLS policy of any variant.
+  /// A prebuilt rustls config; the server uses it unchanged, so its ALPN list decides which
+  /// HTTP versions a TLS listener offers.
+  #[cfg(feature = "tls")]
+  pub fn rustls(config: Arc<rustls::ServerConfig>) -> Self {
+    Self::Rustls(config)
+  }
+
+  /// Replaces the mTLS policy; a [`TlsCert::Rustls`] config keeps its own.
   #[cfg(feature = "tls")]
   pub fn with_client_auth(mut self, auth: ClientAuth) -> Self {
     match &mut self {
       TlsCert::PemPaths { client_auth, .. }
       | TlsCert::Der { client_auth, .. }
       | TlsCert::Resolver { client_auth, .. } => *client_auth = Some(auth),
+      TlsCert::Rustls(_) => {}
     }
     self
   }
@@ -147,16 +164,23 @@ impl TlsCert {
 ///
 /// ```rust,no_run
 /// # #[cfg(feature = "tls")]
-/// # async fn _example() -> anyhow::Result<()> {
+/// # fn _example() -> anyhow::Result<()> {
 /// use std::sync::Arc;
-/// use tako_rs_server::{ReloadableResolver, TlsCert};
+/// use tako_rs_core::router::Router;
+/// use tako_rs_server::{Backend, ReloadableResolver, Server, Tls, TlsCert};
 ///
 /// let resolver = Arc::new(ReloadableResolver::from_pem("cert.pem", "key.pem")?);
 /// let cert = TlsCert::resolver(resolver.clone());
 /// # #[cfg(not(feature = "compio"))]
-/// let server = tako_rs_server::Server::builder().tls(cert).build();
-/// # #[cfg(feature = "compio-tls")]
-/// # let server = tako_rs_server::CompioServer::builder().tls(cert).build();
+/// let _server = Server::builder()
+///   .thread_per_core(Backend::Tokio)
+///   .listen(Tls(cert), "0.0.0.0:8443")
+///   .start(Router::new())?;
+/// # #[cfg(feature = "compio")]
+/// # let _server = Server::builder()
+/// #   .thread_per_core(Backend::Compio)
+/// #   .listen(Tls(cert), "0.0.0.0:8443")
+/// #   .start(Router::new())?;
 /// // Later, after a cert rotation:
 /// resolver.reload_from_pem("cert.pem", "key.pem")?;
 /// # Ok(())
@@ -248,14 +272,18 @@ fn build_certified_key(
   Ok(rustls::sign::CertifiedKey::new(certs, signer))
 }
 
-/// Builds the rustls config the TLS spawn methods use, for the `serve_*_with_rustls_config`
-/// functions. With `h3` in `alpn`, 0-RTT early data is disabled.
+/// Builds the rustls config a `Tls` or `H3` listener serves with; a [`TlsCert::Rustls`] config
+/// comes back unchanged. With `h3` in `alpn`, 0-RTT early data is disabled.
 #[cfg(feature = "tls")]
 pub fn build_rustls_server_config(
   cert: &TlsCert,
   alpn: Vec<Vec<u8>>,
 ) -> anyhow::Result<Arc<rustls::ServerConfig>> {
   use rustls::ServerConfig as RustlsServerConfig;
+
+  if let TlsCert::Rustls(config) = cert {
+    return Ok(Arc::clone(config));
+  }
 
   // A provider the application installed wins; otherwise aws-lc-rs becomes the process default.
   if rustls::crypto::CryptoProvider::get_default().is_none() {
@@ -272,6 +300,7 @@ pub fn build_rustls_server_config(
     TlsCert::PemPaths { client_auth, .. }
     | TlsCert::Der { client_auth, .. }
     | TlsCert::Resolver { client_auth, .. } => client_auth.clone(),
+    TlsCert::Rustls(_) => None,
   };
 
   let builder_with_auth = match client_auth {
@@ -313,6 +342,7 @@ pub fn build_rustls_server_config(
         .map_err(|e| anyhow::anyhow!("rustls config build failed: {e}"))?
     }
     TlsCert::Resolver { resolver, .. } => builder_with_auth.with_cert_resolver(resolver.clone()),
+    TlsCert::Rustls(config) => return Ok(Arc::clone(config)),
   };
 
   config.alpn_protocols = alpn;

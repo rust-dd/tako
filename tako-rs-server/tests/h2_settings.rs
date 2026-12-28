@@ -1,7 +1,4 @@
-#![cfg(all(
-  feature = "http2",
-  any(all(feature = "tls", not(feature = "compio")), feature = "compio-tls")
-))]
+#![cfg(all(feature = "http2", feature = "tls"))]
 
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -9,16 +6,17 @@ use std::time::Duration;
 
 use rustls::pki_types::CertificateDer;
 use tako_rs_core::router::Router;
-#[cfg(feature = "compio")]
-use tako_rs_server::CompioServer as RuntimeServer;
-#[cfg(not(feature = "compio"))]
-use tako_rs_server::Server as RuntimeServer;
+use tako_rs_server::H2c;
 use tako_rs_server::ServerConfig;
+use tako_rs_server::Tls;
 use tako_rs_server::TlsCert;
 use tokio::io::AsyncRead;
 use tokio::io::AsyncReadExt;
 use tokio::io::AsyncWrite;
 use tokio::io::AsyncWriteExt;
+
+#[path = "support/server.rs"]
+mod server;
 
 #[test]
 fn h2c_applies_configured_settings_and_preserves_flow_control_defaults() {
@@ -32,12 +30,7 @@ fn tls_applies_configured_settings_and_preserves_flow_control_defaults() {
 
 fn run(tls: bool) {
   let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
-  #[cfg(not(feature = "compio"))]
   tokio::runtime::Runtime::new()
-    .unwrap()
-    .block_on(exercise(tls));
-  #[cfg(feature = "compio")]
-  compio::runtime::Runtime::new()
     .unwrap()
     .block_on(exercise(tls));
 }
@@ -54,20 +47,15 @@ async fn exercise(tls: bool) {
     drain_timeout: Duration::from_millis(100),
     ..ServerConfig::default()
   };
-  #[cfg(not(feature = "compio"))]
-  let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-  #[cfg(feature = "compio")]
-  let listener = compio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-  let address = listener.local_addr().unwrap();
-  let server = RuntimeServer::builder()
-    .config(config)
-    .tls(TlsCert::der(vec![certificate.clone()], key.into()))
-    .build();
-  let handle = if tls {
-    server.spawn_tls(listener, Router::new())
+  let server = server::builder().config(config);
+  let server = if tls {
+    let cert = TlsCert::der(vec![certificate.clone()], key.into());
+    server.listen(Tls(cert), "127.0.0.1:0")
   } else {
-    server.spawn_h2c(listener, Router::new())
+    server.listen(H2c, "127.0.0.1:0")
   };
+  let handle = server.start(Router::new()).unwrap();
+  let address = handle.local_addr().unwrap();
   let (done, finished) = tokio::sync::oneshot::channel();
   let client = std::thread::spawn(move || {
     tokio::runtime::Runtime::new().unwrap().block_on(async {
@@ -77,10 +65,7 @@ async fn exercise(tls: bool) {
     });
     let _ = done.send(());
   });
-  #[cfg(not(feature = "compio"))]
   let result = tokio::time::timeout(Duration::from_secs(3), finished).await;
-  #[cfg(feature = "compio")]
-  let result = compio::time::timeout(Duration::from_secs(3), finished).await;
   handle.shutdown(Duration::from_secs(1)).await;
   client.join().unwrap();
   result.unwrap().unwrap();

@@ -9,7 +9,9 @@ use async_graphql::Subscription;
 use async_graphql::futures_util::Stream;
 use async_graphql::futures_util::stream;
 use http::StatusCode;
+use tako::Backend;
 use tako::Method;
+use tako::Server;
 use tako::extractors::FromRequest;
 use tako::extractors::state::State;
 use tako::graphql::GraphQLProtocol;
@@ -18,10 +20,10 @@ use tako::graphql::GraphQLResponse;
 use tako::graphql::GraphQLWebSocket;
 use tako::responder::Responder;
 use tako::router::Router;
+use tako::server::Http1;
 use tako::types::Request as TakoRequest;
 use tako::types::Response as TakoResponse;
 use tako::ws::WebSocketUpgrade;
-use tokio::net::TcpListener;
 
 struct QueryRoot;
 
@@ -69,10 +71,7 @@ async fn ws_generic(State(schema): State<AppSchema>, mut req: TakoRequest) -> Ta
   .into_response()
 }
 
-#[tokio::main]
-async fn main() -> Result<()> {
-  let listener = TcpListener::bind("127.0.0.1:8081").await?;
-
+fn main() -> Result<()> {
   let schema = Schema::build(QueryRoot, EmptyMutation, SubscriptionRoot).finish();
 
   let mut router = Router::new();
@@ -83,11 +82,9 @@ async fn main() -> Result<()> {
   println!("GraphQL (HTTP): POST http://127.0.0.1:8081/graphql");
   println!("Generic WS: ws://127.0.0.1:8081/ws-generic");
 
-  tako::Server::builder()
-    .build()
-    .spawn_http(listener, router)
-    .result()
-    .await
-    .expect("HTTP server failed");
+  Server::builder()
+    .thread_per_core(Backend::Tokio)
+    .listen(Http1, "127.0.0.1:8081")
+    .serve(router)?;
   Ok(())
 }

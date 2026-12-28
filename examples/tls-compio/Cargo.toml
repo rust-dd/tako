@@ -5,7 +5,6 @@ edition = "2024"
 
 [dependencies]
 anyhow = { workspace = true }
-compio = { workspace = true }
 http = { workspace = true }
 tako-rs = { workspace = true }
 
@@ -14,6 +13,5 @@ tako-rs = { workspace = true }
 
 [workspace.dependencies]
 anyhow = "1.0.98"
-compio = { version = "0.19.2", features = ["macros", "net"] }
 http = "1"
-tako-rs = { path = "../../tako-rs", features = ["compio-tls"] }
+tako-rs = { path = "../../tako-rs", features = ["compio", "tls"] }

@@ -7,9 +7,12 @@ use bytes::Buf;
 use bytes::Bytes;
 use tako_rs_core::router::Router;
 use tako_rs_core::types::Request;
-use tako_rs_server::Server;
+use tako_rs_server::H3;
 use tako_rs_server::ServerConfig;
 use tako_rs_server::TlsCert;
+
+#[path = "support/server.rs"]
+mod server;
 
 #[tokio::test]
 async fn h3_streams_data_and_trailers_and_cancels_pending_requests() {
@@ -42,15 +45,17 @@ async fn exercise_h3() {
       "done"
     }
   });
-  let handle = Server::builder()
-    .tls(TlsCert::der(vec![certificate.clone()], key.into()))
+  let handle = server::builder()
     .config(ServerConfig {
       drain_timeout: Duration::from_millis(100),
       h3_goaway_grace: Duration::from_millis(20),
       ..ServerConfig::default()
     })
-    .build()
-    .try_spawn_h3("127.0.0.1:0", router)
+    .listen(
+      H3(TlsCert::der(vec![certificate.clone()], key.into())),
+      "127.0.0.1:0",
+    )
+    .start(router)
     .unwrap();
   let mut roots = rustls::RootCertStore::empty();
   roots.add(certificate).unwrap();

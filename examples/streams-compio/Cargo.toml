@@ -6,7 +6,6 @@ edition = "2024"
 [dependencies]
 anyhow = { workspace = true }
 bytes = { workspace = true }
-compio = { workspace = true }
 futures-util = { workspace = true }
 http = { workspace = true }
 http-body = { workspace = true }
@@ -18,7 +17,6 @@ tako-rs = { workspace = true }
 [workspace.dependencies]
 anyhow = "1.0.98"
 bytes = "1"
-compio = { version = "0.19.2", features = ["macros", "net"] }
 futures-util = "0.3"
 http = "1"
 http-body = "1"

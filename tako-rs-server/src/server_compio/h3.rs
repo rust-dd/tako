@@ -9,7 +9,6 @@ use std::time::Duration;
 use compio::quic::Connection;
 use compio::quic::Endpoint;
 use compio::quic::EndpointConfig;
-use compio::quic::crypto::rustls::QuicServerConfig;
 use futures_util::FutureExt;
 use futures_util::StreamExt;
 use futures_util::future::Either;
@@ -21,38 +20,17 @@ use tako_rs_core::types::BoxError;
 use tokio_util::sync::CancellationToken;
 
 use crate::ServerConfig;
-use crate::h3_common::config::transport_config_from;
 use crate::h3_common::endpoint::BoundEndpoint;
 use crate::h3_common::endpoint::ConnectionConfig;
 use crate::h3_common::sessions::Accepted;
 use crate::h3_common::sessions::Sessions;
 
-/// Binds a QUIC endpoint for HTTP/3 on `addr`; must run inside the compio runtime that drives it.
-pub(crate) fn bind_endpoint(
-  addr: &str,
-  tls_config: &rustls::ServerConfig,
-  config: &ServerConfig,
-  #[cfg(feature = "http3-qlog")] qlog_dir: Option<&std::path::Path>,
+/// A QUIC endpoint for HTTP/3 on `socket`; must run inside the compio runtime that drives it.
+pub(crate) fn endpoint_on(
+  socket: std::net::UdpSocket,
+  connections: Arc<ConnectionConfig>,
 ) -> Result<BoundEndpoint<Endpoint>, BoxError> {
-  config.validate()?;
-
-  // Early data requires replay protection, which this server does not provide.
-  let mut tls = tls_config.clone();
-  tls.max_early_data_size = 0;
-
-  let mut server_config =
-    compio::quic::ServerConfig::with_crypto(Arc::new(QuicServerConfig::try_from(tls)?));
-  server_config.transport_config(Arc::new(transport_config_from(config)));
-
-  let connections = ConnectionConfig::new(
-    server_config,
-    #[cfg(feature = "http3-qlog")]
-    qlog_dir,
-    #[cfg(feature = "http3-qlog")]
-    config,
-  )?;
-  let socket_addr = addr.parse::<SocketAddr>()?;
-  let socket = compio::net::UdpSocket::from_std(std::net::UdpSocket::bind(socket_addr)?)?;
+  let socket = compio::net::UdpSocket::from_std(socket)?;
   let endpoint = Endpoint::new(
     socket,
     EndpointConfig::default(),
@@ -67,7 +45,7 @@ pub(crate) fn bind_endpoint(
 
 pub(crate) async fn run_endpoint(
   bound: BoundEndpoint<Endpoint>,
-  router: Router,
+  router: Arc<Router>,
   signal: impl Future<Output = ()>,
   config: ServerConfig,
 ) -> Result<(), BoxError> {
@@ -80,7 +58,6 @@ pub(crate) async fn run_endpoint(
   #[cfg(feature = "tako-tracing")]
   tako_rs_core::tracing::init_tracing();
 
-  let router = Arc::new(router);
   #[cfg(feature = "plugins")]
   router.setup_plugins_once()?;
 
@@ -89,7 +66,7 @@ pub(crate) async fn run_endpoint(
   #[cfg(feature = "signals")]
   signal_tx::emit_server_started(&addr_str, "quic", true).await;
 
-  tracing::info!("Tako HTTP/3 listening on {}", addr_str);
+  tracing::debug!("Tako HTTP/3 listening on {}", addr_str);
 
   let mut connections = FuturesUnordered::new();
   let drain_timeout = config.drain_timeout;
@@ -162,7 +139,7 @@ pub(crate) async fn run_endpoint(
         while connections.next().now_or_never().flatten().is_some() {}
       }
       Either::Right(_) => {
-        tracing::info!("Shutdown signal received, sending HTTP/3 GOAWAY...");
+        tracing::debug!("Shutdown signal received, sending HTTP/3 GOAWAY...");
         break;
       }
     }
@@ -190,7 +167,7 @@ pub(crate) async fn run_endpoint(
   let _ = compio::time::timeout_at(deadline, endpoint.shutdown()).await;
   #[cfg(feature = "http3-qlog")]
   let _ = compio::time::timeout_at(deadline, connection_config.finish()).await;
-  tracing::info!("HTTP/3 server shut down gracefully");
+  tracing::debug!("HTTP/3 server shut down gracefully");
   #[cfg(feature = "signals")]
   signal_tx::emit_server_stopped(&addr_str, "quic", true).await;
   Ok(())

@@ -49,11 +49,8 @@ pub use tako_rs_core::router_state;
 pub use tako_rs_core::signals;
 pub use tako_rs_core::state;
 pub use tako_rs_core::time;
-#[cfg(any(feature = "tls", feature = "http3", feature = "compio-tls"))]
-#[cfg_attr(
-  docsrs,
-  doc(cfg(any(feature = "tls", feature = "http3", feature = "compio-tls")))
-)]
+#[cfg(any(feature = "tls", feature = "http3"))]
+#[cfg_attr(docsrs, doc(cfg(any(feature = "tls", feature = "http3"))))]
 pub use tako_rs_core::tls;
 #[cfg(feature = "tako-tracing")]
 #[cfg_attr(docsrs, doc(cfg(feature = "tako-tracing")))]
@@ -64,46 +61,78 @@ pub use tako_rs_core::upgrade;
 #[cfg_attr(docsrs, doc(cfg(feature = "ws")))]
 pub use tako_rs_core::ws;
 pub use tako_rs_server::AcceptBackoff;
-#[cfg(any(feature = "tls", feature = "http3", feature = "compio-tls"))]
+pub use tako_rs_server::Backend;
+#[cfg(feature = "tls")]
 pub use tako_rs_server::ClientAuth;
-#[cfg(feature = "compio")]
-pub use tako_rs_server::CompioServer;
-#[cfg(feature = "compio")]
-pub use tako_rs_server::CompioServerBuilder;
 pub use tako_rs_server::H3Congestion;
-#[cfg(any(feature = "tls", feature = "http3", feature = "compio-tls"))]
+#[cfg(feature = "tls")]
 pub use tako_rs_server::ReloadableResolver;
-#[cfg(not(feature = "compio"))]
 pub use tako_rs_server::Server;
-#[cfg(not(feature = "compio"))]
-pub use tako_rs_server::ServerBuilder;
 pub use tako_rs_server::ServerConfig;
 pub use tako_rs_server::ServerConfigError;
 pub use tako_rs_server::ServerError;
 pub use tako_rs_server::ServerHandle;
 pub use tako_rs_server::TlsCert;
 pub use tako_rs_server::bind_with_port_fallback;
-#[cfg(any(feature = "tls", feature = "http3", feature = "compio-tls"))]
+#[cfg(feature = "tls")]
 pub use tako_rs_server::build_rustls_server_config;
 #[cfg(feature = "proxy-protocol")]
 pub use tako_rs_server::proxy_protocol;
-#[cfg(all(feature = "http3", not(feature = "compio")))]
-#[cfg_attr(docsrs, doc(cfg(feature = "http3")))]
-pub use tako_rs_server::server_h3;
-pub use tako_rs_server::server_tcp;
-#[cfg(all(not(feature = "compio"), feature = "tls"))]
-#[cfg_attr(docsrs, doc(cfg(feature = "tls")))]
-pub use tako_rs_server::server_tls;
-#[cfg(feature = "compio-tls")]
-#[cfg_attr(docsrs, doc(cfg(feature = "compio-tls")))]
-pub use tako_rs_server::server_tls_compio;
-#[cfg(feature = "udp")]
-pub use tako_rs_server::server_udp;
-#[cfg(unix)]
-pub use tako_rs_server::server_unix;
 pub use tako_rs_server::shutdown_signal;
 #[cfg(feature = "socket-activation")]
 pub use tako_rs_server::socket_activation;
+
+/// The server builder: worker models, runtimes, listener protocols and addresses.
+pub mod server {
+  pub use tako_rs_server::AcceptBackoff;
+  pub use tako_rs_server::Backend;
+  #[cfg(feature = "compio")]
+  pub use tako_rs_server::Compio;
+  #[cfg(not(feature = "compio"))]
+  pub use tako_rs_server::CurrentRuntime;
+  #[cfg(feature = "http2")]
+  pub use tako_rs_server::H2c;
+  #[cfg(feature = "http3")]
+  pub use tako_rs_server::H3;
+  pub use tako_rs_server::H3Congestion;
+  pub use tako_rs_server::Http;
+  pub use tako_rs_server::Http1;
+  pub use tako_rs_server::IntoAddress;
+  pub use tako_rs_server::Listen;
+  pub use tako_rs_server::Mode;
+  #[cfg(not(feature = "compio"))]
+  pub use tako_rs_server::MultiThreaded;
+  #[cfg(feature = "proxy-protocol")]
+  pub use tako_rs_server::Proxy;
+  #[cfg(unix)]
+  pub use tako_rs_server::RawUnix;
+  pub use tako_rs_server::Runtime;
+  pub use tako_rs_server::Server;
+  pub use tako_rs_server::ServerBuilder;
+  pub use tako_rs_server::ServerConfig;
+  pub use tako_rs_server::ServerError;
+  pub use tako_rs_server::ServerHandle;
+  pub use tako_rs_server::Tcp;
+  pub use tako_rs_server::ThreadPerCore;
+  #[cfg(feature = "tls")]
+  pub use tako_rs_server::Tls;
+  pub use tako_rs_server::TlsCert;
+  #[cfg(not(feature = "compio"))]
+  pub use tako_rs_server::Tokio;
+  #[cfg(feature = "udp")]
+  pub use tako_rs_server::Udp;
+  #[cfg(unix)]
+  pub use tako_rs_server::Unix;
+  #[cfg(unix)]
+  pub use tako_rs_server::UnixPeerAddr;
+  pub use tako_rs_server::Unset;
+  #[cfg(all(target_os = "linux", feature = "vsock"))]
+  pub use tako_rs_server::Vsock;
+  pub use tako_rs_server::WorkStealing;
+  pub use tako_rs_server::WorkerError;
+  pub use tako_rs_server::WorkerErrorKind;
+  pub use tako_rs_server::WorkerState;
+}
 #[cfg(feature = "file-stream")]
 #[cfg_attr(docsrs, doc(cfg(feature = "file-stream")))]
 pub use tako_rs_streams::file_stream;
@@ -207,7 +236,7 @@ pub mod middleware {
   pub use tako_rs_plugins::middleware::security_headers;
   pub use tako_rs_plugins::middleware::session;
   pub use tako_rs_plugins::middleware::tenant;
-  #[cfg(not(any(feature = "compio", feature = "compio-tls")))]
+  #[cfg(not(feature = "compio"))]
   pub use tako_rs_plugins::middleware::timeout;
   pub use tako_rs_plugins::middleware::traceparent;
   pub use tako_rs_plugins::middleware::upload_progress;
@@ -234,28 +263,6 @@ pub mod plugins {
   pub use tako_rs_plugins::plugins::rate_limiter;
 }
 
-pub use tako_rs_server::per_thread::PerThreadConfig;
-pub use tako_rs_server::per_thread::PerThreadError;
-pub use tako_rs_server::per_thread::PerThreadErrorKind;
-pub use tako_rs_server::per_thread::PerThreadHandle;
-pub use tako_rs_server::per_thread::PerThreadReadiness;
-pub use tako_rs_server::per_thread::PerThreadShutdown;
-pub use tako_rs_server::per_thread::PerThreadWorkerState;
-pub use tako_rs_server::per_thread::serve_per_thread;
-#[cfg(feature = "http2")]
-#[cfg_attr(docsrs, doc(cfg(feature = "http2")))]
-pub use tako_rs_server::per_thread::serve_per_thread_h2c;
-#[cfg(feature = "tls")]
-#[cfg_attr(docsrs, doc(cfg(feature = "tls")))]
-pub use tako_rs_server::per_thread::serve_per_thread_tls;
-pub use tako_rs_server::per_thread::spawn_per_thread;
-#[cfg(feature = "http2")]
-#[cfg_attr(docsrs, doc(cfg(feature = "http2")))]
-pub use tako_rs_server::per_thread::spawn_per_thread_h2c_supervised;
-pub use tako_rs_server::per_thread::spawn_per_thread_supervised;
-#[cfg(feature = "tls")]
-#[cfg_attr(docsrs, doc(cfg(feature = "tls")))]
-pub use tako_rs_server::per_thread::spawn_per_thread_tls_supervised;
 #[cfg(feature = "jemalloc")]
 #[cfg_attr(docsrs, doc(cfg(feature = "jemalloc")))]
 pub use tikv_jemallocator::Jemalloc;

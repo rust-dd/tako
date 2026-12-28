@@ -28,8 +28,6 @@ use tokio::io::AsyncWrite;
 
 use super::Graceful;
 use super::ShutdownSignal;
-use super::connection_router;
-use super::respond;
 use super::wire::Idle;
 use super::wire::POLL_BUDGET;
 use super::wire::PollDate;
@@ -39,14 +37,12 @@ use super::wire::Writer;
 use super::wire::poll_read;
 use crate::body::BodySender;
 use crate::body::TakoBody;
-use crate::conn_info::ConnInfo;
-use crate::router::Router;
 use crate::types::Request;
 use crate::types::Response;
 
 mod request;
 
-/// Limits for [`serve_h2`].
+/// HTTP/2 limits of [`super::serve_connection`].
 #[derive(Debug, Clone, Copy)]
 pub struct H2Options {
   pub engine: Config,
@@ -70,46 +66,19 @@ impl Default for H2Options {
   }
 }
 
-/// Serves one HTTP/2 connection on tako's engine until it closes or `stopping` drains it.
-///
-/// # Errors
-///
-/// The socket's I/O error, if reading or writing failed.
-pub async fn serve_h2<S>(
+/// Serves one HTTP/2 connection on tako's engine with `start` answering each request.
+pub(super) async fn serve<S, M, F>(
   io: S,
-  router: &Arc<Router>,
-  info: ConnInfo,
   options: H2Options,
   stopping: Arc<ShutdownSignal>,
+  start: M,
 ) -> io::Result<()>
 where
   S: AsyncRead + AsyncWrite + Unpin,
+  M: FnMut(Request) -> F + Unpin,
+  F: Future<Output = Response>,
 {
-  serve_h2_with(io, router, info, options, stopping, tokio::time::sleep).await
-}
-
-/// [`serve_h2`] on another runtime: `sleep` is its timer, used between keep-alive PINGs.
-///
-/// # Errors
-///
-/// The socket's I/O error, if reading or writing failed.
-pub async fn serve_h2_with<S, T, Z>(
-  io: S,
-  router: &Arc<Router>,
-  info: ConnInfo,
-  options: H2Options,
-  stopping: Arc<ShutdownSignal>,
-  sleep: T,
-) -> io::Result<()>
-where
-  S: AsyncRead + AsyncWrite + Unpin,
-  T: Fn(Duration) -> Z + Unpin,
-  Z: Future<Output = ()>,
-{
-  let router = connection_router(router);
-  let driver = Driver::new(io, options, sleep, move |req| {
-    respond(Arc::clone(&router), req, &info)
-  });
+  let driver = Driver::new(io, options, start);
   Graceful::new(driver, Driver::graceful_shutdown, stopping).await
 }
 
@@ -132,7 +101,7 @@ impl<F: Future> Future for Tagged<F> {
   }
 }
 
-struct Driver<S, M, F, T, Z> {
+struct Driver<S, M, F> {
   io: S,
   engine: Connection,
   start: M,
@@ -150,20 +119,17 @@ struct Driver<S, M, F, T, Z> {
   closing: bool,
   date: PollDate,
   stream_buffer: usize,
-  sleep: T,
-  keep_alive: Option<Tick<Z>>,
-  idle: Option<Idle<Z>>,
+  keep_alive: Option<Tick>,
+  idle: Option<Idle>,
 }
 
-impl<S, M, F, T, Z> Driver<S, M, F, T, Z>
+impl<S, M, F> Driver<S, M, F>
 where
   S: AsyncRead + AsyncWrite + Unpin,
   M: FnMut(Request) -> F + Unpin,
   F: Future<Output = Response>,
-  T: Fn(Duration) -> Z + Unpin,
-  Z: Future<Output = ()>,
 {
-  fn new(io: S, options: H2Options, sleep: T, start: M) -> Self {
+  fn new(io: S, options: H2Options, start: M) -> Self {
     Self {
       io,
       engine: Connection::new(options.engine),
@@ -180,17 +146,14 @@ where
       closing: false,
       date: PollDate::default(),
       stream_buffer: options.stream_buffer,
-      keep_alive: options.keep_alive.map(|period| Tick::new(period, &sleep)),
-      idle: options
-        .idle_timeout
-        .map(|timeout| Idle::new(timeout, &sleep)),
-      sleep,
+      keep_alive: options.keep_alive.map(Tick::new),
+      idle: options.idle_timeout.map(Idle::new),
     }
   }
 
   fn poll_timers(&mut self, cx: &mut Context<'_>) {
     if let Some(tick) = &mut self.keep_alive {
-      while tick.fired(cx, &self.sleep) {
+      while tick.fired(cx) {
         if self.engine.ping_outstanding() {
           self.closing = true;
           return;
@@ -200,7 +163,7 @@ where
     }
     let active = self.engine.active_streams() > 0 || !self.handlers.is_empty();
     if let Some(idle) = &mut self.idle
-      && idle.expired(cx, &self.sleep, active)
+      && idle.expired(cx, active)
     {
       self.engine.shutdown();
       self.closing = true;
@@ -434,13 +397,11 @@ where
   }
 }
 
-impl<S, M, F, T, Z> Future for Driver<S, M, F, T, Z>
+impl<S, M, F> Future for Driver<S, M, F>
 where
   S: AsyncRead + AsyncWrite + Unpin,
   M: FnMut(Request) -> F + Unpin,
   F: Future<Output = Response>,
-  T: Fn(Duration) -> Z + Unpin,
-  Z: Future<Output = ()>,
 {
   type Output = io::Result<()>;
 

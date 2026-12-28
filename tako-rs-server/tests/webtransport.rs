@@ -19,6 +19,9 @@ use tako_rs_server::webtransport::WebTransportSession;
 use tokio::io::AsyncReadExt;
 use tokio::io::AsyncWriteExt;
 
+#[path = "support/server.rs"]
+mod server;
+
 fn identity() -> (CertificateDer<'static>, TlsCert) {
   let identity =
     rcgen::generate_simple_self_signed(vec!["localhost".into(), "127.0.0.1".into()]).unwrap();
@@ -177,15 +180,13 @@ async fn exercise(
   }
 }
 
-#[cfg(not(feature = "compio"))]
 #[tokio::test]
-async fn wtransport_client_uses_streams_and_datagrams_on_tokio() {
+async fn wtransport_client_uses_streams_and_datagrams() {
   let (certificate, tls) = identity();
   let (closes, closed) = tokio::sync::mpsc::unbounded_channel();
-  let handle = tako_rs_server::Server::builder()
-    .tls(tls)
-    .build()
-    .try_spawn_h3("127.0.0.1:0", router(closes))
+  let handle = server::builder()
+    .listen(tako_rs_server::H3(tls), "127.0.0.1:0")
+    .start(router(closes))
     .unwrap();
   let address = handle.local_addr().unwrap();
   tokio::time::timeout(
@@ -195,38 +196,4 @@ async fn wtransport_client_uses_streams_and_datagrams_on_tokio() {
   .await
   .expect("WebTransport client timed out");
   handle.shutdown(Duration::from_secs(1)).await;
-}
-
-#[cfg(feature = "compio")]
-#[test]
-fn wtransport_client_uses_streams_and_datagrams_on_compio() {
-  compio::runtime::Runtime::new().unwrap().block_on(async {
-    let (certificate, tls) = identity();
-    let (closes, closed) = tokio::sync::mpsc::unbounded_channel();
-    let handle = tako_rs_server::CompioServer::builder()
-      .tls(tls)
-      .build()
-      .try_spawn_h3("127.0.0.1:0", router(closes))
-      .unwrap();
-    let address = handle.local_addr().unwrap();
-    let (done, finished) = tokio::sync::oneshot::channel();
-    let client = std::thread::spawn(move || {
-      let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap();
-      runtime.block_on(exercise(address, certificate, closed));
-      let _ = done.send(());
-    });
-    if compio::time::timeout(Duration::from_secs(20), finished)
-      .await
-      .is_err()
-    {
-      panic!("WebTransport client timed out");
-    }
-    if let Err(panic) = client.join() {
-      std::panic::resume_unwind(panic);
-    }
-    handle.shutdown(Duration::from_secs(1)).await;
-  });
 }
