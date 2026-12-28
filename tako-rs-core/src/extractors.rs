@@ -136,6 +136,13 @@ impl Entries {
 ///     }
 /// }
 /// ```
+#[diagnostic::on_unimplemented(
+  message = "`{Self}` is not an extractor",
+  label = "not an extractor",
+  note = "the last argument of a handler implements `FromRequest`",
+  note = "a type with `FromRequestParts` also needs `impl FromRequestViaParts` to be the last one",
+  note = "a value of the path, such as an id, comes from `Path`"
+)]
 pub trait FromRequest<'a>: Sized {
   /// Sent as the response, instead of calling the handler, when extraction fails.
   type Error: crate::responder::Responder;
@@ -177,6 +184,13 @@ pub trait FromRequest<'a>: Sized {
 ///     format!("Request method: {}", method.0)
 /// }
 /// ```
+#[diagnostic::on_unimplemented(
+  message = "`{Self}` does not extract from the head of a request",
+  label = "not a `FromRequestParts` extractor",
+  note = "every argument of a handler but the last implements `FromRequestParts`",
+  note = "an extractor that reads the body, such as `Json`, must be the last argument",
+  note = "a value of the path, such as an id, comes from `Path`"
+)]
 pub trait FromRequestParts<'a>: Sized {
   /// Sent as the response, instead of calling the handler, when extraction fails.
   type Error: crate::responder::Responder;

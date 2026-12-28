@@ -35,6 +35,7 @@ places where the two differ.
 | `with_graceful_shutdown` | Built into `serve`; `ServerHandle` for manual control |
 | `WebSocketUpgrade` | `WebSocketUpgrade::new(req, handler)` |
 | `sse::Sse`, `Event` | `Sse::new`, `SseEvent` |
+| `#[debug_handler]` | `#[tako::handler]`; the route macros include it |
 | `ServiceExt::oneshot` | `TestClient::new(router).get("/").send()` |
 
 ## Dependencies
@@ -310,7 +311,6 @@ See [Testing](/docs/v3/testing).
 ## No direct equivalent
 
 - **Tower compatibility.** Tako has its own middleware and plugin traits.
-- **`#[debug_handler]`.** Handler errors surface as ordinary trait-bound errors.
 - **Typed router state.** State lives in a per-router, type-keyed store instead
   of `Router<S>`.
 
