@@ -6,6 +6,7 @@ use http::HeaderValue;
 use http::header::ACCEPT_RANGES;
 use http::header::CONTENT_ENCODING;
 use http::header::CONTENT_LENGTH;
+use http::header::ETAG;
 use http::header::VARY;
 use http_body::Body;
 use http_body::Frame;
@@ -227,6 +228,12 @@ fn encoded(resp: &mut Response, body: TakoBody, enc: Encoding) {
   headers.insert(CONTENT_ENCODING, HeaderValue::from_static(enc.as_str()));
   headers.remove(CONTENT_LENGTH);
   headers.remove(ACCEPT_RANGES);
+  // A strong tag names the bytes, which are not those of the other codings.
+  if let Some(tag) = headers.get_mut(ETAG)
+    && tag.as_bytes().starts_with(b"\"")
+  {
+    *tag = HeaderValue::from_bytes(&[b"W/", tag.as_bytes()].concat()).expect("was valid before");
+  }
 }
 
 /// Gives the response back the `body` it had, as compressing that failed.

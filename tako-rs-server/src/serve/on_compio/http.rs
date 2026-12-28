@@ -20,6 +20,7 @@ use super::socket::Socket;
 use crate::ServerConfig;
 use crate::serve::Peer;
 use crate::serve::Protocol;
+use crate::serve::ResetOnDrop;
 use crate::serve::RouterHandle;
 use crate::serve::Service;
 use crate::serve::Settings;
@@ -182,7 +183,7 @@ impl<M: Mode> HttpServing<M> {
   /// Serves cleartext HTTP on a connection already adapted to Tokio's I/O traits.
   async fn served<S>(&self, io: S, wire: Wire, peer: Peer) -> io::Result<()>
   where
-    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + ResetOnDrop + Unpin + Send + 'static,
   {
     #[cfg(feature = "signals")]
     let addr = peer.signal_addr();
