@@ -69,3 +69,4 @@ pub(crate) use mode::Responding;
 pub use mode::Shared;
 pub use mounting::TAKO_ROUTES;
 pub use observe::Completed;
+pub use observe::Outcome;

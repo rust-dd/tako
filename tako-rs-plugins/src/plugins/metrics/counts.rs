@@ -15,11 +15,13 @@ pub(super) struct Counts<V: Send>(ThreadLocal<Mutex<Thread<V>>>);
 pub(super) struct Thread<V> {
   routes: HashMap<Box<str>, Vec<Series<V>>, BuildHasher>,
   unmatched: Vec<Series<V>>,
+  /// Starts less ends; a request may end on another thread, so only the sum of all means much.
+  active: i64,
 }
 
 pub(super) struct Series<V> {
   pub(super) method: Box<str>,
-  pub(super) status: StatusCode,
+  pub(super) status: Option<StatusCode>,
   pub(super) value: V,
 }
 
@@ -30,6 +32,15 @@ impl<V: Send> Default for Counts<V> {
 }
 
 impl<V: Send> Counts<V> {
+  pub(super) fn start(&self) {
+    self.0.get_or_default().lock().active += 1;
+  }
+
+  /// The requests in progress.
+  pub(super) fn active(&self) -> i64 {
+    self.0.iter().map(|thread| thread.lock().active).sum()
+  }
+
   /// `new` makes the first value of a series.
   pub(super) fn record(
     &self,
@@ -39,7 +50,8 @@ impl<V: Send> Counts<V> {
   ) {
     let mut thread = self.0.get_or_default().lock();
     let method = method_label(request);
-    thread.update(request.route, method, request.status, new, update);
+    thread.active -= 1;
+    thread.update(request.route, method, request.outcome.status(), new, update);
   }
 
   pub(super) fn for_each_thread(&self, mut f: impl FnMut(&mut Thread<V>)) {
@@ -54,6 +66,7 @@ impl<V> Default for Thread<V> {
     Self {
       routes: HashMap::default(),
       unmatched: Vec::new(),
+      active: 0,
     }
   }
 }
@@ -63,7 +76,7 @@ impl<V> Thread<V> {
     &mut self,
     route: Option<&str>,
     method: &str,
-    status: StatusCode,
+    status: Option<StatusCode>,
     new: impl FnOnce() -> V,
     update: impl FnOnce(&mut V),
   ) {

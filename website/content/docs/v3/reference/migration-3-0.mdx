@@ -64,6 +64,7 @@ guides first, up to [2.6](/docs/v2/reference/migration-2-6), then the
 | `MetricsBackend` | `on_request_completed` and `on_route_request_completed` take a `Signal` | one `on_request_completed`, which takes a `Completed` |
 | `Signal::metadata` | `HashMap` | `Arc<HashMap>`, shared by the signal's clones; `Signal::meta` adds to it |
 | Timed-out requests in the metrics | missing | counted, with the status of the timeout answer |
+| Requests that panic or are dropped, in the metrics | missing | counted, with the status `500` or `aborted` |
 | Timeouts | counted from the start of the request | counted from its first wait |
 | Socket activation | `ListenFds` returns Tokio sockets | `ListenFds` returns std sockets for `listen` |
 | Input that arrives after the server closed a WebSocket | the connection is reset | dropped until the client closes, for up to 5 seconds |
@@ -723,9 +724,16 @@ much longer before it is cut off. A handler that never waits got no timeout in
 ## Metrics
 
 The bundled Prometheus and OpenTelemetry backends keep their metric names and
-labels, but timed-out requests now count. They were missing from every request
-metric in 2.8 and appear with the status of the timeout answer, 504 by default,
-so error rates and latencies on dashboards can rise without a change in traffic.
+labels, but three kinds of requests that were missing from every request metric
+in 2.8 now count:
+
+- timed-out requests, with the status of the timeout answer, 504 by default;
+- requests whose handler or middleware panicked, with the status `500`;
+- requests dropped before their answer was ready, with the status `aborted`.
+
+Error rates and latencies on dashboards can therefore rise without a change in
+traffic. `tako_http_requests_in_progress` is new, and the OpenTelemetry backend
+now has `tako_http_request_duration_seconds` too.
 
 A custom `MetricsBackend` changes: one `on_request_completed` replaces the two
 request methods and takes a `Completed` instead of a `Signal`.
@@ -735,11 +743,13 @@ use tako::router::Completed;
 
 fn on_request_completed(&self, request: &Completed<'_>) {
   let route = request.route.unwrap_or("unmatched");
-  self.requests.add(1, request.method, route, request.status, request.elapsed);
+  let status = request.outcome.status();
+  self.requests.add(1, request.method, route, status, request.elapsed);
 }
 ```
 
-`route` is `None` where `on_route_request_completed` was not called. The path is
+`status` is `None` for a dropped request, and `route` is `None` where
+`on_route_request_completed` was not called. The path is
 not included; a listener of `request.completed` still gets it.
 
 ## Sessions

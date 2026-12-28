@@ -19,9 +19,23 @@ broader story.
 
 The metrics plugin counts requests with
 [`Router::observe`](/docs/v3/signals#observing-requests-without-signals) and
-connections with Tako's signals. A timed-out request counts with the status of
-its timeout answer, 504 by default. A request whose handler panics, or whose
-client leaves before the answer is ready, is not counted.
+connections with Tako's signals.
+
+| Metric | Type | Labels |
+|---|---|---|
+| `tako_http_requests_total` | counter | `method`, `route`, `status` |
+| `tako_route_requests_total` | counter | the same, without requests no route matched |
+| `tako_http_request_duration_seconds` | histogram | `method`, `route`, `status` |
+| `tako_http_requests_in_progress` | gauge | none |
+| `tako_connections_opened_total` | counter | `transport` |
+| `tako_connections_closed_total` | counter | `transport` |
+
+A request counts when the router is done with it. The duration ends when the
+answer is ready, not when its body is sent. A timed-out request has the status of
+its timeout answer, 504 by default, and one whose handler panicked has the 500
+that the server sends. A request that was dropped before its answer was ready, for
+example because the client reset the connection, has the status `aborted`. The
+request that scrapes the metrics is itself in progress.
 
 Requests are labelled with method, route template and status. A request no route
 matched has the route `unmatched`, and its method is `_OTHER` unless it is a
@@ -73,7 +87,11 @@ let meter_provider = OtelMetricsConfig::default()
 meter_provider.shutdown()?;
 ```
 
-`with_meter_name(name)` sets the meter name (default `"tako"`).
+`with_meter_name(name)` sets the meter name (default `"tako"`), and
+`with_buckets(vec)` overrides the latency histogram bucket schedule. Each thread
+hands its latencies to the SDK in batches, and the rest just before an export.
+The SDK looks up the labels of every latency, so a request costs more here than
+with the Prometheus backend, which counts them in its own buckets.
 
 <RustExample path="examples/metrics-opentelemetry/src/main.rs" />
 
@@ -81,7 +99,8 @@ meter_provider.shutdown()?;
 
 `MetricsPlugin::new(backend)` takes any `MetricsBackend`:
 `on_request_completed` gets a `Completed` with the method, the route template
-(`None` when no route matched), the status and the duration, and
+(`None` when no route matched), the outcome and the duration,
+`on_request_started` gets the method and the route, and
 `on_connection_opened` and `on_connection_closed` get the connection's signal.
 The methods run on the request's worker or the signal bus, so they must not
 block.

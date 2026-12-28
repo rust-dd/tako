@@ -1,61 +1,108 @@
 use anyhow::Result;
 use tako_rs_core::router::Router;
 
+use crate::plugins::metrics::DEFAULT_LATENCY_BUCKETS_SEC;
 use crate::plugins::metrics::MetricsPlugin;
 
 pub mod opentelemetry_backend {
   use std::mem;
   use std::sync::Arc;
 
+  use http::StatusCode;
   use opentelemetry::KeyValue;
   use opentelemetry::metrics::Counter;
+  use opentelemetry::metrics::Histogram;
   use opentelemetry::metrics::Meter;
+  use tako_rs_core::Method;
   use tako_rs_core::router::Completed;
   use tako_rs_core::signals::Signal;
 
   use super::super::counts::Counts;
+  use super::super::counts::Series;
+  use super::super::recorder::method_label;
   use super::super::recorder::route_label;
+  use super::super::recorder::status_label;
   use super::super::recorder::transport_label;
+  use crate::plugins::metrics::DEFAULT_LATENCY_BUCKETS_SEC;
   use crate::plugins::metrics::MetricsBackend;
 
-  /// Counters only: unlike the Prometheus backend it records no latency histogram.
+  /// How many latencies a thread keeps of a series before it hands them to the SDK, whose
+  /// histogram takes a lock that all threads share.
+  const BATCH: usize = 256;
+
   pub struct OtelMetricsBackend {
-    requests: Arc<Counts<u64>>,
+    requests: Arc<Counts<Latencies>>,
+    duration: Histogram<f64>,
     connections_opened_total: Counter<u64>,
     connections_closed_total: Counter<u64>,
   }
 
   impl OtelMetricsBackend {
+    /// Builds the backend with the default latency buckets.
     pub fn new(meter: Meter) -> Self {
-      let requests = Arc::new(Counts::default());
-      flush_on_export(&meter, Arc::clone(&requests));
+      Self::with_buckets(meter, DEFAULT_LATENCY_BUCKETS_SEC.to_vec())
+    }
+
+    /// Takes the upper bounds of the latency buckets in seconds, in ascending order.
+    pub fn with_buckets(meter: Meter, buckets: Vec<f64>) -> Self {
+      let duration = (meter.f64_histogram("tako_http_request_duration_seconds"))
+        .with_unit("s")
+        .with_boundaries(buckets)
+        .build();
+      let requests = Arc::new(Counts::<Latencies>::default());
+      flush_on_export(&meter, Arc::clone(&requests), duration.clone());
+      let active = Arc::clone(&requests);
+      meter
+        .i64_observable_gauge("tako_http_requests_in_progress")
+        .with_callback(move |gauge| gauge.observe(active.active(), &[]))
+        .build();
       let connections_opened_total = meter.u64_counter("tako_connections_opened_total").build();
       let connections_closed_total = meter.u64_counter("tako_connections_closed_total").build();
 
       Self {
         requests,
+        duration,
         connections_opened_total,
         connections_closed_total,
       }
     }
   }
 
-  /// Hands the SDK's counters what the threads counted, just before each export reads them.
-  fn flush_on_export(meter: &Meter, requests: Arc<Counts<u64>>) {
+  #[derive(Default)]
+  struct Latencies {
+    count: u64,
+    /// In seconds, and not yet in the histogram.
+    pending: Vec<f64>,
+  }
+
+  fn labels(route: Option<&str>, method: &str, status: Option<StatusCode>) -> [KeyValue; 3] {
+    [
+      KeyValue::new("method", method.to_owned()),
+      KeyValue::new("route", route_label(route).to_owned()),
+      KeyValue::new("status", status_label(status)),
+    ]
+  }
+
+  /// Hands the SDK's instruments what the threads counted, just before each export reads them.
+  fn flush_on_export(meter: &Meter, requests: Arc<Counts<Latencies>>, duration: Histogram<f64>) {
     let total = meter.u64_counter("tako_http_requests_total").build();
     let by_route = meter.u64_counter("tako_route_requests_total").build();
     let flush = move || {
       requests.for_each_thread(|thread| {
         for (route, series) in thread.iter_mut() {
-          let count = mem::take(&mut series.value);
+          let Series {
+            method,
+            status,
+            value,
+          } = series;
+          let count = mem::take(&mut value.count);
           if count == 0 {
             continue;
           }
-          let labels = [
-            KeyValue::new("method", series.method.to_string()),
-            KeyValue::new("route", route_label(route).to_owned()),
-            KeyValue::new("status", series.status.as_str().to_owned()),
-          ];
+          let labels = labels(route, method, *status);
+          for seconds in value.pending.drain(..) {
+            duration.record(seconds, &labels);
+          }
           total.add(count, &labels);
           if route.is_some() {
             by_route.add(count, &labels);
@@ -71,8 +118,22 @@ pub mod opentelemetry_backend {
   }
 
   impl MetricsBackend for OtelMetricsBackend {
+    fn on_request_started(&self, _method: &Method, _route: Option<&str>) {
+      self.requests.start();
+    }
+
     fn on_request_completed(&self, request: &Completed<'_>) {
-      self.requests.record(request, || 0, |count| *count += 1);
+      let status = request.outcome.status();
+      self.requests.record(request, Latencies::default, |series| {
+        series.count += 1;
+        series.pending.push(request.elapsed.as_secs_f64());
+        if series.pending.len() == BATCH {
+          let labels = labels(request.route, method_label(request), status);
+          for seconds in series.pending.drain(..) {
+            self.duration.record(seconds, &labels);
+          }
+        }
+      });
     }
 
     fn on_connection_opened(&self, signal: &Signal) {
@@ -95,6 +156,9 @@ pub struct OtelMetricsConfig {
   pub meter_name: &'static str,
   /// OTLP/HTTP metrics endpoint; default `http://localhost:4318/v1/metrics`.
   pub endpoint: String,
+  /// Latency histogram bucket boundaries (seconds). Defaults to
+  /// [`DEFAULT_LATENCY_BUCKETS_SEC`].
+  pub buckets: Vec<f64>,
 }
 
 impl Default for OtelMetricsConfig {
@@ -102,6 +166,7 @@ impl Default for OtelMetricsConfig {
     Self {
       meter_name: "tako",
       endpoint: "http://localhost:4318/v1/metrics".to_string(),
+      buckets: DEFAULT_LATENCY_BUCKETS_SEC.to_vec(),
     }
   }
 }
@@ -114,6 +179,11 @@ impl OtelMetricsConfig {
 
   pub fn with_meter_name(mut self, name: &'static str) -> Self {
     self.meter_name = name;
+    self
+  }
+
+  pub fn with_buckets(mut self, buckets: Vec<f64>) -> Self {
+    self.buckets = buckets;
     self
   }
 
@@ -139,7 +209,7 @@ impl OtelMetricsConfig {
     global::set_meter_provider(meter_provider.clone());
 
     let meter = global::meter(self.meter_name);
-    let backend = opentelemetry_backend::OtelMetricsBackend::new(meter);
+    let backend = opentelemetry_backend::OtelMetricsBackend::with_buckets(meter, self.buckets);
     let plugin = MetricsPlugin::new(backend);
 
     router.plugin(plugin);
