@@ -241,7 +241,10 @@ where
         }
         Event::Reset { stream_id, .. } => {
           self.handlers.cancel(stream_id);
-          self.uploads.remove(&stream_id);
+          // The connection window still holds what the body got; nothing reports it after this.
+          if let Some(sender) = self.uploads.remove(&stream_id) {
+            self.engine.release(stream_id, sender.take_outstanding());
+          }
           self.bodies.retain(|(id, _)| *id != stream_id);
         }
         Event::GoAway { .. } => {}
