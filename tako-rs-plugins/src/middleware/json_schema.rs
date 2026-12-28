@@ -11,7 +11,7 @@ use http_body_util::BodyExt;
 use jsonschema::Validator;
 use serde_json::Value;
 use tako_rs_core::body::TakoBody;
-use tako_rs_core::extractors::body::collect_up_to;
+use tako_rs_core::extractors::body::buffer_body;
 use tako_rs_core::middleware::Middleware;
 use tako_rs_core::middleware::Next;
 use tako_rs_core::responder::Responder;
@@ -101,7 +101,7 @@ impl<M: Mode> Middleware<M> for JsonSchema {
           if !is_json(req.headers().get(CONTENT_TYPE)) {
             return next.run(req).await;
           }
-          let collected = match collect_up_to(&mut req, Some(max_bytes)).await {
+          let collected = match buffer_body(&mut req, Some(max_bytes)).await {
             Ok(body) => body,
             Err(error) => return error.into_response(),
           };
@@ -114,7 +114,7 @@ impl<M: Mode> Middleware<M> for JsonSchema {
               if !errors.is_empty() {
                 return problem(StatusCode::BAD_REQUEST, &errors);
               }
-              *req.body_mut() = TakoBody::from(collected);
+              drop(collected);
               next.run(req).await
             }
             Err(e) => problem(StatusCode::BAD_REQUEST, &[e.to_string()]),
@@ -127,29 +127,26 @@ impl<M: Mode> Middleware<M> for JsonSchema {
           }
           let (parts, body) = resp.into_parts();
           let limited = http_body_util::Limited::new(body, max_bytes);
-          let collected = match limited.collect().await {
-            Ok(c) => c.to_bytes(),
-            Err(_) => {
-              // Partially consumed, so the original body cannot be replayed.
-              return http::Response::builder()
-                .status(StatusCode::INTERNAL_SERVER_ERROR)
-                .body(TakoBody::empty())
-                .expect("valid 500");
-            }
+          let Ok(collected) = limited.collect().await else {
+            // Partially consumed, so the original body cannot be replayed.
+            return StatusCode::INTERNAL_SERVER_ERROR.into_response();
           };
-          match serde_json::from_slice::<Value>(&collected) {
-            Ok(value) => {
-              let errors: Vec<String> = validator
-                .iter_errors(&value)
-                .map(|e| e.to_string())
-                .collect();
-              if !errors.is_empty() {
-                return problem(StatusCode::INTERNAL_SERVER_ERROR, &errors);
-              }
-              http::Response::from_parts(parts, TakoBody::from(collected))
+          let trailers = collected.trailers().cloned();
+          let bytes = collected.to_bytes();
+          if let Ok(value) = serde_json::from_slice::<Value>(&bytes) {
+            let errors = validator
+              .iter_errors(&value)
+              .map(|e| e.to_string())
+              .collect::<Vec<_>>();
+            if !errors.is_empty() {
+              return problem(StatusCode::INTERNAL_SERVER_ERROR, &errors);
             }
-            Err(_) => http::Response::from_parts(parts, TakoBody::from(collected)),
           }
+          let body = match trailers {
+            Some(trailers) => TakoBody::with_trailers(bytes, trailers),
+            None => TakoBody::from(bytes),
+          };
+          http::Response::from_parts(parts, body)
         }
       }
     }

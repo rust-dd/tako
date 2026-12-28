@@ -149,6 +149,29 @@ router.middleware(RequestId::new().into_middleware());
 shared `Router` only. Prefer `wrap`, which works on both modes and registers
 the middleware without the extra closure, and a hook without a future.
 
+## Reading the request body
+
+A body can be read once. `buffer_body` reads it whole and leaves it in the request, with
+its trailers, for the layers and the handler that come next:
+
+```rust
+use tako::extractors::body::buffer_body;
+use tako::responder::Responder;
+
+router.middleware(|mut req, next| async move {
+  let body = match buffer_body(&mut req, Some(64 * 1024)).await {
+    Ok(body) => body,
+    Err(rejection) => return rejection.into_response(),
+  };
+  tracing::debug!(bytes = body.len(), "request body");
+  next.run(req).await
+});
+```
+
+The second argument is the most it reads. A larger body gets `413`, and one that breaks off
+`400`. A handler that streams its uploads gets nothing from such a middleware until the
+whole body has arrived, so register it only on the routes that need it.
+
 ## Hooks
 
 A middleware owns the request and the rest of the chain, so the router boxes

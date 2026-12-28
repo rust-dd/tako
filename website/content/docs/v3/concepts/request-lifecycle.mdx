@@ -157,6 +157,32 @@ awaiting `next.run`, giving each a chance to modify the response (add headers,
 compress the body, record metrics) before it is written to the connection and
 sent to the client.
 
+## How long each part lives
+
+| Part | Ends |
+| --- | --- |
+| Values in the request's extensions | with the request, so before a handler runs that does not take the `Request` |
+| What a middleware holds across `next.run` | once the response is back |
+| The handler's future | once it has returned its response |
+| The response body | once it is sent, has failed or is dropped; [`on_end`](/docs/v3/streams#when-a-body-ends) tells which |
+| A WebSocket or another upgraded connection | when it closes, long after its handler and the middleware |
+
+A request can be cut short: the client leaves, a timeout passes or the handler
+panics. Then its future is dropped with everything in it. Code after the current
+`.await` does not run, but `Drop` does, so clean up in `Drop`, and give work that has
+to finish to a task of its own or to a [queue](/docs/v3/queue).
+
+A permit held across `next.run` is free before a streamed response is sent. To hold it
+for that long, let the body end it:
+
+```rust
+async fn limited(req: Request, next: Next) -> Response {
+  let permit = PERMITS.acquire().await;
+  let response = next.run(req).await;
+  response.map(|body| body.on_end(move |_| drop(permit)))
+}
+```
+
 ## Where to go next
 
 - [Routing](/docs/v3/routing) — path parameters, nesting, scopes, fallbacks.

@@ -122,7 +122,8 @@ and zstd to 3. The highest `Accept-Encoding` q-value wins; equal ones prefer
 gzip, then Brotli, DEFLATE and zstd, since gzip is the cheapest to produce per
 request. Precompressed `.br` sidecars served by `ServeDir` are not affected. `content_types(policy)` controls which MIME
 types are compressed, and `protect_sensitive(true)` skips compression on
-responses that could be vulnerable to compression side-channels. A compressed
+responses that could be vulnerable to compression side-channels. To keep one
+response as it is, send it with `Cache-Control: no-transform`. A compressed
 response with a strong `ETag` gets the weak form of it, since a strong one names
 the exact bytes.
 
