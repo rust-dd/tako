@@ -8,6 +8,7 @@ use http::StatusCode;
 use http::Uri;
 use http::request::Parts;
 use http::uri::Authority;
+use tako_rs_core::extractors::Entries;
 use tako_rs_core::extractors::FromRequest;
 use tako_rs_core::extractors::FromRequestParts;
 use tako_rs_core::extractors::Ready;
@@ -29,20 +30,11 @@ impl UriPartsConfig {
   }
 }
 
-fn lookup_uri_parts_cfg(ext: &http::Extensions) -> Option<UriPartsConfig> {
-  if let Some(cfg) = ext.get::<UriPartsConfig>() {
-    return Some(cfg.clone());
-  }
-  tako_rs_core::state::lookup::<UriPartsConfig>(ext).map(|cfg| (*cfg).clone())
-}
-
 fn peer_is_trusted(ext: &http::Extensions) -> bool {
-  let Some(cfg) = lookup_uri_parts_cfg(ext) else {
+  let inherited = tako_rs_core::state::lookup::<UriPartsConfig>(ext);
+  let Some(cfg) = ext.get::<UriPartsConfig>().or(inherited.as_deref()) else {
     return false;
   };
-  if cfg.trusted_proxies.is_empty() {
-    return false;
-  }
   let peer_ip = ext
     .get::<tako_rs_core::conn_info::ConnInfo>()
     .and_then(|info| match &info.peer {
@@ -213,6 +205,7 @@ fn valid_authority(value: &str) -> Option<Authority> {
 
 impl<'a> FromRequest<'a> for Host {
   type Error = HostMissing;
+  const ENTRIES: Entries = Entries::CONN.union(Entries::STATE);
   const READY: Ready = Ready::Always;
 
   fn from_request(
@@ -229,6 +222,7 @@ impl<'a> FromRequest<'a> for Host {
 
 impl<'a> FromRequestParts<'a> for Host {
   type Error = HostMissing;
+  const ENTRIES: Entries = Entries::CONN.union(Entries::STATE);
   const READY: Ready = Ready::Always;
 
   fn from_request_parts(
@@ -276,6 +270,7 @@ fn extract_scheme(
 
 impl<'a> FromRequest<'a> for Scheme {
   type Error = std::convert::Infallible;
+  const ENTRIES: Entries = Entries::CONN.union(Entries::STATE);
   const READY: Ready = Ready::Always;
 
   fn from_request(
@@ -289,6 +284,7 @@ impl<'a> FromRequest<'a> for Scheme {
 
 impl<'a> FromRequestParts<'a> for Scheme {
   type Error = std::convert::Infallible;
+  const ENTRIES: Entries = Entries::CONN.union(Entries::STATE);
   const READY: Ready = Ready::Always;
 
   fn from_request_parts(

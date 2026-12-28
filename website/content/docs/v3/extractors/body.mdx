@@ -135,7 +135,7 @@ application.
 
 ## `Form<T>`
 
-Parses an `application/x-www-form-urlencoded` body via `serde_urlencoded`.
+Parses an `application/x-www-form-urlencoded` body.
 `T` must implement `serde::Deserialize`. The extractor checks that the
 `Content-Type` starts with `application/x-www-form-urlencoded` (the
 `; charset=utf-8` variant is accepted) and otherwise returns

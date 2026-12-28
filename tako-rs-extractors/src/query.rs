@@ -1,4 +1,4 @@
-//! Query strings deserialized with `serde_urlencoded`.
+//! Query strings as a type that implements `Deserialize`.
 //!
 //! # Examples
 //!
@@ -40,8 +40,6 @@
 //! }
 //! ```
 
-mod plain;
-
 use http::StatusCode;
 use http::request::Parts;
 use serde::de::DeserializeOwned;
@@ -51,6 +49,8 @@ use tako_rs_core::extractors::FromRequestParts;
 use tako_rs_core::extractors::Ready;
 use tako_rs_core::responder::Responder;
 use tako_rs_core::types::Request;
+
+use crate::urlencoded;
 
 /// The query string as `T`. A repeated key fails a struct field, so lists need
 /// [`QueryMulti`](crate::query_multi::QueryMulti).
@@ -100,7 +100,7 @@ where
   T: DeserializeOwned,
 {
   fn extract_from_query_string(query_string: Option<&str>) -> Result<Query<T>, QueryError> {
-    match plain::from_str::<T>(query_string.unwrap_or("")) {
+    match urlencoded::from_str::<T>(query_string.unwrap_or("")) {
       Ok(query) => Ok(Query(query)),
       Err(_) if query_string.is_none() => Err(QueryError::MissingQueryString),
       Err(e) => Err(QueryError::DeserializationError(e.to_string())),

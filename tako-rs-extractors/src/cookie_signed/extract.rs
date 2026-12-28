@@ -1,5 +1,6 @@
 use cookie::Key;
 use http::request::Parts;
+use tako_rs_core::extractors::Entries;
 use tako_rs_core::extractors::FromRequest;
 use tako_rs_core::extractors::FromRequestParts;
 use tako_rs_core::extractors::Ready;
@@ -37,6 +38,7 @@ impl CookieSigned {
 
 impl<'a> FromRequest<'a> for CookieSigned {
   type Error = CookieSignedError;
+  const ENTRIES: Entries = Entries::NONE;
   const READY: Ready = Ready::Always;
 
   fn from_request(
@@ -48,6 +50,7 @@ impl<'a> FromRequest<'a> for CookieSigned {
 
 impl<'a> FromRequestParts<'a> for CookieSigned {
   type Error = CookieSignedError;
+  const ENTRIES: Entries = Entries::NONE;
   const READY: Ready = Ready::Always;
 
   fn from_request_parts(

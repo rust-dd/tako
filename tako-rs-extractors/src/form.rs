@@ -1,4 +1,4 @@
-//! `application/x-www-form-urlencoded` bodies deserialized with `serde_urlencoded`.
+//! `application/x-www-form-urlencoded` bodies as a type that implements `Deserialize`.
 //!
 //! # Examples
 //!
@@ -26,6 +26,8 @@ use tako_rs_core::extractors::Ready;
 use tako_rs_core::extractors::body::collect_body;
 use tako_rs_core::responder::Responder;
 use tako_rs_core::types::Request;
+
+use crate::urlencoded;
 
 /// A form body as `T`; the route's body limit applies.
 ///
@@ -141,7 +143,7 @@ where
 
       let body_bytes = collect_body(req).await.map_err(FormError::BodyReadError)?;
       let body_str = std::str::from_utf8(&body_bytes).map_err(|_| FormError::InvalidUtf8)?;
-      let form_data = serde_urlencoded::from_str::<T>(body_str)
+      let form_data = urlencoded::from_str::<T>(body_str)
         .map_err(|e| FormError::DeserializationError(e.to_string()))?;
 
       Ok(Form(form_data))

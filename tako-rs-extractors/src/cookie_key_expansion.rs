@@ -21,6 +21,7 @@ use hkdf::Hkdf;
 use http::StatusCode;
 use http::request::Parts;
 use sha2::Sha256;
+use tako_rs_core::extractors::Entries;
 use tako_rs_core::extractors::FromRequest;
 use tako_rs_core::extractors::FromRequestParts;
 use tako_rs_core::extractors::Ready;
@@ -191,6 +192,7 @@ impl CookieKeyExpansion {
 
 impl<'a> FromRequest<'a> for CookieKeyExpansion {
   type Error = CookieKeyExpansionError;
+  const ENTRIES: Entries = Entries::NONE;
   const READY: Ready = Ready::Always;
 
   fn from_request(
@@ -202,6 +204,7 @@ impl<'a> FromRequest<'a> for CookieKeyExpansion {
 
 impl<'a> FromRequestParts<'a> for CookieKeyExpansion {
   type Error = CookieKeyExpansionError;
+  const ENTRIES: Entries = Entries::NONE;
   const READY: Ready = Ready::Always;
 
   fn from_request_parts(

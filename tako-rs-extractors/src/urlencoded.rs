@@ -1,5 +1,7 @@
-//! Query strings without `%` or `+`, whose parts need no decoding, deserialized straight from
-//! the borrowed string; others go through `serde_urlencoded`, which this matches.
+//! `application/x-www-form-urlencoded` text, of queries and forms, as serde data. It reads the same
+//! values as `serde_urlencoded`, but decodes a part in one pass and hands an owned one on as it is.
+
+use std::borrow::Cow;
 
 use serde::Deserialize;
 use serde::de;
@@ -10,29 +12,86 @@ use serde::de::value::Error;
 use serde::de::value::MapDeserializer;
 use serde::forward_to_deserialize_any;
 
-pub(super) fn from_str<'de, T: Deserialize<'de>>(query: &'de str) -> Result<T, Error> {
-  if query.bytes().any(|byte| byte == b'%' || byte == b'+') {
-    return serde_urlencoded::from_str(query);
+pub(crate) fn from_str<'de, T: Deserialize<'de>>(text: &'de str) -> Result<T, Error> {
+  // Most text has nothing to decode, and is read faster by code that knows it.
+  if text.bytes().any(|byte| matches!(byte, b'%' | b'+')) {
+    T::deserialize(Pairs(text, decode))
+  } else {
+    T::deserialize(Pairs(text, |part: &'de str| part))
   }
-  T::deserialize(Query(query))
 }
 
-/// The `name=value` pairs between `&`s, skipping empty ones, as `form_urlencoded` splits them.
-fn pairs(query: &str) -> MapDeserializer<'_, impl Iterator<Item = (Part<'_>, Part<'_>)>, Error> {
-  MapDeserializer::new(
-    query
-      .split('&')
-      .filter(|pair| !pair.is_empty())
-      .map(|pair| {
-        let (name, value) = pair.split_once('=').unwrap_or((pair, ""));
-        (Part(name), Part(value))
-      }),
-  )
+/// A name or a value: a `&str` that needs no decoding, or a decoded `Cow`.
+trait Text<'de>: AsRef<str> + IntoDeserializer<'de, Error> {
+  fn visit<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Error>;
 }
 
-struct Query<'de>(&'de str);
+impl<'de> Text<'de> for &'de str {
+  fn visit<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Error> {
+    visitor.visit_borrowed_str(self)
+  }
+}
 
-impl<'de> de::Deserializer<'de> for Query<'de> {
+impl<'de> Text<'de> for Cow<'de, str> {
+  fn visit<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Error> {
+    match self {
+      Cow::Borrowed(text) => visitor.visit_borrowed_str(text),
+      Cow::Owned(text) => visitor.visit_string(text),
+    }
+  }
+}
+
+/// `part` with `+` as a space and percent escapes resolved, invalid UTF-8 being replaced.
+pub(crate) fn decode(part: &str) -> Cow<'_, str> {
+  let Some(first) = part.bytes().position(|byte| matches!(byte, b'%' | b'+')) else {
+    return Cow::Borrowed(part);
+  };
+  let bytes = part.as_bytes();
+  let mut out = Vec::with_capacity(bytes.len());
+  out.extend_from_slice(&bytes[..first]);
+  let mut at = first;
+  while let Some(&byte) = bytes.get(at) {
+    at += 1;
+    out.push(match byte {
+      b'+' => b' ',
+      b'%' => match escaped(&bytes[at..]) {
+        Some(byte) => {
+          at += 2;
+          byte
+        }
+        None => b'%',
+      },
+      byte => byte,
+    });
+  }
+  Cow::Owned(match String::from_utf8(out) {
+    Ok(text) => text,
+    Err(error) => String::from_utf8_lossy(error.as_bytes()).into_owned(),
+  })
+}
+
+fn escaped(rest: &[u8]) -> Option<u8> {
+  let [high, low] = *rest.first_chunk::<2>()?;
+  let digit = |byte: u8| char::from(byte).to_digit(16);
+  Some((digit(high)? << 4 | digit(low)?) as u8)
+}
+
+/// The `name=value` pairs between `&`s, and what makes a part of them a [`Text`].
+struct Pairs<'de, F>(&'de str, F);
+
+impl<'de, T: Text<'de>, F: Fn(&'de str) -> T> Pairs<'de, F> {
+  /// All pairs but empty ones.
+  fn pairs(self) -> MapDeserializer<'de, impl Iterator<Item = (Part<T>, Part<T>)>, Error> {
+    let Self(text, read) = self;
+    let pairs = text.split('&').filter(|pair| !pair.is_empty());
+    MapDeserializer::new(pairs.map(move |pair| {
+      let (name, value) = pair.split_once('=').unwrap_or((pair, ""));
+      (Part(read(name)), Part(read(value)))
+    }))
+  }
+}
+
+impl<'de, T: Text<'de>, F: Fn(&'de str) -> T> de::Deserializer<'de> for Pairs<'de, F> {
   type Error = Error;
 
   fn deserialize_any<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Error> {
@@ -40,15 +99,15 @@ impl<'de> de::Deserializer<'de> for Query<'de> {
   }
 
   fn deserialize_map<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Error> {
-    visitor.visit_map(pairs(self.0))
+    visitor.visit_map(self.pairs())
   }
 
   fn deserialize_seq<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Error> {
-    visitor.visit_seq(pairs(self.0))
+    visitor.visit_seq(self.pairs())
   }
 
   fn deserialize_unit<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Error> {
-    pairs(self.0).end()?;
+    self.pairs().end()?;
     visitor.visit_unit()
   }
 
@@ -58,9 +117,9 @@ impl<'de> de::Deserializer<'de> for Query<'de> {
   }
 }
 
-struct Part<'de>(&'de str);
+struct Part<T>(T);
 
-impl<'de> IntoDeserializer<'de> for Part<'de> {
+impl<'de, T: Text<'de>> IntoDeserializer<'de> for Part<T> {
   type Deserializer = Self;
 
   fn into_deserializer(self) -> Self {
@@ -72,7 +131,7 @@ macro_rules! parsed {
   ($($ty:ident => $method:ident => $visit:ident,)*) => {
     $(
       fn $method<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Error> {
-        match self.0.parse::<$ty>() {
+        match self.0.as_ref().parse::<$ty>() {
           Ok(value) => visitor.$visit(value),
           Err(error) => Err(Error::custom(error)),
         }
@@ -81,11 +140,11 @@ macro_rules! parsed {
   };
 }
 
-impl<'de> de::Deserializer<'de> for Part<'de> {
+impl<'de, T: Text<'de>> de::Deserializer<'de> for Part<T> {
   type Error = Error;
 
   fn deserialize_any<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Error> {
-    visitor.visit_borrowed_str(self.0)
+    self.0.visit(visitor)
   }
 
   fn deserialize_option<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Error> {
@@ -129,7 +188,7 @@ impl<'de> de::Deserializer<'de> for Part<'de> {
   }
 }
 
-impl<'de> de::EnumAccess<'de> for Part<'de> {
+impl<'de, T: Text<'de>> de::EnumAccess<'de> for Part<T> {
   type Error = Error;
   type Variant = UnitOnly;
 
@@ -137,7 +196,7 @@ impl<'de> de::EnumAccess<'de> for Part<'de> {
     self,
     seed: V,
   ) -> Result<(V::Value, UnitOnly), Error> {
-    let variant = seed.deserialize(IntoDeserializer::<Error>::into_deserializer(self.0))?;
+    let variant = seed.deserialize(self.0.into_deserializer())?;
     Ok((variant, UnitOnly))
   }
 }

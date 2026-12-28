@@ -6,6 +6,8 @@ use tako_rs_core::extractors::FromRequest;
 use tako_rs_core::extractors::body::collect_body;
 use tako_rs_core::responder::Responder;
 
+use crate::urlencoded;
+
 /// An `application/x-www-form-urlencoded` body as a `T` that may borrow from the collected body.
 pub struct FormBorrowed<'a, T>(pub T, std::marker::PhantomData<&'a ()>);
 
@@ -14,6 +16,7 @@ pub struct FormBorrowed<'a, T>(pub T, std::marker::PhantomData<&'a ()>);
 pub enum FormBorrowedError {
   InvalidContentType,
   BodyReadError(tako_rs_core::extractors::body::BodyReadError),
+  InvalidUtf8,
   DeserializationError(String),
 }
 
@@ -26,6 +29,11 @@ impl Responder for FormBorrowedError {
       )
         .into_response(),
       Self::BodyReadError(e) => e.respond(format!("failed to read request body: {e}")),
+      Self::InvalidUtf8 => (
+        StatusCode::BAD_REQUEST,
+        "request body contains invalid UTF-8",
+      )
+        .into_response(),
       Self::DeserializationError(e) => (
         StatusCode::BAD_REQUEST,
         format!("failed to deserialize form: {e}"),
@@ -69,7 +77,8 @@ where
         .expect("body bytes must be present in request extensions")
         .0;
 
-      let value: T = serde_urlencoded::from_bytes(body_bytes.as_ref())
+      let text = std::str::from_utf8(body_bytes).map_err(|_| FormBorrowedError::InvalidUtf8)?;
+      let value = urlencoded::from_str::<T>(text)
         .map_err(|e| FormBorrowedError::DeserializationError(e.to_string()))?;
 
       Ok(FormBorrowed(value, std::marker::PhantomData))
