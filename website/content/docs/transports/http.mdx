@@ -25,8 +25,10 @@ controls graceful shutdown.
 Tako parses HTTP/1.1 itself. Pipelined requests are answered in order, and their
 responses go out in one write. A request head is answered with `400` and the
 connection closes when it carries both `Content-Length` and `Transfer-Encoding`,
-two different lengths, a coding list that does not end in `chunked`, or more
-than one `Host`. A request that asks for an upgrade carries a
+two different lengths, `chunked` anywhere but as the last coding, or more than
+one `Host`; a transfer coding other than `chunked` gets `501`. The
+[3.0 migration guide](/docs/reference/migration-3-0#http11) lists every
+rejection. A request that asks for an upgrade carries a
 `tako::upgrade::OnUpgrade` in its extensions; once a `101` response is written, it
 resolves to the connection.
 

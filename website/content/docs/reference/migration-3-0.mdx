@@ -1,0 +1,299 @@
+---
+title: Migrating to 3.0
+description: Draft guide for the unreleased v3 branch, where tako's own HTTP/1.1 and HTTP/2 engines replace hyper, with new upgrade and timer APIs.
+category: reference
+since: 3.0.0
+status: experimental
+crate: tako-rs
+runtime: both
+---
+
+# Migrating to 3.0
+
+> **Status:** draft. This guide describes the unreleased `v3` branch, not a
+> crates.io release, and grows as work lands there. It covers moving from 2.8.x.
+
+Tako 3.0 serves HTTP/1.1 and HTTP/2 on its own protocol engines instead of
+hyper. Routers, handlers, extractors, middleware, plugins, and responders keep
+their API. Code needs changes only where it names hyper types or the removed
+server internals: custom upgrades, request body errors, `TakoBody::incoming`,
+`ServerConfig::h2_max_pending_accept_reset_streams`, and
+`tako_rs_core::server_support`. From a release older than 2.8, apply the earlier
+guides first, up to [2.6](/docs/reference/migration-2-6), then the
+[2.7](https://github.com/rust-dd/tako/releases/tag/v2.7.0) and
+[2.8](https://github.com/rust-dd/tako/releases/tag/v2.8.0) release notes.
+
+## At a glance
+
+| Area | 2.8 | 3.0 |
+| --- | --- | --- |
+| HTTP/1.1 and HTTP/2 | hyper | tako's engines in `tako-rs-proto` |
+| Upgrades | `hyper::upgrade` | `tako::upgrade` |
+| Wrapping another body | `TakoBody::incoming` for hyper bodies | `TakoBody::new` |
+| Request body errors | `hyper::Error` | `tako::body::BodyAborted` |
+| `h2_max_pending_accept_reset_streams` | `ServerConfig` field | removed |
+| `header_read_timeout` | HTTP/1 header deadline | idle deadline for HTTP/1.1 and HTTP/2 |
+| Per-thread workers on Compio | HTTP/1.1 | HTTP/1.1, h2c, and TLS |
+| Thread-per-core server | `tako-rs-server-pt`, `per-thread` feature | always built into `tako-rs-server` |
+| Timers on either runtime | none | `tako::time` |
+| gzip and DEFLATE | flate2 on miniz_oxide | flate2 on zlib-rs |
+
+## hyper leaves the serving path
+
+Every HTTP/1.1 and HTTP/2 listener runs on tako's connection drivers: the
+multi-thread Tokio server over TCP, TLS, Unix sockets, vsock, and PROXY
+protocol, the per-thread workers, and the Compio servers. The drivers parse and
+frame both protocols with `tako-rs-proto`, a new internal crate that does no
+I/O. Keep depending on `tako-rs`; the umbrella pulls the new crate in.
+
+No tako crate depends on hyper or h2. With the default features, and with every
+Tokio feature except `metrics-opentelemetry`, hyper is absent from the
+dependency graph. It still arrives through `cyper-core`, the Compio stream
+adapter, when `compio` is on, and through the OTLP exporter's HTTP client with
+`metrics-opentelemetry`; neither serves requests. The h2 crate is absent with
+every feature set.
+
+## Upgrades
+
+`tako::upgrade` replaces `hyper::upgrade`. `upgrade::on(&mut req)` takes the
+`OnUpgrade` handle out of the request. It returns `None` unless the request came
+over HTTP/1.x with both a `Connection: upgrade` token and an `Upgrade` field;
+HTTP/2 and HTTP/3 requests never carry one. The handle resolves to an
+`Upgraded` connection once the `101` response head is written, or to
+`UpgradeFailed` when the response is not `101` or the connection closes first.
+`Upgraded` implements Tokio's `AsyncRead` and `AsyncWrite`, so the `TokioIo`
+wrapper goes away. Bytes the client sent after its request head are read first.
+
+**2.8**
+
+```rust
+let on_upgrade = hyper::upgrade::on(&mut req);
+tokio::spawn(async move {
+  if let Ok(upgraded) = on_upgrade.await {
+    let mut io = hyper_util::rt::TokioIo::new(upgraded);
+    // ...
+  }
+});
+```
+
+**3.0**
+
+```rust
+use tako::StatusCode;
+use tako::header::{self, HeaderValue};
+use tako::responder::Responder;
+use tako::types::{Request, Response};
+
+async fn echo(mut req: Request) -> Response {
+  let Some(on_upgrade) = tako::upgrade::on(&mut req) else {
+    return StatusCode::UPGRADE_REQUIRED.into_response();
+  };
+  tokio::spawn(async move {
+    if let Ok(io) = on_upgrade.await {
+      let (mut reader, mut writer) = tokio::io::split(io);
+      let _ = tokio::io::copy(&mut reader, &mut writer).await;
+    }
+  });
+  (
+    StatusCode::SWITCHING_PROTOCOLS,
+    [
+      (header::CONNECTION, HeaderValue::from_static("upgrade")),
+      (header::UPGRADE, HeaderValue::from_static("echo")),
+    ],
+    (),
+  )
+    .into_response()
+}
+```
+
+On Compio, spawn the task with `compio::runtime::spawn(...).detach()`. A `101`
+response that nobody takes the connection for, because the request did not ask
+for an upgrade or its handle was dropped, closes the connection after the
+response. `WebSocketUpgrade` and GraphQL subscriptions use `tako::upgrade`
+internally; their code does not change.
+
+## Request bodies
+
+`TakoBody::incoming` is removed together with hyper's body type. Wrap any other
+`http_body::Body` with `TakoBody::new`, which boxes it.
+
+HTTP/1.1 and HTTP/2 requests carry a body that the connection fills as data
+arrives. When the connection or stream ends before the body does, the read fails
+with `tako::body::BodyAborted` inside the `BoxError`, where 2.8 returned a
+`hyper::Error`. Downcast body errors to `BodyAborted` instead.
+
+On HTTP/1.1 the connection stops reading while 256 KiB of request body waits
+unread. When the handler drops a body unread, up to 256 KiB of the rest is
+skipped so the connection stays open; a longer body closes it after the
+response. A request with a body and `Expect: 100-continue` gets `100 Continue`
+as soon as its head is read. On HTTP/2 an unread body is received and dropped;
+once the response is sent and the stream's flow-control window is used up, the
+stream is reset with `NO_ERROR`.
+
+## ServerConfig
+
+- `h2_max_pending_accept_reset_streams` is removed. It tuned hyper's accept
+  queue; tako's HTTP/2 engine applies its own
+  [rapid-reset budget](#http2). Delete the field from struct literals.
+- `header_read_timeout`, on `ServerConfig` and `PerThreadConfig`, is the idle
+  deadline of every HTTP/1.1 and HTTP/2 connection. A connection without a
+  request in flight closes after 1 to 1.5 times the timeout. On HTTP/1.1 that
+  includes a client still sending its request head; on HTTP/2, one that never
+  sends its preface, and the connection gets `GOAWAY(NO_ERROR)`. An open HTTP/2
+  stream keeps the connection up; keep-alive PINGs do not. Raise the timeout, or
+  set it to `None`, for clients that hold idle HTTP/2 connections open.
+- A zero `header_read_timeout` or `h2_keep_alive_interval` turns that timer off,
+  like `None`.
+- `h2_keep_alive_interval` works on both runtimes: a PING goes out each
+  interval, and a PING still unanswered at the next one closes the connection.
+
+## HTTP/1.1
+
+Tako reads request heads with `httparse` and applies the framing rules of
+RFC 9112. A head it cannot serve gets one of these responses, and the connection
+closes:
+
+| Status | Cause |
+| --- | --- |
+| `400` | A malformed request line or field; a method, target, or field name the `http` crate rejects; `Content-Length` together with `Transfer-Encoding`; `Content-Length` values that differ or are not plain digits; `chunked` that is not the last coding or appears twice; `Transfer-Encoding` on HTTP/1.0; more than one `Host` |
+| `431` | More than 100 fields, or a head longer than 64 KiB |
+| `501` | A transfer coding other than `chunked` |
+| `505` | A version other than HTTP/1.0 and HTTP/1.1 |
+
+A request without `Host` is accepted, as in 2.8. In a chunked body, each chunk
+line must end in CRLF, since a bare LF is a request-smuggling vector; chunk
+extensions are ignored, a chunk-size line may be 4 KiB, and the trailers 16 KiB.
+A malformed chunked body fails the handler's body read and closes the
+connection. Request trailers that do not parse are dropped. `ServerConfig` does
+not change these limits.
+
+Requests are answered one at a time, in order. The responses to pipelined
+requests already in the read buffer, up to 64 at a time, are written together.
+Reading pauses while 256 KiB of responses wait for the socket.
+
+Responses carry `Content-Length` when the handler set one or the body's length
+is known. Otherwise HTTP/1.1 sends the body chunked, which also carries
+trailers, and HTTP/1.0 delimits it by closing the connection. A
+`Transfer-Encoding` the handler set is replaced by this choice. HEAD responses
+carry the `Content-Length` the body would have had, when it is known; `1xx` and
+`204` responses carry none. An HTTP/1.1 connection stays open unless the client
+or the handler sends `Connection: close`, or `ServerConfig::keep_alive` is
+`false`; an HTTP/1.0 connection stays open only with `Connection: keep-alive`.
+Graceful shutdown finishes the request in flight, then closes the connection.
+When a streamed response body fails, the connection closes and the client sees
+the body cut short.
+
+## HTTP/2
+
+Tako's HTTP/2 engine serves h2c and TLS with ALPN `h2` on both runtimes. It
+passes h2spec 2.6.0: 146 of 146 tests, and 147 of 147 in strict mode, over h2c
+and TLS.
+
+- A stream beyond `h2_max_concurrent_streams` is refused with
+  `RST_STREAM(REFUSED_STREAM)`.
+- A header list larger than `h2_max_header_list_size` gets `431` on its stream.
+- A field value with a control byte other than HTAB, or with DEL, resets the
+  stream as malformed.
+
+These floods close the connection with `GOAWAY(ENHANCE_YOUR_CALM)`:
+
+- a header block that grows past twice `h2_max_header_list_size` across its
+  CONTINUATION frames;
+- client resets of streams whose response is still going, beyond twice
+  `h2_max_concurrent_streams` or 100, whichever is larger; each stream that
+  completes earns one back;
+- more than 100 empty DATA frames that do not end their stream;
+- more than 1,000 PING and SETTINGS frames received before tako writes their
+  acknowledgements.
+
+Idle connections and keep-alive PINGs follow `header_read_timeout` and
+`h2_keep_alive_interval`, described under [ServerConfig](#serverconfig).
+Graceful shutdown sends `GOAWAY(NO_ERROR)` and lets open streams finish.
+WebSocket over HTTP/2 (RFC 8441) is still not supported.
+
+## Per-thread workers on Compio
+
+With the `compio` feature, `serve_per_thread_h2c`, `serve_per_thread_tls`,
+`spawn_per_thread_h2c_supervised`, and `spawn_per_thread_tls_supervised` exist as
+on Tokio. Compio workers serve HTTP/1.1 with WebSocket upgrades, h2c with the
+`http2` feature, and TLS with the `tls` feature, where ALPN `h2` gets HTTP/2
+and any other protocol gets HTTP/1.1. The TLS handshake deadline is 10 s on both
+runtimes. Compio workers still do not balance connections between workers. See
+[Thread-per-core](/docs/concepts/runtimes#thread-per-core).
+
+## Timers on either runtime
+
+`tako::time` is new: `sleep`, `sleep_until`, `timeout`, and `now`, and the
+`Sleep`, `Timeout`, and `Elapsed` types; `Sleep::reset` moves a deadline. A
+timer runs on the runtime of the thread that creates it, Compio's on a Compio
+runtime thread and Tokio's otherwise. `now()` reads Tokio's clock on Tokio, so
+paused test time applies, and the system clock on Compio.
+
+With the `compio` feature, `Sleep` and `Timeout` are `!Send`, like Compio's own
+timers; without it they are `Send`. Route handlers return `Send` futures on both
+runtimes, so with `compio` use these timers in WebSocket handlers and in tasks
+spawned on the Compio runtime.
+
+```rust
+use std::time::Duration;
+use tako::responder::Responder;
+use tako::types::Request;
+use tako::ws::{Message, WebSocketUpgrade};
+
+async fn ticker(req: Request) -> impl Responder {
+  WebSocketUpgrade::new(req, |mut ws| async move {
+    for count in 0u64.. {
+      if ws.send(Message::text(format!("tick {count}"))).await.is_err() {
+        break;
+      }
+      tako::time::sleep(Duration::from_secs(1)).await;
+    }
+  })
+}
+```
+
+## WebSocket and GraphQL subscriptions
+
+`WebSocketUpgrade` code does not change. On Compio a WebSocket handler may
+still be `!Send`: it runs on the connection's thread and may hold Compio's
+owned-buffer I/O types. GraphQL subscriptions over WebSocket stay Tokio-only.
+
+## Compression
+
+gzip and DEFLATE responses use flate2 on the zlib-rs backend instead of
+miniz_oxide; both are pure Rust. At the same level the compressed bytes can
+differ from 2.8 and decode to the same body. The compression API and its
+defaults do not change.
+
+## Custom servers on `tako-rs-core`
+
+`tako_rs_core::server_support` is the doc-hidden module the server crates build
+on; the `tako` umbrella does not re-export it. Code that served connections with
+it changes as follows:
+
+| Removed | Use instead |
+| --- | --- |
+| `ConnCtx`, `ConnActivity`, `tcp_service` | `serve_h1`, which serves a whole HTTP/1.1 connection and tracks its activity itself |
+| `ConnDriver`, `ConnectionTimer` | `H1Options::idle_timeout` and `H2Options::idle_timeout` |
+| `Http1Io` | Nothing: `serve_h1` takes any Tokio `AsyncRead + AsyncWrite + Unpin + Send + 'static` stream |
+| `http_service`, `http_service_with_upgrades` | `serve_h1` for HTTP/1.1 and `serve_h2` for HTTP/2; `respond` starts one request on a router |
+| `UpgradeRegistry::attach` | `H1Options::upgrades` |
+
+`serve_h1(io, &router, info, options, stopping)` runs on Tokio's timer.
+`serve_h1_with` takes the runtime's `sleep` function as a sixth argument, and
+`serve_h1_fn(io, options, stopping, sleep, start)` calls `start` to answer each
+request in place of a router, for transports that annotate requests themselves.
+`serve_h2` and `serve_h2_with` (feature `http2`) do the same for HTTP/2.
+`Graceful`, `ShutdownSignal`, `Leased`, `UpgradeRegistry`, `UpgradeSupervisor`,
+and `dispatch_with_info` remain.
+
+## Workspace
+
+`tako-rs-proto` joins the workspace and is published with it. It depends on
+`bytes` and `httparse` only. Applications do not depend on it directly.
+
+`tako-rs-server-pt` is gone: the thread-per-core server is part of
+`tako-rs-server` and always built, so the `per-thread` and `per-thread-compio`
+features are removed. Drop `per-thread` from your features; replace
+`per-thread-compio` with `compio`. The re-exports under `tako::` keep their
+names.

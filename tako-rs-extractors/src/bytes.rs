@@ -8,10 +8,10 @@
 //! use http_body_util::BodyExt;
 //!
 //! async fn handle_raw_body(Bytes(body): Bytes<'_>) {
-//!     // Access the raw hyper body stream
+//!     // The request body, not read yet
 //!     println!("Got access to raw body stream");
 //!
-//!     // You can use hyper's body utilities to read the body
+//!     // `http_body_util::BodyExt` reads it, for example to the end:
 //!     // let full_body = body.collect().await.unwrap();
 //!     // let bytes = full_body.to_bytes();
 //! }

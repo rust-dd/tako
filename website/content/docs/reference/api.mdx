@@ -34,10 +34,11 @@ their rustdoc is published for browsing the source-level layout:
 | Crate | docs.rs | Owns |
 |---|---|---|
 | `tako-rs` | [docs.rs/tako-rs](https://docs.rs/tako-rs) | Umbrella re-export (`tako::*`), cargo features, prelude |
-| `tako-rs-core` | [docs.rs/tako-rs-core](https://docs.rs/tako-rs-core) | Router, handlers, middleware/plugin traits, body/request/response, state, signals, queue |
+| `tako-rs-core` | [docs.rs/tako-rs-core](https://docs.rs/tako-rs-core) | Router, handlers, middleware/plugin traits, body/request/response, state, signals, queue, WebSocket |
 | `tako-rs-extractors` | [docs.rs/tako-rs-extractors](https://docs.rs/tako-rs-extractors) | Concrete request extractors |
 | `tako-rs-server` | [docs.rs/tako-rs-server](https://docs.rs/tako-rs-server) | HTTP/1.1, HTTP/2, HTTP/3, TLS, raw TCP/UDP/Unix, PROXY protocol, compio variants |
-| `tako-rs-streams` | [docs.rs/tako-rs-streams](https://docs.rs/tako-rs-streams) | WebSocket, SSE, file streaming, static files, WebTransport |
+| `tako-rs-proto` | [docs.rs/tako-rs-proto](https://docs.rs/tako-rs-proto) | HTTP/1.1 and HTTP/2 protocol engines, with no I/O |
+| `tako-rs-streams` | [docs.rs/tako-rs-streams](https://docs.rs/tako-rs-streams) | SSE, file streaming, static files, WebTransport |
 | `tako-rs-plugins` | [docs.rs/tako-rs-plugins](https://docs.rs/tako-rs-plugins) | Bundled middleware and plugins |
 | `tako-rs-macros` | [docs.rs/tako-rs-macros](https://docs.rs/tako-rs-macros) | The `#[tako::route]` / `#[tako::get]` attribute family |
 

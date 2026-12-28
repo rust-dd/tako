@@ -82,6 +82,11 @@ For HTTP/3 and WebTransport diagnostics, enable `http3-qlog` and configure
 [qlog guide](https://tako.rust-dd.com/docs/transports/http3#quic-diagnostics-with-qlog)
 for per-connection trace files and output limits.
 
+Moving to 3.0? The unreleased `v3` branch serves HTTP/1.1 and HTTP/2 on tako's
+own engines instead of hyper. The draft
+[3.0 migration guide](https://tako.rust-dd.com/docs/reference/migration-3-0)
+lists what changes.
+
 Upgrading to 2.8? Compression now prefers gzip at level 1, `ServeDir` keeps
 small files in memory, and `CronScheduler::new` returns `CronParseError`. The
 [2.8.0 release notes](https://github.com/rust-dd/tako/releases/tag/v2.8.0) list

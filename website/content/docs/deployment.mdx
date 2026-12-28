@@ -105,8 +105,9 @@ supervised handle requests shutdown without blocking. The tuple-returning
 
 A worker that cannot bind may still receive handoffs on Tokio. Readiness can
 remain true while another worker listens; runtime, plugin, panic, and unexpected
-exit failures stop the whole group. These workers serve HTTP/1.1. TLS, h2c, and
-PROXY listeners use the regular server builder.
+exit failures stop the whole group. These workers serve HTTP/1.1, h2c, and TLS
+on both runtimes; see [Thread-per-core](/docs/concepts/runtimes#thread-per-core)
+for the h2c and TLS entry points. PROXY listeners use the regular server builder.
 
 To install a Healthcheck probe before spawning, capture a shared cell and fill
 it with the readiness handle afterward. An empty cell is unready:
