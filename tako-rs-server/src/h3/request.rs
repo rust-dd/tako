@@ -288,8 +288,9 @@ impl Exchange {
       request.extensions_mut().insert(slot.clone());
       self.wt = connect::Wt::Offer(slot);
     }
-    let pending = respond(&core.router, request, &core.info);
-    match ctx.handlers.start(ctx.key, id, pending, ctx.cx) {
+    let (router, info) = (&core.router, &core.info);
+    let answer = || respond(router, request, info);
+    match ctx.handlers.start(ctx.key, id, answer, ctx.cx) {
       Started::Done(response) => self.respond(core, id, response, ctx),
       Started::Running(handle) => self.handler = Some(handle),
     }

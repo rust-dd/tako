@@ -19,6 +19,7 @@ use super::conn::Ctx;
 use super::conn::Stream;
 use super::request::Exchange;
 use super::varint;
+use crate::quic::guard;
 use crate::webtransport::WebTransportClose;
 use crate::webtransport::WebTransportSession;
 use crate::webtransport::session;
@@ -88,11 +89,12 @@ impl<M: Mode> Conn<M> {
   ) {
     let queues = crate::quic::Session::new(&mut self.core.quic, ctx.ready.waker(ctx.key, connect));
     let shared = session::Shared::new(connect.into(), queues);
-    let future = handler(WebTransportSession::new(Arc::clone(&shared)));
+    let session = WebTransportSession::new(Arc::clone(&shared));
+    let run = guard::run("WebTransport session handler", move || handler(session));
     let (handle, registration) = AbortHandle::new_pair();
     let done = Arc::clone(&shared);
     ctx.tasks.push(Box::pin(async move {
-      let _ = Abortable::new(future, registration).await;
+      let _ = Abortable::new(run, registration).await;
       done.quic.handler_finished();
     }));
     self.session = Some(Session {
@@ -174,6 +176,8 @@ impl<M: Mode> Conn<M> {
     let returned = shared.quic.is_handler_done() && !matches!(session.phase, Phase::Closing(_));
     if returned {
       session.phase = Phase::Closing(now + grace);
+      shared.end(WebTransportClose::default());
+      shared.quic.discard();
     }
     let expired = match session.phase {
       Phase::Ending(at) => {

@@ -417,6 +417,9 @@ names; what changes:
   is `Clone` and `closed()` resolves with why it ended.
 - When a raw QUIC handler returns, its connection closes once the data written
   to its streams is delivered, or after `h3_goaway_grace`.
+- An HTTP/3 handler that panics answers `500`, and a response body that panics
+  resets its stream with `H3_INTERNAL_ERROR`. A WebTransport or raw QUIC handler
+  that panics ends only its session.
 - HTTP/3 and raw QUIC sockets get 2 MiB kernel buffers, set by
   `ServerConfig::h3_socket_buffer`.
 - A local router can serve HTTP/3 and WebTransport on a thread-per-core server.

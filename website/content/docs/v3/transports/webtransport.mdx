@@ -105,7 +105,7 @@ A session ends when:
 
 - the browser calls `transport.close({ closeCode, reason })` or goes away;
 - the server calls `session.close(code, reason).await`;
-- the handler returns, which closes the session with code 0;
+- the handler returns, or panics, which closes the session with code 0;
 - the server shuts down.
 
 After that, `accept_bi`, `accept_uni`, and `read_datagram` return `Ok(None)`, so
