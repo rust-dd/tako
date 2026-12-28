@@ -48,6 +48,10 @@ impl<S> Prefixed<S> {
   pub(crate) fn new(prefix: Bytes, io: S) -> Self {
     Self { prefix, io }
   }
+
+  pub(crate) fn get_ref(&self) -> &S {
+    &self.io
+  }
 }
 
 impl<S: AsyncRead> AsyncRead for Prefixed<S> {

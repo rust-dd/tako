@@ -4879,6 +4879,7 @@ dependencies = [
  "httpdate",
  "hyper-util",
  "jiff",
+ "libc",
  "linkme",
  "matchit",
  "mime",

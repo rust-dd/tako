@@ -39,6 +39,7 @@ use crate::types::Request;
 use crate::types::Response;
 use crate::upgrade::Upgraded;
 
+mod file;
 mod half_close;
 mod input;
 mod output;
@@ -46,6 +47,7 @@ mod request;
 mod response;
 mod upload;
 
+pub use file::SendFile;
 use half_close::HalfClose;
 use input::Input;
 use output::Output;
@@ -97,6 +99,7 @@ impl Default for H1Options {
 /// Serves one HTTP/1.1 connection with `start` answering each request.
 pub(super) fn serve<S, M, F>(
   io: S,
+  send_file: Option<SendFile<S>>,
   options: H1Options,
   stopping: Arc<ShutdownSignal>,
   start: M,
@@ -106,13 +109,15 @@ where
   M: FnMut(Request) -> F + Unpin,
   F: Future<Output = Response>,
 {
-  let driver = Driver::new(io, options, start);
+  let driver = Driver::new(io, send_file, options, start);
   Graceful::new(driver, Driver::graceful_shutdown, stopping)
 }
 
 enum Phase {
   Handler,
   Body(TakoBody, BodyEncoder),
+  /// The socket takes the body from the page cache.
+  File(TakoBody, BodyEncoder),
   Sent,
 }
 
@@ -138,6 +143,7 @@ enum First {
 
 struct Driver<S, M, F> {
   io: Option<S>,
+  send_file: Option<SendFile<S>>,
   read: BytesMut,
   output: Output,
   start: M,
@@ -165,9 +171,10 @@ where
   M: FnMut(Request) -> F + Unpin,
   F: Future<Output = Response>,
 {
-  fn new(io: S, options: H1Options, start: M) -> Self {
+  fn new(io: S, send_file: Option<SendFile<S>>, options: H1Options, start: M) -> Self {
     Self {
       io: Some(io),
+      send_file,
       read: BytesMut::new(),
       output: Output::new(),
       start,
@@ -370,7 +377,7 @@ where
     let Some(exchange) = &mut self.exchange else {
       return;
     };
-    let (parts, body) = response.into_parts();
+    let (parts, mut body) = response.into_parts();
     if parts.status == StatusCode::SWITCHING_PROTOCOLS
       && exchange
         .upgrade
@@ -405,7 +412,12 @@ where
       return;
     }
     if !body.is_buffered() {
-      exchange.phase = Phase::Body(body, encoder);
+      let direct = self.send_file.is_some() && file::is_sendable(&mut body, encoder);
+      exchange.phase = if direct {
+        Phase::File(body, encoder)
+      } else {
+        Phase::Body(body, encoder)
+      };
       return;
     }
     let written = match body.into_owned() {
@@ -529,9 +541,11 @@ where
       let Some(io) = this.io.as_mut() else {
         return Poll::Ready(Ok(()));
       };
-      if let Poll::Ready(result) = this.output.poll_write(io, cx)
-        && result?
-      {
+      let wrote = match this.output.poll_write(io, cx) {
+        Poll::Ready(result) => result?,
+        Poll::Pending => false,
+      };
+      if this.poll_file(cx) || wrote {
         this.half_close.restart();
         progress = true;
       }

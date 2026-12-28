@@ -19,6 +19,8 @@ const BLOCK: u64 = 96 << 10;
 /// thread, each one while the one before it is sent.
 pub(super) struct ReadAhead {
   state: State,
+  /// Where the last byte to send ends in the file.
+  end: u64,
   left: u64,
   /// Whether the file system can read from the page cache alone.
   cache: bool,
@@ -37,13 +39,38 @@ struct Piece {
 }
 
 impl ReadAhead {
-  /// Streams `length` bytes from where `file` stands; nothing is read before the first poll.
-  pub(super) fn new(file: File, length: u64) -> Self {
+  /// Streams `length` bytes from `start`, where `file` stands; nothing is read before the first
+  /// poll.
+  pub(super) fn new(file: File, start: u64, length: u64) -> Self {
     Self {
       state: State::Idle(file),
+      end: start + length,
       left: length,
       cache: true,
     }
+  }
+
+  /// The bytes not handed out, unless some of them are being read.
+  pub(super) fn unread(&self) -> Option<u64> {
+    matches!(self.state, State::Idle(_)).then_some(self.left)
+  }
+
+  /// Has `send` take up to `max` bytes past this reader: it gets the file, where that stands and
+  /// how much to send. `None` when they have to be read.
+  pub(super) fn poll_send(
+    &mut self,
+    max: usize,
+    send: impl FnOnce(&File, u64, usize) -> Poll<Option<usize>>,
+  ) -> Poll<Option<usize>> {
+    let State::Idle(file) = &self.state else {
+      return Poll::Ready(None);
+    };
+    let len = self.left.min(max as u64) as usize;
+    let sent = send(file, self.end - self.left, len);
+    if let Poll::Ready(Some(sent)) = sent {
+      self.left -= sent as u64;
+    }
+    sent
   }
 
   fn next_len(&mut self) -> Option<usize> {

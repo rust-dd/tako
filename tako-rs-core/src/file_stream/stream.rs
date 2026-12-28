@@ -1,3 +1,4 @@
+use std::any::Any;
 use std::path::Path;
 use std::time::SystemTime;
 use std::time::UNIX_EPOCH;
@@ -115,12 +116,16 @@ where
     {
       builder = builder.header(header::LAST_MODIFIED, format_http_date(modified.as_secs()));
     }
-    let body = TakoBody::from_try_stream(
-      self
-        .stream
-        .map_ok(|chunk| Frame::data(chunk.into()))
-        .map_err(Into::into),
-    );
+    let mut stream = Some(self.stream);
+    let file = (&mut stream as &mut dyn Any).downcast_mut::<Option<FileByteStream>>();
+    let body = if let Some(file) = file.and_then(Option::take) {
+      TakoBody::file(file)
+    } else if let Some(stream) = stream {
+      let frames = stream.map_ok(|chunk| Frame::data(chunk.into()));
+      TakoBody::from_try_stream(frames.map_err(Into::into))
+    } else {
+      TakoBody::empty()
+    };
     builder.body(body).unwrap_or_else(|error| {
       tracing::error!(%error, "invalid file response metadata");
       StatusCode::INTERNAL_SERVER_ERROR.into_response()
