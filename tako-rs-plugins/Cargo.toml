@@ -10,6 +10,7 @@ authors.workspace = true
 documentation = "https://docs.rs/tako-rs-plugins"
 homepage.workspace = true
 readme = "../README.md"
+exclude = ["tests/"]
 keywords = ["web", "framework", "middleware", "plugin", "http"]
 categories = ["web-programming", "web-programming::http-server", "asynchronous"]
 
@@ -82,6 +83,10 @@ local-router = ["tako-rs/local-router", "tako-rs-core/local-router"]
 
 [lints]
 workspace = true
+
+[package.metadata.docs.rs]
+all-features = true
+rustdoc-args = ["--cfg", "docsrs"]
 
 [dev-dependencies]
 criterion = { workspace = true }

@@ -150,7 +150,7 @@ pub(crate) enum Where {
   UdpSocket(std::net::UdpSocket),
 }
 
-/// A listener address: `"host:port"`, a [`SocketAddr`], [`Unix`], [`Vsock`], or a bound
+/// A listener address: `"host:port"`, a [`SocketAddr`], [`Unix`], `Vsock`, or a bound
 /// [`std::net::TcpListener`], Unix listener or [`std::net::UdpSocket`].
 pub trait IntoAddress {
   fn into_address(self) -> Address;

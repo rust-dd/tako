@@ -10,6 +10,7 @@ authors.workspace = true
 documentation = "https://docs.rs/tako-rs-core"
 homepage.workspace = true
 readme = "../README.md"
+exclude = ["tests/"]
 
 [lib]
 name = "tako_rs_core"
