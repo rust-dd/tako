@@ -49,8 +49,8 @@ pub(crate) mod sealed {
 
     const NAME: &'static str;
 
-    /// Whether a worker can hand an accepted connection to another one.
-    const MOVES_CONNECTIONS: bool;
+    /// Whether several workers can use one socket; if not, the first one accepts for all of them.
+    const SHARES_SOCKETS: bool;
 
     /// Whether it has vsock sockets, which compio lacks.
     #[cfg(all(target_os = "linux", feature = "vsock"))]

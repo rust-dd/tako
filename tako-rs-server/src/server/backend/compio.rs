@@ -36,9 +36,9 @@ impl super::sealed::Sealed for Compio {
   #[cfg(feature = "udp")]
   type UdpSocket = compio::net::UdpSocket;
 
-  // On Windows a socket stays on the completion port of the worker that accepted it.
   const NAME: &'static str = "Compio";
-  const MOVES_CONNECTIONS: bool = cfg!(unix);
+  // Windows binds a socket, with all its copies, to one completion port for good.
+  const SHARES_SOCKETS: bool = cfg!(unix);
 
   #[cfg(all(target_os = "linux", feature = "vsock"))]
   const VSOCK: bool = false;
@@ -113,19 +113,19 @@ async fn serve_socket<M: ServeMode>(
   #[cfg(unix)]
   use crate::serve::on_compio::UnixSocket;
   use crate::serve::on_compio::accept_loop;
+  use crate::server::balance::on_compio::Balanced;
 
   let config = &ctx.config;
   let http = |protocol| std::rc::Rc::new(HttpServing::new(ctx.service(protocol), config));
   match (serve, socket) {
     (Serve::Http(protocol), Socket::Tcp(listener)) => {
-      let listener = compio::net::TcpListener::from_std(for_http(listener))?;
-      match balance {
-        Some(balance) => {
-          let listener = crate::server::balance::on_compio::Balanced::new(listener, balance)?;
-          accept_loop(listener, http(protocol), config, stop).await
-        }
-        None => accept_loop(listener, http(protocol), config, stop).await,
+      let listener = for_http(listener);
+      if let Some(balance) = balance {
+        let listener = Balanced::new(listener, balance)?;
+        return accept_loop(listener, http(protocol), config, stop).await;
       }
+      let listener = compio::net::TcpListener::from_std(listener)?;
+      accept_loop(listener, http(protocol), config, stop).await
     }
     #[cfg(unix)]
     (
@@ -152,7 +152,12 @@ async fn serve_socket<M: ServeMode>(
       crate::quic::serve::<_, _, Local>(socket, seat, connections, app, config, stop).await
     }
     (Serve::Tcp(handler), Socket::Tcp(listener)) => {
-      let listener = compio::net::TcpListener::from_std(without_nagle(listener))?;
+      let listener = without_nagle(listener);
+      if let Some(balance) = balance {
+        let listener = Balanced::new(listener, balance)?;
+        return accept_loop(listener, RawTcp(handler), config, stop).await;
+      }
+      let listener = compio::net::TcpListener::from_std(listener)?;
       accept_loop(listener, RawTcp(handler), config, stop).await
     }
     #[cfg(unix)]

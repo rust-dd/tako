@@ -44,15 +44,15 @@ impl<B: Runtime> ThreadPerCore<B> {
     }
   }
 
-  /// Whether connections move between workers; compio on Windows cannot move one.
   fn balances(&self) -> bool {
-    self.balance_connections && B::MOVES_CONNECTIONS
+    self.balance_connections || !B::SHARES_SOCKETS
   }
 
   /// One balancer handle per worker when this server balances `bound`'s connections.
   fn balancers(&self, bound: &Bound<B>) -> Vec<Option<WorkerBalance>> {
-    let balanced = self.balances()
-      && matches!(bound.serve, super::bind::Serve::Http(_))
+    let http = matches!(bound.serve, super::bind::Serve::Http(_));
+    let raw_tcp = matches!(bound.serve, super::bind::Serve::Tcp(_));
+    let balanced = ((http && self.balances()) || (raw_tcp && !B::SHARES_SOCKETS))
       && matches!(bound.sockets.first(), Some(super::bind::Socket::Tcp(_)));
     if balanced {
       Balancer::for_workers(self.workers)
@@ -98,7 +98,7 @@ impl<B: Runtime> ServerBuilder<ThreadPerCore<B>> {
 
   /// Hands a connection to the least busy worker when its own has more than an eighth more live
   /// connections, evening out kernels that put all `SO_REUSEPORT` connections on one socket. On
-  /// by default; compio on Windows ignores it.
+  /// by default, and always on for compio on Windows, where only one worker can accept.
   pub fn balance_connections(mut self, balance: bool) -> Self {
     self.mode.balance_connections = balance;
     self

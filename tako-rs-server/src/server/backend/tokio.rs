@@ -39,7 +39,7 @@ impl super::sealed::Sealed for Tokio {
   type UdpSocket = tokio::net::UdpSocket;
 
   const NAME: &'static str = "Tokio";
-  const MOVES_CONNECTIONS: bool = true;
+  const SHARES_SOCKETS: bool = true;
 
   #[cfg(all(target_os = "linux", feature = "vsock"))]
   const VSOCK: bool = true;

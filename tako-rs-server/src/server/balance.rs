@@ -129,10 +129,27 @@ impl WorkerBalance {
         return None;
       }
     };
-    let Err((stream, peer, _)) = balancer.hand_off(target, (stream, peer, live)) else {
-      return None;
-    };
-    self.adopt((stream, peer, balancer.count(worker)))
+    self.adopt(self.send(target, (stream, peer, live))?)
+  }
+
+  /// [`Self::keep_or_hand_off`] for a stream that no runtime has registered yet.
+  #[cfg(all(windows, feature = "compio"))]
+  fn place<S: Movable>(
+    &self,
+    stream: std::net::TcpStream,
+    peer: SocketAddr,
+  ) -> Option<(S, Peer, LiveConnection)> {
+    let (target, live) = self.balancer.assign(self.worker, &self.cursor);
+    if target == self.worker {
+      return self.adopt((stream, peer, live));
+    }
+    self.adopt(self.send(target, (stream, peer, live))?)
+  }
+
+  /// Hands a connection to `target`, or returns it to be served here if that worker has stopped.
+  fn send(&self, target: usize, handoff: Handoff) -> Option<Handoff> {
+    let (stream, peer, _) = self.balancer.hand_off(target, handoff).err()?;
+    Some((stream, peer, self.balancer.count(self.worker)))
   }
 
   /// Serves a connection another worker handed to this one, on this worker's runtime.
