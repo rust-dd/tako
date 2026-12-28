@@ -23,6 +23,7 @@ use super::CloseFrame;
 use super::Error;
 use super::Message;
 use super::ProtocolError;
+use super::listen::Reader;
 use super::protocol::Protocol;
 use super::protocol::State;
 use super::receiver::Limits;
@@ -79,16 +80,19 @@ const FREE: usize = buffers::BUFFER;
 
 pub(crate) struct Core {
   io: Option<Upgraded>,
-  read_buf: BytesMut,
+  pub(super) read_buf: BytesMut,
   /// Frames in front of `write_buf`, whose large payloads go out from where they are.
   writer: Writer,
   write_buf: BytesMut,
-  protocol: Protocol,
+  pub(super) protocol: Protocol,
   config: Config,
   terms: Terms,
   /// Set while a message past [`FREE`] waits for its peer.
   intake: Option<Intake>,
-  read_done: bool,
+  pub(super) read_done: bool,
+  /// What ended the connection while nobody waited in `recv`.
+  pub(super) last: Option<Result<Message, Error>>,
+  pub(super) reader: Reader,
   // Sticky, so a handler that only sends learns of a dead peer on its next send.
   write_failed: Option<io::ErrorKind>,
   /// The peer's last sign of life, only with `keep_alive`.
@@ -115,6 +119,8 @@ impl Core {
       terms: Terms::default(),
       intake: None,
       read_done: false,
+      last: None,
+      reader: Reader::default(),
       write_failed: None,
       heard: config.keep_alive.map(|_| rt::now()),
       stalled: false,
@@ -181,10 +187,6 @@ impl Core {
     if let Some(intake) = &mut self.intake {
       intake.receive(read);
     }
-    self.protocol.skip_pongs(&mut self.read_buf);
-    if self.read_buf.is_empty() {
-      buffers::give_back(&mut self.read_buf);
-    }
     // A transport wakes only its last caller, which was not the task in `recv`.
     self.read_wake.wake_all();
     Poll::Ready(Ok(()))
@@ -201,8 +203,9 @@ impl Core {
   }
 
   pub(crate) fn poll_recv(&mut self, cx: &mut Context<'_>) -> Poll<Option<Result<Message, Error>>> {
+    self.reader = Reader::Nobody;
     if self.read_done || self.finished {
-      return Poll::Ready(None);
+      return Poll::Ready(self.last.take());
     }
     loop {
       match self.protocol.decode(&mut self.read_buf) {
@@ -232,6 +235,11 @@ impl Core {
         return self.end(Some(Err(error)));
       }
       let Poll::Ready(read) = self.poll_read_more(cx) else {
+        self.reader = if self.owner.is_current() {
+          Reader::Handler
+        } else {
+          Reader::Other
+        };
         return self.wait(cx);
       };
       match read {
@@ -275,14 +283,21 @@ impl Core {
     self.end(Some(Err(Error::Protocol(error))))
   }
 
-  fn end(&mut self, last: Option<Result<Message, Error>>) -> Poll<Option<Result<Message, Error>>> {
+  pub(super) fn is_connected(&self) -> bool {
+    self.io.is_some()
+  }
+
+  pub(super) fn end(
+    &mut self,
+    last: Option<Result<Message, Error>>,
+  ) -> Poll<Option<Result<Message, Error>>> {
     self.read_done = true;
     self.intake = None;
     buffers::give_back(&mut self.read_buf);
     Poll::Ready(last)
   }
 
-  fn poll_read_more(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<usize>> {
+  pub(super) fn poll_read_more(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<usize>> {
     let Some(io) = &mut self.io else {
       return Poll::Ready(Ok(0));
     };
@@ -332,7 +347,8 @@ impl Core {
     if self.finished {
       return Poll::Ready(Err(Error::Closed));
     }
-    if self.queued() < self.config.write_buffer_size {
+    // A closed connection queues nothing more, so nobody has to wait for room.
+    if self.queued() < self.config.write_buffer_size || self.protocol.state() != State::Open {
       return Poll::Ready(Ok(()));
     }
     match self.poll_write_out(cx) {
@@ -357,6 +373,10 @@ impl Core {
       self.writer.push(payload);
     }
     Ok(())
+  }
+
+  pub(super) fn has_output(&self) -> bool {
+    self.queued() > 0 || self.protocol.has_reply()
   }
 
   /// Bytes the socket has not taken yet.

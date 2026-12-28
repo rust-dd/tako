@@ -30,6 +30,15 @@ pub(crate) enum State {
   Closed,
 }
 
+/// What the input has in front of the next message.
+pub(crate) enum Front {
+  /// No whole frame yet.
+  Nothing,
+  /// The message itself.
+  Data,
+  Close(Message),
+}
+
 /// Connection-level protocol: close handshake, automatic replies and frame encoding.
 pub(crate) struct Protocol {
   receiver: Receiver,
@@ -73,8 +82,25 @@ impl Protocol {
     self.failed
   }
 
-  pub(crate) fn skip_pongs(&self, buf: &mut BytesMut) {
-    self.receiver.skip_pongs(buf);
+  /// Takes the control frames in front of `buf`, answered as in [`decode`](Self::decode).
+  pub(crate) fn control(&mut self, buf: &mut BytesMut) -> Result<Front, ProtocolError> {
+    loop {
+      match self.receiver.next(buf)? {
+        None => return Ok(Front::Nothing),
+        Some(kind) if !kind.is_control() => return Ok(Front::Data),
+        Some(_) => {}
+      }
+      match self.decode(buf)? {
+        None => return Ok(Front::Nothing),
+        Some(close @ Message::Close(_)) => return Ok(Front::Close(close)),
+        Some(_) => {}
+      }
+    }
+  }
+
+  /// An automatic Pong or Close waits to be written.
+  pub(crate) fn has_reply(&self) -> bool {
+    self.pending_pong.is_some() || self.pending_close.is_some()
   }
 
   /// Next message for the user; queues the automatic Pong and Close replies.

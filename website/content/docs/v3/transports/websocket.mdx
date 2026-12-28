@@ -88,6 +88,42 @@ closed with input unread is reset, and a reset can destroy the last messages on
 their way. After an error of the client, such as a message that is too large, the
 server drops at most 64 KiB more.
 
+## Handlers that only send
+
+A handler that pushes prices or notifications often never calls `recv()`. tako reads
+for it in the meantime: it answers the client's pings and its close frame, and lets
+the socket go once the client has closed it or is gone. The next `send()` then returns
+an error, so a loop over `send()` ends by itself:
+
+```rust
+use tako::extractors::state::State;
+use tako::responder::Responder;
+use tako::types::Request;
+use tako::ws::{Message, WebSocketUpgrade};
+use tokio::sync::broadcast::Sender;
+
+async fn prices(State(prices): State<Sender<String>>, request: Request) -> impl Responder {
+  let mut prices = prices.subscribe();
+  WebSocketUpgrade::new(request, move |mut socket| async move {
+    while let Ok(price) = prices.recv().await {
+      if socket.send(Message::text(price)).await.is_err() {
+        break;
+      }
+    }
+  })
+}
+```
+
+The same goes for a handler that is busy with something else, and for a socket that
+was moved into a collection. `recv()` does not report the pings answered this way; it
+still reports the close frame or the error that ended the connection.
+
+tako reads only up to the client's next message, which is the handler's to take, and
+nothing behind it is seen until then. When clients may send messages that do not
+matter, read and drop them, for example in a `tokio::select!` with `socket.recv()`.
+A handler that waits for something that may never come also needs that to learn that its
+client has left.
+
 ## Server shutdown
 
 WebSocket sessions participate in the listener's shutdown on both runtimes and
@@ -184,8 +220,6 @@ async fn chat(req: Request) -> impl Responder {
     .max_lifetime(Duration::from_secs(3600))
 }
 ```
-
-Pings from the client are answered while the handler reads.
 
 ### Clients that are gone
 
