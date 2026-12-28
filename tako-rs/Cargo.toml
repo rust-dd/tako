@@ -10,6 +10,7 @@ authors.workspace = true
 keywords = ["http", "web", "framework", "websocket", "http3"]
 categories = ["web-programming::http-server", "web-programming::websocket", "asynchronous", "network-programming"]
 readme = "../README.md"
+exclude = ["tests/"]
 documentation = "https://docs.rs/tako-rs"
 homepage.workspace = true
 
