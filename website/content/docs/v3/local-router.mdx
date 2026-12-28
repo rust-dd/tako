@@ -84,8 +84,8 @@ shared by every worker, so:
   capture an `Rc`. Create the `Rc` inside the future, or keep per-worker state
   in a `thread_local!`.
 - `with_state` values stay `Clone + Send + Sync`.
-- An extractor's value may be `!Send`, as `LocalWebSocketUpgrade` is, and the
-  handler may hold it across an `.await`. The extraction future itself stays
+- An extractor's value may be `!Send`, and the handler may hold it across an
+  `.await`. The extraction future itself stays
   `Send`, as `FromRequest` requires.
 
 ```rust
@@ -129,34 +129,10 @@ router.middleware(|req, next| async move {
 
 ## WebSocket sessions
 
-With the feature and the `ws` feature, `tako::ws::LocalWebSocketUpgrade` is an
-extractor whose session handler may be `!Send`. The session runs on the worker
-that accepted the upgrade.
-
-```rust
-use std::rc::Rc;
-use tako::router::Router;
-use tako::types::Response;
-use tako::ws::{LocalWebSocketUpgrade, Message};
-
-async fn chat(upgrade: LocalWebSocketUpgrade) -> Response {
-    upgrade
-        .on_upgrade(|mut socket| async move {
-            let greeting = Rc::new("hi");
-            while let Some(Ok(_)) = socket.recv().await {
-                let _ = socket.send(Message::text(*greeting)).await;
-            }
-        })
-        .await
-}
-
-let mut router = Router::local();
-router.get("/chat", chat);
-```
-
-Its value is `!Send`, so a handler that uses it compiles on a local router only.
-Off a local worker it answers `500` instead of panicking. `WebSocketUpgrade`
-works on both kinds of router, as before.
+A WebSocket session handler that need not be `Send` does not need a local
+router or this feature: `WebSocketUpgrade::new_local` takes one on stable, on
+both kinds of router, and runs it on the thread-per-core worker that accepted
+the connection. See [WebSocket](/docs/v3/transports/websocket#send-sessions).
 
 ## Limits
 

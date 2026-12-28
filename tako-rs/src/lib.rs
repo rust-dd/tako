@@ -250,7 +250,6 @@ pub mod middleware {
   pub use tako_rs_plugins::middleware::security_headers;
   pub use tako_rs_plugins::middleware::session;
   pub use tako_rs_plugins::middleware::tenant;
-  #[cfg(not(feature = "compio"))]
   pub use tako_rs_plugins::middleware::timeout;
   pub use tako_rs_plugins::middleware::traceparent;
   pub use tako_rs_plugins::middleware::upload_progress;

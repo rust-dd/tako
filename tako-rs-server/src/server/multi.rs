@@ -215,7 +215,7 @@ async fn run(
     for socket in sockets {
       let spawn = crate::serve::on_tokio::Spawn::Shared;
       let stop = supervisor.stopping();
-      tasks.spawn(super::run::on_tokio(
+      tasks.spawn(super::backend::tokio::serve_socket(
         serve.clone(),
         socket,
         ctx.clone(),

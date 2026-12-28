@@ -24,9 +24,9 @@ use super::protocol::State;
 use super::receiver::Limits;
 use super::receiver::MAX_READ_AHEAD;
 use super::runtime::Owner;
-use super::runtime::Shared;
-use super::runtime::lock;
 use super::wake::Fanout;
+use crate::router::Locality;
+use crate::router::Shared;
 use crate::upgrade::Upgraded;
 
 #[derive(Clone, Copy, Debug)]
@@ -256,26 +256,27 @@ impl Core {
 
 /// An upgraded WebSocket connection. `send` queues frames; they go out together once the
 /// handler waits, when `recv` runs out of input, past `write_buffer_size`, or on `flush`.
-pub struct WebSocket {
-  shared: Shared<Core>,
+/// A [`Local`](crate::router::Local) socket is `!Send` and stays on its worker.
+pub struct WebSocket<L: Locality = Shared> {
+  shared: L::Cell<Core>,
 }
 
-impl WebSocket {
-  pub(crate) fn new(shared: Shared<Core>) -> Self {
-    lock(&shared).handles += 1;
+impl<L: Locality> WebSocket<L> {
+  pub(crate) fn new(shared: L::Cell<Core>) -> Self {
+    L::lock(&shared).handles += 1;
     Self { shared }
   }
 
   /// The next message; `None` once the connection is closed. Cancel-safe.
   pub async fn recv(&mut self) -> Option<Result<Message, Error>> {
-    poll_fn(|cx| lock(&self.shared).poll_recv(cx)).await
+    poll_fn(|cx| L::lock(&self.shared).poll_recv(cx)).await
   }
 
   /// Queues a message. Called from a task other than the handler's, it writes at once.
   pub async fn send(&mut self, message: Message) -> Result<(), Error> {
     let mut message = Some(message);
     let write_through = poll_fn(|cx| {
-      let mut core = lock(&self.shared);
+      let mut core = L::lock(&self.shared);
       ready!(core.poll_ready_send(cx))?;
       core.start_send(message.take().expect("send is polled until ready"))?;
       Poll::Ready(Ok::<_, Error>(!core.owner.is_current()))
@@ -290,26 +291,26 @@ impl WebSocket {
 
   /// Writes every queued frame now.
   pub async fn flush(&mut self) -> Result<(), Error> {
-    poll_fn(|cx| lock(&self.shared).poll_write_out(cx)).await
+    poll_fn(|cx| L::lock(&self.shared).poll_write_out(cx)).await
   }
 
   /// Sends a close frame now, or flushes the reply if the peer already closed.
   /// Repeated calls only flush; the peer's reply still arrives through `recv`.
   pub async fn close(&mut self, frame: Option<CloseFrame>) -> Result<(), Error> {
-    lock(&self.shared).start_send(Message::Close(frame))?;
+    L::lock(&self.shared).start_send(Message::Close(frame))?;
     self.flush().await
   }
 }
 
-impl fmt::Debug for WebSocket {
+impl<L: Locality> fmt::Debug for WebSocket<L> {
   fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
     f.debug_struct("WebSocket").finish_non_exhaustive()
   }
 }
 
-impl Drop for WebSocket {
+impl<L: Locality> Drop for WebSocket<L> {
   fn drop(&mut self) {
-    let mut core = lock(&self.shared);
+    let mut core = L::lock(&self.shared);
     core.handles -= 1;
     if core.handles == 0
       && let Some(driver) = core.driver.take()
@@ -319,31 +320,31 @@ impl Drop for WebSocket {
   }
 }
 
-impl Stream for WebSocket {
+impl<L: Locality> Stream for WebSocket<L> {
   type Item = Result<Message, Error>;
 
   fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
-    lock(&self.shared).poll_recv(cx)
+    L::lock(&self.shared).poll_recv(cx)
   }
 }
 
-impl Sink<Message> for WebSocket {
+impl<L: Locality> Sink<Message> for WebSocket<L> {
   type Error = Error;
 
   fn poll_ready(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Result<(), Error>> {
-    lock(&self.shared).poll_ready_send(cx)
+    L::lock(&self.shared).poll_ready_send(cx)
   }
 
   fn start_send(self: Pin<&mut Self>, message: Message) -> Result<(), Error> {
-    lock(&self.shared).start_send(message)
+    L::lock(&self.shared).start_send(message)
   }
 
   fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Result<(), Error>> {
-    lock(&self.shared).poll_write_out(cx)
+    L::lock(&self.shared).poll_write_out(cx)
   }
 
   fn poll_close(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Result<(), Error>> {
-    let mut core = lock(&self.shared);
+    let mut core = L::lock(&self.shared);
     core.close_if_open(CloseCode::NORMAL);
     core.poll_write_out(cx)
   }

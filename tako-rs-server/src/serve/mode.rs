@@ -25,9 +25,6 @@ use super::on_tokio::HttpServing;
 use super::on_tokio::Spawn;
 
 pub(crate) trait ServeMode: Mode {
-  /// Marks the calling thread as a worker of this router.
-  fn enter_worker() {}
-
   /// Spawns the task serving one HTTP connection of a Tokio listener.
   #[cfg(not(feature = "compio"))]
   fn spawn_http<S, G>(
@@ -60,10 +57,6 @@ impl ServeMode for Shared {
 
 #[cfg(local_router)]
 impl ServeMode for Local {
-  fn enter_worker() {
-    tako_rs_core::rt::enter_local_worker();
-  }
-
   #[cfg(not(feature = "compio"))]
   fn spawn_http<S, G>(
     serving: &Arc<HttpServing<Self>>,

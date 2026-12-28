@@ -164,8 +164,9 @@ the shared router only, with a cargo warning.
 - A handler closure still cannot capture an `Rc`: the router is built once and
   shared by the workers. Keep per-worker state in a thread local or inside the
   future.
-- `tako::ws::LocalWebSocketUpgrade` runs a `!Send` WebSocket session on the
-  worker. `WebSocketUpgrade` is unchanged.
+- A `!Send` WebSocket session needs no local router: see
+  `WebSocketUpgrade::new_local` under
+  [WebSocket](#websocket-and-graphql-subscriptions).
 
 See [Local routers](/docs/v3/local-router).
 
@@ -451,10 +452,10 @@ timer runs on the runtime of the thread that creates it, Compio's on a Compio
 runtime thread and Tokio's otherwise. `now()` reads Tokio's clock on Tokio, so
 paused test time applies, and the system clock on Compio.
 
-With the `compio` feature, `Sleep` and `Timeout` are `!Send`, like Compio's own
-timers; without it they are `Send`. Handlers of a shared router return `Send`
-futures on both runtimes, so with `compio` use these timers in WebSocket
-handlers, in local routers, and in tasks spawned on the Compio runtime. See
+`Sleep` and `Timeout` are `Send` on both runtimes, whether or not the `compio`
+feature is on, so they work in a shared router's handlers, `Sse` streams and
+gRPC reply streams. A timer made on a Compio thread panics if it is polled or
+dropped on another thread. See
 [Runtimes](/docs/v3/concepts/runtimes#timers-on-either-runtime).
 
 ```rust
@@ -477,9 +478,16 @@ async fn ticker(req: Request) -> impl Responder {
 
 ## WebSocket and GraphQL subscriptions
 
-`WebSocketUpgrade` code does not change. On Compio a WebSocket handler may
-still be `!Send`: it runs on the connection's thread and may hold Compio's
-owned-buffer I/O types. GraphQL subscriptions over WebSocket stay Tokio-only.
+- `WebSocketUpgrade::new` needs a `Send` session handler on both runtimes. On
+  Compio in 2.x the handler could be `!Send`; such a handler now takes
+  `WebSocketUpgrade::new_local(request, handler)`, which runs it on the
+  thread-per-core worker that accepted the connection, on Tokio as well. On a
+  multi-threaded server, `new_local` answers `500`.
+- `tako::ws::LocalWebSocketUpgrade`, which needed the nightly `local-router`
+  feature, is removed; use `new_local`.
+- `WebSocket` takes the session's locality as a parameter, `WebSocket<Shared>`
+  by default, so code that names the type keeps working.
+- GraphQL subscriptions over WebSocket build with the `compio` feature too.
 
 ## Compression
 

@@ -46,7 +46,7 @@ cargo metadata --format-version 1 --no-deps \
 | Feature | Description | Gates |
 |---|---|---|
 | `compio` | Switch the whole build to the Compio runtime (io_uring / IOCP / kqueue): `Backend::Compio` replaces `Backend::Tokio`, and only `thread_per_core` servers exist. TLS on Compio is `compio` plus `tls`. | `tako-rs-core/compio`, `tako-rs-extractors/compio`, `tako-rs-server/compio`, `tako-rs-plugins/compio` |
-| `local-router` | `Router::local()` and `LocalWebSocketUpgrade`, whose futures need not be `Send`; thread-per-core servers run them. Nightly only: on a stable compiler the feature builds shared routers alone and cargo prints a warning. | `tako-rs-core/local-router`, `tako-rs-plugins/local-router`, `tako-rs-server/local-router` |
+| `local-router` | `Router::local()`, whose handler and middleware futures need not be `Send`; thread-per-core servers run it. Nightly only: on a stable compiler the feature builds shared routers alone and cargo prints a warning. | `tako-rs-core/local-router`, `tako-rs-plugins/local-router`, `tako-rs-server/local-router` |
 
 The thread-per-core server is always built; there is no feature for it. See
 [Runtimes](/docs/v3/concepts/runtimes) for the Tokio and Compio trade-offs,

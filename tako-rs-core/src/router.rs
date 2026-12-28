@@ -30,6 +30,7 @@ mod dispatch;
 mod fast_path;
 mod introspection;
 mod layers;
+mod locality;
 mod method_map;
 mod mode;
 mod mounting;
@@ -48,10 +49,10 @@ pub(crate) use dispatch::empty_status_response;
 pub(crate) use fast_path::Dispatch;
 pub use layers::ErrorHandler;
 pub use layers::ErrorHandlerWithParts;
+pub use locality::Locality;
 #[doc(hidden)]
 pub use mode::AnyRouter;
 pub use mode::IntoBoxFuture;
-#[cfg(local_router)]
 pub use mode::Local;
 #[doc(hidden)]
 pub use mode::MaybeSend;

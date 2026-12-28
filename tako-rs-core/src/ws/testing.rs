@@ -1,5 +1,7 @@
 //! Client-side frame builders for tests.
 
+use crate::router::Locality;
+
 pub(crate) const MASK: [u8; 4] = [0x37, 0xfa, 0x21, 0x3d];
 pub(crate) const TEXT: u8 = 0x81;
 pub(crate) const BINARY: u8 = 0x82;
@@ -139,14 +141,19 @@ pub(crate) use compio::runtime::spawn;
 #[cfg(not(feature = "compio"))]
 pub(crate) use tokio::spawn;
 
-#[cfg(not(feature = "compio"))]
 pub(crate) trait TaskFuture: std::future::Future + Send + 'static {}
-#[cfg(not(feature = "compio"))]
 impl<F: std::future::Future + Send + 'static> TaskFuture for F {}
-#[cfg(feature = "compio")]
-pub(crate) trait TaskFuture: std::future::Future + 'static {}
-#[cfg(feature = "compio")]
-impl<F: std::future::Future + 'static> TaskFuture for F {}
+
+/// A connection's state on the default locality.
+pub(crate) type Shared<T> = <crate::router::Shared as Locality>::Cell<T>;
+
+pub(crate) fn shared<T>(value: T) -> Shared<T> {
+  <crate::router::Shared as Locality>::cell(value)
+}
+
+pub(crate) fn lock<T>(shared: &Shared<T>) -> std::sync::MutexGuard<'_, T> {
+  <crate::router::Shared as Locality>::lock(shared)
+}
 
 pub(crate) async fn timeout<F: std::future::Future>(
   duration: std::time::Duration,

@@ -25,7 +25,6 @@ pub mod request_id;
 pub mod security_headers;
 pub mod session;
 pub mod tenant;
-#[cfg(not(feature = "compio"))]
 pub mod timeout;
 pub mod traceparent;
 pub mod upload_progress;

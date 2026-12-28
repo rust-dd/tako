@@ -12,12 +12,12 @@ use tokio::time::Instant;
 use super::Driver;
 use crate::ws::Message;
 use crate::ws::WebSocket;
-use crate::ws::runtime::shared;
 use crate::ws::socket::Config;
 use crate::ws::socket::Core;
 use crate::ws::testing::Counts;
 use crate::ws::testing::TEXT;
 use crate::ws::testing::client_frame;
+use crate::ws::testing::shared;
 use crate::ws::testing::upgraded_pair;
 
 async fn run<F, Fut>(
@@ -32,7 +32,11 @@ where
   let (upgraded, client, counts) = upgraded_pair(capacity).await;
   let core = shared(Core::new(upgraded, Config::default()));
   let ws = WebSocket::new(core.clone());
-  crate::ws::runtime::spawn(Driver::new(core, handler(ws), lifetime));
+  crate::rt::spawn(Driver::<crate::router::Shared, _>::new(
+    core,
+    handler(ws),
+    lifetime,
+  ));
   (client, counts)
 }
 
@@ -87,14 +91,14 @@ async fn max_lifetime_closes_with_1001() {
 async fn closing_gives_up_on_a_peer_that_never_reads() {
   let (upgraded, _client, _) = upgraded_pair(1024).await;
   let core = shared(Core::new(upgraded, Config::default()));
-  let mut ws = WebSocket::new(core.clone());
+  let mut ws = WebSocket::<crate::router::Shared>::new(core.clone());
   let start = Instant::now();
   let handler = async move {
     ws.send(Message::Binary(Bytes::from(vec![0; 64 * 1024])))
       .await
       .unwrap();
   };
-  crate::ws::testing::spawn(Driver::new(core, handler, None))
+  crate::ws::testing::spawn(Driver::<crate::router::Shared, _>::new(core, handler, None))
     .await
     .unwrap();
   let elapsed = start.elapsed();
@@ -120,7 +124,7 @@ async fn queued_output_leaves_before_the_handler_waits() {
 #[cfg_attr(feature = "compio", compio::test)]
 async fn a_socket_moved_to_another_task_keeps_the_connection() {
   let (mut client, _) = run(1 << 20, None, |mut ws| async move {
-    crate::ws::runtime::spawn(async move {
+    crate::rt::spawn(async move {
       if let Some(Ok(message)) = ws.recv().await {
         ws.send(message).await.unwrap();
       }
@@ -161,7 +165,7 @@ async fn a_send_only_handler_sees_a_dead_peer() {
 async fn max_lifetime_ends_a_recv_parked_in_another_task() {
   let (tx, rx) = tokio::sync::oneshot::channel();
   let (_client, _) = run(1 << 20, Some(Duration::from_secs(1)), |mut ws| async move {
-    crate::ws::runtime::spawn(async move {
+    crate::rt::spawn(async move {
       let _ = tx.send(ws.recv().await.is_none());
     });
   })

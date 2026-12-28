@@ -92,22 +92,37 @@ handles report a closed connection.
 ## Compio
 
 With the `compio` and `ws` features, the same handler runs on Compio: only the
-backend changes, to `.thread_per_core(Backend::Compio)`. `WebSocket` is then
-`!Send`, and the session handler runs on the connection's thread, so it may be
-`!Send` and hold Compio's owned-buffer I/O types. Use `tako::time::sleep`,
+backend changes, to `.thread_per_core(Backend::Compio)`. The handler of
+`WebSocketUpgrade::new` is `Send` on both runtimes; one that holds Compio's
+owned-buffer I/O types or an `Rc` takes `new_local`. Use `tako::time::sleep`,
 `sleep_until` and `timeout` for timers in a session; they run on either runtime.
 See [Timers on either runtime](/docs/v3/concepts/runtimes#timers-on-either-runtime).
 
 <RustExample path="examples/websocket-compio/src/main.rs" />
 
-## `!Send` sessions on a local router
+## `!Send` sessions
 
-On Tokio, a `WebSocketUpgrade` session handler must be `Send`. With the nightly
-`local-router` feature, `tako::ws::LocalWebSocketUpgrade` is an extractor whose
-session handler may be `!Send` and runs on the thread-per-core worker that
-accepted the upgrade. Its value is `!Send`, so a handler that uses it compiles
-only on a `Router::local()`. It has the same configuration methods as
-`WebSocketUpgrade`. See [Local routers](/docs/v3/local-router#websocket-sessions).
+`WebSocketUpgrade::new_local(request, handler)` takes a session handler that
+need not be `Send`. The session runs on the thread-per-core worker that accepted
+the connection, on Tokio and on Compio, behind a shared or a local router. A
+multi-threaded server has no such worker, so there it answers `500` and logs an
+error. It has the same configuration methods as `new`.
+
+```rust
+use std::rc::Rc;
+use tako::responder::Responder;
+use tako::types::Request;
+use tako::ws::{Message, WebSocketUpgrade};
+
+async fn chat(request: Request) -> impl Responder {
+    WebSocketUpgrade::new_local(request, |mut socket| async move {
+        let greeting = Rc::new("hi");
+        while let Some(Ok(_)) = socket.recv().await {
+            let _ = socket.send(Message::text(*greeting)).await;
+        }
+    })
+}
+```
 
 ## Configuration
 
@@ -158,6 +173,6 @@ methods return 405, unsupported WebSocket versions return 426 with
 
 - [Routing](/docs/v3/routing) — registering the upgrade handler as a route.
 - [HTTP](/docs/v3/transports/http) — the listeners WebSocket rides on.
-- [Local routers](/docs/v3/local-router) — `!Send` handlers and `LocalWebSocketUpgrade`.
+- [Local routers](/docs/v3/local-router) — `!Send` request handlers and middleware.
 - [Streams](/docs/v3/streams) — SSE and other streaming responses.
 - [Feature flags](/docs/v3/reference/features) — the `ws` feature.

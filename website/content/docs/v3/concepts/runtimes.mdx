@@ -146,9 +146,11 @@ Tokio-only:
 A route handler on a shared router returns a `Send` future on either runtime.
 Two places relax that:
 
-- **WebSocket handlers on Compio.** A connection and its handler stay on one
-  thread, so the closure passed to `WebSocketUpgrade::new` may be `!Send` and
-  may hold Compio's owned-buffer I/O types.
+- **WebSocket sessions.** `WebSocketUpgrade::new_local` takes a session handler
+  that need not be `Send`, so it may hold an `Rc` or Compio's owned-buffer I/O
+  types. The session runs on the thread-per-core worker that accepted the
+  connection, on Tokio and on Compio; a multi-threaded server answers `500`.
+  `WebSocketUpgrade::new` needs a `Send` handler on both runtimes.
 - **Local routers.** On a thread-per-core server, `Router::local()` accepts
   handler and middleware futures that are not `Send`, on Tokio and on Compio.
   It needs the `local-router` feature and a nightly compiler; see
@@ -189,10 +191,11 @@ async fn fetch() -> String {
 
 `sleep`, `sleep_until` and `timeout` need a Tokio or Compio runtime on the
 calling thread; create them inside async code that the server or a runtime
-runs. With the `compio` feature, `Sleep` and `Timeout` are `!Send`, like
-Compio's own timers. A shared router's handler future must be `Send`, so with
-`compio` use them in WebSocket handlers, local routers and tasks spawned on
-the Compio runtime; without `compio` they are `Send` and work everywhere.
+runs. `Sleep` and `Timeout` are `Send` on both runtimes, so they work in a
+shared router's handlers, in `Sse` streams and in gRPC reply streams. A timer
+made on a Compio thread stays tied to it: polling or dropping it on another
+thread panics, as with Compio's own timers. A Compio worker never moves a task
+to another thread.
 
 ## Related
 

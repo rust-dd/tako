@@ -1,4 +1,3 @@
-use std::path::PathBuf;
 use std::sync::Arc;
 
 use http::HeaderMap;
@@ -77,7 +76,7 @@ impl ServeDir {
         .await
       }
       Slot::Disk(path) => {
-        let Some(file) = open(path.clone()).await else {
+        let Some(file) = OpenFile::open_static(path.clone()).await else {
           return (!cached).then(|| StatusCode::NOT_FOUND.into_response());
         };
         response::serve(file, &entry.original, encoding, vary, cache_control, parts).await
@@ -95,7 +94,7 @@ impl ServeDir {
     let config = Arc::clone(&self.config);
     let key = relative.to_owned();
     let read_limit = config.cache.as_ref().map_or(0, FileCache::read_limit);
-    let (entry, fallback) = blocking(move || {
+    let (entry, fallback) = crate::rt::spawn_blocking(move || {
       let resolved = config.resolve(&key)?;
       Some((
         Entry::load(resolved.target, resolved.sidecars, read_limit),
@@ -121,24 +120,6 @@ impl ServeDir {
     }
     encodings
   }
-}
-
-async fn blocking<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> Option<T> {
-  #[cfg(not(feature = "compio"))]
-  return tokio::task::spawn_blocking(work).await.ok();
-  #[cfg(feature = "compio")]
-  return send_wrapper::SendWrapper::new(compio::runtime::spawn_blocking(work))
-    .await
-    .ok();
-}
-
-async fn open(path: PathBuf) -> Option<OpenFile> {
-  #[cfg(not(feature = "compio"))]
-  return blocking(move || OpenFile::open_blocking(&path).ok())
-    .await
-    .flatten();
-  #[cfg(feature = "compio")]
-  return OpenFile::open(&path).await.ok();
 }
 
 fn quality(headers: &HeaderMap, encoding: &str) -> f32 {

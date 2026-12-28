@@ -50,8 +50,8 @@ pub trait Mode: sealed::Sealed + Sized + Send + Sync + 'static {
 pub enum Shared {}
 
 /// Futures stay on the worker thread that started them, so they need not be `Send`; only
-/// thread-per-core servers run a local router.
-#[cfg(local_router)]
+/// thread-per-core servers run them. A [`Locality`](super::Locality) for sessions, and with
+/// `local-router` a router mode.
 pub enum Local {}
 
 /// A router of either mode.

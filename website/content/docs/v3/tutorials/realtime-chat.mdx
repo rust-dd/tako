@@ -150,8 +150,8 @@ for the defaults.
 The echo handler runs on Compio unchanged when you enable `compio` next to `ws`
 and start the server with `Backend::Compio`. The ticker uses Tokio's interval
 timer, so on Compio wait on `tako::time::sleep` instead, which follows the
-worker's runtime. On a [local router](/docs/v3/local-router),
-`LocalWebSocketUpgrade` lets the session handler hold `!Send` values.
+worker's runtime. `WebSocketUpgrade::new_local` lets the session handler hold
+`!Send` values.
 HTTP/2 WebSocket (RFC 8441) and the deflate extension are not supported; see the
 [transport reference](/docs/v3/transports/websocket).
 </Callout>

@@ -11,11 +11,10 @@ use futures_util::FutureExt;
 use futures_util::future::CatchUnwind;
 
 use super::CloseCode;
-use super::runtime::Shared;
 use super::runtime::Sleep;
-use super::runtime::lock;
 use super::runtime::sleep;
 use super::socket::Core;
+use crate::router::Locality;
 
 // A peer that stops reading cannot keep a closing connection's task alive longer than this.
 const CLOSE_TIMEOUT: Duration = Duration::from_secs(5);
@@ -28,8 +27,8 @@ enum Phase {
   Done,
 }
 
-pub(crate) struct Driver<F> {
-  shared: Shared<Core>,
+pub(crate) struct Driver<L: Locality, F> {
+  shared: L::Cell<Core>,
   handler: Option<Pin<Box<CatchUnwind<AssertUnwindSafe<F>>>>>,
   lifetime: Option<Sleep>,
   shutdown: Option<Pin<Box<dyn Future<Output = ()> + Send>>>,
@@ -37,8 +36,8 @@ pub(crate) struct Driver<F> {
   phase: Phase,
 }
 
-impl<F: Future<Output = ()>> Driver<F> {
-  pub(crate) fn new(shared: Shared<Core>, handler: F, max_lifetime: Option<Duration>) -> Self {
+impl<L: Locality, F: Future<Output = ()>> Driver<L, F> {
+  pub(crate) fn new(shared: L::Cell<Core>, handler: F, max_lifetime: Option<Duration>) -> Self {
     Self {
       shared,
       handler: Some(Box::pin(AssertUnwindSafe(handler).catch_unwind())),
@@ -57,7 +56,7 @@ impl<F: Future<Output = ()>> Driver<F> {
   fn close(&mut self, code: CloseCode) {
     self.handler = None;
     {
-      let mut core = lock(&self.shared);
+      let mut core = L::lock(&self.shared);
       core.close_if_open(code);
       core.finished = true;
       core.wake_waiting();
@@ -82,10 +81,10 @@ impl<F: Future<Output = ()>> Driver<F> {
       self.phase = Phase::Detached;
       return Poll::Ready(());
     };
-    lock(&self.shared).owner.enter();
+    L::lock(&self.shared).owner.enter();
     let result = handler.as_mut().poll(cx);
     {
-      let mut core = lock(&self.shared);
+      let mut core = L::lock(&self.shared);
       core.owner.leave();
       let _ = core.poll_write_out(cx);
     }
@@ -102,7 +101,7 @@ impl<F: Future<Output = ()>> Driver<F> {
 
   fn poll_detached(&mut self, cx: &mut Context<'_>) -> Poll<()> {
     {
-      let mut core = lock(&self.shared);
+      let mut core = L::lock(&self.shared);
       if core.handles > 0 {
         core.driver = Some(cx.waker().clone());
         return Poll::Pending;
@@ -121,7 +120,7 @@ impl<F: Future<Output = ()>> Driver<F> {
       self.phase = Phase::Done;
       return Poll::Ready(());
     }
-    let mut core = lock(&self.shared);
+    let mut core = L::lock(&self.shared);
     let done = match core.poll_write_out(cx) {
       Poll::Pending => return Poll::Pending,
       Poll::Ready(Err(_)) => true,
@@ -136,7 +135,7 @@ impl<F: Future<Output = ()>> Driver<F> {
   }
 }
 
-impl<F: Future<Output = ()>> Future for Driver<F> {
+impl<L: Locality, F: Future<Output = ()>> Future for Driver<L, F> {
   type Output = ();
 
   fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
@@ -161,8 +160,8 @@ impl<F: Future<Output = ()>> Future for Driver<F> {
 #[cfg(test)]
 mod tests;
 
-impl<F> Drop for Driver<F> {
+impl<L: Locality, F> Drop for Driver<L, F> {
   fn drop(&mut self) {
-    lock(&self.shared).terminate();
+    L::lock(&self.shared).terminate();
   }
 }
