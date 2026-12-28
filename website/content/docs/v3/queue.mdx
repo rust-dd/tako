@@ -142,11 +142,17 @@ A `CronScheduler` pushes a job at each time of its schedule:
 use tako::queue::{PushOptions, cron::CronScheduler};
 
 let nightly = CronScheduler::new("0 0 3 * * *", "report", "{}", queue.clone())?
+  .time_zone("Europe/Berlin")?
   .options(PushOptions::default().wait(Duration::from_secs(60)))
-  .once_per_store();
+  .catch_up(Duration::from_secs(6 * 3600));
 tokio::spawn(nightly.run());
 ```
 
+- **Time zone.** Schedules are in UTC unless `time_zone` names another zone. A time
+  that the clocks skip in spring runs right after the change, and one that they
+  repeat in autumn runs once. A schedule with a `*` or a step in its seconds,
+  minutes or hours, such as `0 */15 * * * *`, follows the clock instead: it skips the
+  hour in spring and runs in both in autumn.
 - **Failures.** A push that fails is logged with the queue, the scheduled time and
   the error, and its occurrence is dropped. Later ones still run. With a `wait` in
   the options, the scheduler first waits for room or for the store. Occurrences
@@ -157,9 +163,28 @@ tokio::spawn(nightly.run());
   `once_per_store()`, the processes that share a store push each occurrence once.
   The store keeps a key for it for an hour, so that clocks may differ. This key
   replaces the one in the options.
+- **Restarts.** What was due while no process ran is missed. With `catch_up(time)`,
+  the scheduler also pushes the last occurrence of that much time before its start,
+  unless the store knows that it was pushed. It includes `once_per_store()` and needs
+  a store that outlives the process. Memory does not, so there each start pushes again.
 - **Suspended machines.** The scheduler looks at the clock at least every 30
-  seconds. After a suspension it pushes the first occurrence that it missed, late,
-  and skips the others.
+  seconds. After a suspension it pushes the last occurrence that it missed, late,
+  and skips the others. With `once_per_store()` it skips one that is over half an hour
+  late, or later than the time of `catch_up`, because the store may have forgotten its
+  key.
+
+`tako::queue::cron::scheduled_at(&job)` tells a handler when its job was due, which
+matters for a report about "yesterday" that runs late.
+
+Time zones come from the system's files, usually in `/usr/share/zoneinfo`. The images
+`scratch`, `alpine` and `ubuntu` lack them, and `time_zone` then returns an error.
+Install `tzdata`, or build the data into the program:
+
+```toml
+jiff = { version = "1", features = ["tzdb-bundle-always"] }
+```
+
+On Windows it is always built in.
 
 Signals are emitted for every job lifecycle event:
 

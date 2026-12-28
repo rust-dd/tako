@@ -3,25 +3,35 @@
 use std::error::Error;
 use std::fmt;
 use std::time::Duration;
+use std::time::SystemTime;
 
 use bytes::Bytes;
 use croner::Cron;
 use croner::parser::CronParser;
+use croner::parser::FixedTimeRule;
 use croner::parser::Seconds;
 use croner::parser::Year;
+use http::HeaderMap;
+use http::HeaderName;
+use http::HeaderValue;
 use jiff::SignedDuration;
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
 
 use super::EnqueueError;
+use super::Job;
 use super::PushOptions;
 use super::Queue;
 use super::QueueError;
 
 /// The longest sleep. Timers stand still while a machine is suspended, and clocks get set.
 const LOOK: Duration = Duration::from_secs(30);
-/// How long the store keeps the key of an occurrence, for processes whose clocks differ.
-const ONCE_FOR: Duration = Duration::from_secs(3600);
+/// How late an occurrence with a key may be pushed, if [`CronScheduler::catch_up`] says no more.
+const LATE: Duration = Duration::from_mins(30);
+/// How much longer the store keeps the key, for processes whose clocks differ.
+const SLACK: Duration = Duration::from_mins(30);
+/// The time of the occurrence, in seconds since 1970.
+const SCHEDULED_AT: HeaderName = HeaderName::from_static("tako-scheduled-at");
 
 /// Pushes the same job each time a cron schedule fires. Every process that runs one pushes,
 /// unless it is told to push [`once_per_store`](Self::once_per_store).
@@ -31,8 +41,9 @@ pub struct CronScheduler {
   payload: Bytes,
   queue: Queue,
   options: PushOptions,
-  /// Begins the keys of the occurrences, if each is to be pushed once.
-  key: Option<String>,
+  zone: TimeZone,
+  once: bool,
+  catch_up: Duration,
   expression: String,
 }
 
@@ -52,6 +63,29 @@ impl Error for CronParseError {
   }
 }
 
+/// A name that [`CronScheduler::time_zone`] did not find, or time zone data that it could not read.
+#[derive(Debug)]
+pub struct TimeZoneError(jiff::Error);
+
+impl fmt::Display for TimeZoneError {
+  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    write!(f, "invalid time zone: {}", self.0)
+  }
+}
+
+impl Error for TimeZoneError {
+  fn source(&self) -> Option<&(dyn Error + 'static)> {
+    Some(&self.0)
+  }
+}
+
+/// When a job that a [`CronScheduler`] pushed was due. It may have been pushed or run later.
+pub fn scheduled_at(job: &Job) -> Option<SystemTime> {
+  let seconds = job.headers.get(SCHEDULED_AT)?.to_str().ok()?;
+  let seconds = seconds.parse::<u64>().ok()?;
+  SystemTime::UNIX_EPOCH.checked_add(Duration::from_secs(seconds))
+}
+
 impl CronScheduler {
   /// Parses `sec min hour day-of-month month day-of-week [year]`, e.g. `"0 9 * * * *"`.
   /// Day-of-week 1 is Sunday; a restricted day-of-month and day-of-week must both match.
@@ -68,6 +102,7 @@ impl CronScheduler {
       .dom_and_dow(true)
       .alternative_weekdays(true)
       .sloppy_ranges(true)
+      .fixed_time_rule(FixedTimeRule::NoWildcard)
       .build()
       .parse(&abbreviate_names(expression))
       .map_err(CronParseError)?;
@@ -77,7 +112,9 @@ impl CronScheduler {
       payload: payload.into(),
       queue,
       options: PushOptions::default(),
-      key: None,
+      zone: TimeZone::UTC,
+      once: false,
+      catch_up: Duration::ZERO,
       expression: expression.to_owned(),
     })
   }
@@ -91,21 +128,52 @@ impl CronScheduler {
     self
   }
 
+  /// The time zone of the schedule, such as `"Europe/Berlin"`; UTC by default.
+  ///
+  /// A time that the clocks skip in spring runs right after the change, and one that they repeat
+  /// in autumn runs once. A schedule with a `*` or a step in its seconds, minutes or hours
+  /// follows the clock instead: it runs in neither or in both of these hours.
+  pub fn time_zone(mut self, name: &str) -> Result<Self, TimeZoneError> {
+    self.zone = TimeZone::get(name).map_err(TimeZoneError)?;
+    Ok(self)
+  }
+
   /// Pushes each occurrence once, even if several processes run this schedule on one store,
   /// which then keeps a key for each of them for an hour. It replaces the key in the options.
+  /// An occurrence that is more than half an hour late is skipped.
   #[must_use]
   pub fn once_per_store(mut self) -> Self {
-    let schedule = [self.expression.as_bytes(), &self.payload].concat();
-    self.key = Some(format!("cron-{:016x}", fnv1a(&schedule)));
+    self.once = true;
     self
   }
 
-  fn options_at(&self, occurrence: Timestamp) -> PushOptions {
-    let options = self.options.clone();
-    match &self.key {
-      Some(key) => options
-        .dedup_key(format!("{key}-{}", occurrence.as_second()))
-        .dedup_for(ONCE_FOR),
+  /// Pushes the last occurrence of this much time before the start too, unless the store knows
+  /// that it was pushed. For a schedule that must not miss a restart of its process.
+  ///
+  /// Includes [`once_per_store`](Self::once_per_store), whose keys are then kept this much
+  /// longer. A store in memory forgets them with its process, so each start pushes again.
+  #[must_use]
+  pub fn catch_up(mut self, time: Duration) -> Self {
+    self.catch_up = time;
+    self.once_per_store()
+  }
+
+  /// Begins the keys of the occurrences.
+  fn key(&self) -> String {
+    let zone = self.zone.iana_name().unwrap_or_default();
+    let schedule = [self.expression.as_bytes(), zone.as_bytes(), &self.payload].concat();
+    format!("cron-{:016x}", fnv1a(&schedule))
+  }
+
+  fn options_at(&self, occurrence: Timestamp, once: Option<(&str, Duration)>) -> PushOptions {
+    let seconds = occurrence.as_second();
+    let mut headers = HeaderMap::clone(&self.options.headers);
+    headers.insert(SCHEDULED_AT, HeaderValue::from(seconds));
+    let options = self.options.clone().headers(headers);
+    match once {
+      Some((key, late)) => options
+        .dedup_key(format!("{key}-{seconds}"))
+        .dedup_for(late.saturating_add(SLACK)),
       None => options,
     }
   }
@@ -113,19 +181,30 @@ impl CronScheduler {
   fn next_after(&self, after: Timestamp) -> Option<Timestamp> {
     self
       .schedule
-      .find_next_occurrence(&after.to_zoned_datetime(TimeZone::UTC), false)
+      .find_next_occurrence(&after.to_zoned_datetime(self.zone.clone()), false)
       .ok()
       .map(|next| next.timestamp())
+  }
+
+  fn last_until(&self, time: Timestamp) -> Option<Timestamp> {
+    self
+      .schedule
+      .find_previous_occurrence(&time.to_zoned_datetime(self.zone.clone()), true)
+      .ok()
+      .map(|last| last.timestamp())
   }
 
   /// Pushes at every fire time until the schedule runs out or the queue shuts down; drop the
   /// future to stop it.
   ///
   /// An occurrence that could not be pushed is logged and dropped. Those that pass during a push
-  /// that waits are skipped, and of those that pass while the machine is suspended, the first is
+  /// that waits are skipped, and of those that pass while the machine is suspended, the last is
   /// pushed late.
   pub async fn run(self) {
-    let mut from = Timestamp::now();
+    let key = self.key();
+    let late = self.catch_up.max(LATE);
+    let once = self.once.then_some((key.as_str(), late));
+    let mut from = start(Timestamp::now(), self.catch_up);
     loop {
       let Some(next) = self.next_after(from) else {
         return;
@@ -141,22 +220,38 @@ impl CronScheduler {
         }
         continue;
       }
-      let options = self.options_at(next);
+      let due = self.last_until(now).map_or(next, |last| last.max(next));
+      let age = Duration::try_from(now.duration_since(due)).unwrap_or_default();
+      if self.once && age > late {
+        tracing::warn!(queue = %self.name, scheduled_at = %due, "skipping a cron occurrence that is too late");
+        from = now;
+        continue;
+      }
+      let options = self.options_at(due, once);
       let pushed = (self.queue).push_json(&self.name, self.payload.clone(), options);
       match pushed.await {
         Ok(_) => {}
         Err(EnqueueError::Queue(QueueError::Shutdown)) => return,
         Err(error) => tracing::error!(
           queue = %self.name,
-          scheduled_at = %next,
+          scheduled_at = %due,
           %error,
           policy = "drop",
           "cron enqueue failed; dropping scheduled occurrence"
         ),
       }
-      from = Timestamp::now().max(next);
+      from = Timestamp::now().max(due);
     }
   }
+}
+
+/// Where a schedule begins that catches up with the time before `now`.
+fn start(now: Timestamp, catch_up: Duration) -> Timestamp {
+  now
+    .checked_sub(catch_up)
+    .map_or(Timestamp::UNIX_EPOCH, |start| {
+      start.max(Timestamp::UNIX_EPOCH)
+    })
 }
 
 /// The same in every process and version, unlike the hashes of the standard library.
