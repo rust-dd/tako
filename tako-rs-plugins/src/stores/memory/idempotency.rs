@@ -5,6 +5,7 @@ use std::time::Instant;
 use async_trait::async_trait;
 use scc::HashMap as SccHashMap;
 use scc::hash_map::Entry;
+use tako_rs_core::rt::later;
 
 use crate::stores::IdempotencyBegin;
 use crate::stores::IdempotencyEntry;
@@ -55,7 +56,7 @@ impl IdempotencyStore for MemoryIdempotencyStore {
     let record = Record {
       lease: lease.clone(),
       notify: Arc::new(tokio::sync::Notify::new()),
-      expires: Instant::now() + self.inflight_ttl,
+      expires: later(Instant::now(), self.inflight_ttl),
       entry: IdempotencyEntry {
         status: 0,
         headers: Vec::new(),
@@ -93,7 +94,7 @@ impl IdempotencyStore for MemoryIdempotencyStore {
     let notify = record.notify.clone();
     record.get_mut().entry = entry;
     record.get_mut().entry.completed = true;
-    record.get_mut().expires = Instant::now() + ttl;
+    record.get_mut().expires = later(Instant::now(), ttl);
     drop(record);
     notify.notify_waiters();
     Ok(true)

@@ -31,6 +31,7 @@ use super::save::Loaded;
 use super::save::Saved;
 use super::store::SessionStoreHandle;
 use super::store::SessionTtl;
+use crate::check;
 use crate::stores::SessionStore;
 use crate::stores::StoreResult;
 use crate::stores::memory::MemorySessionStore;
@@ -89,27 +90,39 @@ impl<S: SessionStore> SessionMiddleware<S> {
       store: Arc::new(store),
     }
   }
-  /// Cookie name, default `tako_session`.
+  /// Cookie name, default `tako_session`. Panics on one that browsers refuse.
+  #[track_caller]
   pub fn cookie_name(mut self, name: &str) -> Self {
-    self.config.cookie_name = name.into();
+    self.config.cookie_name = check::cookie_name(name);
     self
   }
-  /// Set idle lifetime without changing the absolute cap.
-  pub fn ttl_secs(mut self, seconds: u64) -> Self {
-    self.config.ttl.idle_secs = seconds;
-    self
+  /// Set idle lifetime without changing the absolute cap. Panics on zero.
+  #[track_caller]
+  pub fn ttl_secs(self, seconds: u64) -> Self {
+    let absolute_secs = self.config.ttl.absolute_secs;
+    self.ttl(SessionTtl {
+      idle_secs: seconds,
+      absolute_secs,
+    })
   }
+  /// Panics when either lifetime is zero, which would end every session at once.
+  #[track_caller]
   pub fn ttl(mut self, ttl: SessionTtl) -> Self {
+    let lasts = ttl.idle_secs > 0 && ttl.absolute_secs != Some(0);
+    assert!(lasts, "a session's lifetime must not be zero");
     self.config.ttl = ttl;
     self
   }
-  /// Cookie path, default `/`.
+  /// Cookie path, default `/`. Panics on one that does not start with `/`.
+  #[track_caller]
   pub fn path(mut self, path: &str) -> Self {
-    self.config.path = path.into();
+    self.config.path = check::cookie_path(path);
     self
   }
+  /// Panics on anything but a host name.
+  #[track_caller]
   pub fn domain(mut self, domain: &str) -> Self {
-    self.config.domain = Some(domain.into());
+    self.config.domain = Some(check::cookie_domain(domain));
     self
   }
   /// Cookie `Secure` flag, default true.

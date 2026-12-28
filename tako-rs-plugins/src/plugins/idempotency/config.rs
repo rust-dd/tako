@@ -135,6 +135,8 @@ impl IdempotencyBuilder {
     self.0.cache_error_statuses = yes;
     self
   }
+  /// Panics on a zero lifetime, with which no response could be replayed.
+  #[track_caller]
   pub fn build(self) -> IdempotencyPlugin {
     let mut plugin = IdempotencyPlugin::new(self.0);
     plugin.identity_source = self.2;

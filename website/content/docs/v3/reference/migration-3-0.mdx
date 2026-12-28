@@ -91,6 +91,8 @@ guides first, up to [2.6](/docs/v2/reference/migration-2-6), then the
 | `QueueBackend` | Fed by cron only; `reserve(queue)`, `fail`, ids | Runs `Queue::builder().backend(..)`; leases, `extend`, `retry`, `release`, `ready` |
 | `CronScheduler::new` | Took an `Arc<dyn QueueBackend>` | Takes a `Queue`; the payload is the job's JSON |
 | `MemoryBackend::with_max_pending`, `try_push`, `dedup_size`, `purge_dedup_key` | Available | Removed: use `with_limits` and `push`; a key ends when its job runs |
+| Settings that can never work, such as an empty API key or `*` as a CORS origin | taken, and fail on requests | [panic](#settings-that-can-never-work) where they are made |
+| A duration too long for the clock, such as `Duration::MAX` | a panic on the first request that uses it | a wait of decades |
 | `State<T>` without a `T` in the router | reads the process-global `T` | `500`; the log names the type |
 | `State<T>`'s field | `Arc<T>` | `StateRef<T>`, which derefs to `T` |
 
@@ -776,6 +778,29 @@ new version, and the new `touch(id, version, ttl)` extends the lifetime without
 one. Stored sessions stay readable. While 2.8 and 3.0 replicas share a store, the
 old ones can still overwrite a change; roll them together where that matters. See
 [Custom session stores](/docs/v3/middleware/security#custom-session-stores).
+
+## Settings that can never work
+
+2.8 took any setting of the bundled middleware and plugins, so a mistake showed on
+requests or not at all. In 3.0 the call that makes the setting panics, and the
+message names it. Check these if they come from the environment or a file:
+
+- Secrets: `ApiKeyAuth`, `BearerAuth`, `HmacSignature` and `Healthcheck::drain_token`
+  refuse an empty one, and `BasicAuth` an empty user with an empty password. In
+  2.8 a request with an empty secret got in. White space around a key or token is
+  refused too, because no request can match it.
+- CORS origins: `*`, a URL with a path, and `allow_origin_suffix` with anything but
+  a host name. `CorsBuilder::try_build` returns a `CorsConfigError` for them. An
+  upper-case host, a default port or a slash at the end now match what browsers
+  send. `Csrf::trust_origin` refuses the same.
+- `SecurityHeaders::csp_with_nonce` and `csp_report_only`: a template with a line
+  break. 2.8 left the header out.
+- Names of cookies and headers, cookie paths and domains, and paths that do not
+  start with `/` in `Csrf::exempt` and `Healthcheck`.
+- Cookies that browsers drop: `SameSite::None` or a `__Secure-` name without
+  `Secure`, and a `__Host-` name with a domain or another path than `/`.
+- A lifetime of zero for sessions, CSRF tokens and idempotency keys, and
+  `Sse::keep_alive(Duration::ZERO)`.
 
 ## Compression
 

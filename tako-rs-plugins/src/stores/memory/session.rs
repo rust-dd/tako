@@ -8,6 +8,7 @@ use async_trait::async_trait;
 use parking_lot::RwLock;
 use scc::HashMap as SccHashMap;
 use scc::hash_map::Entry;
+use tako_rs_core::rt::later;
 use tako_rs_core::types::BuildHasher;
 
 use crate::stores::SessionStore;
@@ -83,7 +84,7 @@ impl SessionStore for MemorySessionStore {
     if !entry.is_live_at(version) {
       return Ok(false);
     }
-    entry.get_mut().expires_at = Instant::now() + ttl;
+    entry.get_mut().expires_at = later(Instant::now(), ttl);
     Ok(true)
   }
 
@@ -132,7 +133,7 @@ impl MemorySessionStore {
         data,
         version: version.to_string(),
       },
-      expires_at: Instant::now() + ttl,
+      expires_at: later(Instant::now(), ttl),
     }
   }
 

@@ -1,8 +1,12 @@
+use http::HeaderName;
+
+use crate::check;
 use crate::middleware::session::SameSite;
+use crate::origin;
 
 pub struct Csrf {
   pub(crate) cookie_name: String,
-  pub(crate) header_name: String,
+  pub(crate) header_name: HeaderName,
   pub(crate) exempt_paths: Vec<String>,
   pub(crate) secure: bool,
   pub(crate) same_site: SameSite,
@@ -25,7 +29,7 @@ impl Csrf {
   pub fn new() -> Self {
     Self {
       cookie_name: "csrf_token".to_string(),
-      header_name: "x-csrf-token".to_string(),
+      header_name: HeaderName::from_static("x-csrf-token"),
       exempt_paths: Vec::new(),
       secure: true,
       same_site: SameSite::Strict,
@@ -51,28 +55,33 @@ impl Csrf {
     self
   }
 
-  /// Stored token lifetime, default one hour.
+  /// Stored token lifetime, default one hour. Panics on zero.
+  #[track_caller]
   pub fn token_ttl(mut self, ttl: std::time::Duration) -> Self {
+    assert!(!ttl.is_zero(), "a CSRF token's lifetime must not be zero");
     self.token_ttl = ttl;
     self
   }
 
-  /// Defaults to `csrf_token`.
+  /// Defaults to `csrf_token`. Panics on a name that browsers refuse.
+  #[track_caller]
   pub fn cookie_name(mut self, name: &str) -> Self {
-    self.cookie_name = name.to_string();
+    self.cookie_name = check::cookie_name(name);
     self
   }
 
-  /// Defaults to `x-csrf-token`.
+  /// Defaults to `x-csrf-token`. Panics on a name that no header can have.
+  #[track_caller]
   pub fn header_name(mut self, name: &str) -> Self {
-    self.header_name = name.to_string();
+    self.header_name = check::header_name(name);
     self
   }
 
   /// Exempts a path and its descendants at `/` boundaries, e.g. `/webhook`.
-  /// Trailing slashes are ignored.
+  /// Trailing slashes are ignored. Panics on a path that does not start with `/`.
+  #[track_caller]
   pub fn exempt(mut self, path: &str) -> Self {
-    self.exempt_paths.push(path.to_string());
+    self.exempt_paths.push(check::path(path.to_string()));
     self
   }
 
@@ -89,9 +98,15 @@ impl Csrf {
   }
 
   /// Origins to accept as fallback when cookie/header verification fails.
-  /// Both `Origin` and `Referer` are matched (scheme + host\[:port\]).
+  /// Both `Origin` and `Referer` are matched (scheme + host\[:port\]). Panics on anything
+  /// else, such as a URL with a path.
+  #[track_caller]
   pub fn trust_origin(mut self, origin: impl Into<String>) -> Self {
-    self.trusted_origins.push(origin.into());
+    let origin = origin.into();
+    let Some(named) = origin::named(&origin) else {
+      panic!("{origin:?} is not an origin such as https://app.example.com");
+    };
+    self.trusted_origins.push(named);
     self
   }
 
@@ -100,6 +115,12 @@ impl Csrf {
   pub fn bind_to_session(mut self, bind: bool) -> Self {
     self.bind_to_session = bind;
     self
+  }
+
+  pub(crate) fn check(&self) {
+    // The cookie gets `Secure` with `SameSite=None` whatever the setting.
+    let secure = self.secure || self.same_site == SameSite::None;
+    check::cookie(&self.cookie_name, secure, self.same_site, "/", None);
   }
 
   /// Defaults to `__csrf`.
