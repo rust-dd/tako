@@ -405,17 +405,29 @@ fn tls_version(version: rustls::ProtocolVersion) -> &'static str {
 /// Reads a connection's first bytes within the header read deadline to pick HTTP/1.1 or h2c;
 /// `None` when the client sent nothing in time or the read failed.
 #[cfg(feature = "http2")]
-pub(crate) async fn sniff_http<S>(io: &mut S, settings: &Settings) -> Option<(Wire, bytes::Bytes)>
+pub(crate) async fn sniff_http<S>(
+  io: &mut S,
+  settings: &Settings,
+  stop: &tokio_util::sync::CancellationToken,
+) -> Option<(Wire, bytes::Bytes)>
 where
   S: AsyncRead + Unpin,
 {
-  let sniffed = match settings.h1.idle_timeout {
-    Some(deadline) => tako_rs_core::rt::timeout(deadline, sniff::sniff(io))
-      .await
-      .ok()?,
-    None => sniff::sniff(io).await,
+  let sniffed = async {
+    match settings.h1.idle_timeout {
+      Some(deadline) => tako_rs_core::rt::timeout(deadline, sniff::sniff(io))
+        .await
+        .ok()?,
+      None => sniff::sniff(io).await,
+    }
+    .ok()
   };
-  sniffed.ok()
+  tokio::select! {
+    biased;
+    sniffed = sniffed => sniffed,
+    // A stopping HTTP/1.1 connection without a request closes without waiting for one.
+    () = stop.cancelled() => Some((Wire::Http1, bytes::Bytes::new())),
+  }
 }
 
 /// Serves HTTP on an accepted, handshaken connection; a plain function, so the connection's task
