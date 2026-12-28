@@ -154,7 +154,8 @@ fn field_line(out: &mut BytesMut, name: &[u8], value: &[u8]) {
   out.reserve(len);
   // SAFETY: `len` bytes past the end are reserved, and the four parts fill exactly those.
   unsafe {
-    let at = out.as_mut_ptr().add(out.len());
+    // `as_mut_ptr` would only cover the bytes that are already written.
+    let at = out.spare_capacity_mut().as_mut_ptr().cast::<u8>();
     copy_short(name, at);
     let at = at.add(name.len());
     at.cast::<[u8; 2]>().write_unaligned(*b": ");
