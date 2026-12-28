@@ -182,7 +182,7 @@ impl<M: Mode> Next<M> {
   }
 
   /// Starts the next step outside `run`'s future, so that future keeps no copy of its locals.
-  fn start(self, req: Request) -> Either<M::BoxFuture, HandlerFuture<M::Kind>> {
+  pub(crate) fn start(self, req: Request) -> Either<M::BoxFuture, HandlerFuture<M::Kind>> {
     let Self {
       chain,
       index,

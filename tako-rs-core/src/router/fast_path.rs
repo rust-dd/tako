@@ -5,6 +5,7 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
+use futures_util::future::Either;
 use http::Extensions;
 use http::Method;
 
@@ -15,6 +16,7 @@ use crate::extractors::Entries;
 use crate::extractors::body::BodyLimit;
 use crate::extractors::params::PathParams;
 use crate::handler::HandlerFuture;
+use crate::middleware::Next;
 use crate::recycle;
 use crate::route::Route;
 use crate::router_state::MatchedPath;
@@ -27,14 +29,24 @@ use crate::types::Request;
 pub(crate) enum Dispatch<M: Mode = super::Shared> {
   /// The matched route's handler is running; the future yields its response.
   Handler(HandlerFuture<M::Kind>),
-  /// The request needs middleware, a timeout, a response hook, or a fallback;
+  /// The matched route's middleware is running, ahead of its handler.
+  Chain(M::BoxFuture),
+  /// The request needs a timeout, a guard, a response hook or a fallback;
   /// finish it with [`Router::dispatch_full`].
   Full(Request),
 }
 
+/// What a matched route needs beyond its handler.
+enum Lane {
+  Plain,
+  Chain,
+  Full,
+}
+
 impl<M: Mode> Router<M> {
-  /// Starts the handler at once when no middleware, timeout, guard, signal or error hook
-  /// applies; with `peer` set, a plain route gets only the entries its extractors list.
+  /// Starts the handler, or the middleware ahead of it, at once when no timeout, guard,
+  /// signal or error hook applies; with `peer` set, a plain route gets only the entries its
+  /// extractors list.
   pub(crate) fn begin(&self, req: Request, peer: Option<SocketAddr>) -> Dispatch<M> {
     let info = peer.map(ConnInfo::tcp);
     self.begin_with_info(req, info.as_ref())
@@ -54,24 +66,66 @@ impl<M: Mode> Router<M> {
       return Dispatch::Full(with_info(Request::from_parts(parts, body), info));
     };
     let route: &Route<M> = matched.value;
-    if !self.is_plain(route) {
-      return Dispatch::Full(with_info(Request::from_parts(parts, body), info));
+    match self.lane(route) {
+      Lane::Plain => {}
+      Lane::Chain => {
+        // Middleware may run any extractor, so it gets every entry.
+        self.attach_all(
+          &mut parts.extensions,
+          &parts.uri,
+          route,
+          &matched.params,
+          info,
+        );
+        return self.start_chain(route, Request::from_parts(parts, body));
+      }
+      Lane::Full => return Dispatch::Full(with_info(Request::from_parts(parts, body), info)),
     }
     let needs = route.handler.entries();
     if needs == Entries::ALL {
-      if let Some(info) = info {
-        attach_info(&mut parts.extensions, info);
-      }
-      set_params(&mut parts.extensions, route, &matched.params);
-      set_matched_path(&mut parts.extensions, route);
-      self.set_route_entries(&mut parts.extensions, Some(route));
-      parts
-        .extensions
-        .get_or_insert_with(|| crate::router_state::OriginalUriMarker(parts.uri.clone()));
+      self.attach_all(
+        &mut parts.extensions,
+        &parts.uri,
+        route,
+        &matched.params,
+        info,
+      );
     } else if needs != Entries::NONE {
       self.attach_listed(&mut parts.extensions, route, &matched.params, info, needs);
     }
     Dispatch::Handler(route.handler.call(Request::from_parts(parts, body)))
+  }
+
+  /// Every entry the full pipeline sets.
+  fn attach_all(
+    &self,
+    extensions: &mut Extensions,
+    uri: &http::Uri,
+    route: &Route<M>,
+    params: &matchit::Params<'_, '_>,
+    info: Option<&ConnInfo>,
+  ) {
+    if let Some(info) = info {
+      attach_info(extensions, info);
+    }
+    set_params(extensions, route, params);
+    set_matched_path(extensions, route);
+    self.set_route_entries(extensions, Some(route));
+    extensions.get_or_insert_with(|| crate::router_state::OriginalUriMarker(uri.clone()));
+  }
+
+  /// Out of line, so the plain lane's code stays as small as before the chain lane.
+  #[inline(never)]
+  fn start_chain(&self, route: &Route<M>, req: Request) -> Dispatch<M> {
+    let next = Next {
+      chain: self.route_chain(route),
+      index: 0,
+      endpoint: None,
+    };
+    match next.start(req) {
+      Either::Left(middleware) => Dispatch::Chain(middleware),
+      Either::Right(handler) => Dispatch::Handler(handler),
+    }
   }
 
   /// Attaches the listed entries; on a recycled map it also drops the
@@ -134,29 +188,34 @@ impl<M: Mode> Router<M> {
     if self.setup_plugins_once().is_err() {
       return false;
     }
-    !self.has_global_middleware.load(Ordering::Acquire)
-      && self.error_handler.is_none()
+    self.error_handler.is_none()
       && self.client_error_handler.is_none()
       && self.error_handler_with_parts.is_none()
   }
 
-  fn is_plain(&self, route: &Route<M>) -> bool {
+  fn lane(&self, route: &Route<M>) -> Lane {
     #[cfg(feature = "plugins")]
     if route.setup_plugins_once().is_err() {
-      return false;
+      return Lane::Full;
     }
     #[cfg(feature = "signals")]
     if super::request_signals::listening(&self.signals, Some(route)) {
-      return false;
+      return Lane::Full;
     }
     let timeout_router = route.scoped_timeout.as_deref().unwrap_or(self);
-    !route.has_middleware.load(Ordering::Acquire)
-      && route.protocol_guard().is_none()
-      && route
-        .get_timeout()
-        .or(timeout_router.timeout)
-        .or(self.timeout)
-        .is_none()
+    let timeout = route
+      .get_timeout()
+      .or(timeout_router.timeout)
+      .or(self.timeout);
+    if route.protocol_guard().is_some() || timeout.is_some() {
+      Lane::Full
+    } else if self.has_global_middleware.load(Ordering::Acquire)
+      || route.has_middleware.load(Ordering::Acquire)
+    {
+      Lane::Chain
+    } else {
+      Lane::Plain
+    }
   }
 
   /// Sets the state and body-limit entries for `route`, or for an unmatched request;

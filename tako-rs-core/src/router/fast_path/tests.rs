@@ -119,6 +119,7 @@ async fn text(resp: Response) -> String {
 async fn run(router: &Router, req: Request, peer: Option<SocketAddr>) -> String {
   let resp = match router.begin(req, peer) {
     Dispatch::Handler(handler) => handler.await,
+    Dispatch::Chain(middleware) => middleware.await,
     Dispatch::Full(req) => router.dispatch_full(req).await,
   };
   text(resp).await

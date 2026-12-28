@@ -48,6 +48,8 @@ use crate::responder::Responder;
 use crate::types::Request;
 use crate::types::Response;
 
+pub(crate) mod write;
+
 /// When `Json<T>` parses with `sonic-rs` (feature `simd-sonic`), set per route by
 /// [`Route::simd_json`](crate::route::Route::simd_json); prefer `Never` for untrusted input.
 ///
@@ -211,7 +213,7 @@ where
   fn into_response(self) -> Response {
     let hint = JSON_SIZE_HINT.get();
     let mut buf = Vec::with_capacity(hint);
-    match serde_json::to_writer(&mut buf, &self.0) {
+    match write::to_writer(&mut buf, &self.0) {
       Ok(()) => {
         JSON_SIZE_HINT.set(next_size_hint(hint, buf.len()));
         let mut res = crate::responder::new_response(TakoBody::from(buf));
