@@ -1,7 +1,9 @@
-//! What the middleware needs of a store, as checks for the tests of a store of your own.
+//! What the middleware and the queue need of a store, as checks for the tests of a store of your
+//! own.
 //!
 //! Each function takes one store through its operations, some of them at the same time, and
-//! panics at the first answer that would let two requests share a session, a lease or a quota.
+//! panics at the first answer that would let two requests share a session, a lease or a quota, or
+//! two workers a job.
 //! They use new random keys, so the store may hold other data, and wait about two seconds for
 //! entries to expire.
 //!
@@ -19,6 +21,7 @@
 //! # });
 //! ```
 
+use std::fmt::Display;
 use std::future::Future;
 use std::time::Duration;
 
@@ -29,11 +32,13 @@ use super::runtime::sleep;
 
 mod csrf;
 mod idempotency;
+mod queue;
 mod rate_limit;
 mod session;
 
 pub use csrf::csrf_token_store;
 pub use idempotency::idempotency_store;
+pub use queue::queue_backend;
 pub use rate_limit::rate_limit_store;
 pub use session::session_store;
 
@@ -59,7 +64,7 @@ fn alike(key: &str) -> [String; 4] {
 }
 
 /// What the operation returned; a store that fails cannot be checked.
-async fn ask<T>(operation: &str, answer: impl Future<Output = StoreResult<T>>) -> T {
+async fn ask<T, E: Display>(operation: &str, answer: impl Future<Output = Result<T, E>>) -> T {
   match answer.await {
     Ok(value) => value,
     Err(error) => panic!("`{operation}` failed: {error}"),

@@ -261,6 +261,7 @@ async fn sessions_in_redis_keep_the_contract() {
 | `idempotency_store` | that a key has one owner at a time, and that a stored response comes back unchanged |
 | `rate_limit_store` | that requests at the same time get the whole quota and no more, and that a refusal is free |
 | `csrf_token_store` | that a token belongs to one session, and that a single use is a single one |
+| `queue_backend` | that a [job](/docs/v3/queue#a-store-of-your-own) is with one worker at a time and keeps its contents, and that a deduplication key counts for as long as it should |
 
 All of them also check that expired entries are gone and that keys are compared
 exactly: a database column that ignores case or trailing spaces fails. They use new
