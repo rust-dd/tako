@@ -1,87 +1,86 @@
-use std::sync::Arc;
 use std::time::Instant;
 
+use http::Method;
 use http::StatusCode;
+use http::Uri;
 
 use crate::route::Route;
 use crate::router::Mode;
+use crate::signals::Event;
 use crate::signals::Signal;
 use crate::signals::SignalArbiter;
 use crate::signals::app_signals;
-use crate::signals::ids;
 use crate::types::Request;
 
-pub(super) struct RequestSignals {
-  router: SignalArbiter,
-  route: Option<(Arc<str>, SignalArbiter)>,
-  method: String,
-  path: String,
+pub(super) struct RequestSignals<'a> {
+  router: &'a SignalArbiter,
+  route: Option<(&'a str, &'a SignalArbiter)>,
+  method: Method,
+  uri: Uri,
   started: Instant,
 }
 
 /// Whether any app, router, or route listener wants request signals.
 pub(super) fn listening<M: Mode>(router: &SignalArbiter, route: Option<&Route<M>>) -> bool {
-  app_signals().wants_requests()
-    || router.wants_requests()
-    || route.is_some_and(|route| route.signals.wants_requests())
+  app_signals().hears_requests()
+    || router.hears_requests()
+    || route.is_some_and(|route| route.signals.hears_requests())
 }
 
-impl RequestSignals {
+impl<'a> RequestSignals<'a> {
   pub fn new<M: Mode>(
-    router: &SignalArbiter,
-    route: Option<&Route<M>>,
+    router: &'a SignalArbiter,
+    route: Option<&'a Route<M>>,
     req: &Request,
   ) -> Option<Self> {
     if !listening(router, route) {
       return None;
     }
-    let trace = Self {
-      router: router.clone(),
-      route: route.map(|route| (route.path.clone(), route.signal_arbiter())),
-      method: req.method().to_string(),
-      path: req.uri().path().to_string(),
+    Some(Self {
+      router,
+      route: route.map(|route| (&*route.path, &route.signals)),
+      method: req.method().clone(),
+      uri: req.uri().clone(),
       started: Instant::now(),
-    };
-    Some(trace)
+    })
   }
 
   pub async fn started(&self) {
-    self.emit(ids::REQUEST_STARTED, None, false).await;
-    if self.route.is_some() {
-      self.emit(ids::ROUTE_REQUEST_STARTED, None, true).await;
+    self.emit(Event::RequestStarted, None, None).await;
+    if let Some((_, arbiter)) = self.route {
+      let event = Event::RouteRequestStarted;
+      self.emit(event, None, Some(arbiter)).await;
     }
   }
 
   pub async fn complete(self, status: StatusCode) {
-    if self.route.is_some() {
-      self
-        .emit(ids::ROUTE_REQUEST_COMPLETED, Some(status), true)
-        .await;
+    if let Some((_, arbiter)) = self.route {
+      let event = Event::RouteRequestCompleted;
+      self.emit(event, Some(status), Some(arbiter)).await;
     }
-    self.emit(ids::REQUEST_COMPLETED, Some(status), false).await;
+    self.emit(Event::RequestCompleted, Some(status), None).await;
   }
 
-  async fn emit(&self, id: &'static str, status: Option<StatusCode>, route_event: bool) {
-    let mut signal = Signal::with_capacity(id, 5)
-      .meta("method", self.method.clone())
-      .meta("path", self.path.clone())
-      .meta(
-        "route",
-        self
-          .route
-          .as_ref()
-          .map_or("unmatched", |(path, _)| path.as_ref()),
-      );
+  /// Emits `event` on `route`, the router and the app, as far as something listens to it there.
+  async fn emit(&self, event: Event, status: Option<StatusCode>, route: Option<&SignalArbiter>) {
+    let arbiters = [route, Some(self.router), Some(app_signals())];
+    if !(arbiters.iter().flatten()).any(|arbiter| arbiter.hears(event)) {
+      return;
+    }
+    let mut signal = Signal::with_capacity(event.id(), 5)
+      .meta("method", self.method.as_str())
+      .meta("path", self.uri.path())
+      .meta("route", self.route.map_or("unmatched", |(path, _)| path));
     if let Some(status) = status {
-      signal = signal.meta("status", status.as_u16().to_string()).meta(
+      signal = signal.meta("status", status.as_str()).meta(
         "duration_us",
         self.started.elapsed().as_micros().to_string(),
       );
     }
-    if route_event && let Some((_, arbiter)) = &self.route {
-      arbiter.emit(signal.clone()).await;
+    for arbiter in arbiters.into_iter().flatten() {
+      if arbiter.hears(event) {
+        arbiter.emit(signal.clone()).await;
+      }
     }
-    self.router.emit(signal.clone()).await;
-    app_signals().emit(signal).await;
   }
 }

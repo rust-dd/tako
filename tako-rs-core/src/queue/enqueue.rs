@@ -8,6 +8,14 @@ use super::EnqueueError;
 use super::Queue;
 use super::QueueError;
 use super::pending::PendingJob;
+#[cfg(feature = "signals")]
+use crate::signals::Event;
+#[cfg(feature = "signals")]
+use crate::signals::Signal;
+#[cfg(feature = "signals")]
+use crate::signals::SignalArbiter;
+#[cfg(feature = "signals")]
+use crate::signals::app_signals;
 
 impl Queue {
   /// Capacity failures use `HandlerError`; [`Self::try_push`] returns a typed error.
@@ -110,7 +118,8 @@ impl Queue {
     }
     let bytes = serialize(payload, self.inner.budget.limits().payload_bytes)?;
     #[cfg(feature = "signals")]
-    let job_name = name.clone();
+    let signal = (app_signals().hears(Event::JobQueued))
+      .then(|| Signal::with_capacity(Event::JobQueued.id(), 2).meta("name", name.clone()));
     let id = {
       let mut pending = self.inner.pending.lock();
       if self.inner.shutdown.load(Ordering::SeqCst) {
@@ -124,7 +133,7 @@ impl Queue {
       pending.push(PendingJob {
         id,
         name,
-        payload: bytes,
+        payload: bytes.into(),
         attempt: 0,
         run_after,
         dedup_key: dedup_key.map(Into::into),
@@ -134,16 +143,8 @@ impl Queue {
     };
     self.inner.notify.notify_one();
     #[cfg(feature = "signals")]
-    {
-      use crate::signals::Signal;
-      use crate::signals::SignalArbiter;
-
-      let arbiter = SignalArbiter::emit_app(
-        Signal::with_capacity(super::signal_ids::QUEUE_JOB_QUEUED, 2)
-          .meta("name", job_name)
-          .meta("id", id.to_string()),
-      );
-      crate::rt::spawn(arbiter);
+    if let Some(signal) = signal {
+      crate::rt::spawn(SignalArbiter::emit_app(signal.meta("id", id.to_string())));
     }
     Ok(id)
   }

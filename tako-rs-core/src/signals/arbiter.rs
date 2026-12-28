@@ -7,14 +7,15 @@ use std::sync::atomic::Ordering;
 
 use arc_swap::ArcSwap;
 use futures_util::future::join_all;
-use scc::HashMap as SccHashMap;
 use tokio::sync::broadcast;
 
+use super::event::Event;
+use super::event::Heard;
 use super::signal::RpcHandler;
 use super::signal::Signal;
 use super::signal::SignalExporter;
 use super::signal::SignalHandler;
-use super::signal::ids;
+use crate::types::BuildHasher;
 
 #[cfg(test)]
 mod lifetime_tests;
@@ -25,22 +26,17 @@ const DEFAULT_BROADCAST_CAPACITY: usize = 64;
 static GLOBAL_BROADCAST_CAPACITY: AtomicUsize = AtomicUsize::new(DEFAULT_BROADCAST_CAPACITY);
 static EXPORTER_KEY_COUNTER: AtomicU64 = AtomicU64::new(0);
 
-type HandlerList = Arc<ArcSwap<Vec<SignalHandler>>>;
+type Map<K, V> = scc::HashMap<K, V, BuildHasher>;
 
 #[derive(Default)]
 pub(crate) struct Inner {
-  handlers: SccHashMap<String, HandlerList>,
+  handlers: Map<String, Arc<Vec<SignalHandler>>>,
   has_listeners: AtomicBool,
-  /// Something listened to a request or route event, which routers build only then.
-  wants_requests: AtomicBool,
+  heard: Heard,
   prefix_topics: ArcSwap<Vec<(String, broadcast::Sender<Signal>)>>,
-  topics: SccHashMap<String, Vec<broadcast::Sender<Signal>>>,
-  pub(crate) rpc: SccHashMap<String, RpcHandler>,
-  exporters: SccHashMap<u64, SignalExporter>,
-}
-
-fn new_handler_list() -> HandlerList {
-  Arc::new(ArcSwap::new(Arc::new(Vec::new())))
+  topics: Map<String, Vec<broadcast::Sender<Signal>>>,
+  pub(crate) rpc: Map<String, RpcHandler>,
+  exporters: ArcSwap<Vec<(u64, SignalExporter)>>,
 }
 
 /// Dispatches signals to handlers, subscribers and exporters; clones share them.
@@ -66,21 +62,19 @@ impl SignalArbiter {
     self.inner.has_listeners.load(Ordering::Acquire)
   }
 
-  pub(crate) fn wants_requests(&self) -> bool {
-    self.inner.wants_requests.load(Ordering::Acquire)
+  /// Whether something ever listened to `event` here.
+  pub(crate) fn hears(&self, event: Event) -> bool {
+    self.inner.heard.has(event)
+  }
+
+  /// Whether something ever listened to a request or route event here.
+  pub(crate) fn hears_requests(&self) -> bool {
+    self.inner.heard.any_request()
   }
 
   /// Notes a listener that takes the ids `takes` accepts.
   fn listens(&self, takes: impl Fn(&str) -> bool) {
-    let requests = [
-      ids::REQUEST_STARTED,
-      ids::REQUEST_COMPLETED,
-      ids::ROUTE_REQUEST_STARTED,
-      ids::ROUTE_REQUEST_COMPLETED,
-    ];
-    if requests.into_iter().any(takes) {
-      self.inner.wants_requests.store(true, Ordering::Release);
-    }
+    self.inner.heard.add(takes);
     self.inner.has_listeners.store(true, Ordering::Release);
   }
 
@@ -122,24 +116,11 @@ impl SignalArbiter {
       Box::pin(fut)
     });
 
-    let list = self.handler_list_for(id.clone());
-    list.rcu(|current| {
-      let mut next = Vec::with_capacity(current.len() + 1);
-      next.extend(current.iter().cloned());
-      next.push(handler.clone());
-      Arc::new(next)
-    });
+    {
+      let mut handlers = self.inner.handlers.entry_sync(id.clone()).or_default();
+      Arc::make_mut(handlers.get_mut()).push(handler);
+    }
     self.listens(|known| known == id);
-  }
-
-  /// Handler lists are swapped by RCU, so concurrent `on` and `emit` never race on a push.
-  fn handler_list_for(&self, id: String) -> HandlerList {
-    let entry = self
-      .inner
-      .handlers
-      .entry_sync(id)
-      .or_insert_with(new_handler_list);
-    entry.clone()
   }
 
   /// Subscribes to signals with exactly `id`. Each topic lives as long as the arbiter, so keep
@@ -174,7 +155,7 @@ impl SignalArbiter {
     self.subscribe_prefix("")
   }
 
-  pub(crate) fn broadcast(&self, signal: Signal) {
+  pub(crate) fn broadcast(&self, signal: &Signal) {
     if let Some(senders) = self.inner.topics.get_sync(signal.id.as_ref()) {
       for sender in senders.iter() {
         let _ = sender.send(signal.clone());
@@ -228,28 +209,18 @@ impl SignalArbiter {
     if !self.has_listeners() {
       return;
     }
-    self.broadcast(signal.clone());
+    self.broadcast(&signal);
+    for (_, exporter) in self.inner.exporters.load().iter() {
+      exporter(&signal);
+    }
 
-    self
-      .inner
-      .exporters
-      .iter_async(|_, v| {
-        v(&signal);
-        true
-      })
-      .await;
-
-    if let Some(entry) = self.inner.handlers.get_async(signal.id.as_ref()).await {
-      let list = entry.clone();
-      drop(entry);
-      let handlers = list.load_full();
-
-      let futures = handlers.iter().map(|handler| {
-        let s = signal.clone();
-        handler(s)
-      });
-
-      let _ = join_all(futures).await;
+    let handlers = (self.inner.handlers).read_sync(signal.id.as_ref(), |_, list| list.clone());
+    match handlers.as_ref().map(|list| list.as_slice()) {
+      None | Some([]) => {}
+      Some([handler]) => handler(signal).await,
+      Some(handlers) => {
+        join_all(handlers.iter().map(|handler| handler(signal.clone()))).await;
+      }
     }
   }
 
@@ -265,7 +236,11 @@ impl SignalArbiter {
   {
     let key = EXPORTER_KEY_COUNTER.fetch_add(1, Ordering::Relaxed);
     let exporter: SignalExporter = Arc::new(exporter);
-    self.inner.exporters.upsert_sync(key, exporter);
+    self.inner.exporters.rcu(|current| {
+      let mut next = (**current).clone();
+      next.push((key, exporter.clone()));
+      next
+    });
     self.listens(|_| true);
   }
 
@@ -291,23 +266,14 @@ impl SignalArbiter {
       }
       Arc::new(next)
     });
-    other.inner.handlers.iter_sync(|k, other_list| {
-      let other_handlers = other_list.load_full();
-      if other_handlers.is_empty() {
-        return true;
-      }
-      let target_list = self.handler_list_for(k.clone());
-      target_list.rcu(|current| {
-        let mut next = Vec::with_capacity(current.len() + other_handlers.len());
-        next.extend(current.iter().cloned());
-        for handler in other_handlers.iter() {
-          if !next.iter().any(|existing| Arc::ptr_eq(existing, handler)) {
-            next.push(handler.clone());
-          }
+    other.inner.handlers.iter_sync(|id, handlers| {
+      let mut entry = self.inner.handlers.entry_sync(id.clone()).or_default();
+      let merged = Arc::make_mut(entry.get_mut());
+      for handler in handlers.iter() {
+        if !merged.iter().any(|existing| Arc::ptr_eq(existing, handler)) {
+          merged.push(handler.clone());
         }
-        Arc::new(next)
-      });
-
+      }
       true
     });
 
@@ -326,13 +292,17 @@ impl SignalArbiter {
       true
     });
 
-    other.inner.exporters.iter_sync(|k, v| {
-      self.inner.exporters.upsert_sync(*k, v.clone());
-      true
+    let exporters = other.inner.exporters.load_full();
+    self.inner.exporters.rcu(|current| {
+      let mut next = (**current).clone();
+      for (key, exporter) in exporters.iter() {
+        if !next.iter().any(|(existing, _)| existing == key) {
+          next.push((*key, exporter.clone()));
+        }
+      }
+      next
     });
-    if other.wants_requests() {
-      self.inner.wants_requests.store(true, Ordering::Release);
-    }
+    self.inner.heard.merge(&other.inner.heard);
     if other.has_listeners() {
       self.inner.has_listeners.store(true, Ordering::Release);
     }

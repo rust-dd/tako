@@ -1,6 +1,10 @@
 //! Trait for a job broker outside the process, plus the in-memory [`MemoryBackend`].
 //! [`Queue`](super::Queue) keeps its own storage; the cron scheduler pushes through this trait.
 
+use std::collections::BTreeMap;
+use std::collections::HashMap;
+use std::collections::HashSet;
+use std::collections::VecDeque;
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -12,6 +16,7 @@ use super::QueueLimits;
 use super::capacity::Budget;
 use super::capacity::Permit;
 use super::retention::Retention;
+use crate::types::BuildHasher;
 
 /// Job identifier returned by [`QueueBackend::push`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -88,14 +93,81 @@ pub struct MemoryBackend {
   max_pending: Option<usize>,
 }
 
+/// Empty queues kept for their next job. Names can be unbounded, so not all of them are.
+const IDLE_QUEUES: usize = 64;
+
 #[derive(Default)]
 struct MemoryInner {
-  pending: Vec<MemoryJob>,
-  reserved: Vec<MemoryJob>,
+  /// By name; at most [`IDLE_QUEUES`] of them stay once they are empty.
+  queues: HashMap<String, Waiting, BuildHasher>,
+  pending: usize,
+  /// Numbers pending jobs in the order they arrived; a retry arrives anew.
+  arrivals: u64,
+  reserved: HashMap<JobId, MemoryJob, BuildHasher>,
   dlq: Retention<MemoryJob>,
   /// A key lives until `complete` or `dead_letter`, so a duplicate pushed while the job
   /// waits for a retry is still coalesced.
-  dedup: std::collections::HashSet<String>,
+  dedup: HashSet<String, BuildHasher>,
+}
+
+/// The pending jobs of one queue, each with the number of its arrival.
+#[derive(Default)]
+struct Waiting {
+  ready: VecDeque<(u64, MemoryJob)>,
+  delayed: BTreeMap<(Instant, u64), MemoryJob>,
+  /// Delayed jobs whose time has come.
+  due: BTreeMap<u64, MemoryJob>,
+}
+
+impl Waiting {
+  /// Takes the oldest job that may run at `now`.
+  fn pop(&mut self, now: impl FnOnce() -> Instant) -> Option<MemoryJob> {
+    if !self.delayed.is_empty() {
+      let now = now();
+      while let Some(next) = self.delayed.first_entry()
+        && next.key().0 <= now
+      {
+        let ((_, arrival), job) = next.remove_entry();
+        self.due.insert(arrival, job);
+      }
+    }
+    if let Some(due) = self.due.first_entry()
+      && (self.ready.front()).is_none_or(|(arrival, _)| due.key() < arrival)
+    {
+      return Some(due.remove());
+    }
+    self.ready.pop_front().map(|(_, job)| job)
+  }
+
+  fn is_empty(&self) -> bool {
+    self.ready.is_empty() && self.delayed.is_empty() && self.due.is_empty()
+  }
+}
+
+impl MemoryInner {
+  fn push(&mut self, queue: &str, job: MemoryJob, run_after: Option<Instant>) {
+    self.arrivals += 1;
+    self.pending += 1;
+    let waiting = match self.queues.get_mut(queue) {
+      Some(waiting) => waiting,
+      None => self.queues.entry(queue.to_string()).or_default(),
+    };
+    if let Some(at) = run_after {
+      waiting.delayed.insert((at, self.arrivals), job);
+    } else {
+      waiting.ready.push_back((self.arrivals, job));
+    }
+  }
+
+  fn pop(&mut self, queue: &str) -> Option<MemoryJob> {
+    let waiting = self.queues.get_mut(queue)?;
+    let job = waiting.pop(Instant::now)?;
+    if waiting.is_empty() && self.queues.len() > IDLE_QUEUES {
+      self.queues.remove(queue);
+    }
+    self.pending -= 1;
+    Some(job)
+  }
 }
 
 struct MemoryJob {
@@ -104,7 +176,6 @@ struct MemoryJob {
   queue: String,
   payload: Vec<u8>,
   attempt: u32,
-  run_after: Option<Instant>,
   dedup_key: Option<String>,
 }
 
@@ -147,7 +218,7 @@ impl MemoryBackend {
       return Ok(JobId(0));
     }
     if let Some(limit) = self.max_pending
-      && inner.pending.len() >= limit
+      && inner.pending >= limit
     {
       return Err(CapacityExceeded::Jobs { limit });
     }
@@ -161,15 +232,15 @@ impl MemoryBackend {
     if let Some(key) = &opts.dedup_key {
       inner.dedup.insert(key.clone());
     }
-    inner.pending.push(MemoryJob {
+    let job = MemoryJob {
       permit: Some(permit),
       id,
       queue: queue.to_string(),
       payload: payload.to_vec(),
       attempt: opts.attempt,
-      run_after: opts.run_after,
       dedup_key: opts.dedup_key,
-    });
+    };
+    inner.push(queue, job, opts.run_after);
     Ok(id)
   }
 }
@@ -192,32 +263,22 @@ impl QueueBackend for MemoryBackend {
 
   async fn reserve(&self, queue: &str) -> Result<Option<ReservedJob>, BackendError> {
     let mut inner = self.inner.lock();
-    let now = Instant::now();
-    let pos = inner
-      .pending
-      .iter()
-      .position(|j| j.queue == queue && j.run_after.is_none_or(|t| now >= t));
-    let Some(idx) = pos else {
+    let Some(job) = inner.pop(queue) else {
       return Ok(None);
     };
-    let job = inner.pending.remove(idx);
     let reserved = ReservedJob {
       id: job.id,
       queue: job.queue.clone(),
       payload: job.payload.clone(),
       attempt: job.attempt,
     };
-    inner.reserved.push(job);
+    inner.reserved.insert(job.id, job);
     Ok(Some(reserved))
   }
 
   async fn complete(&self, id: JobId) -> Result<(), BackendError> {
     let mut inner = self.inner.lock();
-    let pos = inner.reserved.iter().position(|j| j.id == id);
-    let Some(idx) = pos else {
-      return Err(BackendError::NotFound);
-    };
-    let job = inner.reserved.remove(idx);
+    let job = inner.reserved.remove(&id).ok_or(BackendError::NotFound)?;
     if let Some(key) = job.dedup_key {
       inner.dedup.remove(&key);
     }
@@ -226,31 +287,26 @@ impl QueueBackend for MemoryBackend {
 
   async fn fail(&self, id: JobId, retry_at: Option<Instant>) -> Result<(), BackendError> {
     let mut inner = self.inner.lock();
-    let pos = inner.reserved.iter().position(|j| j.id == id);
-    let Some(idx) = pos else {
+    if !inner.reserved.contains_key(&id) {
       return Err(BackendError::NotFound);
-    };
+    }
     if let Some(limit) = self.max_pending
-      && inner.pending.len() >= limit
+      && inner.pending >= limit
     {
       return Err(BackendError::Transport(
         CapacityExceeded::Jobs { limit }.to_string(),
       ));
     }
-    let mut job = inner.reserved.remove(idx);
+    let mut job = inner.reserved.remove(&id).unwrap();
     job.attempt = job.attempt.saturating_add(1);
-    job.run_after = retry_at;
-    inner.pending.push(job);
+    let queue = job.queue.clone();
+    inner.push(&queue, job, retry_at);
     Ok(())
   }
 
   async fn dead_letter(&self, id: JobId) -> Result<(), BackendError> {
     let mut inner = self.inner.lock();
-    let pos = inner.reserved.iter().position(|j| j.id == id);
-    let Some(idx) = pos else {
-      return Err(BackendError::NotFound);
-    };
-    let mut job = inner.reserved.remove(idx);
+    let mut job = inner.reserved.remove(&id).ok_or(BackendError::NotFound)?;
     if let Some(key) = job.dedup_key.as_ref() {
       inner.dedup.remove(key);
     }
@@ -275,7 +331,7 @@ impl MemoryBackend {
 
   /// Pending jobs across every queue.
   pub fn pending_count(&self) -> usize {
-    self.inner.lock().pending.len()
+    self.inner.lock().pending
   }
 
   pub fn reserved_count(&self) -> usize {

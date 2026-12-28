@@ -102,8 +102,8 @@ timeout response needs no further asynchronous work.
 
 ## Observing requests without signals
 
-A signal carries strings, so every request that has a listener builds them and
-runs through the router's full pipeline. Code that only needs the method, the
+A signal carries strings, so a request with a listener builds them for each
+event something listens to, and runs through the router's full pipeline. Code that only needs the method, the
 route, the status and the duration of each request can use `Router::observe`,
 which allocates nothing:
 
@@ -127,7 +127,8 @@ as its signal handlers do. The [metrics plugin](/docs/v3/middleware/metrics) is
 built on this.
 
 Listeners of other events, such as `connection.opened`, do not slow requests
-down.
+down. The same holds for connections and [queue jobs](/docs/v3/queue): an event
+without a listener is not built.
 
 ## RPC over signals
 

@@ -2,6 +2,7 @@
 
 mod arbiter;
 mod arbiter_rpc;
+mod event;
 mod rpc;
 mod runtime;
 mod signal;
@@ -10,6 +11,7 @@ pub mod transport;
 
 pub use arbiter::SignalArbiter;
 pub use arbiter::app_signals;
+pub(crate) use event::Event;
 pub use rpc::RpcError;
 pub use rpc::RpcResult;
 pub use rpc::RpcTimeoutError;

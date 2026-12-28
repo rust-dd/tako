@@ -8,6 +8,7 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use parking_lot::Mutex;
+use parking_lot::RwLock;
 use tokio::sync::Notify;
 
 use super::DeadJob;
@@ -22,14 +23,21 @@ use super::lifecycle::Lifecycle;
 use super::lifecycle::QueueOwner;
 use super::pending::PendingQueue;
 use super::retention::Retention;
+use crate::types::BuildHasher;
 
-pub(crate) type BoxHandler =
-  Arc<dyn Fn(Job) -> Pin<Box<dyn Future<Output = Result<(), QueueError>> + Send>> + Send + Sync>;
+type BoxHandler =
+  Box<dyn Fn(Job) -> Pin<Box<dyn Future<Output = Result<(), QueueError>> + Send>> + Send + Sync>;
+
+/// The handler of the jobs of one name.
+pub(crate) struct Handler {
+  pub(crate) name: String,
+  pub(crate) run: BoxHandler,
+}
 
 pub(crate) struct QueueInner {
   pub(crate) pending: Mutex<PendingQueue>,
   pub(crate) budget: Arc<Budget>,
-  pub(crate) handlers: Mutex<HashMap<String, BoxHandler>>,
+  pub(crate) handlers: RwLock<HashMap<String, Arc<Handler>, BuildHasher>>,
   /// `Arc` entries let [`Queue::dead_letters`] snapshot without copying payloads.
   pub(crate) dead_letters: Mutex<Retention<Arc<DeadJob>>>,
   pub(crate) notify: Notify,
@@ -80,9 +88,12 @@ impl Queue {
     Fut: Future<Output = Result<(), QueueError>> + Send + 'static,
   {
     let name = name.into();
-    let handler: BoxHandler = Arc::new(move |job| Box::pin(handler(job)));
+    let handler = Arc::new(Handler {
+      name: name.clone(),
+      run: Box::new(move |job| Box::pin(handler(job))),
+    });
     let previous = {
-      let mut handlers = self.inner.handlers.lock();
+      let mut handlers = self.inner.handlers.write();
       if self.inner.shutdown.load(Ordering::SeqCst) {
         return;
       }
