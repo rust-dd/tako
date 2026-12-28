@@ -9,6 +9,8 @@ use tako_rs_core::router::Router;
 
 use super::ServerBuilder;
 use super::backend::Runtime;
+use super::balance::Balancer;
+use super::balance::WorkerBalance;
 use super::bind::Bound;
 use super::error::WorkerError;
 use super::error::WorkerErrorKind;
@@ -26,7 +28,6 @@ pub struct ThreadPerCore<B: Runtime> {
   backend: B,
   workers: usize,
   pin_to_core: bool,
-  #[cfg_attr(feature = "compio", allow(dead_code))]
   balance_connections: bool,
   backlog: i32,
   listeners: Vec<(Spec<B>, Address)>,
@@ -41,6 +42,27 @@ impl<B: Runtime> ThreadPerCore<B> {
       balance_connections: true,
       backlog: super::BACKLOG,
       listeners: Vec::new(),
+    }
+  }
+
+  /// Whether connections move between workers; compio on Windows cannot move one, since a
+  /// socket stays on the completion port of the worker that accepted it.
+  fn balances(&self) -> bool {
+    self.balance_connections && cfg!(any(unix, not(feature = "compio")))
+  }
+
+  /// One balancer handle per worker when this server balances `bound`'s connections.
+  fn balancers(&self, bound: &Bound<B>) -> Vec<Option<WorkerBalance>> {
+    let balanced = self.balances()
+      && matches!(bound.serve, super::bind::Serve::Http(_))
+      && matches!(bound.sockets.first(), Some(super::bind::Socket::Tcp(_)));
+    if balanced {
+      Balancer::for_workers(self.workers)
+        .into_iter()
+        .map(Some)
+        .collect()
+    } else {
+      (0..self.workers).map(|_| None).collect()
     }
   }
 }
@@ -75,6 +97,13 @@ impl<B: Runtime> ServerBuilder<ThreadPerCore<B>> {
     self
   }
 
+  /// Hands a connection to the least busy worker when its own is ahead, evening out kernels that
+  /// put all `SO_REUSEPORT` connections on one socket. On by default; compio on Windows ignores it.
+  pub fn balance_connections(mut self, balance: bool) -> Self {
+    self.mode.balance_connections = balance;
+    self
+  }
+
   /// Splits the server into its parts, validating the worker settings.
   fn into_parts<M: ServeMode>(
     self,
@@ -96,13 +125,6 @@ impl<B: Runtime> ServerBuilder<ThreadPerCore<B>> {
 
 #[cfg(not(feature = "compio"))]
 impl ServerBuilder<ThreadPerCore<super::backend::Tokio>> {
-  /// Hands a connection to the least busy worker when its own is ahead, which evens out
-  /// `SO_REUSEPORT` on kernels that send every connection to one socket. On by default.
-  pub fn balance_connections(mut self, balance: bool) -> Self {
-    self.mode.balance_connections = balance;
-    self
-  }
-
   /// Binds every listener, starts the workers, and returns once they run; a local router's
   /// futures stay on the worker that started them.
   ///
@@ -128,22 +150,10 @@ impl ServerBuilder<ThreadPerCore<super::backend::Tokio>> {
 
   fn start_with<M: ServeMode>(self, router: Router<M>) -> Result<ServerHandle, ServerError> {
     let (mode, super::Prepared { ctx, bound, addrs }) = self.into_parts(router)?;
-    if !mode.balance_connections {
+    if !mode.balances() {
       super::socket::warn_reuseport_platform_once();
     }
-    let mut workers = split(bound, mode.workers, |bound| {
-      let balanced = mode.balance_connections
-        && matches!(bound.serve, super::bind::Serve::Http(_))
-        && matches!(bound.sockets.first(), Some(super::bind::Socket::Tcp(_)));
-      if balanced {
-        super::balance::Balancer::for_workers(mode.workers)
-          .into_iter()
-          .map(Some)
-          .collect()
-      } else {
-        (0..mode.workers).map(|_| None).collect()
-      }
-    });
+    let mut workers = split(bound, mode.workers, |bound| mode.balancers(bound));
     let supervisor = Supervisor::new(mode.workers);
     let drain = ctx.config.drain_timeout;
     let mut threads = Vec::with_capacity(mode.workers);
@@ -192,10 +202,10 @@ impl ServerBuilder<ThreadPerCore<super::backend::Compio>> {
 
   fn start_with<M: ServeMode>(self, router: Router<M>) -> Result<ServerHandle, ServerError> {
     let (mode, super::Prepared { ctx, bound, addrs }) = self.into_parts(router)?;
-    super::socket::warn_reuseport_platform_once();
-    let mut workers = split(bound, mode.workers, |_| {
-      (0..mode.workers).map(|_| None::<()>).collect()
-    });
+    if !mode.balances() {
+      super::socket::warn_reuseport_platform_once();
+    }
+    let mut workers = split(bound, mode.workers, |bound| mode.balancers(bound));
     let supervisor = Supervisor::new(mode.workers);
     let drain = ctx.config.drain_timeout;
     let mut threads = Vec::with_capacity(mode.workers);
@@ -260,7 +270,7 @@ fn spawn_worker(
 #[cfg(not(feature = "compio"))]
 fn worker_tokio<M: ServeMode>(
   id: usize,
-  listeners: Vec<WorkerListener<super::backend::Tokio, super::balance::WorkerBalance>>,
+  listeners: Vec<WorkerListener<super::backend::Tokio, WorkerBalance>>,
   ctx: Context<M>,
   supervisor: &Arc<Supervisor>,
 ) -> Result<(), WorkerError> {
@@ -277,14 +287,7 @@ fn worker_tokio<M: ServeMode>(
     for (serve, socket, balance) in listeners {
       let spawn = crate::serve::on_tokio::Spawn::Local;
       let stop = supervisor.stopping();
-      let listener = super::run::on_tokio(
-        serve,
-        socket,
-        ctx.clone(),
-        stop,
-        spawn,
-        balance.map(|b| (id, b)),
-      );
+      let listener = super::run::on_tokio(serve, socket, ctx.clone(), stop, spawn, balance);
       tasks.spawn_local(listener);
     }
     let outcome = drive(id, &mut tasks, supervisor).await;
@@ -329,7 +332,7 @@ async fn drive(
 #[cfg(feature = "compio")]
 fn worker_compio<M: ServeMode>(
   id: usize,
-  listeners: Vec<WorkerListener<super::backend::Compio, ()>>,
+  listeners: Vec<WorkerListener<super::backend::Compio, WorkerBalance>>,
   ctx: Context<M>,
   supervisor: &Arc<Supervisor>,
 ) -> Result<(), WorkerError> {
@@ -344,8 +347,9 @@ fn worker_compio<M: ServeMode>(
     supervisor.running(id);
     let upgrades = tako_rs_core::server_support::UpgradeSupervisor::new(ctx.upgrades.clone());
     let mut tasks = futures_util::stream::FuturesUnordered::new();
-    for (serve, socket, _) in listeners {
-      let listener = super::run::on_compio(serve, socket, ctx.clone(), supervisor.stopping());
+    for (serve, socket, balance) in listeners {
+      let stop = supervisor.stopping();
+      let listener = super::run::on_compio(serve, socket, ctx.clone(), stop, balance);
       tasks.push(compio::runtime::spawn(listener));
     }
     let mut failure = None;

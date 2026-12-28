@@ -16,7 +16,6 @@ use futures_util::stream::FuturesUnordered;
 #[cfg(feature = "signals")]
 use tako_rs_core::signals::transport as signal_tx;
 use tako_rs_core::types::BoxError;
-use tokio::sync::OwnedSemaphorePermit;
 use tokio_util::sync::CancellationToken;
 
 use super::Peer;
@@ -31,6 +30,8 @@ pub(crate) use http::HttpServing;
 /// A compio listener the accept loop can drive.
 pub(crate) trait Listener {
   type Stream: Splittable + AsyncRead + AsyncWrite + 'static;
+  /// Held for as long as the connection lives, such as a per-core balancer slot.
+  type Guard: Send + 'static;
 
   /// Label for logs and lifecycle signals: an address or a path.
   fn label(&self) -> String;
@@ -38,7 +39,7 @@ pub(crate) trait Listener {
   /// Transport name reported with `server.started` and `server.stopped`.
   fn kind(&self) -> &'static str;
 
-  fn accept(&self) -> impl Future<Output = io::Result<(Self::Stream, Peer)>>;
+  fn accept(&mut self) -> impl Future<Output = io::Result<(Self::Stream, Peer, Self::Guard)>>;
 
   /// Runs once after the last connection drained.
   fn finish(&self) {}
@@ -46,6 +47,7 @@ pub(crate) trait Listener {
 
 impl Listener for compio::net::TcpListener {
   type Stream = compio::net::TcpStream;
+  type Guard = ();
 
   fn label(&self) -> String {
     self
@@ -57,10 +59,10 @@ impl Listener for compio::net::TcpListener {
     "tcp"
   }
 
-  async fn accept(&self) -> io::Result<(Self::Stream, Peer)> {
+  async fn accept(&mut self) -> io::Result<(Self::Stream, Peer, ())> {
     let (stream, addr) = compio::net::TcpListener::accept(self).await?;
     let _ = stream.set_nodelay(true);
-    Ok((stream, Peer::Tcp(addr)))
+    Ok((stream, Peer::Tcp(addr), ()))
   }
 }
 
@@ -92,6 +94,7 @@ impl UnixSocket {
 #[cfg(unix)]
 impl Listener for UnixSocket {
   type Stream = compio::net::UnixStream;
+  type Guard = ();
 
   fn label(&self) -> String {
     self.path.display().to_string()
@@ -101,12 +104,12 @@ impl Listener for UnixSocket {
     "unix"
   }
 
-  async fn accept(&self) -> io::Result<(Self::Stream, Peer)> {
+  async fn accept(&mut self) -> io::Result<(Self::Stream, Peer, ())> {
     let (stream, addr) = self.inner.accept().await?;
     let peer = tako_rs_core::conn_info::UnixPeerAddr {
       path: addr.as_pathname().map(std::path::Path::to_path_buf),
     };
-    Ok((stream, Peer::Unix(peer)))
+    Ok((stream, Peer::Unix(peer), ()))
   }
 
   fn finish(&self) {
@@ -127,12 +130,12 @@ pub(crate) trait Serving<S>: 'static {
     false
   }
 
-  /// Serves one connection and holds `permit` until it ends.
-  fn serve(
+  /// Serves one connection and holds `lease` until it ends.
+  fn serve<G: Send + 'static>(
     &self,
     stream: S,
     peer: Peer,
-    permit: Option<OwnedSemaphorePermit>,
+    lease: G,
     cancel: &CancellationToken,
   ) -> impl Future<Output = ()> + 'static;
 
@@ -160,16 +163,16 @@ impl Serving<compio::net::TcpStream> for RawTcp {
     "raw TCP"
   }
 
-  fn serve(
+  fn serve<G: Send + 'static>(
     &self,
     stream: compio::net::TcpStream,
     peer: Peer,
-    permit: Option<OwnedSemaphorePermit>,
+    lease: G,
     _: &CancellationToken,
   ) -> impl Future<Output = ()> + 'static {
     let handler = Arc::clone(&self.0);
     async move {
-      let _permit = permit;
+      let _lease = lease;
       let Peer::Tcp(addr) = peer else { return };
       if let Err(err) = handler(stream, addr).await {
         tracing::error!("TCP connection error from {addr}: {err}");
@@ -184,16 +187,16 @@ impl Serving<compio::net::UnixStream> for RawUnix {
     "raw Unix"
   }
 
-  fn serve(
+  fn serve<G: Send + 'static>(
     &self,
     stream: compio::net::UnixStream,
     peer: Peer,
-    permit: Option<OwnedSemaphorePermit>,
+    lease: G,
     _: &CancellationToken,
   ) -> impl Future<Output = ()> + 'static {
     let handler = Arc::clone(&self.0);
     async move {
-      let _permit = permit;
+      let _lease = lease;
       let Peer::Unix(peer) = peer else { return };
       if let Err(err) = handler(stream, peer).await {
         tracing::error!("Unix socket connection error: {err}");
@@ -204,7 +207,7 @@ impl Serving<compio::net::UnixStream> for RawUnix {
 
 /// Serves `listener` until `stop` resolves, then drains for at most `config.drain_timeout`.
 pub(crate) async fn accept_loop<L, H>(
-  listener: L,
+  mut listener: L,
   serving: H,
   config: &ServerConfig,
   stop: impl Future<Output = ()>,
@@ -232,7 +235,7 @@ where
 
   loop {
     let accept = std::pin::pin!(listener.accept());
-    let (stream, peer) = match futures_util::future::select(accept, stop.as_mut()).await {
+    let (stream, peer, guard) = match futures_util::future::select(accept, stop.as_mut()).await {
       Either::Left((Ok(accepted), _)) => {
         backoff.reset();
         accepted
@@ -260,7 +263,7 @@ where
       None => None,
     };
 
-    let connection = serving.serve(stream, peer, permit, &cancel);
+    let connection = serving.serve(stream, peer, (guard, permit), &cancel);
     connections.push(compio::runtime::spawn(connection));
     while connections.next().now_or_never().flatten().is_some() {}
   }
