@@ -25,6 +25,8 @@ use tako_rs_core::server_support::SendFile;
 use tako_rs_core::server_support::ShutdownSignal;
 use tako_rs_core::server_support::UpgradeRegistry;
 use tako_rs_core::server_support::UpgradeSupervisor;
+#[cfg(unix)]
+use tako_rs_core::server_support::annotate;
 use tako_rs_core::server_support::connection_router;
 use tako_rs_core::server_support::respond;
 use tako_rs_core::server_support::serve_connection;
@@ -33,6 +35,8 @@ use tokio::io::AsyncRead;
 use tokio::io::AsyncWrite;
 
 use crate::ServerConfig;
+#[cfg(feature = "proxy-protocol")]
+use crate::proxy_protocol::Forwarding;
 #[cfg(feature = "proxy-protocol")]
 use crate::proxy_protocol::ProxyHeader;
 
@@ -118,7 +122,7 @@ pub(crate) enum Peer {
   /// The client a PROXY protocol header named, in front of the proxy's own address.
   #[cfg(feature = "proxy-protocol")]
   Proxy {
-    header: Box<ProxyHeader>,
+    header: ProxyHeader,
     proxy: SocketAddr,
   },
   /// A transport without a socket address, such as vsock.
@@ -178,7 +182,7 @@ impl Peer {
       #[cfg(unix)]
       Self::Unix(peer) => Some(Annotation::Unix(peer)),
       #[cfg(feature = "proxy-protocol")]
-      Self::Proxy { header, .. } => Some(Annotation::Proxy(header)),
+      Self::Proxy { header, .. } => Some(Annotation::Proxy(Forwarding::new(header))),
       _ => None,
     }
   }
@@ -188,7 +192,7 @@ enum Annotation {
   #[cfg(unix)]
   Unix(UnixPeerAddr),
   #[cfg(feature = "proxy-protocol")]
-  Proxy(Box<ProxyHeader>),
+  Proxy(Forwarding),
 }
 
 impl Annotation {
@@ -196,11 +200,9 @@ impl Annotation {
   fn apply(&self, req: &mut Request) {
     match *self {
       #[cfg(unix)]
-      Self::Unix(ref peer) => {
-        req.extensions_mut().insert(peer.clone());
-      }
+      Self::Unix(ref peer) => annotate(req.extensions_mut(), peer.clone()),
       #[cfg(feature = "proxy-protocol")]
-      Self::Proxy(ref header) => crate::proxy_protocol::apply_to_request(req, header),
+      Self::Proxy(ref forwarding) => forwarding.apply(req),
     }
   }
 }
@@ -358,26 +360,24 @@ where
     Wire::H2 => Http::Http2(settings.h2),
   };
   let annotation = peer.annotation();
-  if annotation.is_none() && settings.alt_svc.is_none() {
-    let start = move |req| respond(&router, req, &info);
-    return Either::Left(serve_connection(io, send_file, http, stopping, start));
-  }
-
-  let alt_svc = settings.alt_svc.clone();
-  let start = move |mut req: Request| {
+  let answer = move |mut req: Request| {
     if let Some(annotation) = &annotation {
       annotation.apply(&mut req);
     }
-    let pending = respond(&router, req, &info);
+    respond(&router, req, &info)
+  };
+  let Some(alt_svc) = settings.alt_svc.clone() else {
+    return Either::Left(serve_connection(io, send_file, http, stopping, answer));
+  };
+  let start = move |req| {
+    let pending = answer(req);
     let alt_svc = alt_svc.clone();
     async move {
       let mut response = pending.await;
-      if let Some(alt_svc) = alt_svc {
-        response
-          .headers_mut()
-          .entry(http::header::ALT_SVC)
-          .or_insert(alt_svc);
-      }
+      response
+        .headers_mut()
+        .entry(http::header::ALT_SVC)
+        .or_insert(alt_svc);
       response
     }
   };

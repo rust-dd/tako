@@ -97,8 +97,14 @@ fn ipv4_ipv6_unix_and_tlvs_keep_their_decoded_values() {
   unix[..4].copy_from_slice(b"/src");
   unix[108..112].copy_from_slice(b"/dst");
   let header = parse(&wire(1, 0x31, &unix)).unwrap();
-  assert_eq!(header.source_unix.unwrap().to_str(), Some("/src"));
-  assert_eq!(header.destination_unix.unwrap().to_str(), Some("/dst"));
+  assert_eq!(
+    header.source_unix.as_deref().unwrap().to_str(),
+    Some("/src")
+  );
+  assert_eq!(
+    header.destination_unix.as_deref().unwrap().to_str(),
+    Some("/dst")
+  );
 }
 
 #[test]

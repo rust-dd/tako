@@ -82,16 +82,18 @@ After parsing, the server populates the request extensions:
   **overrides** the raw TCP peer address, so any extractor or middleware that reads
   the client IP gets the true value.
 - A `ConnInfo` carrying the same address.
-- The full `ProxyHeader` struct, for code that needs the raw fields.
+- The full `ProxyHeader`, for code that needs the raw fields. All requests of a
+  connection share one, and a clone costs a reference count.
 
 The server also rewrites forwarding headers defensively: inbound `Forwarded` and
-`X-Forwarded-*` are stripped (a client behind the hop must not spoof its address),
-and a single RFC 7239 `Forwarded: for=…` is re-emitted from the PROXY-supplied
-source so downstream middleware sees a consistent view.
+every `X-Forwarded-*` header are stripped (a client behind the hop must not spoof
+its address), and a single RFC 7239 `Forwarded: for=…` is re-emitted from the
+PROXY-supplied source so downstream middleware sees a consistent view.
 
-## The ProxyHeader struct
+## The ProxyHeader type
 
-`ProxyHeader` exposes the parsed connection plus PROXY v2 metadata:
+`ProxyHeader` derefs to `ProxyFields`, which holds the parsed connection plus PROXY
+v2 metadata. Tests can build one with `ProxyHeader::from(fields)`.
 
 - `version` — `ProxyVersion::V1` or `V2`.
 - `transport` — `ProxyTransport::Tcp`, `Udp`, or `Unknown`.

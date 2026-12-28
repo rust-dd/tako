@@ -10,6 +10,7 @@ mod header;
 mod v1;
 mod v2;
 
+pub use header::ProxyFields;
 pub use header::ProxyHeader;
 pub use header::ProxyTlsInfo;
 pub use header::ProxyTlv;
@@ -17,10 +18,6 @@ pub use header::ProxyTransport;
 pub use header::ProxyVersion;
 
 /// What [`parse`] makes of the bytes a connection has sent so far.
-#[allow(
-  clippy::large_enum_variant,
-  reason = "a connection parses one header, and the caller moves it out at once"
-)]
 #[derive(Debug, Clone)]
 pub enum Parsed {
   /// At least `needed` more bytes are required; reading no more than that never takes bytes

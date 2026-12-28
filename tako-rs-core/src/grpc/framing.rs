@@ -13,9 +13,11 @@ use prost::Message;
 use super::status::GrpcStatus;
 use super::status::GrpcStatusCode;
 use super::status::build_grpc_error_response;
+use crate::body::SharedBuf;
 use crate::body::TakoBody;
 use crate::extractors::body::BodyReadError;
 use crate::extractors::body::Intake;
+use crate::extractors::body::Parts;
 use crate::responder::Responder;
 use crate::types::Response;
 
@@ -114,9 +116,8 @@ pub fn grpc_encode<T: Message>(msg: &T) -> Vec<u8> {
   let len = msg.encoded_len();
   let mut frame = Vec::with_capacity(PREFIX_LEN + len);
   frame.extend_from_slice(&frame_prefix(len));
-  msg
-    .encode(&mut frame)
-    .expect("a Vec grows to fit any message");
+  // `encode` would compute the length once more, which visits every field.
+  msg.encode_raw(&mut frame);
   frame
 }
 
@@ -125,9 +126,7 @@ pub(crate) fn encode_into<T: Message>(msg: &T, buf: &mut BytesMut) {
   let len = msg.encoded_len();
   buf.reserve(PREFIX_LEN + len);
   buf.extend_from_slice(&frame_prefix(len));
-  msg
-    .encode(buf)
-    .expect("a BytesMut grows to fit any message");
+  msg.encode_raw(buf);
 }
 
 fn frame_prefix(len: usize) -> [u8; PREFIX_LEN] {
@@ -146,20 +145,10 @@ pub fn grpc_decode<T: Message + Default>(data: &[u8]) -> Result<T, GrpcError> {
   if data.len() < PREFIX_LEN {
     return Err(GrpcError::InvalidFrame);
   }
-  if data[0] != 0 {
-    return Err(GrpcError::CompressionUnsupported);
-  }
-  let msg_len = u32::from_be_bytes([data[1], data[2], data[3], data[4]]) as usize;
-
-  if msg_len > MAX_GRPC_MESSAGE_SIZE {
-    return Err(GrpcError::MessageTooLarge);
-  }
-  if data.len() < PREFIX_LEN + msg_len {
-    return Err(GrpcError::InvalidFrame);
-  }
-
-  T::decode(&data[PREFIX_LEN..PREFIX_LEN + msg_len])
-    .map_err(|e| GrpcError::DecodeError(e.to_string()))
+  let message = data[PREFIX_LEN..]
+    .get(..message_len(data)?)
+    .ok_or(GrpcError::InvalidFrame)?;
+  T::decode(message).map_err(|e| GrpcError::DecodeError(e.to_string()))
 }
 
 /// Decodes frames as they arrive, sharing complete messages with their DATA chunk.
@@ -167,7 +156,10 @@ pub fn grpc_decode<T: Message + Default>(data: &[u8]) -> Result<T, GrpcError> {
 pub(crate) struct FrameDecoder<T> {
   body: TakoBody,
   chunk: Bytes,
-  buffer: BytesMut,
+  /// The start of a frame's prefix, when a chunk ends inside it.
+  prefix: Vec<u8>,
+  /// A message whose end has not arrived.
+  partial: Option<Parts>,
   done: bool,
   /// Body bytes still allowed, `None` for no limit.
   remaining: Option<usize>,
@@ -185,7 +177,8 @@ impl<T> FrameDecoder<T> {
     Self {
       body,
       chunk: Bytes::new(),
-      buffer: BytesMut::new(),
+      prefix: Vec::new(),
+      partial: None,
       done: false,
       remaining: limit,
       intake: None,
@@ -202,53 +195,51 @@ impl<T> FrameDecoder<T> {
   fn finish(&mut self, item: Option<Result<T, GrpcError>>) -> Poll<Option<Result<T, GrpcError>>> {
     self.done = true;
     self.chunk = Bytes::new();
-    self.buffer = BytesMut::new();
+    self.partial = None;
     self.intake = None;
     Poll::Ready(item)
   }
 
-  #[inline]
-  fn buffer_to(&mut self, len: usize) {
-    let needed = len.saturating_sub(self.buffer.len()).min(self.chunk.len());
-    self.buffer.extend_from_slice(&self.chunk[..needed]);
-    self.chunk.advance(needed);
+  /// Takes the next message from the chunk if its end is there, or else all of the chunk.
+  fn next_message(&mut self) -> Result<Option<Bytes>, GrpcError> {
+    if self.partial.is_none() {
+      let Some(len) = self.next_len()? else {
+        return Ok(None);
+      };
+      if self.chunk.len() >= len {
+        return Ok(Some(self.chunk.split_to(len)));
+      }
+      self.partial = Some(Parts::new(len));
+    }
+    if let Some(parts) = &mut self.partial
+      && !self.chunk.is_empty()
+    {
+      let more = parts.missing().min(self.chunk.len());
+      parts.push(self.chunk.split_to(more));
+    }
+    let whole = self.partial.take_if(|parts| parts.missing() == 0);
+    Ok(whole.map(Parts::finish))
+  }
+
+  /// Takes a frame's prefix from the chunk: the length of the message after it.
+  fn next_len(&mut self) -> Result<Option<usize>, GrpcError> {
+    if self.prefix.is_empty() && self.chunk.len() >= PREFIX_LEN {
+      let len = message_len(&self.chunk)?;
+      self.chunk.advance(PREFIX_LEN);
+      return Ok(Some(len));
+    }
+    let more = (PREFIX_LEN - self.prefix.len()).min(self.chunk.len());
+    self.prefix.extend_from_slice(&self.chunk.split_to(more));
+    if self.prefix.len() < PREFIX_LEN {
+      return Ok(None);
+    }
+    let len = message_len(&self.prefix)?;
+    self.prefix.clear();
+    Ok(Some(len))
   }
 }
 
-impl<T: Message + Default> FrameDecoder<T> {
-  fn buffered_message(&mut self) -> Option<Result<T, GrpcError>> {
-    let mut frame = if self.buffer.is_empty() && self.chunk.len() >= PREFIX_LEN {
-      let len = match frame_len(&self.chunk) {
-        Ok(len) => len,
-        Err(error) => return Some(Err(error)),
-      };
-      if self.chunk.len() < len {
-        self.buffer.extend_from_slice(&self.chunk);
-        self.chunk = Bytes::new();
-        return None;
-      }
-      self.chunk.split_to(len)
-    } else {
-      self.buffer_to(PREFIX_LEN);
-      if self.buffer.len() < PREFIX_LEN {
-        return None;
-      }
-      let len = match frame_len(&self.buffer) {
-        Ok(len) => len,
-        Err(error) => return Some(Err(error)),
-      };
-      self.buffer_to(len);
-      if self.buffer.len() < len {
-        return None;
-      }
-      self.buffer.split().freeze()
-    };
-    frame.advance(PREFIX_LEN);
-    Some(T::decode(frame).map_err(|e| GrpcError::DecodeError(e.to_string())))
-  }
-}
-
-fn frame_len(prefix: &[u8]) -> Result<usize, GrpcError> {
+fn message_len(prefix: &[u8]) -> Result<usize, GrpcError> {
   if prefix[0] != 0 {
     return Err(GrpcError::CompressionUnsupported);
   }
@@ -256,7 +247,7 @@ fn frame_len(prefix: &[u8]) -> Result<usize, GrpcError> {
   if len > MAX_GRPC_MESSAGE_SIZE {
     return Err(GrpcError::MessageTooLarge);
   }
-  Ok(PREFIX_LEN + len)
+  Ok(len)
 }
 
 impl<T: Message + Default> Stream for FrameDecoder<T> {
@@ -268,10 +259,14 @@ impl<T: Message + Default> Stream for FrameDecoder<T> {
       if this.done {
         return Poll::Ready(None);
       }
-      match this.buffered_message() {
-        Some(Ok(message)) => return Poll::Ready(Some(Ok(message))),
-        Some(Err(error)) => return this.finish(Some(Err(error))),
-        None => {}
+      let message = this.next_message().and_then(|message| {
+        let decoded = message.map(|message| T::decode(SharedBuf::new(&message)));
+        (decoded.transpose()).map_err(|error| GrpcError::DecodeError(error.to_string()))
+      });
+      match message {
+        Ok(Some(message)) => return Poll::Ready(Some(Ok(message))),
+        Err(error) => return this.finish(Some(Err(error))),
+        Ok(None) => {}
       }
       match Pin::new(&mut this.body).poll_frame(cx) {
         Poll::Ready(Some(Ok(frame))) => {
@@ -293,16 +288,12 @@ impl<T: Message + Default> Stream for FrameDecoder<T> {
           return this.finish(Some(Err(error)));
         }
         Poll::Ready(None) => {
-          let truncated = !this.buffer.is_empty() || !this.chunk.is_empty();
+          let truncated = !this.prefix.is_empty() || this.partial.is_some();
           return this.finish(truncated.then_some(Err(GrpcError::InvalidFrame)));
         }
         Poll::Pending => {
-          let held = match this.buffer.len() {
-            0 => 0,
-            _ => this.buffer.capacity(),
-          };
           return match &mut this.intake {
-            Some(intake) => match intake.wait(cx, held) {
+            Some(intake) => match intake.wait(cx, this.partial.as_ref().map_or(0, Parts::held)) {
               Ok(()) => Poll::Pending,
               Err(error) => this.finish(Some(Err(error.into()))),
             },

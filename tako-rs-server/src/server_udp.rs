@@ -124,16 +124,17 @@ where
   let signal = std::pin::pin!(signal);
   let mut signal = signal;
   let mut backoff = config.accept_backoff;
+  let mut buf = Vec::with_capacity(65535);
 
   loop {
     while tasks.next().now_or_never().flatten().is_some() {}
 
-    let buf = vec![0u8; 65535];
-    let recv_fut = socket.recv_from(buf);
+    let recv_fut = socket.recv_from(std::mem::take(&mut buf));
     let recv_fut = std::pin::pin!(recv_fut);
 
     match futures_util::future::select(&mut signal, recv_fut).await {
-      futures_util::future::Either::Right((compio::BufResult(result, buf_out), _)) => {
+      futures_util::future::Either::Right((compio::BufResult(result, received), _)) => {
+        buf = received;
         let (len, peer) = match result {
           Ok(received) => {
             backoff.reset();
@@ -156,12 +157,11 @@ where
           continue;
         }
 
-        let mut buf = buf_out;
-        buf.truncate(len);
+        let data = buf[..len].to_vec();
         let socket = Arc::clone(&socket);
         let handler = handler.clone();
         tasks.push(compio::runtime::spawn(async move {
-          handler.call_local((buf, peer, socket)).await;
+          handler.call_local((data, peer, socket)).await;
         }));
       }
       futures_util::future::Either::Left(_) => {

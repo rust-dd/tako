@@ -5,7 +5,7 @@ use std::net::SocketAddr;
 
 use super::Error;
 use super::Parsed;
-use super::header::ProxyHeader;
+use super::header::ProxyFields;
 use super::header::ProxyTransport;
 use super::header::ProxyVersion;
 
@@ -30,7 +30,7 @@ pub(super) fn parse(buf: &[u8]) -> Parsed {
   let window = &buf[..buf.len().min(MAX_LEN)];
   if let Some(end) = window.windows(2).position(|pair| pair == b"\r\n") {
     return match parse_line(&buf[..end]) {
-      Ok(header) => Parsed::Header(header, end + CRLF_LEN),
+      Ok(header) => Parsed::Header(header.into(), end + CRLF_LEN),
       Err(err) => Parsed::Invalid(err),
     };
   }
@@ -92,11 +92,11 @@ fn lacking(buf: &[u8]) -> Result<usize, Error> {
 }
 
 /// Parses `PROXY TCP4|TCP6|UNKNOWN <src> <dst> <srcport> <dstport>` without its CRLF.
-fn parse_line(line: &[u8]) -> Result<ProxyHeader, Error> {
+fn parse_line(line: &[u8]) -> Result<ProxyFields, Error> {
   let text = std::str::from_utf8(line).map_err(|_| Error::V1Utf8)?;
   let mut parts = text.split(' ').skip(1);
   match parts.next() {
-    Some("UNKNOWN") => Ok(ProxyHeader::empty(
+    Some("UNKNOWN") => Ok(ProxyFields::empty(
       ProxyVersion::V1,
       ProxyTransport::Unknown,
     )),
@@ -111,7 +111,7 @@ fn parse_line(line: &[u8]) -> Result<ProxyHeader, Error> {
       let src_port = src_port.parse::<u16>().map_err(|_| Error::V1Port)?;
       let dst_port = dst_port.parse::<u16>().map_err(|_| Error::V1Port)?;
 
-      let mut header = ProxyHeader::empty(ProxyVersion::V1, ProxyTransport::Tcp);
+      let mut header = ProxyFields::empty(ProxyVersion::V1, ProxyTransport::Tcp);
       header.source = Some(SocketAddr::new(src_ip, src_port));
       header.destination = Some(SocketAddr::new(dst_ip, dst_port));
       Ok(header)

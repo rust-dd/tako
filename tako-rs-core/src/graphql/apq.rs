@@ -83,13 +83,12 @@ impl ApqError {
 
 /// Lowercase hex SHA-256 of `query`.
 pub fn sha256_hash(query: &str) -> String {
-  use std::fmt::Write as _;
+  const DIGITS: &[u8; 16] = b"0123456789abcdef";
   let digest = Sha256::digest(query.as_bytes());
-  let mut hex = String::with_capacity(64);
-  for b in digest {
-    let _ = write!(&mut hex, "{b:02x}");
-  }
-  hex
+  let digits = digest.iter().flat_map(|byte| [byte >> 4, byte & 15]);
+  digits
+    .map(|digit| char::from(DIGITS[usize::from(digit)]))
+    .collect()
 }
 
 /// Fills an empty `query` from `store` by its `persistedQuery` hash, or checks and caches a
@@ -100,7 +99,7 @@ pub async fn process(
 ) -> Result<async_graphql::Request, ApqError> {
   use async_graphql::Value;
 
-  let Some(Value::Object(pq)) = req.extensions.get("persistedQuery").cloned() else {
+  let Some(Value::Object(pq)) = req.extensions.get("persistedQuery") else {
     return Ok(req);
   };
 
@@ -115,17 +114,12 @@ pub async fn process(
     return Err(ApqError::UnsupportedVersion);
   }
 
-  let hash: Option<String> = pq.get("sha256Hash").and_then(|v| match v {
-    Value::String(s) => Some(s.clone()),
-    _ => None,
-  });
-
-  let Some(hash) = hash else {
+  let Some(Value::String(hash)) = pq.get("sha256Hash") else {
     return Ok(req);
   };
 
   if req.query.is_empty() {
-    if let Some(query) = store.get(&hash).await {
+    if let Some(query) = store.get(hash).await {
       req.query = query;
       Ok(req)
     } else {
@@ -133,9 +127,8 @@ pub async fn process(
     }
   } else {
     let computed = sha256_hash(&req.query);
-    if computed == hash {
-      let q = req.query.clone();
-      store.put(hash, q).await;
+    if computed == *hash {
+      store.put(computed, req.query.clone()).await;
       Ok(req)
     } else {
       Err(ApqError::HashMismatch)

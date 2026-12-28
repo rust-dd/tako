@@ -160,10 +160,7 @@ pub async fn collect_up_to(
   if declared > limit as u64 {
     return Err(BodyReadError::TooLarge);
   }
-  let mut parts = Parts {
-    declared: declared as usize,
-    ..Parts::default()
-  };
+  let mut parts = Parts::new(declared as usize);
   // Boxed, as most bodies never wait and every handler's future would carry the room for it.
   let mut intake = None::<Box<Intake>>;
   loop {
@@ -200,10 +197,11 @@ pub async fn collect_up_to(
 /// Room for a whole body of declared length is taken once this fraction of it has arrived.
 const PROOF: usize = 2;
 
-/// A body's frames until it is whole. Small ones are copied into shared blocks: kept apart, a
-/// body in tiny chunks costs a handle per frame and pins the buffers they were cut from.
+/// A body's or a message's frames until it is whole. Small ones are copied into shared blocks:
+/// kept apart, a body in tiny chunks costs a handle per frame and pins the buffers they were cut
+/// from.
 #[derive(Default)]
-struct Parts {
+pub(crate) struct Parts {
   /// The length the client declared, 0 if it did not. A body of several large frames is then
   /// copied as it arrives, into one buffer, while the bytes are still in the CPU's cache.
   declared: usize,
@@ -216,7 +214,25 @@ struct Parts {
 }
 
 impl Parts {
-  fn push(&mut self, data: Bytes) {
+  pub(crate) fn new(declared: usize) -> Self {
+    Self {
+      declared,
+      ..Self::default()
+    }
+  }
+
+  /// How much of the declared length has not arrived.
+  #[cfg(feature = "grpc")]
+  pub(crate) fn missing(&self) -> usize {
+    self.declared - self.len
+  }
+
+  #[cfg(feature = "grpc")]
+  pub(crate) fn held(&self) -> usize {
+    self.held
+  }
+
+  pub(crate) fn push(&mut self, data: Bytes) {
     self.len += data.len();
     let proven = self.len > SMALL_FRAME.max(data.len())
       && (self.declared / PROOF..=self.declared).contains(&self.len);
@@ -256,7 +272,7 @@ impl Parts {
     self.held = self.one.len();
   }
 
-  fn finish(mut self) -> Bytes {
+  pub(crate) fn finish(mut self) -> Bytes {
     if !self.one.is_empty() {
       return self.one.freeze();
     }

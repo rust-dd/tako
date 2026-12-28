@@ -58,6 +58,16 @@ pub fn take_extensions() -> Extensions {
     .unwrap_or_default()
 }
 
+/// Adds what a transport knows of a request beyond [`ConnInfo`], in a map of this thread's pool.
+pub fn annotate<T: Clone + Send + Sync + 'static>(extensions: &mut Extensions, value: T) {
+  if extensions.is_empty() {
+    *extensions = take_extensions();
+    // The router overwrites what an earlier request left only in a map it finds empty.
+    extensions.clear();
+  }
+  extensions.insert(value);
+}
+
 /// Whether a map recycled on this thread may hold a body limit, which the
 /// router must then remove from requests that set none.
 pub fn router_entries_pooled() -> bool {

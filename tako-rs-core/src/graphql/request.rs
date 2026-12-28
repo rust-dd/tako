@@ -80,23 +80,33 @@ enum BodyFormat {
 }
 
 /// Rejects unsupported content before the body is buffered.
-fn check_content_type(ct: Option<&str>) -> Result<BodyFormat, GraphQLError> {
-  let raw = ct.unwrap_or("").trim();
+fn check_content_type(raw: &str) -> Result<BodyFormat, GraphQLError> {
+  let raw = raw.trim();
   if raw.is_empty() {
     return Err(GraphQLError::UnsupportedMediaType("<missing>".to_string()));
   }
-  let essence = raw
-    .split(';')
-    .next()
-    .unwrap_or("")
-    .trim()
-    .to_ascii_lowercase();
-  match essence.as_str() {
-    "application/json" | "application/graphql-response+json" => Ok(BodyFormat::Json),
-    "application/graphql" => Ok(BodyFormat::Raw),
-    "multipart/form-data" => Ok(BodyFormat::Multipart),
-    _ => Err(GraphQLError::UnsupportedMediaType(raw.to_string())),
+  let essence = raw.split(';').next().unwrap_or("").trim();
+  let is = |name: &str| essence.eq_ignore_ascii_case(name);
+  if is("application/json") || is("application/graphql-response+json") {
+    Ok(BodyFormat::Json)
+  } else if is("application/graphql") {
+    Ok(BodyFormat::Raw)
+  } else if is("multipart/form-data") {
+    Ok(BodyFormat::Multipart)
+  } else {
+    Err(GraphQLError::UnsupportedMediaType(raw.to_string()))
   }
+}
+
+/// Tries one request first: the batch type copies the body into a tree of values, to try both of
+/// its forms on that.
+fn parse_json(body: &[u8]) -> serde_json::Result<GqlBatchRequest> {
+  if body.trim_ascii_start().first() == Some(&b'{')
+    && let Ok(request) = serde_json::from_slice(body)
+  {
+    return Ok(GqlBatchRequest::Single(request));
+  }
+  serde_json::from_slice(body)
 }
 
 /// The request's options, then the router's state, then the process-global store.
@@ -172,27 +182,23 @@ pub async fn receive_graphql_batch(
     let single = parse_get_request(req)?;
     return Ok(GqlBatchRequest::Single(single));
   }
-  let content_type = req
-    .headers()
-    .get(http::header::CONTENT_TYPE)
-    .and_then(|v| v.to_str().ok())
-    .map(std::string::ToString::to_string);
-  let format = check_content_type(content_type.as_deref())?;
+  let content_type = req.headers().get(http::header::CONTENT_TYPE).cloned();
+  let content_type = content_type
+    .as_ref()
+    .and_then(|value| value.to_str().ok())
+    .unwrap_or_default();
+  let format = check_content_type(content_type)?;
   let body = read_body_bytes(req).await?;
   if body.is_empty() {
     return Err(GraphQLError::Parse("empty request body".to_string()));
   }
-  if matches!(format, BodyFormat::Json | BodyFormat::Raw) {
-    content_type
-      .as_deref()
-      .unwrap_or_default()
-      .parse::<mime::Mime>()
-      .map_err(|error| {
-        GraphQLError::Parse(async_graphql::ParseRequestError::from(error).to_string())
-      })?;
+  if matches!(format, BodyFormat::Json | BodyFormat::Raw) && content_type != "application/json" {
+    content_type.parse::<mime::Mime>().map_err(|error| {
+      GraphQLError::Parse(async_graphql::ParseRequestError::from(error).to_string())
+    })?;
   }
   match format {
-    BodyFormat::Json => serde_json::from_slice(&body).map_err(|error| {
+    BodyFormat::Json => parse_json(&body).map_err(|error| {
       GraphQLError::Parse(
         async_graphql::ParseRequestError::InvalidRequest(Box::new(error)).to_string(),
       )
@@ -202,7 +208,7 @@ pub async fn receive_graphql_batch(
       .map_err(|error| GraphQLError::Parse(format!("GraphQL query must be UTF-8: {error}"))),
     BodyFormat::Multipart => {
       let reader = futures_util::io::Cursor::new(body);
-      async_graphql::http::receive_batch_body(content_type.as_deref(), reader, opts)
+      async_graphql::http::receive_batch_body(Some(content_type), reader, opts)
         .await
         .map_err(|e| GraphQLError::Parse(e.to_string()))
     }

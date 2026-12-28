@@ -10,7 +10,7 @@ use super::Parsed;
 use super::crc32c;
 use super::header::MAX_PROXY_ADDR_LEN;
 use super::header::PP2_TYPE_CRC32C;
-use super::header::ProxyHeader;
+use super::header::ProxyFields;
 use super::header::ProxyTransport;
 use super::header::ProxyVersion;
 use super::header::apply_tlvs;
@@ -37,7 +37,7 @@ pub(super) fn parse(buf: &[u8]) -> Parsed {
     Err(err) => return Parsed::Invalid(err),
   };
   match buf.get(..total).map(parse_v2) {
-    Some(Ok(header)) => Parsed::Header(header, total),
+    Some(Ok(header)) => Parsed::Header(header.into(), total),
     Some(Err(err)) => Parsed::Invalid(err),
     None => Parsed::Incomplete {
       needed: total - buf.len(),
@@ -112,7 +112,7 @@ fn address_len(fixed: &[u8; FIXED_LEN]) -> Result<usize, Error> {
 }
 
 /// Parses a v2 header whose fixed part [`address_len`] validated, address block included.
-fn parse_v2(bytes: &[u8]) -> Result<ProxyHeader, Error> {
+fn parse_v2(bytes: &[u8]) -> Result<ProxyFields, Error> {
   let hdr = &bytes[SIGNATURE.len()..FIXED_LEN];
   let addr_buf = &bytes[FIXED_LEN..];
   let command = hdr[0] & 0x0F;
@@ -121,7 +121,7 @@ fn parse_v2(bytes: &[u8]) -> Result<ProxyHeader, Error> {
 
   // LOCAL ignores the protocol block, including its optional metadata.
   if command == 0 {
-    return Ok(ProxyHeader::empty(
+    return Ok(ProxyFields::empty(
       ProxyVersion::V2,
       ProxyTransport::Unknown,
     ));
@@ -133,7 +133,7 @@ fn parse_v2(bytes: &[u8]) -> Result<ProxyHeader, Error> {
     _ => ProxyTransport::Unknown,
   };
 
-  let mut header = ProxyHeader::empty(ProxyVersion::V2, transport);
+  let mut header = ProxyFields::empty(ProxyVersion::V2, transport);
 
   let consumed: usize = match (family, protocol) {
     // UNSPEC has no forwarded address block; optional TLVs start at offset zero.
