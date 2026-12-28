@@ -858,6 +858,10 @@ let nightly = CronScheduler::new("0 0 3 * * *", "report", "{}", queue)?;
 tokio::spawn(nightly.run());
 ```
 
+After a suspension of the machine, a `CronScheduler` pushes the last occurrence that it
+missed. It was the first one in 2.8. [Time zones and catching up after a
+restart](/docs/v3/queue#scheduled-jobs-and-signals) are new.
+
 The trait changes with it, so a store of your own needs more than new signatures:
 
 | 2.8 | 3.0 |

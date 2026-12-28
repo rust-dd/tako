@@ -59,7 +59,7 @@ httpdate = "1.0.3"
 hyper = "1.6.0"
 hyper-util = { version = "0.1.14", features = ["tokio"] }
 ipnet = "2.11.0"
-jiff = { version = "1.1.1", default-features = false, features = ["std"] }
+jiff = { version = "1.1.1", default-features = false, features = ["std", "tzdb-bundle-platform", "tzdb-zoneinfo"] }
 jsonschema = { version = "0.58.1", default-features = false }
 jwt-simple = { version = "0.15.0", default-features = false }
 libc = "0.2.192"
