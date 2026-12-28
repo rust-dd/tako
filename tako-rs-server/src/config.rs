@@ -25,8 +25,8 @@ pub struct ServerConfig {
   /// How long the server still accepts connections after Ctrl+C or SIGTERM, so that load
   /// balancers see it fail its health checks first. A second signal ends the wait.
   pub shutdown_delay: Duration,
-  /// Idle deadline of HTTP/1.1 and HTTP/2 connections with no request in flight, partial heads
-  /// included: they close after 1 to 1.5 times this (30 s; `None` or zero disables it).
+  /// How long an HTTP/1.1 or HTTP/2 connection may have no request in flight and take no response
+  /// bytes; it closes after 1 to 1.5 times this (30 s; `None` or zero disables it).
   pub header_read_timeout: Option<Duration>,
   /// How long an HTTP/1.1 request goes on without a response byte once its client closed its
   /// side, 30 s by default; `None` waits forever, zero drops the request at once.
