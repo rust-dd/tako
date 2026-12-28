@@ -131,6 +131,10 @@ every worker model, GraphQL subscriptions included. Once draining starts,
 new upgrades return HTTP 503 and existing sessions send close code 1001.
 HTTP connections and WebSocket sessions share the configured drain deadline.
 
+The handler of an open session is dropped where it waits, as when the client is
+gone: code after its loop does not run. Release what it holds in a `Drop`, and give
+work that has to finish a task of its own.
+
 After the deadline, remaining sessions are cancelled and their sockets are
 closed. `ServerHandle::shutdown()` waits for that cleanup before returning,
 including sockets whose WebSocket handles were moved into application tasks.
