@@ -22,6 +22,9 @@ pub enum H3Congestion {
 pub struct ServerConfig {
   /// How long shutdown waits for in-flight connections before aborting them, 30 s by default.
   pub drain_timeout: Duration,
+  /// How long the server still accepts connections after Ctrl+C or SIGTERM, so that load
+  /// balancers see it fail its health checks first. A second signal ends the wait.
+  pub shutdown_delay: Duration,
   /// Idle deadline of HTTP/1.1 and HTTP/2 connections with no request in flight, partial heads
   /// included: they close after 1 to 1.5 times this (30 s; `None` or zero disables it).
   pub header_read_timeout: Option<Duration>,
@@ -94,6 +97,7 @@ impl Default for ServerConfig {
   fn default() -> Self {
     Self {
       drain_timeout: Duration::from_secs(30),
+      shutdown_delay: Duration::ZERO,
       header_read_timeout: Some(Duration::from_secs(30)),
       half_close_timeout: Some(Duration::from_secs(30)),
       keep_alive: true,

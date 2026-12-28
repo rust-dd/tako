@@ -1,5 +1,7 @@
 use std::io;
 use std::net::SocketAddr;
+use std::panic::AssertUnwindSafe;
+use std::panic::catch_unwind;
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::PoisonError;
@@ -7,8 +9,10 @@ use std::time::Duration;
 
 use tokio_util::sync::CancellationToken;
 
+use super::drain::DrainSignal;
 use super::error::WorkerError;
 use super::error::WorkerErrorKind;
+use crate::ServerConfig;
 
 /// A clonable server startup or background-task failure.
 #[derive(Debug, Clone)]
@@ -92,6 +96,17 @@ pub(crate) struct Supervisor {
   done: CancellationToken,
   state: Mutex<State>,
   ended: std::sync::Condvar,
+  hooks: Mutex<Vec<Box<dyn FnOnce() + Send>>>,
+  drains: Vec<DrainSignal>,
+}
+
+/// Whom to tell about a shutdown.
+#[derive(Default)]
+pub(crate) struct Notices {
+  /// Run before the server stops accepting.
+  pub(super) hooks: Vec<Box<dyn FnOnce() + Send>>,
+  /// Begin when it does.
+  pub(super) drains: Vec<DrainSignal>,
 }
 
 struct State {
@@ -101,7 +116,7 @@ struct State {
 }
 
 impl Supervisor {
-  pub(crate) fn new(workers: usize) -> Arc<Self> {
+  pub(crate) fn new(workers: usize, notices: Notices) -> Arc<Self> {
     Arc::new(Self {
       stop: CancellationToken::new(),
       abort: CancellationToken::new(),
@@ -112,6 +127,8 @@ impl Supervisor {
         result: None,
       }),
       ended: std::sync::Condvar::new(),
+      hooks: Mutex::new(notices.hooks),
+      drains: notices.drains,
     })
   }
 
@@ -131,7 +148,19 @@ impl Supervisor {
 
   /// Starts shutdown everywhere, as the handle's `trigger` does.
   pub(crate) fn stop_all(&self) {
+    self.announce();
     self.stop.cancel();
+    self.drains.iter().for_each(DrainSignal::begin);
+  }
+
+  /// Runs the shutdown hooks, unless they ran already.
+  fn announce(&self) {
+    let hooks = std::mem::take(&mut *self.hooks.lock().unwrap_or_else(PoisonError::into_inner));
+    for hook in hooks {
+      if catch_unwind(AssertUnwindSafe(hook)).is_err() {
+        tracing::error!("a shutdown hook panicked");
+      }
+    }
   }
 
   pub(crate) fn running(&self, worker: usize) {
@@ -177,7 +206,7 @@ impl Supervisor {
       state.remaining == 0
     };
     if self.state().result.is_some() {
-      self.stop.cancel();
+      self.stop_all();
     }
     if last {
       self.state().result.get_or_insert(Ok(()));
@@ -199,6 +228,7 @@ pub struct ServerHandle {
   supervisor: Arc<Supervisor>,
   addrs: Vec<SocketAddr>,
   drain_timeout: Duration,
+  shutdown_delay: Duration,
   threads: Vec<std::thread::JoinHandle<()>>,
 }
 
@@ -206,13 +236,14 @@ impl ServerHandle {
   pub(crate) fn new(
     supervisor: Arc<Supervisor>,
     addrs: Vec<SocketAddr>,
-    drain_timeout: Duration,
+    config: &ServerConfig,
     threads: Vec<std::thread::JoinHandle<()>>,
   ) -> Self {
     Self {
       supervisor,
       addrs,
-      drain_timeout,
+      drain_timeout: config.drain_timeout,
+      shutdown_delay: config.shutdown_delay,
       threads,
     }
   }
@@ -288,7 +319,7 @@ impl ServerHandle {
   }
 
   /// Waits for Ctrl+C, SIGTERM or a worker failure, then drains the server for up to
-  /// [`ServerHandle::drain_timeout`].
+  /// [`ServerHandle::drain_timeout`]. After a signal, `ServerConfig::shutdown_delay` comes first.
   ///
   /// # Errors
   ///
@@ -300,13 +331,24 @@ impl ServerHandle {
     signalled.and(result)
   }
 
-  /// Waits for Ctrl+C, SIGTERM or the server's end.
+  /// Waits for Ctrl+C, SIGTERM or the server's end, and after a signal for the shutdown delay.
   pub(super) async fn signalled(&self) -> Result<(), ServerError> {
     let ended = std::pin::pin!(self.join());
     let signal = std::pin::pin!(tako_rs_core::server_support::shutdown_signal());
     match futures_util::future::select(ended, signal).await {
       futures_util::future::Either::Left(_) => Ok(()),
-      futures_util::future::Either::Right((signal, _)) => signal.map_err(ServerError::from),
+      futures_util::future::Either::Right((Ok(()), ended)) => {
+        self.supervisor.announce();
+        if !self.shutdown_delay.is_zero() {
+          tracing::info!("shutting down in {:?}", self.shutdown_delay);
+          let again = std::pin::pin!(tako_rs_core::server_support::shutdown_signal());
+          let delay = std::pin::pin!(tako_rs_core::rt::sleep(self.shutdown_delay));
+          let early = futures_util::future::select(ended, again);
+          futures_util::future::select(early, delay).await;
+        }
+        Ok(())
+      }
+      futures_util::future::Either::Right((Err(error), _)) => Err(error.into()),
     }
   }
 

@@ -171,6 +171,47 @@ Both responders need a `Send` stream. `tako::time` timers are `Send` on both
 runtimes, so they can drive one on Tokio and on Compio.
 </Callout>
 
+## Ending at shutdown
+
+An open stream counts as a request in flight, so one client that listens holds
+the shutdown for the whole `drain_timeout`. A feed without an end should stop by
+itself. Give the server a `DrainSignal` and the handler a clone of it:
+
+```rust
+use futures_util::{Stream, StreamExt};
+use tako::extractors::state::State;
+use tako::responder::Responder;
+use tako::router::Router;
+use tako::server::{DrainSignal, Http};
+use tako::sse::{Sse, SseEvent};
+use tako::{Backend, Server, ServerError};
+
+fn prices() -> impl Stream<Item = SseEvent> + Send + 'static {
+  futures_util::stream::pending()
+}
+
+async fn feed(State(drain): State<DrainSignal>) -> impl Responder {
+  Sse::events(prices().take_until(drain.begun()))
+}
+
+fn main() -> Result<(), ServerError> {
+  let drain = DrainSignal::new();
+  let mut router = Router::new();
+  router.with_state(drain.clone());
+  router.get("/prices", feed);
+
+  Server::builder()
+    .thread_per_core(Backend::Tokio)
+    .drain_signal(drain)
+    .listen(Http, "127.0.0.1:8080")
+    .serve(router)
+}
+```
+
+The response ends properly, and an `EventSource` connects again, by then to
+another instance. Leave the signal out of a stream that ends by itself, such as
+the answer of a language model: it has the `drain_timeout` to finish.
+
 ## Honoring reconnection
 
 When a client reconnects it sends the last `id:` it saw back as the `Last-Event-ID`

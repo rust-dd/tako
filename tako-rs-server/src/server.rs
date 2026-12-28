@@ -28,6 +28,7 @@ mod affinity;
 pub(crate) mod backend;
 mod balance;
 mod bind;
+mod drain;
 mod error;
 mod handle;
 pub(crate) mod handler;
@@ -43,6 +44,7 @@ pub use backend::Compio;
 pub use backend::Runtime;
 pub use backend::Tokio;
 pub use backend::WorkStealing;
+pub use drain::DrainSignal;
 pub use error::WorkerError;
 pub use error::WorkerErrorKind;
 pub use handle::ServerError;
@@ -105,6 +107,7 @@ pub struct ServerBuilder<M> {
 #[derive(Default)]
 struct Common {
   config: ServerConfig,
+  notices: handle::Notices,
   #[cfg(feature = "http3-qlog")]
   qlog_dir: Option<PathBuf>,
 }
@@ -153,6 +156,21 @@ impl<M> ServerBuilder<M> {
   /// `max_connections` hold per listener and, thread-per-core, per worker.
   pub fn config(mut self, config: ServerConfig) -> Self {
     self.common.config = config;
+    self
+  }
+
+  /// Runs `hook` once when shutdown begins, before the server stops accepting: after a signal,
+  /// [`ServerHandle::trigger`] or a worker failure. It must not block.
+  pub fn on_shutdown(mut self, hook: impl FnOnce() + Send + 'static) -> Self {
+    self.common.notices.hooks.push(Box::new(hook));
+    self
+  }
+
+  /// Begins `signal` when the server stops accepting, which is after
+  /// [`ServerConfig::shutdown_delay`]. A signal may belong to several servers, and begins with
+  /// the first.
+  pub fn drain_signal(mut self, signal: DrainSignal) -> Self {
+    self.common.notices.drains.push(signal);
     self
   }
 
@@ -207,7 +225,13 @@ fn prepare<B: Runtime, M: ServeMode>(
     upgrades: UpgradeRegistry::default(),
     alt_svc: alt_svc(&bound),
   };
-  Ok(Prepared { ctx, bound, addrs })
+  tracing::debug!(config = ?ctx.config, "server configuration");
+  Ok(Prepared {
+    ctx,
+    bound,
+    addrs,
+    notices: common.notices,
+  })
 }
 
 /// The `Alt-Svc` value that points clients at the first HTTP/3 listener, if there is one.
@@ -230,6 +254,7 @@ struct Prepared<B: Runtime, M: tako_rs_core::router::Mode> {
   ctx: Context<M>,
   bound: Vec<Bound<B>>,
   addrs: Vec<std::net::SocketAddr>,
+  notices: handle::Notices,
 }
 
 /// Blocks until Ctrl+C, SIGTERM or the server's end, then drains it and returns its result.
