@@ -33,7 +33,7 @@ cargo metadata --format-version 1 --no-deps \
 | `file-stream` | `FileStream` responder and range helpers; static file serving is available without this flag. | `tako-rs-core/file-stream` |
 | `proxy-protocol` | Trusted PROXY v1/v2 listener on either runtime. | `tako-rs-server/proxy-protocol` |
 | `udp` | Raw UDP datagrams on either runtime. | `tako-rs-server/udp` |
-| `socket-activation` | Inherit TCP and Unix listeners through `ListenFds` and pass them to `listen`. | `tako-rs-server/socket-activation` |
+| `socket-activation` | Inherit TCP and Unix listeners and UDP sockets through `ListenFds` and pass them to `listen`. | `tako-rs-server/socket-activation` |
 | `tls` | Server-side HTTPS via `rustls`. | `tako-rs-server/tls`, `tako-rs-core/tls` |
 | `http2` | HTTP/2 cleartext (h2c) and ALPN-negotiated h2 over TLS. | `tako-rs-server/http2`, `tako-rs-core/http2` |
 | `http3` | HTTP/3 and raw QUIC listeners, on either runtime. | `tako-rs-server/http3`, `tako-rs-core/http3` |

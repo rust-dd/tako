@@ -44,6 +44,9 @@ use upload::Upload;
 
 /// Response bytes waiting for the socket before a body is polled again.
 const RESPONSE_BUFFER: usize = 256 << 10;
+/// Response bytes waiting for the socket before another pipelined request is read; the
+/// socket's own buffer keeps a reading client busy, so this only bounds one that stopped.
+const PIPELINE_BUFFER: usize = 16 << 10;
 /// Pipelined requests answered before their responses are written.
 const PIPELINE_BATCH: usize = 64;
 /// A `content-length` body up to this size that is already buffered goes to the handler whole.
@@ -185,7 +188,7 @@ where
     let mut progress = false;
     for _ in 0..PIPELINE_BATCH {
       if self.exchange.is_none() {
-        if self.closing || self.output.backlog() >= RESPONSE_BUFFER {
+        if self.closing || self.output.backlog() >= PIPELINE_BUFFER {
           self.want_input(false);
           return progress;
         }
@@ -331,6 +334,10 @@ where
         exchange.meta.keep_alive = false;
       }
       exchange.upgrade = None;
+    }
+    // Skipping that much unread body costs more than a new connection, so this one closes.
+    if self.upload.abandoned_beyond_drain() {
+      exchange.meta.keep_alive = false;
     }
     let exact = body.size_hint().exact();
     let (mut encoder, keep_alive) = exchange.meta.head(
@@ -483,6 +490,8 @@ where
         && this.exchange.is_none()
         && (this.closing || this.input == Input::Closed)
       {
+        // Nothing read from here on is parsed, and a rejected head left the buffer at its largest.
+        this.read = BytesMut::new();
         return this.linger.poll(io, cx);
       }
       if this.input == Input::Wanted

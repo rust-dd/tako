@@ -74,7 +74,18 @@ impl Responder for BodyReadError {
   }
 }
 
-/// Buffers a body under the router's limit, including chunked requests.
+/// The `Content-Length` a request declares, when it is a single number.
+pub(crate) fn declared_length(headers: &http::HeaderMap) -> Option<u64> {
+  headers
+    .get(http::header::CONTENT_LENGTH)?
+    .to_str()
+    .ok()?
+    .parse()
+    .ok()
+}
+
+/// Buffers a body under the router's limit, including chunked requests; a declared
+/// `Content-Length` over the limit is rejected before any of the body is read.
 pub async fn collect_body(req: &mut Request) -> Result<Bytes, BodyReadError> {
   let limit = req
     .extensions()
@@ -86,6 +97,11 @@ pub async fn collect_body(req: &mut Request) -> Result<Bytes, BodyReadError> {
       Some(limit) if bytes.len() > limit => Err(BodyReadError::TooLarge),
       _ => Ok(bytes),
     };
+  }
+  if let Some(limit) = limit.0
+    && declared_length(req.headers()).is_some_and(|declared| declared > limit as u64)
+  {
+    return Err(BodyReadError::TooLarge);
   }
   let collected = match limit.0 {
     Some(limit) => Limited::new(req.body_mut(), limit).collect().await,

@@ -51,8 +51,8 @@ impl Default for Config {
   fn default() -> Self {
     Self {
       limits: Limits {
-        max_frame_size: 16 << 20,
-        max_message_size: 64 << 20,
+        max_frame_size: 1 << 20,
+        max_message_size: 1 << 20,
       },
       read_buffer_size: 4 * 1024,
       write_buffer_size: 64 * 1024,

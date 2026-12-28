@@ -26,7 +26,7 @@ platforms.
 | Listener | Address | Handler receives |
 |---|---|---|
 | `Tcp(handler)` | TCP: `"host:port"`, a `SocketAddr`, or a bound `std::net::TcpListener` | `(TcpStream, SocketAddr)`, returns `io::Result<()>` |
-| `Udp(handler)` | UDP: `"host:port"` or a `SocketAddr` | `(Vec<u8>, SocketAddr, Arc<UdpSocket>)`, returns `()` |
+| `Udp(handler)` | UDP: `"host:port"`, a `SocketAddr`, or a bound `std::net::UdpSocket` | `(Vec<u8>, SocketAddr, Arc<UdpSocket>)`, returns `()` |
 | `RawUnix(handler)` | `Unix(path)` or a bound `std::os::unix::net::UnixListener` | `(UnixStream, UnixPeerAddr)`, returns `io::Result<()>` |
 
 The stream and socket types are Tokio's (`tokio::net::TcpStream`, …) on Tokio and

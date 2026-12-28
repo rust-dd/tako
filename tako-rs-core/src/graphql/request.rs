@@ -8,6 +8,7 @@ use http_body_util::BodyExt;
 use crate::extractors::FromRequest;
 use crate::extractors::body::BodyLimit;
 use crate::extractors::body::BodyReadError;
+use crate::extractors::body::declared_length;
 use crate::responder::Responder;
 use crate::router_state::RouterState;
 use crate::types::Request;
@@ -128,10 +129,7 @@ async fn read_body_bytes(req: &mut Request) -> Result<bytes::Bytes, GraphQLError
     .map_or(MAX_GRAPHQL_BODY_SIZE, |limit| {
       limit.min(MAX_GRAPHQL_BODY_SIZE)
     });
-  if let Some(cl) = req.headers().get(http::header::CONTENT_LENGTH)
-    && let Some(n) = cl.to_str().ok().and_then(|s| s.parse::<usize>().ok())
-    && n > limit
-  {
+  if declared_length(req.headers()).is_some_and(|declared| declared > limit as u64) {
     return Err(GraphQLError::BodyTooLarge);
   }
 

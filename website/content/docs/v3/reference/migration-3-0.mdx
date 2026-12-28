@@ -38,6 +38,7 @@ guides first, up to [2.6](/docs/v2/reference/migration-2-6), then the
 | `h2_max_pending_accept_reset_streams` | `ServerConfig` field | removed |
 | `header_read_timeout` | HTTP/1 header deadline | idle deadline for HTTP/1.1 and HTTP/2 |
 | PROXY v2 CRC32C mismatch | logged; `crc32c_verified` is `Some(false)` | header rejected; `crc32c_verified` is a `bool` |
+| PROXY v2 TLV past the end of the header | skipped | header rejected |
 | Thread-per-core on Compio | HTTP/1.1 | every listener kind but vsock |
 | Thread-per-core server | `tako-rs-server-pt`, `per-thread` feature | always built into `tako-rs-server` |
 | SSE, file streaming, static files | `tako-rs-streams` | `tako-rs-core` |
@@ -45,6 +46,8 @@ guides first, up to [2.6](/docs/v2/reference/migration-2-6), then the
 | `!Send` handler futures | not possible | `Router::local()` on nightly, with the `local-router` feature |
 | Named middleware | `IntoMiddleware` | `Middleware<M>` and `router.wrap(..)`; `IntoMiddleware` keeps working |
 | Socket activation | `ListenFds` returns Tokio sockets | `ListenFds` returns std sockets for `listen` |
+| WebSocket `max_frame_size` and `max_message_size` defaults | 16 MiB and 64 MiB | 1 MiB each |
+| Inherited UDP sockets | `ListenFds::udp_socket` returns one; HTTP/3 and QUIC bind their own address | `listen` takes it for `H3`, `Quic` and `Udp`; one QUIC driver serves it |
 | gzip and DEFLATE | flate2 on miniz_oxide | flate2 on zlib-rs |
 
 ## One server builder
@@ -308,7 +311,10 @@ with `tako::body::BodyAborted` inside the `BoxError`, where 2.8 returned a
 On HTTP/1.1 the connection stops reading while 256 KiB of request body waits
 unread. When the handler drops a body unread, up to 256 KiB of the rest is
 skipped so the connection stays open; a longer body closes it after the
-response. A request with a body and `Expect: 100-continue` gets `100 Continue`
+response. When the `Content-Length` shows that up front, none of the rest is
+read and the response says `Connection: close`. Buffered extractors answer a
+`Content-Length` over the body limit with `413` before reading any of the body,
+where 2.8 read up to the limit first. A request with a body and `Expect: 100-continue` gets `100 Continue`
 as soon as its head is read. On HTTP/2 an unread body is received and dropped;
 once the response is sent and the stream's flow-control window is used up, the
 stream is reset with `NO_ERROR`.
@@ -352,7 +358,8 @@ not change these limits.
 
 Requests are answered one at a time, in order. The responses to pipelined
 requests already in the read buffer, up to 64 at a time, are written together.
-Reading pauses while 256 KiB of responses wait for the socket.
+No further pipelined request is read while 16 KiB of responses wait for the
+socket, and a streamed response body is not polled while 256 KiB do.
 
 Responses carry `Content-Length` when the handler set one or the body's length
 is known. Otherwise HTTP/1.1 sends the body chunked, which also carries

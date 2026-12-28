@@ -280,7 +280,7 @@ async fn a_large_announced_frame_grows_the_buffer_with_its_bytes() {
   let (mut ws, mut client, _, core) = socket(1 << 20).await;
   let mut header = client_frame(BINARY, &[]);
   header[1] = 0xFF;
-  header.splice(2..2, (16u64 << 20).to_be_bytes());
+  header.splice(2..2, (1u64 << 20).to_be_bytes());
   client.write_all(&header).await.unwrap();
   client.write_all(&[0; 10]).await.unwrap();
   assert!(
