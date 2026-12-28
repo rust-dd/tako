@@ -124,6 +124,7 @@ impl Protocol {
 
   /// Queues Close with the error's code and stops the connection.
   pub(crate) fn fail(&mut self, error: ProtocolError) {
+    self.receiver.clear();
     if self.state == State::Open {
       self.pending_close = Some(encoded_close(error.close_code()));
     }

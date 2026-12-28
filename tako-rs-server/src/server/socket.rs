@@ -63,6 +63,19 @@ pub(crate) fn without_nagle(listener: std::net::TcpListener) -> std::net::TcpLis
   listener
 }
 
+/// Unsent bytes past which an HTTP connection's socket takes no more. Without it, a client that
+/// stops reading leaves megabytes of responses in the kernel, counted against the server's memory.
+#[cfg(target_os = "linux")]
+const NOTSENT_LOWAT: u32 = 16 << 10;
+
+/// [`without_nagle`] for HTTP listeners, whose accepted sockets on Linux also inherit
+/// `NOTSENT_LOWAT`.
+pub(crate) fn for_http(listener: std::net::TcpListener) -> std::net::TcpListener {
+  #[cfg(target_os = "linux")]
+  let _ = socket2::SockRef::from(&listener).set_tcp_notsent_lowat(NOTSENT_LOWAT);
+  without_nagle(listener)
+}
+
 /// One socket per worker on one port: the first resolves port 0 and the rest bind its port.
 pub(crate) fn bind_tcp_group(
   addr: SocketAddr,

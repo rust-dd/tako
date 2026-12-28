@@ -83,6 +83,9 @@ pub enum ProtocolError {
   },
   /// The peer closed the transport without a close frame.
   ResetWithoutClosingHandshake,
+  /// Fragmented messages in progress across the process held their whole budget, so this one
+  /// could not grow.
+  Overloaded,
 }
 
 impl ProtocolError {
@@ -90,6 +93,7 @@ impl ProtocolError {
     match self {
       Self::InvalidUtf8 => CloseCode::INVALID_PAYLOAD,
       Self::FrameTooLarge { .. } | Self::MessageTooLarge { .. } => CloseCode::TOO_BIG,
+      Self::Overloaded => CloseCode::TRY_AGAIN_LATER,
       _ => CloseCode::PROTOCOL_ERROR,
     }
   }
@@ -118,6 +122,7 @@ impl fmt::Display for ProtocolError {
       Self::ResetWithoutClosingHandshake => {
         f.write_str("connection reset without a closing handshake")
       }
+      Self::Overloaded => f.write_str("fragmented messages hold their whole budget"),
     }
   }
 }

@@ -41,14 +41,15 @@ impl Output {
     if self.buf.capacity() == 0 {
       self.buf = buffers::take();
     } else if self.buf.capacity() - self.buf.len() < 1024 {
-      self.buf.reserve(4096);
+      buffers::reserve(&mut self.buf, 4096);
     }
     &mut self.buf
   }
 
-  /// Gives the buffer back once everything in it has been written.
+  /// Gives the buffer back once everything in it has been written, even while queued body
+  /// chunks still wait for the socket.
   pub(super) fn release(&mut self) {
-    if self.is_idle() {
+    if self.buf.is_empty() {
       buffers::give_back(&mut self.buf);
     }
   }

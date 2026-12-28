@@ -156,6 +156,7 @@ impl Core {
 
   fn end(&mut self, last: Option<Result<Message, Error>>) -> Poll<Option<Result<Message, Error>>> {
     self.read_done = true;
+    buffers::give_back(&mut self.read_buf);
     Poll::Ready(last)
   }
 

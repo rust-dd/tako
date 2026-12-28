@@ -18,6 +18,7 @@ use crate::server::error::WorkerErrorKind;
 use crate::server::handle::Supervisor;
 use crate::server::per_core::WorkerListener;
 use crate::server::run::Context;
+use crate::server::socket::for_http;
 use crate::server::socket::without_nagle;
 
 /// Tokio: a current-thread runtime per core, or one work-stealing runtime.
@@ -130,7 +131,7 @@ pub(crate) async fn serve_socket<M: ServeMode, L: Locality>(
   let http = |protocol| Arc::new(HttpServing::new(ctx.service(protocol), config, L::LOCAL));
   match (serve, socket) {
     (Serve::Http(protocol), Socket::Tcp(listener)) => {
-      let listener = tokio::net::TcpListener::from_std(without_nagle(listener))?;
+      let listener = tokio::net::TcpListener::from_std(for_http(listener))?;
       match balance {
         Some(balance) => {
           let listener = crate::server::balance::on_tokio::Balanced::new(listener, balance)?;

@@ -397,8 +397,9 @@ not change these limits.
 
 Requests are answered one at a time, in order. The responses to pipelined
 requests already in the read buffer, up to 64 at a time, are written together.
-No further pipelined request is read while 16 KiB of responses wait for the
-socket, and a streamed response body is not polled while 256 KiB do.
+No further pipelined request is read while 4 KiB of responses wait for the
+socket, and a streamed response body is not polled while 256 KiB do. The read
+buffer of a head grows with it up to the 64 KiB limit, never past it.
 
 Responses carry `Content-Length` when the handler set one or the body's length
 is known. Otherwise HTTP/1.1 sends the body chunked, which also carries
@@ -421,7 +422,11 @@ at error level.
 HTTP/1.1 and HTTP/2 connections close with FIN instead of RST. After the last
 response or GOAWAY, the server shuts down its write side and drops further input
 until the client closes, stays quiet for 200 ms, or 2 s pass, so a client does
-not see `ECONNRESET` right after a graceful close.
+not see `ECONNRESET` right after a graceful close. When the connection closes on
+a protocol error, such as a rejected head, a malformed chunked body or an
+HTTP/2 connection error, it also stops once 64 KiB were dropped; a client still
+sending then gets RST. A closing HTTP/2 connection frees its streams, tables and
+buffers before it waits.
 
 ## HTTP/2
 
@@ -442,8 +447,8 @@ and TLS.
 
 These floods close the connection with `GOAWAY(ENHANCE_YOUR_CALM)`:
 
-- a header block that grows past twice `h2_max_header_list_size` across its
-  CONTINUATION frames;
+- a header block that grows past twice `h2_max_header_list_size`, or 16 KiB
+  when that is larger, across its CONTINUATION frames;
 - client resets of streams whose response is still going, beyond twice
   `h2_max_concurrent_streams` or 100, whichever is larger; each stream that
   completes earns one back;
