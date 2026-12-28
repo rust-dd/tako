@@ -1,0 +1,33 @@
+{
+  "title": "Tako 3.0",
+  "description": "Unreleased, from the v3 branch",
+  "root": true,
+  "pages": [
+    "index",
+    "---Start here---",
+    "getting-started",
+    "concepts",
+    "---Transports---",
+    "server",
+    "transports",
+    "---Request handling---",
+    "routing",
+    "local-router",
+    "state",
+    "extractors",
+    "middleware",
+    "plugins",
+    "---Primitives---",
+    "streams",
+    "queue",
+    "signals",
+    "observability",
+    "---Guides---",
+    "tutorials",
+    "deployment",
+    "benchmarks",
+    "---Reference---",
+    "reference",
+    "contributing"
+  ]
+}

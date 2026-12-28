@@ -5,6 +5,7 @@ import { ServerCodeBlock } from 'fumadocs-ui/components/codeblock.rsc';
 import { JsonLd } from '@/components/JsonLd';
 import { repoUrl, siteDescription, siteName, siteUrl } from '@/lib/site';
 import { crateMinorVersion, crateVersion } from '@/lib/workspace';
+import { stableDocsUrl } from '@/lib/versions';
 
 export const metadata: Metadata = {
   alternates: { canonical: '/' },
@@ -44,19 +45,19 @@ const faqs: { question: string; answer: string; link?: { href: string; label: st
     question: 'How does Tako compare to Axum and Actix Web?',
     answer:
       'Axum and Actix Web are mature HTTP frameworks with larger ecosystems. Tako focuses on running several transports (HTTP/3, WebSocket, SSE, gRPC, raw sockets) behind one router, with auth, sessions, rate limiting, and metrics built in.',
-    link: { href: '/docs/concepts/comparison', label: 'Read the comparison' },
+    link: { href: `${stableDocsUrl}/concepts/comparison`, label: 'Read the comparison' },
   },
   {
     question: 'Which async runtimes does Tako support?',
     answer:
       'Tokio by default, and Compio (io_uring on Linux, IOCP on Windows) through the compio feature. Every transport, including HTTP/3 and WebTransport, runs on both.',
-    link: { href: '/docs/concepts/runtimes', label: 'Runtime compatibility' },
+    link: { href: `${stableDocsUrl}/concepts/runtimes`, label: 'Runtime compatibility' },
   },
   {
     question: 'Does Tako have a thread-per-core mode?',
     answer:
       'Yes. The per-thread feature runs the router on one current-thread runtime per core with SO_REUSEPORT and balances connections across workers. In the published benchmarks it serves 3% more requests than Actix Web on loopback and 7% more when the server is the bottleneck.',
-    link: { href: '/docs/deployment#thread-per-core', label: 'Thread-per-core deployment' },
+    link: { href: `${stableDocsUrl}/deployment#thread-per-core`, label: 'Thread-per-core deployment' },
   },
   {
     question: 'Which Rust version does Tako need?',
@@ -66,7 +67,7 @@ const faqs: { question: string; answer: string; link?: { href: string; label: st
     question: 'Is there an LLM-friendly version of the docs?',
     answer:
       'Yes. /llms.txt indexes every page, /llms-full.txt holds the whole guide in one Markdown file, and any docs page is available as Markdown by appending .mdx to its URL.',
-    link: { href: '/docs/getting-started/ai-assistants', label: 'Using Tako with AI assistants' },
+    link: { href: `${stableDocsUrl}/getting-started/ai-assistants`, label: 'Using Tako with AI assistants' },
   },
 ];
 
@@ -124,13 +125,13 @@ export default function HomePage() {
 
         <div className="mt-10 flex flex-wrap items-center justify-center gap-4">
           <Link
-            href="/docs"
+            href={stableDocsUrl}
             className="rounded-lg bg-fd-primary px-5 py-3 text-sm font-medium text-fd-primary-foreground shadow hover:opacity-90"
           >
             Read the docs
           </Link>
           <Link
-            href="/docs/getting-started/quickstart"
+            href={`${stableDocsUrl}/getting-started/quickstart`}
             className="rounded-lg border border-fd-border px-5 py-3 text-sm font-medium hover:bg-fd-muted"
           >
             Quickstart
@@ -156,7 +157,7 @@ export default function HomePage() {
         </div>
         <p className="mt-4 text-sm text-fd-muted-foreground">
           Run it with <code>cargo run</code>, then <code>curl http://127.0.0.1:8080/</code>.{' '}
-          <Link href="/docs/getting-started/quickstart" className="underline">
+          <Link href={`${stableDocsUrl}/getting-started/quickstart`} className="underline">
             Continue with the Quickstart
           </Link>
           .
@@ -215,7 +216,7 @@ export default function HomePage() {
         />
         <p className="mt-4 text-sm text-fd-muted-foreground">
           Results move with hardware and configuration.{' '}
-          <Link href="/docs/benchmarks" className="underline">
+          <Link href={`${stableDocsUrl}/benchmarks`} className="underline">
             Methodology and reproduction steps
           </Link>
           .

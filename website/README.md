@@ -43,14 +43,28 @@ website/
 │   ├── layout.tsx         # root provider + metadataBase
 │   ├── layout.config.tsx  # nav links, repo URL
 │   └── global.css         # Tailwind v4 + Fumadocs preset
-├── content/docs/          # MDX content (the docs themselves)
-├── components/            # custom MDX components (RustExample)
+├── content/docs/v2/       # 2.8.x docs, served at /docs/v2
+├── content/docs/v3/       # unreleased 3.0 docs, served at /docs/v3
+├── snapshots/v2/          # v2.8.1 copies of the examples the v2 pages show
+├── components/            # custom MDX components (RustExample, VersionBanner)
+├── lib/versions.ts        # docs versions and the stable one /docs redirects to
 ├── lib/source.ts          # Fumadocs source loader
+├── proxy.ts               # unversioned /docs redirect, Markdown negotiation
 ├── scripts/               # docs-audit, lint-mdx
 ├── source.config.ts       # Fumadocs MDX config + tako frontmatter schema
 ├── next.config.mjs
 └── tsconfig.json
 ```
+
+## Versions
+
+Each folder under `content/docs/` is a root folder, so the sidebar shows a
+version switcher, and every page shows a banner naming its version.
+`/docs` and unversioned `/docs/*` URLs redirect (307) to the stable version
+in `lib/versions.ts`; a versioned path that only another version has
+redirects there. When 3.0 ships, mark v3 released and make it
+`stableVersion` there. A version whose examples no longer match the
+workspace sets `snapshot` and reads them from `snapshots/<slug>/`.
 
 ## Adding a page
 

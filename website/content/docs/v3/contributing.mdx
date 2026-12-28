@@ -1,0 +1,169 @@
+---
+title: Contributing
+description: How to build and test the tako workspace, the rustfmt/MSRV/edition conventions, the crate layout, and the crates.io publish flow.
+category: reference
+since: 2.0.0
+status: stable
+crate: tako-rs
+---
+
+# Contributing
+
+Tako is a Cargo workspace of seven crates. This page covers how to build and
+test it, the style conventions the codebase follows, and the release flow.
+
+## Building and testing
+
+Clone the repository, check out the `v3` branch, and build the workspace:
+
+```bash
+git clone --branch v3 https://github.com/rust-dd/tako
+cargo build --workspace
+```
+
+Run all three workspace test profiles:
+
+```bash
+scripts/check-workspace.sh test default
+scripts/check-workspace.sh test tokio-rich
+scripts/check-workspace.sh test all-features
+```
+
+`default` uses the workspace's default features. `tokio-rich` enables the full
+Tokio transport, extractor, and plugin profile. `all-features` selects Compio and
+excludes Tokio-only exports, so both runtime profiles are required. CI and
+`publish.sh` use the same profiles and feature list from
+`scripts/check-workspace.sh`. See the [feature reference](/docs/v3/reference/features).
+
+The runnable examples under `examples/` form a separate workspace with one
+`Cargo.lock`. Build them all, or run one by its package name:
+
+```bash
+cd examples
+cargo build --workspace
+cargo run -p hello-world
+cargo run -p hello-world-compio --features compio
+```
+
+The Compio examples build their binary only with their `compio` feature,
+because Tako's `compio` feature replaces the Tokio server instead of adding to
+it. `bench-ntex` benchmarks ntex without Tako, so it keeps its own lockfile.
+
+## Toolchain
+
+- **MSRV 1.95**, **edition 2024**, workspace-wide. The code relies on
+  let-chains and other edition-2024 features, so an older toolchain will not
+  compile it.
+- The MSRV is recorded in the workspace `Cargo.toml` under
+  `[workspace.package].rust-version`. CI checks this floor alongside stable
+  and beta toolchains.
+
+## Formatting and lints
+
+Formatting runs on **nightly**, because `rustfmt.toml` uses the nightly-only
+`imports_granularity` and `group_imports` options:
+
+```bash
+cargo +nightly fmt --all
+```
+
+The house rustfmt config is 2-space indentation, item-granularity imports, and
+`StdExternalCrate` import grouping (std / external / local).
+
+Clippy must be clean at `-D warnings`. The workspace lint table sets
+`pedantic = warn`, so `-D warnings` catches pedantic regressions too:
+
+```bash
+scripts/check-workspace.sh clippy default
+scripts/check-workspace.sh clippy tokio-rich
+scripts/check-workspace.sh clippy all-features
+```
+
+Each profile checks the workspace libraries, their integration tests, and their
+example targets; the examples workspace builds in a CI job of its own.
+
+The `local-router` feature only compiles on nightly. CI runs Clippy with it on a
+pinned nightly, the one in `.github/workflows/ci.yml`; run the same check
+locally with that toolchain:
+
+```bash
+cargo +nightly-2026-11-11 clippy --workspace --no-deps --tests --examples \
+  --features "tako-rs/local-router,ws,sse,tls,http2,plugins,grpc,multipart,signals" -- -D warnings
+```
+
+## Code style
+
+A few conventions the codebase holds to:
+
+- **No decorative comments.** No banner / divider comments, no ASCII section
+  headers, no commented-out code, and no "added for X / used by Y / changed in
+  PR Z" notes. A comment earns its place only when it explains a non-obvious
+  *why* — a hidden constraint, a workaround, an invariant, a surprising
+  performance choice. If a section feels big enough to need a header, split it
+  into a submodule instead.
+- **Don't restate the code.** Skip comments that paraphrase the next line; good
+  names carry the narration.
+- **Doc comments stay short.** A one-line summary plus an example covers most
+  public items. Walls of doc text get skimmed and go stale.
+- **`#[non_exhaustive]` is rare.** A few enums that are expected to grow, such
+  as `WorkerState` and `WorkerErrorKind`, carry it; most public types do not.
+  Document source-breaking changes in the migration guide, including added enum
+  variants and required struct fields.
+
+## Commit messages
+
+Use bare Conventional-Commit prefixes with **no scope**: `fix:`, `feat:`,
+`perf:`, `docs:`, `refactor:`, `chore:` — never the `fix(scope):` form.
+
+## Workspace layout
+
+Seven crates, published as `tako-rs` plus six `tako-rs-*` sub-crates. The
+umbrella re-exports everything under `tako::*`; the sub-crates are
+implementation detail.
+
+| Crate | Owns |
+|---|---|
+| `tako-rs` | Umbrella re-export, cargo feature surface, prelude, allocator hook |
+| `tako-rs-core` | Router, handlers, middleware/plugin traits, body/request/response types, state, signals, queue, WebSocket, SSE, file streaming, static files, the runtime-neutral timers, HTTP/1.1 and HTTP/2 connection drivers, GraphQL / gRPC / OpenAPI helpers |
+| `tako-rs-extractors` | Concrete request extractors |
+| `tako-rs-server` | The `Server` builder, its thread-per-core and multi-threaded workers on Tokio and Compio, and every listener: HTTP/1.1, h2c, TLS, HTTP/3, WebTransport, raw TCP / UDP / QUIC / Unix, PROXY protocol |
+| `tako-rs-proto` | HTTP/1.1, HTTP/2 and PROXY protocol engines, with no I/O |
+| `tako-rs-plugins` | Bundled middleware and plugins |
+| `tako-rs-macros` | The `#[tako::route]` / `#[tako::get]` attribute family |
+
+`tako-rs-streams` and `tako-rs-server-pt` are not part of 3.0: they folded into
+`tako-rs-core` and `tako-rs-server`. For more on what each crate owns, see
+[Project layout](/docs/v3/getting-started/project-layout).
+
+<Callout type="info">
+The unprefixed `tako-*` names on crates.io are owned by an unrelated party, so
+the workspace publishes under the `tako-rs-*` prefix. Application code depends on
+the umbrella `tako-rs` and imports it as `tako`.
+</Callout>
+
+## Publishing
+
+Releases go out through `publish.sh` at the repository root. It runs a
+pre-publish gate (formatting, plus Clippy and tests for all three profiles), then
+publishes each crate to crates.io in topological order — each sub-crate before
+any crate that depends on it, with the umbrella `tako-rs` last. A failing gate
+stops before any registry lookup.
+
+```bash
+./publish.sh --gate-only  # run the gate without registry access or publishing
+./publish.sh --dry-run    # validate without uploading (still runs the gate)
+./publish.sh             # publish for real
+```
+
+Other flags: `--allow-dirty` to publish with uncommitted changes, and
+`--skip-gate` to bypass the fmt/clippy/test gate (not recommended). `--gate-only`
+cannot be combined with `--skip-gate`. The script is re-runnable — crates already
+published at the current version are skipped, so a partial failure can be retried
+safely.
+
+The release-flow smoke tests use fake Cargo and curl commands. Run them without
+building crates or contacting the registry:
+
+```bash
+python3 -B -m unittest discover -s scripts/tests -p 'test_*.py'
+```

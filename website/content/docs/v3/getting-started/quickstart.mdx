@@ -1,0 +1,148 @@
+---
+title: Quickstart
+description: Add the tako-rs dependency, write a handler, register a GET route on Router, and serve it with Server::builder on thread-per-core workers.
+category: tutorial
+since: 2.0.0
+status: stable
+crate: tako-rs
+runtime: tokio
+---
+
+# Quickstart
+
+This walks through installing Tako, writing your first handler, and serving it
+on a local port. It mirrors the
+[`examples/hello-world`](https://github.com/rust-dd/tako/tree/v3/examples/hello-world)
+crate in the repository.
+
+## 1. Add the dependency
+
+```toml
+[dependencies]
+tako-rs = { git = "https://github.com/rust-dd/tako", branch = "v3" }
+anyhow = "1"
+```
+
+Tako 3.0 is unreleased, so the dependency points at the `v3` branch. The package
+is `tako-rs`; everything is re-exported under the `tako::*` path. The default
+feature set covers HTTP/1.1, raw TCP, and Unix sockets on Tokio; WebSocket
+(`ws`), SSE (`sse`), UDP (`udp`), PROXY protocol (`proxy-protocol`), HTTP/2,
+HTTP/3, and TLS are opt-in features. See
+[Installation](/docs/v3/getting-started/installation) for the runtime choice and
+opt-in feature flags.
+
+## 2. Write the server
+
+<RustExample path="examples/hello-world/src/main.rs" />
+
+## 3. Run it
+
+```bash
+cargo run
+```
+
+To run the example from a clone of the repository instead:
+
+```bash
+cargo run --manifest-path examples/Cargo.toml -p hello-world
+```
+
+Then, in another terminal:
+
+```bash
+curl http://127.0.0.1:8080/
+# Hello, World!
+```
+
+## What the code does
+
+A handler is any `async fn` whose arguments implement `FromRequest` /
+`FromRequestParts` and whose return type implements `Responder`. The hello-world
+handler takes zero arguments, so it extracts nothing from the request:
+
+```rust
+async fn hello_world() -> impl Responder {
+  "Hello, World!".into_response()
+}
+```
+
+`Router::new()` produces an empty router. `route(Method::GET, "/", handler)`
+registers a handler against a `(method, path)` pair. Convenience shorthands
+exist too — `router.get(path, handler)`, plus `.post`, `.put`, `.patch`,
+`.delete`, `.head`, and `.options`:
+
+```rust
+let mut router = Router::new();
+router.route(Method::GET, "/", hello_world);
+// equivalently: router.get("/", hello_world);
+```
+
+`main` is a plain function, because the server builds its own runtimes:
+
+```rust
+Server::builder()
+  .thread_per_core(Backend::Tokio)
+  .listen(Http1, "127.0.0.1:8080")
+  .serve(router)?;
+```
+
+`thread_per_core(Backend::Tokio)` starts one single-threaded Tokio runtime per
+CPU. `listen(Http1, address)` adds an HTTP/1.1 listener; `Http` would also
+accept HTTP/2 with prior knowledge once the `http2` feature is on. `serve` binds
+the socket, so a port in use is an error right there, then blocks until Ctrl+C
+or SIGTERM and drains open connections. Use `start(router)` instead to get a
+`ServerHandle` and stop the server yourself. [Server](/docs/v3/server) covers
+the worker models, every listener, and shutdown.
+
+## Adding extractors
+
+Handlers compose by taking more arguments. Tako runs the extractor for each
+argument before invoking the handler:
+
+```rust
+use serde::Deserialize;
+use tako::Method;
+use tako::extractors::json::Json;
+use tako::extractors::path::Path;
+use tako::responder::Responder;
+use tako::router::Router;
+
+#[derive(Deserialize)]
+struct UserPath { id: u64 }
+
+#[derive(Deserialize)]
+struct CreateUser { name: String }
+
+async fn get_user(Path(p): Path<UserPath>) -> impl Responder {
+  format!("user_id={}", p.id)
+}
+
+async fn create_user(Json(body): Json<CreateUser>) -> impl Responder {
+  format!("created: {}", body.name)
+}
+
+let mut router = Router::new();
+router.route(Method::GET, "/users/{id}", get_user);
+router.route(Method::POST, "/users", create_user);
+```
+
+## Return types
+
+Anything implementing `Responder` can be returned from a handler. The blanket
+impls cover the common shapes:
+
+- `&'static str` / `String` — `text/plain` body
+- `Bytes` / `Vec<u8>` — raw body
+- `Json<T>` — JSON body with `Content-Type: application/json`
+- `(StatusCode, T)` — status plus body
+- `(StatusCode, HeaderMap, T)` — status, headers, and body
+- `StatusCode` alone — empty body, just the status line
+- `Result<T, E>` where both arms implement `Responder` — the preferred shape
+  for fallible handlers
+
+## Next steps
+
+- [Routing](/docs/v3/routing) — path parameters, nesting, scopes, typed slots.
+- [Extractors](/docs/v3/extractors) — the full catalog of request extractors.
+- [State](/docs/v3/state) — share configuration and dependencies with handlers.
+- [Middleware](/docs/v3/middleware) — auth, CORS, compression, metrics, rate limiting.

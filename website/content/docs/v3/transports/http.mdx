@@ -1,0 +1,232 @@
+---
+title: HTTP
+description: Serve HTTP/1.1, HTTP/2 cleartext (h2c), and HTTP/2 over TLS with ALPN negotiation on either runtime.
+category: transport
+since: 2.0.0
+status: stable
+crate: tako-rs-server
+runtime: both
+features: [http2, tls]
+---
+
+# HTTP
+
+HTTP/1.1 is the default transport — no feature flag required. HTTP/2 is added
+with the `http2` feature, and TLS with `tls`. The same `Router` serves all
+three; the listener protocol you pass to `.listen` picks the wire protocol.
+HTTP/1.1, HTTP/2, and TLS all run on both the Tokio and Compio runtimes.
+
+| Listener | Feature | Serves |
+|---|---|---|
+| `Http1` | *default* | HTTP/1.1, with upgrades such as WebSocket |
+| `Http` | *default* | HTTP/1.1, and HTTP/2 with prior knowledge once `http2` is on |
+| `H2c` | `http2` | HTTP/2 with prior knowledge only |
+| `Tls(cert)` | `tls` | TLS; ALPN `h2` gets HTTP/2 with `http2`, anything else HTTP/1.1 |
+
+All four take a TCP address, a [Unix socket](/docs/v3/transports/tcp-udp-unix#http-over-a-unix-socket),
+an already bound listener, or, on Tokio's multi-threaded server, a vsock address.
+See [Server](/docs/v3/server#addresses) for every listener and address.
+
+## HTTP/1.1
+
+```rust
+use tako::Method;
+use tako::responder::Responder;
+use tako::router::Router;
+use tako::server::Http1;
+use tako::{Backend, Server, ServerError};
+
+async fn hello() -> impl Responder {
+  "Hello, World!".into_response()
+}
+
+fn main() -> Result<(), ServerError> {
+  let mut router = Router::new();
+  router.route(Method::GET, "/", hello);
+
+  Server::builder()
+    .thread_per_core(Backend::Tokio)
+    .listen(Http1, "127.0.0.1:8080")
+    .serve(router)
+}
+```
+
+`main` is a plain function; the builder creates one runtime per worker. On
+Compio, enable the `compio` feature and write `Backend::Compio`; the rest of the
+code stays the same. `serve` blocks until Ctrl+C or SIGTERM and then drains. See
+[Runtimes](/docs/v3/concepts/runtimes) for how to pick a runtime.
+
+<RustExample path="examples/hello-world/src/main.rs" />
+
+Tako parses HTTP/1.1 itself. Pipelined requests are answered in order, and their
+responses go out in one write. A request head is answered with `400` and the
+connection closes when it carries both `Content-Length` and `Transfer-Encoding`,
+two different lengths, `chunked` anywhere but as the last coding, or more than
+one `Host`; a transfer coding other than `chunked` gets `501`. The
+[3.0 migration guide](/docs/v3/reference/migration-3-0#http11) lists every
+rejection. A request that asks for an upgrade carries a
+`tako::upgrade::OnUpgrade` in its extensions; once a `101` response is written, it
+resolves to the connection.
+
+## HTTP/1.1 and HTTP/2 on one port
+
+`Http` serves both protocols on one cleartext port. It reads a connection's first
+bytes: the HTTP/2 connection preface gets HTTP/2 with prior knowledge, anything
+else HTTP/1.1. The bytes it read are replayed, so HTTP/1.1 pays no extra system
+call. Without the `http2` feature `Http` is `Http1`.
+
+```rust
+use tako::router::Router;
+use tako::server::Http;
+use tako::{Backend, Server, ServerError};
+
+fn main() -> Result<(), ServerError> {
+  let mut router = Router::new();
+  router.get("/", || async { "HTTP/1.1 or h2c" });
+
+  Server::builder()
+    .thread_per_core(Backend::Tokio)
+    .listen(Http, "127.0.0.1:8080")
+    .serve(router)
+}
+```
+
+## Limits and shutdown
+
+`.config(ServerConfig { .. })` sets the limits every listener shares: the idle
+deadline (`header_read_timeout`), keep-alive, the HTTP/2 caps, `max_connections`,
+the TLS handshake deadline, and the drain timeout. `start` returns a
+`ServerHandle` for shutting down from code:
+
+```rust
+use std::time::Duration;
+use tako::router::Router;
+use tako::server::Http;
+use tako::{Backend, Server, ServerConfig, ServerError};
+
+fn main() -> Result<(), ServerError> {
+  let mut router = Router::new();
+  router.route(tako::Method::GET, "/", || async { "hi" });
+
+  let handle = Server::builder()
+    .thread_per_core(Backend::Tokio)
+    .config(ServerConfig {
+      drain_timeout: Duration::from_secs(30),
+      max_connections: Some(10_000),
+      ..ServerConfig::default()
+    })
+    .listen(Http, "127.0.0.1:8080")
+    .start(router)?;
+
+  std::thread::sleep(Duration::from_secs(60));
+  handle.trigger();
+  handle.wait()
+}
+```
+
+An invalid setting, such as `max_connections: Some(0)`, makes `start` fail with a
+`ServerError` holding a `ServerConfigError`, whose `field()` and `reason()` name
+the problem. [Server](/docs/v3/server#configuration) lists every field and its
+default, and [Starting and stopping](/docs/v3/server#starting-and-stopping)
+every `ServerHandle` method.
+
+## HTTP/2 cleartext (h2c)
+
+Enable the `http2` feature. Prior-knowledge h2c is typically used behind an L7
+proxy (Envoy, Nginx) that terminates TLS and forwards cleartext h2c upstream, and
+for gRPC. `H2c` accepts only HTTP/2; use `Http` to accept HTTP/1.1 on the same
+port too. Both honor the HTTP/2 caps and keep-alive settings in `ServerConfig`.
+
+```rust
+use tako::router::Router;
+use tako::server::H2c;
+use tako::{Backend, Server, ServerError};
+
+fn main() -> Result<(), ServerError> {
+  let mut router = Router::new();
+  router.get("/", || async { "h2c!" });
+
+  Server::builder()
+    .thread_per_core(Backend::Tokio)
+    .listen(H2c, "127.0.0.1:8080")
+    .serve(router)
+}
+```
+
+<Callout type="warn">
+h2c has no ALPN negotiation — the client must use prior knowledge that the
+endpoint speaks HTTP/2. Expose h2c only behind a proxy you control, never
+directly to browsers.
+</Callout>
+
+## HTTP/2 over TLS (ALPN h2)
+
+For browser-facing HTTP/2, enable `http2` and `tls` and add a `Tls(cert)`
+listener. Tako advertises `h2` and `http/1.1` through ALPN, and the client picks
+the highest it supports — HTTP/2 if available, HTTP/1.1 otherwise.
+
+```rust
+use tako::router::Router;
+use tako::server::Tls;
+use tako::{Backend, Server, ServerError, TlsCert};
+
+fn main() -> Result<(), ServerError> {
+  let mut router = Router::new();
+  router.route(tako::Method::GET, "/", || async { "h2!" });
+
+  Server::builder()
+    .thread_per_core(Backend::Tokio)
+    .listen(Tls(TlsCert::pem_paths("cert.pem", "key.pem")), "0.0.0.0:8443")
+    .serve(router)
+}
+```
+
+The certificate loads in `serve` or `start`, so a missing or invalid file is an
+error there. The HTTP/2 caps — `h2_max_concurrent_streams`,
+`h2_max_header_list_size`, `h2_max_send_buf_size` and `h2_keep_alive_interval` —
+live on `ServerConfig`, and the TLS handshake deadline is `tls_handshake_timeout`
+(10 s by default). Protection against rapid resets (CVE-2023-44487), CONTINUATION,
+PING and SETTINGS floods is built into tako's HTTP/2 engine.
+
+A server that also has an [`H3` listener](/docs/v3/transports/http3) adds an
+`Alt-Svc` header to its TLS responses, so browsers move to HTTP/3. See
+[Alt-Svc](/docs/v3/server#alt-svc).
+
+### TLS without HTTP/2
+
+The `tls` feature works on its own; without `http2`, ALPN advertises only
+`http/1.1`. The same `Tls(cert)` listener applies.
+
+## TLS material
+
+`TlsCert` is the certificate source of a `Tls` listener:
+
+- `TlsCert::pem_paths(cert, key)` — PEM cert and key files, read when the server
+  starts.
+- `TlsCert::der(certs, key)` — an in-memory DER chain and key, for certificates
+  from a secret store.
+- `TlsCert::resolver(resolver)` — a `rustls::server::ResolvesServerCert` for SNI
+  multi-cert serving or hot reload. `tako::ReloadableResolver` swaps its key with
+  one lock-free `Arc` clone per handshake.
+- `TlsCert::rustls(config)` — a prebuilt `rustls::ServerConfig`, used unchanged;
+  its ALPN list decides which HTTP versions the listener offers.
+
+Mutual TLS is a `ClientAuth` policy (`Optional` or `Required`) attached with
+`.with_client_auth(...)` to any variant but `rustls`, whose config keeps its own.
+Clone the `TlsCert` to serve the same certificate on several listeners. See
+[TLS certificates](/docs/v3/server#tls-certificates).
+
+## Compio TLS
+
+On Compio, TLS is `compio` plus `tls`; there is no separate feature. The listener
+code is the same as on Tokio with `Backend::Compio`, and ALPN `h2` gets HTTP/2
+when `http2` is on:
+
+<RustExample path="examples/tls-compio/src/main.rs" />
+
+## Related
+
+- [Server](/docs/v3/server) — worker models, listeners, addresses, and shutdown.
+- [Routing](/docs/v3/routing) — declaring routes and handlers.
+- [HTTP/3](/docs/v3/transports/http3) — the QUIC transport.
+- [Feature flags](/docs/v3/reference/features) — `http2`, `tls`, `compio`.

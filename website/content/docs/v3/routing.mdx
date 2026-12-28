@@ -1,0 +1,244 @@
+---
+title: Routing
+description: Map (method, path) pairs to handlers, run middleware, nest sub-routers, and emit method-aware responses with Tako's Router.
+category: guide
+since: 2.0.0
+status: stable
+crate: tako-rs-core
+---
+
+# Routing
+
+`Router` is the core dispatch type. It maps `(method, path)` pairs to
+handlers, runs middleware, and answers `405 Method Not Allowed` (with a
+populated `Allow` header) when the path matches but the method does
+not. Path syntax is `matchit`-compatible: `{name}` for a free segment,
+`{*rest}` for a catch-all, and `{name: T}` only inside the
+`#[tako::route]` macro family for compile-time-typed slots.
+
+## Building a router
+
+```rust
+use tako::Method;
+use tako::router::Router;
+
+let mut router = Router::new();
+
+// Register routes with the explicit method form, …
+router.route(Method::GET, "/", root);
+router.route(Method::POST, "/users", create_user);
+
+// … or the shorthand methods.
+router.get("/health", health);
+router.put("/users/{id}", update_user);
+router.delete("/users/{id}", delete_user);
+
+async fn root() -> &'static str { "ok" }
+async fn health() -> &'static str { "ok" }
+async fn create_user() -> &'static str { "created" }
+async fn update_user() -> &'static str { "updated" }
+async fn delete_user() -> &'static str { "deleted" }
+```
+
+`Router::route` returns `Arc<Route>`. Attach per-route middleware by
+chaining `.middleware(closure)` or `.wrap(middleware)` on the returned route.
+`Router::middleware` and `Router::wrap` on the router itself add *global*
+middleware that runs on every request. See [Middleware](/docs/v3/middleware).
+
+## Dynamic path parameters
+
+```rust
+use serde::Deserialize;
+use tako::Method;
+use tako::extractors::path::Path;
+use tako::responder::Responder;
+use tako::router::Router;
+
+#[derive(Deserialize)]
+struct UserPath { id: u64 }
+
+async fn show_user(Path(p): Path<UserPath>) -> impl Responder {
+  format!("user_id={}", p.id)
+}
+
+let mut router = Router::new();
+router.route(Method::GET, "/users/{id}", show_user);
+```
+
+For catch-all suffixes use `{*rest}`:
+
+```rust
+router.get("/static/{*rest}", static_asset);
+```
+
+The attribute macros accept the same terminal catch-all syntax, for example
+`#[tako::get("/static/{*rest}")]`. Read the suffix with `Path<String>`; a
+catch-all has no type annotation and must occupy the final path segment.
+
+See [Extractors](/docs/v3/extractors) for the full catalog of types you can
+bind to handler arguments, including [`Path<T>`](/docs/v3/extractors/request-meta).
+
+### Typed slots via the route macro
+
+The `#[tako::get]` / `#[tako::post]` / `#[tako::route]` macros parse
+`{name: T}` at registration time and reject paths whose parameters
+don't deserialise:
+
+```rust
+use tako::extractors::typed_params::TypedParams;
+use tako::get;
+use tako::responder::Responder;
+use tako::router::Router;
+use tako::server::Http;
+use tako::{Backend, Server};
+
+// The macro generates `ShowPostParams { user_id: u64, post_id: u64 }`.
+#[get("/users/{user_id: u64}/posts/{post_id: u64}")]
+async fn show_post(TypedParams(p): TypedParams<ShowPostParams>) -> impl Responder {
+  format!("user={} post={}", p.user_id, p.post_id)
+}
+
+fn main() -> anyhow::Result<()> {
+  let mut router = Router::new();
+  router.mount_all(); // picks up every macro-registered route
+
+  Server::builder()
+    .thread_per_core(Backend::Tokio)
+    .listen(Http, "127.0.0.1:3000")
+    .serve(router)?;
+  Ok(())
+}
+```
+
+Each macro generates a `<FnName>Params` struct with one public field per typed
+slot, which `TypedParams<T>` fills. `mount_all()` collects every route
+registered via the macro through the `linkme` distributed slice. To mount them
+under a prefix use `mount_all_into("/api/v1")`. Both exist on the shared
+`Router` only. See
+[`examples/typed-routes`](https://github.com/rust-dd/tako/tree/v3/examples/typed-routes).
+
+## Sub-routing: `nest` and `scope`
+
+Both attach a prefix to a group of routes. They differ in *when* the
+grouping happens:
+
+- `nest(prefix, child_router)` — mount an entire existing router
+  under a path prefix. Useful when you want a self-contained child
+  router that can be tested independently.
+- `scope(prefix, |r| { ... })` — declare a temporary prefix and add
+  routes inside the closure. Useful for inline grouping inside one
+  builder.
+
+```rust
+use tako::router::Router;
+use tako::responder::Responder;
+
+async fn list_users() -> impl Responder { "users" }
+async fn create_user() -> impl Responder { "created" }
+async fn dashboard() -> impl Responder { "admin home" }
+
+// child router, mounted with `nest`
+let mut api_v1 = Router::new();
+api_v1.get("/users", list_users);
+api_v1.post("/users", create_user);
+
+let mut root = Router::new();
+root.nest("/api/v1", api_v1);
+
+// inline grouping with `scope`
+root.scope("/admin", |r| {
+  r.get("/", dashboard);
+});
+```
+
+`nest` copies each child route under the prefix. The child keeps its global
+middleware, which runs ahead of each nested route's own middleware, and its
+plugins, state, body limit and timeout. Its fallback and error handlers are
+**not** inherited; they stay router-scoped. `merge(child)` is `nest` without a
+prefix.
+
+## Method-aware responses
+
+When a path matches but the method does not, Tako returns `405 Method
+Not Allowed` with an `Allow` header listing the supported methods.
+
+```text
+$ curl -s -X DELETE http://127.0.0.1:8080/users -i
+HTTP/1.1 405 Method Not Allowed
+allow: GET, POST
+content-length: 0
+```
+
+## Trailing-slash redirects (`route_with_tsr`)
+
+`route(Method::GET, "/foo", h)` matches only `/foo`. If you also want
+`/foo/` to redirect to the canonical form (`307 Temporary Redirect`),
+register the route with `route_with_tsr`:
+
+```rust
+router.route_with_tsr(Method::GET, "/api", api_handler);
+// "/api"  -> handler
+// "/api/" -> 307 -> "/api"
+```
+
+The root path (`"/"`) panics at registration time because it has no
+canonical sibling to redirect to.
+
+## Fallback and error handlers
+
+```rust
+use tako::extractors::json::Json;
+use tako::responder::{FrameworkGenerated, Responder};
+
+router.fallback(|_req: tako::types::Request| async {
+  (http::StatusCode::NOT_FOUND, "not found")
+});
+
+router.client_error_handler(|response| {
+  if !FrameworkGenerated::is_marked(&response) {
+    return response;
+  }
+  let status = response.status();
+  (status, Json(serde_json::json!({ "error": status.as_u16() }))).into_response()
+});
+
+router.use_problem_json();   // map all errors through RFC 7807 Problem+JSON
+```
+
+`fallback` runs when no route matches at all. `error_handler` (5xx) and
+`client_error_handler` (4xx) rewrite every error response, the handler's own
+included. Responses tako builds itself — the router's 404, 405, 505 and timeout
+answers and the rejections of built-in extractors — carry the
+`FrameworkGenerated` extension, so a hook can leave handler-built errors alone.
+`use_problem_json()` is a convenience preset.
+
+## Router modes
+
+`Router` is `Router<Shared>`: its handler and middleware futures are `Send`, so
+every server runs it. With the nightly `local-router` feature,
+`Router::local()` builds a router whose futures need not be `Send`, for
+thread-per-core servers. Registration, nesting, scopes, fallbacks and
+middleware work the same on both. See [Local routers](/docs/v3/local-router).
+
+## Serving a router
+
+A router does not listen by itself. Pass it to the server builder, which can
+serve it on several listeners at once:
+
+```rust
+use tako::router::Router;
+use tako::server::Http;
+use tako::{Backend, Server, ServerError};
+
+fn main() -> Result<(), ServerError> {
+  let mut router = Router::new();
+  router.get("/", || async { "ok" });
+
+  Server::builder()
+    .thread_per_core(Backend::Tokio)
+    .listen(Http, "127.0.0.1:8080")
+    .serve(router)
+}
+```
+
+See [Server](/docs/v3/server) for worker models, listeners and shutdown.

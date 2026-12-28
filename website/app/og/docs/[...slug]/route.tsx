@@ -1,7 +1,7 @@
 import { ImageResponse } from 'next/og';
 import { notFound } from 'next/navigation';
 import { OgImage, ogSize } from '@/components/OgImage';
-import { pageImage, source } from '@/lib/source';
+import { pageImage, pageVersion, source } from '@/lib/source';
 
 export const revalidate = false;
 
@@ -10,8 +10,13 @@ export async function GET(_req: Request, { params }: { params: Promise<{ slug: s
   const page = source.getPage(slug.slice(0, -1));
   if (!page) notFound();
 
+  const version = pageVersion(page);
   return new ImageResponse(
-    <OgImage title={page.data.title} description={page.data.description} />,
+    <OgImage
+      title={page.data.title}
+      description={page.data.description}
+      version={`${version.title}, ${version.label}`}
+    />,
     ogSize,
   );
 }

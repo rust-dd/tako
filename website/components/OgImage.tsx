@@ -1,6 +1,14 @@
 export const ogSize = { width: 1200, height: 630 };
 
-export function OgImage({ title, description }: { title: string; description?: string }) {
+export function OgImage({
+  title,
+  description,
+  version,
+}: {
+  title: string;
+  description?: string;
+  version?: string;
+}) {
   return (
     <div
       style={{
@@ -15,7 +23,7 @@ export function OgImage({ title, description }: { title: string; description?: s
       }}
     >
       <div style={{ display: 'flex', fontSize: 30, fontWeight: 600, color: '#fb7185' }}>
-        tako.rust-dd.com
+        {version ? `tako.rust-dd.com · ${version}` : 'tako.rust-dd.com'}
       </div>
       <div style={{ display: 'flex', marginTop: 28, fontSize: 76, fontWeight: 800, lineHeight: 1.1 }}>
         {title}

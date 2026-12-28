@@ -1,6 +1,8 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { ServerCodeBlock } from 'fumadocs-ui/components/codeblock.rsc';
+import type { DocsVersion } from '@/lib/versions';
+import { exampleRoot } from '@/lib/workspace';
 
 export interface RustExampleProps {
   /**
@@ -9,11 +11,12 @@ export interface RustExampleProps {
    * Example: `examples/auth/src/main.rs` or `tako-rs-core/tests/routing.rs`.
    */
   path: string;
+  /** The docs version whose copy of the file to show; the live workspace by default. */
+  version?: DocsVersion;
 }
 
-export function RustExample({ path }: RustExampleProps) {
-  const workspaceRoot = join(process.cwd(), '..');
-  const filePath = join(workspaceRoot, path);
+export function RustExample({ path, version }: RustExampleProps) {
+  const filePath = join(exampleRoot(version), path);
 
   let source: string;
   try {
