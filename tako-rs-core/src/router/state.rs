@@ -1,7 +1,6 @@
 //! Per-router typed state and signal-arbiter accessors.
 
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
 
 use super::Mode;
 use super::Router;
@@ -12,8 +11,8 @@ use crate::signals::Signal;
 use crate::signals::SignalArbiter;
 
 impl<M: Mode> Router<M> {
-  /// Stores `value` as this router's `T`, replacing an earlier one; `State<T>` reads it
-  /// before falling back to the process-global [`get_state`](crate::state::get_state).
+  /// Stores `value` as this router's `T`, replacing an earlier one, for `State<T>` to read.
+  /// Routes of a nested router read its own `T` first, then this one.
   ///
   /// # Examples
   ///
@@ -28,7 +27,6 @@ impl<M: Mode> Router<M> {
   /// ```
   pub fn with_state<T: Clone + Send + Sync + 'static>(&mut self, value: T) -> &mut Self {
     self.router_state.insert(value);
-    self.has_router_state.store(true, Ordering::Release);
     self
   }
 

@@ -38,17 +38,9 @@ use super::writer::Upload;
 /// }
 /// ```
 pub trait FromMultipartField: Serialize + Sized {
-  /// An error rejects the request with 400.
+  /// An error rejects the request with 400. [`Field::config`] has the request's limits.
   fn from_field(field: Field<'_>)
   -> impl std::future::Future<Output = anyhow::Result<Self>> + Send;
-
-  /// What the typed extractor calls, with the request's resolved config; defaults to `from_field`.
-  fn from_field_with(
-    field: Field<'_>,
-    _config: &MultipartConfig,
-  ) -> impl std::future::Future<Output = anyhow::Result<Self>> + Send {
-    Self::from_field(field)
-  }
 
   /// The most bytes of one field kept in memory, which count toward the
   /// [memory budget](tako_rs_core::budget); a field past it is written to disk whole.
@@ -172,8 +164,7 @@ impl FromMultipartField for InMemoryFile {
   }
 }
 
-/// A file field kept in memory, or spilled to disk past the config's `disk_spill_threshold`;
-/// called directly through `from_field`, it reads the process-global [`MultipartConfig`].
+/// A file field kept in memory, or spilled to disk past the config's `disk_spill_threshold`.
 #[derive(Debug, Serialize)]
 #[serde(untagged)]
 pub enum BufferedUploadedFile {
@@ -213,43 +204,24 @@ impl FromMultipartField for BufferedUploadedFile {
     }
   }
 
-  fn from_field(
-    field: Field<'_>,
-  ) -> impl std::future::Future<Output = anyhow::Result<Self>> + Send {
-    let threshold =
-      tako_rs_core::state::get_state::<MultipartConfig>().and_then(|cfg| cfg.disk_spill_threshold);
-    buffer_or_spill(field, threshold)
-  }
-
-  fn from_field_with(
-    field: Field<'_>,
-    config: &MultipartConfig,
-  ) -> impl std::future::Future<Output = anyhow::Result<Self>> + Send {
-    buffer_or_spill(field, config.disk_spill_threshold)
-  }
-}
-
-async fn buffer_or_spill(
-  mut field: Field<'_>,
-  threshold: Option<u64>,
-) -> anyhow::Result<BufferedUploadedFile> {
-  let threshold = threshold.map_or(usize::MAX, |bytes| {
-    usize::try_from(bytes).unwrap_or(usize::MAX)
-  });
-  let mut parts = Parts::new(field.left().min(threshold));
-  while let Some(data) = field.chunk().await? {
-    parts.push(data);
-    if parts.len() > threshold {
-      let mut upload = Upload::default();
-      upload.push(parts.finish());
-      let file = UploadedFile::write(field, upload).await?;
-      return Ok(BufferedUploadedFile::Disk(file));
+  async fn from_field(mut field: Field<'_>) -> anyhow::Result<Self> {
+    let threshold = (field.config().disk_spill_threshold).map_or(usize::MAX, |bytes| {
+      usize::try_from(bytes).unwrap_or(usize::MAX)
+    });
+    let mut parts = Parts::new(field.left().min(threshold));
+    while let Some(data) = field.chunk().await? {
+      parts.push(data);
+      if parts.len() > threshold {
+        let mut upload = Upload::default();
+        upload.push(parts.finish());
+        return Ok(Self::Disk(UploadedFile::write(field, upload).await?));
+      }
     }
+    let (file_name, content_type) = field.take_file();
+    Ok(Self::Memory(InMemoryFile {
+      file_name,
+      content_type,
+      data: parts.finish().into(),
+    }))
   }
-  let (file_name, content_type) = field.take_file();
-  Ok(BufferedUploadedFile::Memory(InMemoryFile {
-    file_name,
-    content_type,
-    data: parts.finish().into(),
-  }))
 }

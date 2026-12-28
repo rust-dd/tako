@@ -109,14 +109,8 @@ fn parse_json(body: &[u8]) -> serde_json::Result<GqlBatchRequest> {
   serde_json::from_slice(body)
 }
 
-/// The request's options, then the router's state, then the process-global store.
 fn resolve_opts(req: &Request) -> MultipartOptions {
-  let extensions = req.extensions();
-  if let Some(opts) = extensions.get::<GraphQLOptions>() {
-    return opts.multipart;
-  }
-  crate::state::lookup::<GraphQLOptions>(extensions)
-    .map(|opts| opts.multipart)
+  crate::state::configured(req.extensions(), |opts: &GraphQLOptions| opts.multipart)
     .unwrap_or_default()
 }
 

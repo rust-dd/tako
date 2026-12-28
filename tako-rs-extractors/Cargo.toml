@@ -45,6 +45,7 @@ simd-json = { workspace = true, optional = true }
 sonic-rs = { workspace = true, optional = true }
 tako-rs-core = { workspace = true }
 tokio = { workspace = true }
+tracing = { workspace = true }
 uuid = { workspace = true, optional = true }
 validator = { workspace = true, optional = true }
 

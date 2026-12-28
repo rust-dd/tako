@@ -117,7 +117,7 @@ where
     }
     let limit = config.field_chunk_timeout;
     let intake = Intake::new(Terms::of(req.extensions()));
-    let mut fields = fields(req, config.clone(), Some(intake))?;
+    let mut fields = fields(req, config, Some(intake))?;
     let mut form = Object::default();
     let mut uploads = PendingUploads::default();
 
@@ -126,8 +126,8 @@ where
         .take_name()
         .ok_or_else(|| TypedMultipartError::FieldError("Field name missing".to_string()))?;
       if field.file_name().is_some() {
-        field.keeps(F::memory_limit(&config));
-        let mut file = within(limit, F::from_field_with(field, &config)).await?;
+        field.keeps(F::memory_limit(field.config()));
+        let mut file = within(limit, F::from_field(field)).await?;
         let content = Content::of(&file)
           .map_err(|error| TypedMultipartError::DeserializationError(error.to_string()))?;
         uploads.insert(file.take_cleanup());

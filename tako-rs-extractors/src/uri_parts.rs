@@ -16,7 +16,7 @@ use tako_rs_core::responder::Responder;
 use tako_rs_core::types::Request;
 
 /// Proxies whose forwarding headers `Host` and `Scheme` honor; read from a request extension,
-/// then `Router::with_state`, then a process-global value from `get_or_init_state`.
+/// else from `Router::with_state`.
 #[derive(Debug, Clone, Default)]
 pub struct UriPartsConfig {
   /// Direct-peer IPs; empty trusts no forwarding headers.
@@ -31,20 +31,14 @@ impl UriPartsConfig {
 }
 
 fn peer_is_trusted(ext: &http::Extensions) -> bool {
-  let inherited = tako_rs_core::state::lookup::<UriPartsConfig>(ext);
-  let Some(cfg) = ext.get::<UriPartsConfig>().or(inherited.as_deref()) else {
+  let peer = ext.get::<tako_rs_core::conn_info::ConnInfo>();
+  let Some(tako_rs_core::conn_info::PeerAddr::Ip(peer)) = peer.map(|info| &info.peer) else {
     return false;
   };
-  let peer_ip = ext
-    .get::<tako_rs_core::conn_info::ConnInfo>()
-    .and_then(|info| match &info.peer {
-      tako_rs_core::conn_info::PeerAddr::Ip(sa) => Some(sa.ip()),
-      _ => None,
-    });
-  match peer_ip {
-    Some(ip) => cfg.trusted_proxies.contains(&ip),
-    None => false,
-  }
+  tako_rs_core::state::configured(ext, |cfg: &UriPartsConfig| {
+    cfg.trusted_proxies.contains(&peer.ip())
+  })
+  .unwrap_or(false)
 }
 
 pub use tako_rs_core::router_state::OriginalUriMarker;

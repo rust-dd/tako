@@ -76,6 +76,7 @@ guides first, up to [2.6](/docs/v2/reference/migration-2-6), then the
 | `TakoMultipart`, `TakoTypedMultipart<T, F>` | a lifetime parameter; read with `from_request` | no lifetime; handler arguments |
 | A form's parts | `multer::Field` | `tako::extractors::multipart::Field` |
 | A form field over `per_part_size_limit` | `400` | `413` |
+| `State<T>` without a `T` in the router | reads the process-global `T` | `500`; the log names the type |
 | `State<T>`'s field | `Arc<T>` | `StateRef<T>`, which derefs to `T` |
 
 ## One server builder
@@ -308,6 +309,24 @@ contend on one reference count. A `StateRef` moves into a spawned task as an
 `Arc` would; where code needs the `Arc<T>` itself, call
 `StateRef::to_arc(&value)`.
 
+`State<T>` reads the state of the route's router, then of the routers it is
+nested in, and no longer the process-global store. The same goes for
+`MultipartConfig`, `IpAddrConfig`, `UriPartsConfig` and `GraphQLOptions`, so one
+server's trusted proxies no longer apply to another in the same process:
+
+```rust
+// 2.8
+tako::state::get_or_init_state(|| MultipartConfig::new().max_parts(20));
+
+// 3.0
+router.with_state(MultipartConfig::new().max_parts(20));
+```
+
+`get_state` and `get_or_init_state` still work where you call them yourself. The
+first router no longer stores its `SignalArbiter` there; for
+`State<SignalArbiter>`, add `router.with_state(router.signal_arbiter())`.
+`MissingState` names the type in its message and has no public constructor.
+
 Forms are read by tako's own reader instead of `multer`:
 
 - `TakoMultipart` and `TakoTypedMultipart<T, F>` take the body out of the
@@ -318,6 +337,8 @@ Forms are read by tako's own reader instead of `multer`:
   and `text_with_charset()` are gone.
 - A field borrows the form until it is dropped, so read one at a time.
   `Field::index()` replaces `next_field_with_idx()`.
+- `FromMultipartField::from_field_with` is gone. `from_field` finds the limits in
+  `Field::config()`.
 - `MultipartError` is `#[non_exhaustive]`, and `Malformed`, `Incomplete`,
   `FieldTooLarge`, `BodyTooLarge` and `Read` replace `FieldError`.
   `TypedMultipartError` is `#[non_exhaustive]` too and gains `FieldTooLarge`.

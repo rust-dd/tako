@@ -10,6 +10,7 @@ use http::HeaderMap;
 use tako_rs_core::extractors::body::BodyReadError;
 use tako_rs_core::extractors::body::Parts;
 
+use super::MultipartConfig;
 use super::MultipartError;
 use super::head::Head;
 use super::reader::Reader;
@@ -18,6 +19,7 @@ use super::reader::Reader;
 /// dropping it skips the rest of them.
 pub struct Field<'a> {
   reader: &'a mut Reader,
+  config: &'a MultipartConfig,
   head: Head,
   index: usize,
 }
@@ -33,9 +35,15 @@ impl std::fmt::Debug for Field<'_> {
 }
 
 impl<'a> Field<'a> {
-  pub(super) fn new(reader: &'a mut Reader, head: Head, index: usize) -> Self {
+  pub(super) fn new(
+    reader: &'a mut Reader,
+    config: &'a MultipartConfig,
+    head: Head,
+    index: usize,
+  ) -> Self {
     Self {
       reader,
+      config,
       head,
       index,
     }
@@ -66,6 +74,11 @@ impl<'a> Field<'a> {
   /// All headers of the part; of a repeated one, the last.
   pub fn headers(&self) -> &HeaderMap {
     self.head.headers()
+  }
+
+  /// The limits that apply to the form.
+  pub fn config(&self) -> &'a MultipartConfig {
+    self.config
   }
 
   /// How many parts came before this one.

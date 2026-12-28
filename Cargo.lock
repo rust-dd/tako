@@ -4854,6 +4854,7 @@ dependencies = [
  "tako-rs",
  "tako-rs-core",
  "tokio",
+ "tracing",
  "uuid",
  "validator",
 ]

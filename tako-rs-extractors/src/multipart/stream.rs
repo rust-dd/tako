@@ -33,7 +33,7 @@ impl MultipartFields {
   /// The next part, or `None` at the end of the form. What is left of the part before is skipped.
   pub async fn next_field(&mut self) -> Result<Option<Field<'_>>, MultipartError> {
     match poll_fn(|cx| self.poll_head(cx)).await? {
-      Some(head) => Ok(Some(Field::new(&mut self.reader, head, self.count - 1))),
+      Some(head) => Ok(Some(self.field(head))),
       None => Ok(None),
     }
   }
@@ -44,9 +44,13 @@ impl MultipartFields {
     cx: &mut Context<'_>,
   ) -> Poll<Result<Option<Field<'_>>, MultipartError>> {
     Poll::Ready(match ready!(self.poll_head(cx))? {
-      Some(head) => Ok(Some(Field::new(&mut self.reader, head, self.count - 1))),
+      Some(head) => Ok(Some(self.field(head))),
       None => Ok(None),
     })
+  }
+
+  fn field(&mut self, head: super::head::Head) -> Field<'_> {
+    Field::new(&mut self.reader, &self.config, head, self.count - 1)
   }
 
   fn poll_head(

@@ -79,8 +79,6 @@ pub struct Router<M: Mode = Shared> {
   pub(crate) client_error_handler: Option<ErrorHandler>,
   /// Shared with each request as an extension so `State<T>` can read it.
   pub(crate) router_state: Arc<RouterState>,
-  /// Lets dispatch skip attaching `router_state` until [`Router::with_state`] is called.
-  pub(crate) has_router_state: AtomicBool,
 }
 
 impl Default for Router {
@@ -121,7 +119,7 @@ impl Router<super::Local> {
 
 impl<M: Mode> Router<M> {
   pub(crate) fn empty() -> Self {
-    let router = Self {
+    Self {
       inner: MethodMap::new(),
       routes: MethodMap::new(),
       pending_prefix: None,
@@ -146,16 +144,6 @@ impl<M: Mode> Router<M> {
       error_handler_with_parts: None,
       client_error_handler: None,
       router_state: Arc::new(RouterState::new()),
-      has_router_state: AtomicBool::new(false),
-    };
-
-    #[cfg(feature = "signals")]
-    {
-      // The first router's arbiter is the global one `State<SignalArbiter>` falls back to.
-      let arbiter_clone = router.signals.clone();
-      let _ = crate::state::get_or_init_state::<SignalArbiter, _>(move || arbiter_clone);
     }
-
-    router
   }
 }

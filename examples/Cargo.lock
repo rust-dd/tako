@@ -3447,6 +3447,7 @@ dependencies = [
  "sha2 0.11.3",
  "tako-rs-core",
  "tokio",
+ "tracing",
  "uuid",
 ]
 
