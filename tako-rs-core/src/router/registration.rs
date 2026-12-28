@@ -3,16 +3,22 @@
 use std::sync::Arc;
 
 use http::Method;
+use matchit::InsertError;
 
 use super::Mode;
 use super::Router;
+use super::mounting::joined;
 use crate::handler::BoxHandler;
 use crate::handler::RouteHandler;
 use crate::route::Route;
 
 impl<M: Mode> Router<M> {
-  /// Registers `handler` for `method` and `path`, whose `{name}` segments become parameters;
-  /// panics if that method and path are already registered.
+  /// Registers `handler` for `method` and `path`, whose `{name}` segments become parameters. A
+  /// path without its leading slash gets one.
+  ///
+  /// # Panics
+  ///
+  /// If another route of `method` matches the same requests, or `path` is malformed.
   ///
   /// # Examples
   ///
@@ -32,63 +38,56 @@ impl<M: Mode> Router<M> {
   /// router.route(Method::POST, "/users", create_user);
   /// router.route(Method::GET, "/health", || async { "OK" });
   /// ```
+  #[track_caller]
   pub fn route<H, T>(&mut self, method: Method, path: &str, handler: H) -> Arc<Route<M>>
   where
     H: RouteHandler<T, M>,
   {
-    let final_path = self.apply_pending_prefix(path);
     let route = Arc::new(Route::new(
-      final_path.clone(),
-      method.clone(),
+      self.prefixed(path),
+      method,
       BoxHandler::from_handler::<H, T>(handler),
       None,
     ));
 
-    if let Err(err) = self
-      .inner
-      .get_or_default_mut(&method)
-      .insert(final_path, route.clone())
-    {
-      panic!("Failed to register route: {err}");
-    }
-
-    self
-      .routes
-      .get_or_default_mut(&method)
-      .push(Arc::downgrade(&route));
-
+    self.add(route.clone());
     route
   }
 
-  pub(crate) fn apply_pending_prefix(&self, path: &str) -> String {
-    match &self.pending_prefix {
-      None => path.to_string(),
-      Some(prefix) => {
-        let prefix = prefix.trim_end_matches('/');
-        if path.is_empty() || path == "/" {
-          if prefix.is_empty() {
-            "/".to_string()
-          } else {
-            prefix.to_string()
-          }
-        } else if path.starts_with('/') {
-          let mut s = String::with_capacity(prefix.len() + path.len());
-          s.push_str(prefix);
-          s.push_str(path);
-          s
-        } else {
-          let mut s = String::with_capacity(prefix.len() + 1 + path.len());
-          s.push_str(prefix);
-          s.push('/');
-          s.push_str(path);
-          s
-        }
+  /// Files `route` under its method and path; panics if that path is taken or cannot be matched.
+  #[track_caller]
+  pub(super) fn add(&mut self, route: Arc<Route<M>>) {
+    let listed = Arc::downgrade(&route);
+    let (method, path) = (route.method.clone(), route.path.clone());
+    let table = self.inner.get_or_default_mut(&method);
+    match table.insert(&*path, route) {
+      Ok(()) => self.routes.get_or_default_mut(&method).push(listed),
+      Err(InsertError::Conflict { with }) if with == *path => {
+        panic!("{method} {path} is registered twice")
       }
+      Err(InsertError::Conflict { with }) => {
+        panic!("cannot register {method} {path}: it matches the same requests as {with}")
+      }
+      Err(error) => panic!("cannot register {method} {path}: {error}"),
+    }
+  }
+
+  /// `path` under the prefix of the scopes that are open.
+  pub(super) fn prefixed(&self, path: &str) -> String {
+    let Some(prefix) = &self.pending_prefix else {
+      return joined("", path);
+    };
+    let path = joined(prefix, path);
+    if path.starts_with('/') {
+      path
+    } else {
+      format!("/{path}")
     }
   }
 
   /// Registers a `GET` route. Shorthand for [`Router::route`] with [`Method::GET`].
   #[inline]
+  #[track_caller]
   pub fn get<H, T>(&mut self, path: &str, handler: H) -> Arc<Route<M>>
   where
     H: RouteHandler<T, M>,
@@ -98,6 +97,7 @@ impl<M: Mode> Router<M> {
 
   /// Registers a `POST` route. Shorthand for [`Router::route`] with [`Method::POST`].
   #[inline]
+  #[track_caller]
   pub fn post<H, T>(&mut self, path: &str, handler: H) -> Arc<Route<M>>
   where
     H: RouteHandler<T, M>,
@@ -107,6 +107,7 @@ impl<M: Mode> Router<M> {
 
   /// Registers a `PUT` route. Shorthand for [`Router::route`] with [`Method::PUT`].
   #[inline]
+  #[track_caller]
   pub fn put<H, T>(&mut self, path: &str, handler: H) -> Arc<Route<M>>
   where
     H: RouteHandler<T, M>,
@@ -116,6 +117,7 @@ impl<M: Mode> Router<M> {
 
   /// Registers a `DELETE` route. Shorthand for [`Router::route`] with [`Method::DELETE`].
   #[inline]
+  #[track_caller]
   pub fn delete<H, T>(&mut self, path: &str, handler: H) -> Arc<Route<M>>
   where
     H: RouteHandler<T, M>,
@@ -125,6 +127,7 @@ impl<M: Mode> Router<M> {
 
   /// Registers a `PATCH` route. Shorthand for [`Router::route`] with [`Method::PATCH`].
   #[inline]
+  #[track_caller]
   pub fn patch<H, T>(&mut self, path: &str, handler: H) -> Arc<Route<M>>
   where
     H: RouteHandler<T, M>,
@@ -134,6 +137,7 @@ impl<M: Mode> Router<M> {
 
   /// Registers a `HEAD` route. Shorthand for [`Router::route`] with [`Method::HEAD`].
   #[inline]
+  #[track_caller]
   pub fn head<H, T>(&mut self, path: &str, handler: H) -> Arc<Route<M>>
   where
     H: RouteHandler<T, M>,
@@ -143,6 +147,7 @@ impl<M: Mode> Router<M> {
 
   /// Registers an `OPTIONS` route. Shorthand for [`Router::route`] with [`Method::OPTIONS`].
   #[inline]
+  #[track_caller]
   pub fn options<H, T>(&mut self, path: &str, handler: H) -> Arc<Route<M>>
   where
     H: RouteHandler<T, M>,
@@ -151,7 +156,7 @@ impl<M: Mode> Router<M> {
   }
 
   /// [`Router::route`], plus a 307 redirect to `path` for requests with the other trailing
-  /// slash; panics for `/` and for an already registered route.
+  /// slash; it panics for `/` too.
   ///
   /// # Examples
   ///
@@ -166,33 +171,21 @@ impl<M: Mode> Router<M> {
   /// // Both "/api" and "/api/" will redirect to the canonical form
   /// router.route_with_tsr(Method::GET, "/api", api_handler);
   /// ```
+  #[track_caller]
   pub fn route_with_tsr<H, T>(&mut self, method: Method, path: &str, handler: H) -> Arc<Route<M>>
   where
     H: RouteHandler<T, M>,
   {
     assert!(path != "/", "Cannot route with TSR for root path");
 
-    let final_path = self.apply_pending_prefix(path);
     let route = Arc::new(Route::new(
-      final_path.clone(),
-      method.clone(),
+      self.prefixed(path),
+      method,
       BoxHandler::from_handler::<H, T>(handler),
       Some(true),
     ));
 
-    if let Err(err) = self
-      .inner
-      .get_or_default_mut(&method)
-      .insert(final_path, route.clone())
-    {
-      panic!("Failed to register route: {err}");
-    }
-
-    self
-      .routes
-      .get_or_default_mut(&method)
-      .push(Arc::downgrade(&route));
-
+    self.add(route.clone());
     route
   }
 }

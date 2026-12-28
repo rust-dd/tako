@@ -26,6 +26,8 @@
 
 use http::request::Parts;
 
+use crate::router_state::StateType;
+
 /// Whether `Content-Type` is `application/json` or an `application/*+json` type.
 #[doc(hidden)]
 pub fn is_json_content_type(headers: &http::HeaderMap) -> bool {
@@ -151,6 +153,10 @@ pub trait FromRequest<'a>: Sized {
   /// an entry left out is missing on routes without middleware.
   const ENTRIES: Entries = Entries::ALL;
 
+  /// State this extractor fails without. A server does not start while a route lacks a type
+  /// listed here; one that is not listed is missed by the first request.
+  const STATE: &'static [StateType] = &[];
+
   /// When the future of `from_request` completes on its first poll; an extractor that claims it
   /// and then waits answers 500.
   const READY: Ready = Ready::Never;
@@ -199,6 +205,10 @@ pub trait FromRequestParts<'a>: Sized {
   /// an entry left out is missing on routes without middleware.
   const ENTRIES: Entries = Entries::ALL;
 
+  /// State this extractor fails without. A server does not start while a route lacks a type
+  /// listed here; one that is not listed is missed by the first request.
+  const STATE: &'static [StateType] = &[];
+
   /// When the future of `from_request_parts` completes on its first poll, as for
   /// [`FromRequest::READY`].
   const READY: Ready = Ready::Never;
@@ -242,6 +252,7 @@ where
 {
   type Error = E;
   const ENTRIES: Entries = <T as FromRequestParts<'static>>::ENTRIES;
+  const STATE: &'static [StateType] = <T as FromRequestParts<'static>>::STATE;
   const READY: Ready = <T as FromRequestParts<'static>>::READY;
 
   fn from_request(

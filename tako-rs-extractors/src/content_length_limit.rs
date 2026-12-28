@@ -7,6 +7,7 @@ use tako_rs_core::extractors::Entries;
 use tako_rs_core::extractors::FromRequest;
 use tako_rs_core::extractors::Ready;
 use tako_rs_core::responder::Responder;
+use tako_rs_core::router_state::StateType;
 use tako_rs_core::types::Request;
 
 /// Rejects a declared `Content-Length` above `N` with 413 before reading, then runs `T` on a
@@ -88,6 +89,7 @@ where
 {
   type Error = ContentLengthLimitError<T::Error>;
   const ENTRIES: Entries = <T as FromRequest<'a>>::ENTRIES;
+  const STATE: &'static [StateType] = <T as FromRequest<'a>>::STATE;
   const READY: Ready = <T as FromRequest<'a>>::READY;
 
   fn from_request(

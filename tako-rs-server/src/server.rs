@@ -213,6 +213,7 @@ fn prepare<B: Runtime, M: ServeMode>(
   tako_rs_core::tracing::init_tracing();
   #[cfg(feature = "plugins")]
   router.setup_plugins_once()?;
+  router.check_state()?;
   let bound = bind::bind(
     listeners,
     workers,

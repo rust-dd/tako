@@ -20,13 +20,13 @@ where
     reason = "the method's type names `T`, which would then have to be 'static"
   )]
   fn into_box_handler(self) -> BoxHandler<Shared> {
-    BoxHandler::erasing(H::ENTRIES, self, |handler, req| handler.call_send(req))
+    BoxHandler::erasing::<H, T>(self, |handler, req| handler.call_send(req))
   }
 }
 
 impl<H: Handler<T> + Clone, T> RouteHandler<T, Local> for H {
   fn into_box_handler(self) -> BoxHandler<Local> {
-    BoxHandler::erasing(H::ENTRIES, self, |handler, req| {
+    BoxHandler::erasing::<H, T>(self, |handler, req| {
       // SAFETY: a local router's kind is never `Send`, so it claims nothing about the future.
       unsafe { handler.call_erased(req, Token(())).assume() }
     })

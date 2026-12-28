@@ -45,6 +45,21 @@ chaining `.middleware(closure)` or `.wrap(middleware)` on the returned route.
 `Router::middleware` and `Router::wrap` on the router itself add *global*
 middleware that runs on every request. See [Middleware](/docs/v3/middleware).
 
+### Routes that conflict
+
+Two routes of one method must not match the same requests, so the names of their
+parameters do not tell them apart. The second one panics, at the line that
+registers or nests it:
+
+```text
+thread 'main' panicked at src/main.rs:12:10:
+cannot register GET /users/{name}: it matches the same requests as /users/{id}
+```
+
+A fixed segment wins over a parameter, and a parameter over a catch-all, in
+whatever order they are registered: `/users/me`, `/users/{id}` and `/{*rest}` go
+together.
+
 ## Dynamic path parameters
 
 ```rust
@@ -179,6 +194,9 @@ root.scope("/admin", |r| {
   r.get("/", dashboard);
 });
 ```
+
+A path or a prefix without its leading slash gets one, so `r.get("users", h)` in
+`scope("api", …)` serves `/api/users`.
 
 `nest` copies each child route under the prefix. The child keeps its global
 middleware, which runs ahead of each nested route's own middleware, and its

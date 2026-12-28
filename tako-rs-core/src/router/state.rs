@@ -4,7 +4,10 @@ use std::sync::Arc;
 
 use super::Mode;
 use super::Router;
+use crate::handler::BoxHandler;
+use crate::router_state::MissingRouteState;
 use crate::router_state::RouterState;
+use crate::router_state::StateType;
 #[cfg(feature = "signals")]
 use crate::signals::Registration;
 #[cfg(feature = "signals")]
@@ -36,6 +39,35 @@ impl<M: Mode> Router<M> {
   #[inline]
   pub fn router_state(&self) -> &Arc<RouterState> {
     &self.router_state
+  }
+
+  /// Checks that every handler finds the state its extractors list. Plugins may add state, so
+  /// they are set up first.
+  #[doc(hidden)]
+  pub fn check_state(&self) -> Result<(), MissingRouteState> {
+    let mut missing = Vec::<(StateType, Vec<String>)>::new();
+    let mut check = |handler: &BoxHandler<M>, state: &RouterState, name: &dyn Fn() -> String| {
+      for wanted in handler.state().filter(|wanted| !state.has(*wanted)) {
+        match missing.iter_mut().find(|(seen, _)| *seen == wanted) {
+          Some((_, routes)) => routes.push(name()),
+          None => missing.push((wanted, vec![name()])),
+        }
+      }
+    };
+    for route in self.routes() {
+      let state = route.scoped_state.as_ref().unwrap_or(&self.router_state);
+      check(&route.handler, state, &|| {
+        format!("{} {}", route.method, route.path)
+      });
+    }
+    if let Some(fallback) = &self.fallback {
+      check(fallback, &self.router_state, &|| "the fallback".to_owned());
+    }
+    if missing.is_empty() {
+      Ok(())
+    } else {
+      Err(MissingRouteState { missing })
+    }
   }
 
   #[cfg(feature = "signals")]

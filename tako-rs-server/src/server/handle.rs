@@ -8,7 +8,8 @@ use super::supervisor::Supervisor;
 use super::supervisor::WorkerState;
 use crate::ServerConfig;
 
-/// A clonable server startup or background-task failure.
+/// A clonable server startup or background-task failure. It prints as the error it holds, so
+/// [`source`](std::error::Error::source) is what caused that one.
 #[derive(Debug, Clone)]
 pub struct ServerError(pub(crate) Arc<dyn std::error::Error + Send + Sync>);
 
@@ -27,7 +28,7 @@ impl std::fmt::Display for ServerError {
 
 impl std::error::Error for ServerError {
   fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-    Some(self.0.as_ref())
+    self.0.source()
   }
 }
 
@@ -51,6 +52,12 @@ impl From<WorkerError> for ServerError {
 
 impl From<crate::config::ServerConfigError> for ServerError {
   fn from(error: crate::config::ServerConfigError) -> Self {
+    Self(Arc::new(error))
+  }
+}
+
+impl From<tako_rs_core::router_state::MissingRouteState> for ServerError {
+  fn from(error: tako_rs_core::router_state::MissingRouteState) -> Self {
     Self(Arc::new(error))
   }
 }
