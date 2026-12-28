@@ -3,14 +3,10 @@
 use std::future::Future;
 use std::sync::Arc;
 
-use hyper::server::conn::http2;
-use hyper_util::rt::TokioExecutor;
-use hyper_util::rt::TokioIo;
 use tako_rs_core::conn_info::ConnInfo;
 use tako_rs_core::router::Router;
-use tako_rs_core::server_support::Graceful;
 use tako_rs_core::server_support::ShutdownSignal;
-use tako_rs_core::server_support::http_service;
+use tako_rs_core::server_support::serve_h2;
 #[cfg(feature = "signals")]
 use tako_rs_core::signals::transport as signal_tx;
 use tako_rs_core::types::BoxError;
@@ -19,7 +15,7 @@ use tokio::sync::Semaphore;
 use tokio::task::JoinSet;
 
 use crate::ServerConfig;
-use crate::h2_settings::H2Settings;
+use crate::h2_settings::h2_options;
 
 pub(crate) async fn run(
   listener: TcpListener,
@@ -47,7 +43,7 @@ pub(crate) async fn run(
   let mut accept_backoff = config.accept_backoff;
   let max_conn_semaphore = config.max_connections.map(|n| Arc::new(Semaphore::new(n)));
   let drain_timeout = config.drain_timeout;
-  let settings = H2Settings::from(&config);
+  let options = h2_options(&config);
 
   let cancel = tokio_util::sync::CancellationToken::new();
   // Connections watch this flag instead of the token, whose waiter list is one lock for all.
@@ -86,21 +82,13 @@ pub(crate) async fn run(
           None
         };
         let _ = stream.set_nodelay(true);
-        let io = TokioIo::new(stream);
 
         let router = router.clone();
         let stopping = Arc::clone(&stopping);
         join_set.spawn(async move {
-          let svc = http_service(router, ConnInfo::h2c(addr));
-
-          let mut h2 = http2::Builder::new(TokioExecutor::new());
-          h2.timer(hyper_util::rt::TokioTimer::new());
-          settings.apply(&mut h2);
-
-          if let Err(err) = Graceful::new(h2.serve_connection(io, svc), http2::Connection::graceful_shutdown, stopping).await {
+          if let Err(err) = serve_h2(stream, &router, ConnInfo::h2c(addr), options, stopping).await {
             tracing::warn!("h2c connection error: {err}");
           }
-
           drop(permit);
         });
         while join_set.try_join_next().is_some() {}

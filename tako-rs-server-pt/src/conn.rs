@@ -38,7 +38,15 @@ impl WorkerProtocol {
       #[cfg(feature = "http2")]
       Self::H2c => {
         let info = tako_rs_core::conn_info::ConnInfo::h2c(conn.peer);
-        h2::serve(conn, info).await;
+        serve_h2(
+          conn.io,
+          &conn.router,
+          info,
+          conn.stopping,
+          conn.header_read_timeout,
+          conn.worker_id,
+        )
+        .await;
       }
       #[cfg(feature = "tls")]
       Self::Tls(acceptor) => tls::serve(acceptor.clone(), conn).await,
@@ -84,55 +92,26 @@ where
   }
 }
 
+/// Serves an HTTP/2 connection on tako's engine.
 #[cfg(feature = "http2")]
-mod h2 {
-  use std::future::Future;
-
-  use hyper::server::conn::http2;
-  use hyper_util::rt::TokioIo;
-  use hyper_util::rt::TokioTimer;
-  use tako_rs_core::conn_info::ConnInfo;
-  use tako_rs_core::server_support::Graceful;
-  use tako_rs_core::server_support::http_service;
-  use tokio::io::AsyncRead;
-  use tokio::io::AsyncWrite;
-
-  use super::Conn;
-
-  /// Runs HTTP/2 streams on the worker that owns their connection.
-  #[derive(Clone, Copy)]
-  struct LocalExec;
-
-  impl<F> hyper::rt::Executor<F> for LocalExec
-  where
-    F: Future + 'static,
-    F::Output: 'static,
+async fn serve_h2<S>(
+  io: S,
+  router: &Arc<Router>,
+  info: tako_rs_core::conn_info::ConnInfo,
+  stopping: Arc<ShutdownSignal>,
+  idle_timeout: Option<Duration>,
+  worker_id: usize,
+) where
+  S: AsyncRead + AsyncWrite + Unpin,
+{
+  let options = tako_rs_core::server_support::H2Options {
+    idle_timeout: idle_timeout.filter(|timeout| !timeout.is_zero()),
+    ..Default::default()
+  };
+  if let Err(err) =
+    tako_rs_core::server_support::serve_h2(io, router, info, options, stopping).await
   {
-    fn execute(&self, future: F) {
-      tokio::task::spawn_local(future);
-    }
-  }
-
-  pub(super) async fn serve<S>(conn: Conn<S>, info: ConnInfo)
-  where
-    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
-  {
-    let mut h2 = http2::Builder::new(LocalExec);
-    // The multi-thread `Server`'s HTTP/2 defaults.
-    h2.timer(TokioTimer::new())
-      .max_concurrent_streams(100)
-      .max_header_list_size(16 * 1024)
-      .max_send_buf_size(1024 * 1024)
-      .max_pending_accept_reset_streams(50);
-    let connection = h2.serve_connection(TokioIo::new(conn.io), http_service(conn.router, info));
-    let driven = Graceful::new(
-      connection,
-      http2::Connection::graceful_shutdown,
-      conn.stopping,
-    );
-    if let Err(err) = driven.await {
-      tracing::debug!("worker {}: HTTP/2 connection error: {err}", conn.worker_id);
-    }
+    tracing::debug!("worker {worker_id}: HTTP/2 connection error: {err}");
   }
 }
 

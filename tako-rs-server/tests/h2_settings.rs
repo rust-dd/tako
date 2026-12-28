@@ -50,7 +50,6 @@ async fn exercise(tls: bool) {
     h2_max_concurrent_streams: 7,
     h2_max_header_list_size: 12_345,
     h2_max_send_buf_size: 16_384,
-    h2_max_pending_accept_reset_streams: 17,
     h2_keep_alive_interval: Some(Duration::from_millis(20)),
     drain_timeout: Duration::from_millis(100),
     ..ServerConfig::default()
@@ -154,6 +153,7 @@ async fn inspect_wire(mut stream: impl AsyncRead + AsyncWrite + Unpin) {
   assert_eq!(settings.get(&3), Some(&7));
   assert_eq!(settings.get(&6), Some(&12_345));
   assert_eq!(settings.get(&4), Some(&1_048_576));
-  assert_eq!(settings.get(&5), Some(&16_384));
+  // Absent means the protocol default, which is 16 384.
+  assert_eq!(settings.get(&5).copied().unwrap_or(16_384), 16_384);
   assert_eq!(connection_window, 1_048_576);
 }

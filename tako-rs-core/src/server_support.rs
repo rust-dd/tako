@@ -1,7 +1,10 @@
 //! Shared lifecycle primitives for the server crates.
 
 mod conn;
+mod date;
 mod driver;
+#[cfg(feature = "http2")]
+mod h2;
 mod headers;
 mod http;
 mod http1_io;
@@ -15,12 +18,20 @@ use std::sync::Arc;
 pub use conn::ConnActivity;
 pub use conn::ConnCtx;
 pub use conn::tcp_service;
+pub use date::http_date;
 pub use driver::ConnDriver;
 pub use driver::Graceful;
+#[cfg(feature = "http2")]
+pub use h2::H2Options;
+#[cfg(feature = "http2")]
+pub use h2::serve_h2;
+#[cfg(feature = "http2")]
+pub use h2::serve_h2_with;
 pub use headers::sanitize_response;
 pub use http::dispatch_with_info;
 pub use http::http_service;
 pub use http::http_service_with_upgrades;
+pub use http::respond;
 pub use http1_io::Http1Io;
 pub use lease::Leased;
 pub use shutdown::ShutdownSignal;

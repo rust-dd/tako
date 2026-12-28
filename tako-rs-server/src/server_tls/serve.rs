@@ -2,10 +2,6 @@ use std::future::Future;
 use std::sync::Arc;
 
 use hyper::server::conn::http1;
-#[cfg(feature = "http2")]
-use hyper::server::conn::http2;
-#[cfg(feature = "http2")]
-use hyper_util::rt::TokioExecutor;
 use hyper_util::rt::TokioIo;
 use tako_rs_core::conn_info::ConnInfo;
 use tako_rs_core::conn_info::TlsInfo;
@@ -16,6 +12,8 @@ use tako_rs_core::server_support::Leased;
 use tako_rs_core::server_support::ShutdownSignal;
 use tako_rs_core::server_support::UpgradeSupervisor;
 use tako_rs_core::server_support::http_service_with_upgrades;
+#[cfg(feature = "http2")]
+use tako_rs_core::server_support::serve_h2;
 #[cfg(feature = "signals")]
 use tako_rs_core::signals::transport as signal_tx;
 use tako_rs_core::types::BoxError;
@@ -26,7 +24,7 @@ use tokio_rustls::rustls::ServerConfig as RustlsServerConfig;
 
 use crate::ServerConfig;
 #[cfg(feature = "http2")]
-use crate::h2_settings::H2Settings;
+use crate::h2_settings::h2_options;
 
 /// Serves TLS HTTP with a prebuilt rustls config; a given `signal` starts the drain.
 pub async fn run_with_config(
@@ -83,7 +81,7 @@ pub(crate) async fn run_supervised(
   let tls_handshake_timeout = config.tls_handshake_timeout;
   let keep_alive = config.keep_alive;
   #[cfg(feature = "http2")]
-  let settings = H2Settings::from(&config);
+  let h2_options = h2_options(&config);
 
   let cancel = tokio_util::sync::CancellationToken::new();
   // Connections watch this flag instead of the token, whose waiter list is one lock for all.
@@ -184,20 +182,11 @@ pub(crate) async fn run_supervised(
             ConnInfo::h1_tls(addr, tls_info)
           };
 
-          #[cfg(feature = "http2")]
-          let proto = alpn_proto;
-
-          let io = TokioIo::new(Leased::new(tls_stream, permit));
-
-          let svc = http_service_with_upgrades(router, conn_info, registry);
+          let io = Leased::new(tls_stream, permit);
 
           #[cfg(feature = "http2")]
-          if proto.as_deref() == Some(b"h2") {
-            let mut h2 = http2::Builder::new(TokioExecutor::new());
-            h2.timer(hyper_util::rt::TokioTimer::new());
-            settings.apply(&mut h2);
-
-            if let Err(e) = Graceful::new(h2.serve_connection(io, svc), http2::Connection::graceful_shutdown, stopping).await {
+          if is_h2 {
+            if let Err(e) = serve_h2(io, &router, conn_info, h2_options, stopping).await {
               tracing::debug!("HTTP/2 error: {e}");
             }
 
@@ -205,6 +194,9 @@ pub(crate) async fn run_supervised(
             signal_tx::emit_connection_closed(&addr.to_string(), true, None).await;
             return;
           }
+
+          let io = TokioIo::new(io);
+          let svc = http_service_with_upgrades(router, conn_info, registry);
 
           let mut h1 = http1::Builder::new();
           h1.keep_alive(keep_alive);

@@ -11,8 +11,6 @@ use futures_util::StreamExt;
 use futures_util::future::Either;
 use futures_util::stream::FuturesUnordered;
 use hyper::server::conn::http1;
-#[cfg(feature = "http2")]
-use hyper::server::conn::http2;
 use rustls::ServerConfig as RustlsServerConfig;
 use tako_rs_core::conn_info::ConnInfo;
 use tako_rs_core::conn_info::TlsInfo;
@@ -22,16 +20,18 @@ use tako_rs_core::server_support::Leased;
 use tako_rs_core::server_support::ShutdownSignal;
 use tako_rs_core::server_support::UpgradeSupervisor;
 use tako_rs_core::server_support::http_service_with_upgrades;
+#[cfg(feature = "http2")]
+use tako_rs_core::server_support::serve_h2_with;
 #[cfg(feature = "signals")]
 use tako_rs_core::signals::transport as signal_tx;
 use tako_rs_core::types::BoxError;
+#[cfg(feature = "http2")]
+use tokio_util::compat::FuturesAsyncReadCompatExt;
 use tokio_util::sync::CancellationToken;
 
 use crate::ServerConfig;
 #[cfg(feature = "http2")]
-use crate::compio_h2::H2Settings;
-#[cfg(feature = "http2")]
-use crate::compio_h2::ServiceSendWrapper;
+use crate::h2_settings::h2_options;
 
 /// Serves TLS HTTP with a prebuilt rustls config; a given `signal` starts the drain.
 pub async fn run_with_config(
@@ -84,7 +84,7 @@ pub(crate) async fn run_supervised(
   let keep_alive = config.keep_alive;
   let header_read_timeout = config.header_read_timeout;
   #[cfg(feature = "http2")]
-  let h2 = H2Settings::from(&config);
+  let h2 = h2_options(&config);
 
   let max_conn_semaphore = config
     .max_connections
@@ -204,21 +204,11 @@ pub(crate) async fn run_supervised(
           };
 
           #[cfg(feature = "http2")]
-          let proto = alpn_proto;
-
-          let io = Leased::new(HyperStream::new_tls(tls_stream), permit);
-
-          let svc = http_service_with_upgrades(router, conn_info, registry);
-
-          #[cfg(feature = "http2")]
-          if proto.as_deref() == Some(b"h2") {
-            if let Err(e) = Graceful::new(
-              h2.builder()
-                .serve_connection(io, ServiceSendWrapper::new(svc)),
-              http2::Connection::graceful_shutdown,
-              Arc::clone(&stopping),
-            )
-            .await
+          if is_h2 {
+            let io = Leased::new(HyperStream::new_tls(tls_stream).compat(), permit);
+            let stopping = Arc::clone(&stopping);
+            if let Err(e) =
+              serve_h2_with(io, &router, conn_info, h2, stopping, compio::time::sleep).await
             {
               tracing::debug!("HTTP/2 error: {e}");
             }
@@ -229,6 +219,8 @@ pub(crate) async fn run_supervised(
             return;
           }
 
+          let io = Leased::new(HyperStream::new_tls(tls_stream), permit);
+          let svc = http_service_with_upgrades(router, conn_info, registry);
           let mut h1 = http1::Builder::new();
           h1.keep_alive(keep_alive);
           h1.timer(cyper_core::CompioTimer)

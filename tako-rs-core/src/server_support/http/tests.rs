@@ -7,7 +7,7 @@ use http::StatusCode;
 use http::Version;
 use http_body_util::BodyExt;
 
-use super::start_request;
+use super::respond;
 use crate::body::TakoBody;
 use crate::conn_info::ConnInfo;
 use crate::conn_info::TlsInfo;
@@ -57,9 +57,7 @@ async fn plain_handler_keeps_http2_peer_and_tls_metadata_across_yield() {
       version: Some("TLSv1.3"),
     },
   );
-  let response = start_request(connection_router(&router), request(Method::GET, "/"), &info)
-    .await
-    .unwrap();
+  let response = respond(connection_router(&router), request(Method::GET, "/"), &info).await;
   assert_eq!(response.status(), StatusCode::OK);
   assert_eq!(
     response.into_body().collect().await.unwrap().to_bytes(),
@@ -89,9 +87,7 @@ async fn full_pipeline_keeps_metadata_for_head_and_fallback() {
     (Method::HEAD, "/", StatusCode::OK),
     (Method::GET, "/missing", StatusCode::NOT_FOUND),
   ] {
-    let response = start_request(Arc::clone(&connection), request(method, path), &info)
-      .await
-      .unwrap();
+    let response = respond(Arc::clone(&connection), request(method, path), &info).await;
     assert_eq!(response.status(), status);
     assert_eq!(response.headers()["x-middleware"], "ran");
     if status == StatusCode::OK {
@@ -118,7 +114,7 @@ fn pending_streams_do_not_retain_endpoint_router_references() {
   let connection = connection_router(&router);
   let info = ConnInfo::h2c(peer());
   let pending: Vec<_> = (0..100)
-    .map(|_| start_request(Arc::clone(&connection), request(Method::GET, "/"), &info))
+    .map(|_| respond(Arc::clone(&connection), request(Method::GET, "/"), &info))
     .collect();
   assert_eq!(Arc::strong_count(&router), 2);
   drop(pending);
@@ -190,9 +186,7 @@ async fn plain_extractors_skip_unrequested_connection_metadata() {
       let mut req = request(Method::GET, path);
       *req.version_mut() = version;
       req.extensions_mut().insert(42_u32);
-      let response = start_request(connection_router(&router), req, &info)
-        .await
-        .unwrap();
+      let response = respond(connection_router(&router), req, &info).await;
       assert_eq!(response.status(), StatusCode::OK);
       assert_eq!(
         response.into_body().collect().await.unwrap().to_bytes(),
@@ -206,9 +200,7 @@ async fn plain_extractors_skip_unrequested_connection_metadata() {
       crate::recycle::recycle_extensions(stale);
       let mut req = request(Method::GET, path);
       *req.version_mut() = version;
-      let response = start_request(connection_router(&router), req, &info)
-        .await
-        .unwrap();
+      let response = respond(connection_router(&router), req, &info).await;
       assert_eq!(
         response.into_body().collect().await.unwrap().to_bytes(),
         "ok"
@@ -335,13 +327,12 @@ fn full_request_body_limits_survive_moving_to_another_worker() {
     crate::recycle::recycle_extensions(stale);
     let mut req = request(Method::POST, "/");
     *req.body_mut() = TakoBody::from(vec![0; size]);
-    let pending = start_request(connection_router(&router), req, &ConnInfo::h2c(peer()));
+    let pending = respond(connection_router(&router), req, &ConnInfo::h2c(peer()));
     let status = std::thread::spawn(move || {
       tokio::runtime::Builder::new_current_thread()
         .build()
         .unwrap()
         .block_on(pending)
-        .unwrap()
         .status()
     })
     .join()

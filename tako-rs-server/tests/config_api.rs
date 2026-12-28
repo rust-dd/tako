@@ -49,7 +49,6 @@ fn supported_limit_boundaries_and_immediate_timeout_policies_remain_valid() {
     header_read_timeout: Some(Duration::ZERO),
     h2_max_concurrent_streams: 1,
     h2_max_send_buf_size: u32::MAX as usize,
-    h2_max_pending_accept_reset_streams: 0,
     h2_keep_alive_interval: Some(Duration::ZERO),
     h3_max_concurrent_bidi_streams: 1,
     h3_max_concurrent_uni_streams: 3,

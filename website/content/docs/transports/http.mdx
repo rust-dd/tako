@@ -218,8 +218,9 @@ async fn main() -> anyhow::Result<()> {
 ```
 
 H2 caps — `h2_max_concurrent_streams`, `h2_max_header_list_size`,
-`h2_max_send_buf_size`, the `h2_max_pending_accept_reset_streams` CVE-2023-44487
-mitigation, and `h2_keep_alive_interval` — all live on `ServerConfig`.
+`h2_max_send_buf_size` and `h2_keep_alive_interval` — all live on `ServerConfig`.
+Protection against rapid resets (CVE-2023-44487), CONTINUATION, PING and SETTINGS
+floods is built into tako's HTTP/2 engine.
 
 ### TLS without HTTP/2
 

@@ -58,7 +58,8 @@ fn service(
     if let Some(upgrades) = &upgrades {
       upgrades.attach(&mut req);
     }
-    start_request(Arc::clone(&router), req.map(TakoBody::incoming), &info)
+    let response = respond(Arc::clone(&router), req.map(TakoBody::incoming), &info);
+    async move { Ok(response.await) }
   })
 }
 
@@ -66,11 +67,12 @@ fn service(
   clippy::redundant_allocation,
   reason = "Each connection needs its own reference count instead of sharing the endpoint counter"
 )]
-fn start_request(
+/// Starts one request on a connection's router; multiplexed responses lose hop-by-hop fields.
+pub fn respond(
   router: Arc<Arc<Router>>,
   req: Request,
   info: &ConnInfo,
-) -> impl Future<Output = Result<Response, Infallible>> + use<> {
+) -> impl Future<Output = Response> + use<> {
   let multiplexed = matches!(req.version(), http::Version::HTTP_2 | http::Version::HTTP_3);
   let pending = match router.begin_with_info(req, Some(info)) {
     Dispatch::Handler(handler) => Either::Left(handler),
@@ -78,11 +80,11 @@ fn start_request(
   };
   async move {
     let response = pending.await;
-    Ok(if multiplexed {
+    if multiplexed {
       sanitize_response(response)
     } else {
       response
-    })
+    }
   }
 }
 

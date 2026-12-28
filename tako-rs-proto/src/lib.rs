@@ -1,0 +1,4 @@
+//! Runtime-independent protocol engines: they consume and produce bytes, and the runtime
+//! adapters do the I/O.
+
+pub mod h2;

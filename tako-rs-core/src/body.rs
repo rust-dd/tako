@@ -45,6 +45,11 @@ use http_body_util::StreamBody;
 use crate::types::BoxBody;
 use crate::types::BoxError;
 
+mod channel;
+
+pub use channel::BodyAborted;
+pub use channel::BodySender;
+
 /// `Full`, `Empty`, hyper's `Incoming` and data followed by trailers are stored unboxed; any
 /// other body is boxed.
 enum BodyInner {
@@ -52,6 +57,7 @@ enum BodyInner {
   Empty(Empty<Bytes>),
   Incoming(hyper::body::Incoming),
   Trailed(Option<Bytes>, Option<http::HeaderMap>),
+  Channel(channel::Receiver),
   Boxed(BoxBody),
 }
 
@@ -139,6 +145,14 @@ impl TakoBody {
   #[doc(hidden)]
   pub fn incoming(body: hyper::body::Incoming) -> Self {
     Self(BodyInner::Incoming(body))
+  }
+
+  /// A request body the connection feeds as frames arrive, **without heap-boxing**.
+  #[doc(hidden)]
+  #[must_use]
+  pub fn channel() -> (BodySender, Self) {
+    let (sender, receiver) = channel::channel();
+    (sender, Self(BodyInner::Channel(receiver)))
   }
 
   /// Creates a body from a stream of byte results.
@@ -251,6 +265,7 @@ impl Body for TakoBody {
           .or_else(|| trailers.take().map(Frame::trailers))
           .map(Ok),
       ),
+      BodyInner::Channel(body) => body.poll_frame(cx),
       BodyInner::Boxed(body) => Pin::new(body).poll_frame(cx),
     }
   }
@@ -266,6 +281,7 @@ impl Body for TakoBody {
         hint.set_lower(data.as_ref().map_or(0, |data| data.len() as u64));
         hint
       }
+      BodyInner::Channel(_) => SizeHint::new(),
       BodyInner::Boxed(body) => body.size_hint(),
     }
   }
@@ -277,6 +293,7 @@ impl Body for TakoBody {
       BodyInner::Empty(body) => body.is_end_stream(),
       BodyInner::Incoming(body) => body.is_end_stream(),
       BodyInner::Trailed(data, trailers) => data.is_none() && trailers.is_none(),
+      BodyInner::Channel(body) => body.is_end_stream(),
       BodyInner::Boxed(body) => body.is_end_stream(),
     }
   }
