@@ -43,6 +43,8 @@ use tako_rs_core::types::Request;
 #[doc(alias = "protobuf")]
 pub struct Protobuf<T>(pub T);
 
+tako_rs_core::validate_inner!(Protobuf<T>, 0);
+
 /// Rejection of [`Protobuf`]; a body read error keeps its own status, everything else is 400.
 #[derive(Debug)]
 pub enum ProtobufError {

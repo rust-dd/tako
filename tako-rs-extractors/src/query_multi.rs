@@ -36,6 +36,8 @@ use crate::urlencoded;
 /// ```
 pub struct QueryMulti<T>(pub T);
 
+tako_rs_core::validate_inner!(QueryMulti<T>, 0);
+
 /// Keys whose form-decoded values are split on commas before deserialization.
 /// `+` becomes a space, `%2B` stays a plus, and `%2C` becomes a separator.
 #[derive(Debug, Clone, Default)]

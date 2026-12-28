@@ -88,6 +88,9 @@ guides first, up to [2.6](/docs/v2/reference/migration-2-6), then the
 | `TakoMultipart`, `TakoTypedMultipart<T, F>` | a lifetime parameter; read with `from_request` | no lifetime; handler arguments |
 | A form's parts | `multer::Field` | `tako::extractors::multipart::Field` |
 | A form field over `per_part_size_limit` | `400` | `413` |
+| `Validated<Json<T>>` and the other extractors | does not compile; needs a type of your own around the extractor | compiles where `T` implements `Validate` |
+| The `422` of `Validated` and `Garded` | the errors as one text in `detail`, with the value that the client sent | a list, `errors`, with `field`, `code` and `message`; without the value |
+| `ValidatedError::Failed`, `validate::Validate` | a `String`; an associated `Error` | a `Vec<FieldError>` for both |
 | `setup` of a route's plugin | on the route's first request; an error answers `500` | when the server starts; an error stops it |
 | `ServerHandle::shutdown_on_signal` | `io::Result<()>`; waits for a signal | `Result<(), ServerError>`; a worker failure ends it too |
 | `SignalHandler`, `SignalExporter` | public type aliases | gone; `on` and `register_exporter` take closures and return a `Registration` |

@@ -4796,6 +4796,7 @@ dependencies = [
  "croner",
  "envy",
  "futures-util",
+ "garde",
  "http",
  "http-body",
  "http-body-util",
@@ -4834,6 +4835,7 @@ dependencies = [
  "tracing-subscriber",
  "url",
  "utoipa",
+ "validator",
  "vespera_core",
 ]
 

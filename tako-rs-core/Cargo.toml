@@ -27,6 +27,7 @@ compio = { workspace = true, optional = true }
 croner = { workspace = true, optional = true }
 envy = { workspace = true }
 futures-util = { workspace = true }
+garde = { workspace = true, optional = true }
 http = { workspace = true }
 http-body = { workspace = true }
 http-body-util = { workspace = true }
@@ -61,6 +62,7 @@ tracing = { workspace = true }
 tracing-subscriber = { workspace = true, optional = true }
 url = { workspace = true, optional = true }
 utoipa = { workspace = true, optional = true }
+validator = { workspace = true, optional = true }
 vespera_core = { workspace = true, optional = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
@@ -72,6 +74,7 @@ async-graphql = ["tako-rs/async-graphql", "dep:async-graphql", "dep:sha2"]
 compio = ["tako-rs/compio", "dep:compio", "dep:send_wrapper"]
 metrics-prometheus = ["tako-rs/metrics-prometheus", "plugins", "signals"]
 metrics-opentelemetry = ["tako-rs/metrics-opentelemetry", "plugins", "signals"]
+garde = ["tako-rs/garde", "dep:garde"]
 graphiql = ["tako-rs/graphiql", "dep:async-graphql", "async-graphql/graphiql"]
 default = []
 ws = ["tako-rs/ws", "dep:base64", "dep:sha1", "dep:simdutf8", "dep:url", "futures-util/sink"]
@@ -99,6 +102,7 @@ ahash = ["tako-rs/ahash", "dep:ahash"]
 tako-tracing = ["tako-rs/tako-tracing", "dep:tracing-subscriber"]
 utoipa = ["tako-rs/utoipa", "dep:utoipa", "dep:tako-rs-macros"]
 utoipa-yaml = ["tako-rs/utoipa-yaml", "utoipa", "utoipa/yaml"]
+validator = ["tako-rs/validator", "dep:validator"]
 vespera = ["tako-rs/vespera", "dep:vespera_core"]
 zero-copy-extractors = ["tako-rs/zero-copy-extractors"]
 jwt-simple = ["tako-rs/jwt-simple"]
