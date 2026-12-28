@@ -77,6 +77,25 @@ fn close_with_reset(socket: socket2::SockRef<'_>) {
   let _ = socket.set_linger(Some(std::time::Duration::ZERO));
 }
 
+/// Logs the error a raw handler returned. Clients leave all the time, so that is no `error!`.
+fn report(from: impl std::fmt::Display, error: &io::Error) {
+  use io::ErrorKind as Kind;
+  let left = matches!(
+    error.kind(),
+    Kind::BrokenPipe
+      | Kind::ConnectionAborted
+      | Kind::ConnectionReset
+      | Kind::NotConnected
+      | Kind::TimedOut
+      | Kind::UnexpectedEof
+  );
+  if left {
+    tracing::debug!("connection from {from} ended early: {error}");
+  } else {
+    tracing::error!("raw handler failed for {from}: {error}");
+  }
+}
+
 /// What a listener speaks on every connection it accepts.
 #[derive(Clone)]
 pub(crate) enum Protocol {

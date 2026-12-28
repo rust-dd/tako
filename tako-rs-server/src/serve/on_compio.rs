@@ -191,7 +191,7 @@ impl Serving<compio::net::TcpStream> for RawTcp {
       let _lease = lease;
       let Peer::Tcp(addr) = peer else { return };
       if let Err(err) = handler.call_local((stream, addr)).await {
-        tracing::error!("TCP connection error from {addr}: {err}");
+        super::report(addr, &err);
       }
     }
   }
@@ -214,7 +214,7 @@ impl Serving<compio::net::UnixStream> for RawUnix {
       let _lease = lease;
       let Peer::Unix(peer) = peer else { return };
       if let Err(err) = handler.call_local((stream, peer)).await {
-        tracing::error!("Unix socket connection error: {err}");
+        super::report("a Unix socket", &err);
       }
     }
   }
@@ -289,7 +289,11 @@ where
     serving.drained().await;
   });
   if drain.await.is_err() {
-    tracing::warn!("{label}: drain timeout exceeded, cancelling remaining connections");
+    tracing::warn!(
+      "{label}: drain timeout ({:?}) exceeded, dropping {} connections",
+      config.drain_timeout,
+      connections.len()
+    );
     serving.abort();
     for connection in connections {
       connection.cancel().await;

@@ -197,10 +197,17 @@ fn stream_sockets<B: Runtime>(
     return Err("raw Unix handlers need a Unix address".into());
   }
   Ok(match place {
-    Where::Socket(addr) => socket::bind_tcp_group(addr?, backlog, workers)?
-      .into_iter()
-      .map(Socket::Tcp)
-      .collect(),
+    Where::Socket(addr) => {
+      let addr = addr?;
+      // Only while developing, since a restart in production can overlap on purpose.
+      let shared = cfg!(debug_assertions) && addr.port() != 0 && socket::is_served(addr);
+      let sockets = socket::bind_tcp_group(addr, backlog, workers)
+        .map_err(|error| socket::cannot_listen(addr, &error))?;
+      if shared {
+        tracing::warn!("another server listens on {addr} too; a connection can reach either");
+      }
+      sockets.into_iter().map(Socket::Tcp).collect()
+    }
     Where::Listener(listener) => {
       listener.set_nonblocking(true)?;
       let mut sockets = Vec::with_capacity(workers);
@@ -215,7 +222,8 @@ fn stream_sockets<B: Runtime>(
       if let Some(what) = tcp_only {
         return Err(format!("{what} need a TCP address").into());
       }
-      let listener = crate::unix_path::bind_listener(&path)?;
+      let listener = crate::unix_path::bind_listener(&path)
+        .map_err(|error| socket::cannot_listen(path.display(), &error))?;
       listener.set_nonblocking(true)?;
       let mut sockets = Vec::with_capacity(workers);
       for _ in 1..workers {
@@ -276,7 +284,9 @@ fn stream_sockets<B: Runtime>(
       if workers != 1 {
         return Err("vsock listeners need the multi-threaded server".into());
       }
-      vec![Socket::Vsock(socket::bind_vsock(cid, port, backlog)?)]
+      let listener = socket::bind_vsock(cid, port, backlog)
+        .map_err(|error| socket::cannot_listen(format_args!("vsock {cid}:{port}"), &error))?;
+      vec![Socket::Vsock(listener)]
     }
   })
 }
@@ -309,11 +319,13 @@ fn datagram_sockets(
   buffer: Option<usize>,
   shareable: bool,
 ) -> Result<Vec<std::net::UdpSocket>, ServerError> {
+  let bind = |addr, workers| {
+    socket::bind_udp_group(addr, workers, buffer)
+      .map_err(|error| socket::cannot_listen(format_args!("{addr} (UDP)"), &error))
+  };
   let udp = match place {
-    Where::Socket(addr) if cfg!(unix) => {
-      return Ok(socket::bind_udp_group(addr?, workers, buffer)?);
-    }
-    Where::Socket(addr) => socket::bind_udp_group(addr?, 1, buffer)?.remove(0),
+    Where::Socket(addr) if cfg!(unix) => return Ok(bind(addr?, workers)?),
+    Where::Socket(addr) => bind(addr?, 1)?.remove(0),
     Where::UdpSocket(udp) => udp,
     _ => {
       return Err(ServerError::from(io::Error::new(
