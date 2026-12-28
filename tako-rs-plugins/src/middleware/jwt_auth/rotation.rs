@@ -3,9 +3,11 @@ use base64::Engine as _;
 use super::JwtVerifier;
 use crate::stores::JwksProvider;
 use crate::stores::StoreResult;
+use crate::stores::VerificationKey;
 
 #[derive(serde::Deserialize)]
 struct Metadata {
+  alg: Option<String>,
   kid: Option<String>,
 }
 
@@ -30,8 +32,9 @@ pub(crate) async fn verify<V: JwtVerifier>(
       }
       let keys = provider.keys_for(&kid).await?;
       if !keys.is_empty() {
-        for key in keys {
-          if let Some(Ok(claims)) = verifier.verify_with_key(token, &key) {
+        let same = |key: &&VerificationKey| metadata.alg.as_deref() == Some(key.algorithm());
+        for key in keys.iter().filter(same) {
+          if let Some(Ok(claims)) = verifier.verify_with_key(token, key) {
             return Ok(Some(claims));
           }
         }
