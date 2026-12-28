@@ -134,8 +134,8 @@ What an open connection does depends on its protocol:
   clients repeat it on a new connection if its method allows that.
 - **HTTP/2 and HTTP/3** ask the client with `GOAWAY` for no more requests. Those
   it sent before it heard are still served, and then the open streams finish,
-  over HTTP/3 within `h3_goaway_grace`. An idle client has at most one second to
-  hear of it.
+  over HTTP/3 within `h3_goaway_grace`. An idle client, or one that is still
+  connecting over HTTP/3, has at most one second to hear of it.
 
 `start` returns only once every worker runs, so there is no separate readiness
 state: a server that `start` returned is ready. `ServerHandle::workers()`

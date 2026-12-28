@@ -117,6 +117,9 @@ accept loops end on their own. `session.closed().await` resolves with a
 `WebTransportClose { code, reason }` from whichever side closed first, and the
 browser reads the server's code and reason from `transport.closed`.
 
+While the server shuts down, it answers a request for a new session with `503`, also
+when the route had accepted it.
+
 ## Runtimes
 
 <Tabs items={['Tokio','Compio']}>
