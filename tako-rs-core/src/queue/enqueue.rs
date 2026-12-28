@@ -97,10 +97,13 @@ impl Queue {
 
   /// Queues a job whose payload is JSON already.
   #[cfg(feature = "queue-cron")]
-  pub(crate) async fn push_json(&self, name: &str, payload: Bytes) -> Result<JobId, EnqueueError> {
-    self
-      .enqueue(name.to_owned(), |_| Ok(payload), PushOptions::default())
-      .await
+  pub(crate) async fn push_json(
+    &self,
+    name: &str,
+    payload: Bytes,
+    options: PushOptions,
+  ) -> Result<JobId, EnqueueError> {
+    (self.enqueue(name.to_owned(), |_| Ok(payload), options)).await
   }
 
   /// Adds a job at once if it stays in memory and need not wait. `payload` gets the most bytes
@@ -173,6 +176,9 @@ impl QueueInner {
     }
     let permit = (self.budget).reserve(payload.len(), &self.limits, first)?;
     let id = JobId::new(self.next_id.fetch_add(1, Ordering::SeqCst).into());
+    if let (Some(key), Some(time)) = (&dedup_key, options.dedup_for) {
+      pending.hold(key.clone(), id, time);
+    }
     pending.push(PendingJob {
       _permit: Some(permit),
       id,

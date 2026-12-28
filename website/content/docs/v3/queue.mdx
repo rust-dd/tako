@@ -48,7 +48,8 @@ that into the `QueueError` that the handler returns.
 
 A key collapses jobs of one name that wait, for their first run or for a retry.
 Once a job runs, a push with its key adds a new one, because the running job may
-have read what has changed since.
+have read what has changed since. With `dedup_for(time)`, the key counts for that
+long from the push on, whatever becomes of the job.
 
 Operational helpers for jobs in memory:
 
@@ -107,10 +108,30 @@ from a deadline expiry.
 
 ## Scheduled jobs and signals
 
-Cron makes one enqueue attempt per scheduled occurrence. A failed push produces
-an error log with the queue, scheduled time, backend error, and `policy = "drop"`.
-That occurrence is dropped without retry; future occurrences still run. This
-avoids resubmitting a job when a backend error leaves acceptance uncertain.
+A `CronScheduler` pushes a job at each time of its schedule:
+
+```rust
+use tako::queue::{PushOptions, cron::CronScheduler};
+
+let nightly = CronScheduler::new("0 0 3 * * *", "report", "{}", queue.clone())?
+  .options(PushOptions::default().wait(Duration::from_secs(60)))
+  .once_per_store();
+tokio::spawn(nightly.run());
+```
+
+- **Failures.** A push that fails is logged with the queue, the scheduled time and
+  the error, and its occurrence is dropped. Later ones still run. With a `wait` in
+  the options, the scheduler first waits for room or for the store. Occurrences
+  that pass meanwhile are skipped.
+- **Overlap.** With a `dedup_key` in the options, an occurrence is skipped while the
+  job of an earlier one still waits. One that already runs does not count.
+- **Several processes.** Each scheduler pushes its own job. With
+  `once_per_store()`, the processes that share a store push each occurrence once.
+  The store keeps a key for it for an hour, so that clocks may differ. This key
+  replaces the one in the options.
+- **Suspended machines.** The scheduler looks at the clock at least every 30
+  seconds. After a suspension it pushes the first occurrence that it missed, late,
+  and skips the others.
 
 Signals are emitted for every job lifecycle event:
 
@@ -179,8 +200,8 @@ refused at once.
 
 With [a store of your own](#a-store-of-your-own), the queue asks again while the
 store is full or `Unavailable`, less and less often down to once a second, and
-other processes may take the room first. It does not repeat a push whose outcome
-is `Uncertain`.
+other processes may take the room first. It repeats a push whose outcome is
+`Uncertain` only with `dedup_for`, since the store may already have the job.
 
 ### Dead letters
 
@@ -233,7 +254,7 @@ A job on which more than five leases ran out becomes a dead letter.
 
 | Method | What the store does |
 | --- | --- |
-| `push` | Stores the job. For a waiting duplicate, returns `Pushed::Duplicate` with its id. |
+| `push` | Stores the job. For a waiting duplicate, or while the time of a `dedup_for` lasts, returns `Pushed::Duplicate` with its id. |
 | `reserve` | Leases one job that may run, of the names that have a handler here. |
 | `extend` | Lets the lease run out later. |
 | `complete` | Removes the job. |
@@ -249,7 +270,7 @@ the old one, or give the job a new name.
 
 `BackendError` tells what a failure left behind. After `Unavailable`, nothing
 has changed. After `Uncertain`, the job may or may not be stored; push it again
-only with a deduplication key. `Capacity` becomes `EnqueueError::Capacity`, as
+only with a `dedup_for`. `Capacity` becomes `EnqueueError::Capacity`, as
 for a queue in memory, and the others `EnqueueError::Backend`. Workers wait up
 to 30 seconds between attempts while the store fails. They stop waiting for an
 answer about a job once its lease is over. `reserve` has no such end, so give it a

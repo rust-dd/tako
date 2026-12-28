@@ -196,6 +196,8 @@ impl Remote {
       let pushed = self.backend.push(name, payload.clone(), options.clone());
       let error = match pushed.await {
         Err(error @ (BackendError::Capacity(_) | BackendError::Unavailable(_))) => error,
+        // If the store has the job after all, the key brings its id.
+        Err(error @ BackendError::Uncertain(_)) if options.dedup_for.is_some() => error,
         ended => return Ok(ended?),
       };
       let left = until.saturating_duration_since(Instant::now());
