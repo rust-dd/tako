@@ -100,7 +100,7 @@ impl<L: Locality, F: Future<Output = ()>> Driver<L, F> {
       self.phase = Phase::Detached;
       return Poll::Ready(());
     };
-    L::lock(&self.shared).owner.enter();
+    L::lock(&self.shared).begin_poll();
     let result = guard::poll("WebSocket handler", handler.as_mut(), cx);
     {
       let mut core = L::lock(&self.shared);
@@ -108,7 +108,10 @@ impl<L: Locality, F: Future<Output = ()>> Driver<L, F> {
       let _ = rt::poll_past_budget(rt::is_spent(), cx, |cx| core.poll_write_out(cx));
     }
     match result {
-      Poll::Pending => return Poll::Pending,
+      Poll::Pending => {
+        self.attend(cx);
+        return Poll::Pending;
+      }
       Poll::Ready(Ok(())) => {
         self.handler = None;
         self.phase = Phase::Detached;
@@ -123,11 +126,33 @@ impl<L: Locality, F: Future<Output = ()>> Driver<L, F> {
       let mut core = L::lock(&self.shared);
       if core.handles > 0 {
         core.driver = Some(cx.waker().clone());
+        drop(core);
+        self.attend(cx);
         return Poll::Pending;
       }
     }
     self.close(CloseCode::NORMAL);
     Poll::Ready(())
+  }
+
+  /// Reads for a handler that does not, and lets go of the socket once the peer is done with it.
+  fn attend(&mut self, cx: &mut Context<'_>) {
+    let mut core = L::lock(&self.shared);
+    let _ = rt::poll_past_budget(rt::is_spent(), cx, |cx| {
+      core.listen(cx);
+      Poll::Ready(())
+    });
+    if core.has_output() {
+      let _ = rt::poll_past_budget(rt::is_spent(), cx, |cx| core.poll_write_out(cx));
+    }
+    if core.is_over() {
+      let timer = self.close_timer.get_or_insert_with(|| sleep(CLOSE_TIMEOUT));
+      if timer.poll_deadline(cx).is_ready()
+        || poll_leave(&mut core, &mut self.linger, cx).is_ready()
+      {
+        core.terminate();
+      }
+    }
   }
 
   fn poll_closing(&mut self, cx: &mut Context<'_>) -> Poll<()> {
@@ -140,15 +165,21 @@ impl<L: Locality, F: Future<Output = ()>> Driver<L, F> {
       return Poll::Ready(());
     }
     let mut core = L::lock(&self.shared);
-    if self.linger.is_none() && ready!(core.poll_write_out(cx)).is_ok() {
-      self.linger = Some(core.linger());
-    }
-    if let Some(linger) = &mut self.linger {
-      ready!(core.poll_finish(linger, cx));
-    }
+    ready!(poll_leave(&mut core, &mut self.linger, cx));
     drop(core);
     self.phase = Phase::Done;
     Poll::Ready(())
+  }
+}
+
+/// Writes what is queued, then ends the connection as `linger` has it.
+fn poll_leave(core: &mut Core, linger: &mut Option<Linger>, cx: &mut Context<'_>) -> Poll<()> {
+  if linger.is_none() && ready!(core.poll_write_out(cx)).is_ok() {
+    *linger = Some(core.linger());
+  }
+  match linger {
+    Some(linger) => core.poll_finish(linger, cx),
+    None => Poll::Ready(()),
   }
 }
 
