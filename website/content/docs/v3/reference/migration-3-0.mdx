@@ -734,6 +734,17 @@ async fn ticker(req: Request) -> impl Responder {
   [memory budget](/docs/v3/deployment#memory-budget). Without room for it the
   connection closes with 1013, and with 1008 when the message arrives too slowly.
 
+## gRPC
+
+- `GrpcStatus` can hold error details and trailing metadata, so a struct literal no
+  longer builds one. Use `GrpcStatus::ok` or `GrpcStatus::error`; `code` and
+  `message` are still public.
+- `with_metadata` on a reply leaves out the names the protocol sets itself, such as
+  `content-type`. In 2.8 the metadata replaced them.
+- `grpc::web::encode_trailer_frame` sends `-bin` values as they are, so they must
+  already be base64, as on HTTP/2. 2.8 encoded them once more. Make them with
+  [`grpc::metadata::encode_bin`](/docs/v3/transports/grpc#metadata).
+
 ## Timeouts
 
 A router or route timeout now starts when the request first waits, not when it
