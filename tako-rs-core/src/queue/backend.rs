@@ -8,6 +8,7 @@ use async_trait::async_trait;
 use bytes::Bytes;
 
 use super::CapacityExceeded;
+use super::JobHeaders;
 pub use super::memory::MemoryBackend;
 use crate::types::BoxError;
 
@@ -52,6 +53,8 @@ pub struct PushOptions {
   /// How long the [`Queue`](super::Queue) waits for room, or for a store that is down; by default
   /// not at all. A store need not look at it.
   pub wait: Option<Duration>,
+  /// Goes with the job to its handler; a store keeps it next to the payload.
+  pub headers: JobHeaders,
 }
 
 impl PushOptions {
@@ -76,6 +79,13 @@ impl PushOptions {
   #[must_use]
   pub fn wait(mut self, wait: Duration) -> Self {
     self.wait = Some(wait);
+    self
+  }
+
+  /// Replaces the headers. Their bytes count as payload for the limits of the queue.
+  #[must_use]
+  pub fn headers(mut self, headers: impl Into<JobHeaders>) -> Self {
+    self.headers = headers.into();
     self
   }
 }
@@ -110,6 +120,8 @@ pub struct ReservedJob {
   pub lease: Lease,
   pub queue: String,
   pub payload: Bytes,
+  /// From [`PushOptions::headers`].
+  pub headers: JobHeaders,
   /// How many runs of the job failed, by [`QueueBackend::retry`].
   pub attempt: u32,
   /// How many leases on it ran out, for example because their process ended.

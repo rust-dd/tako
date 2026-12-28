@@ -64,6 +64,33 @@ Operational helpers for jobs in memory:
   (`sec min hour day-of-month month day-of-week [year]`), day-of-week 1 is
   Sunday, and a restricted day-of-month and day-of-week must both match.
 
+### Headers and traces
+
+A job can carry headers besides its payload, such as the tenant it works for or the
+trace of the request that pushed it. They stay with the job through retries, in the
+dead letters and in a store:
+
+```rust
+use tako::middleware::traceparent::TraceContext;
+use tako::queue::{Job, PushOptions, Queue};
+
+async fn signup(trace: TraceContext, queue: Queue) -> Result<(), tako::queue::EnqueueError> {
+  queue.register("welcome", |job: Job| async move {
+    let trace = TraceContext::from_headers(&job.headers);
+    tracing::info!(trace_id = %trace.trace_id, "sending the welcome mail");
+    Ok(())
+  });
+  let options = PushOptions::default().headers(trace.headers());
+  queue.push_with("welcome", &42, options).await?;
+  Ok(())
+}
+```
+
+`TraceContext` is what the [`Traceparent`](/docs/v3/observability) middleware puts into
+the extensions of a request. The headers are an `http::HeaderMap`, so the propagators of
+OpenTelemetry write to them and read them with their `HeaderInjector` and
+`HeaderExtractor`.
+
 ## Worker lifecycle
 
 `queue.start()` and `queue.spawn()` start the configured number of workers once.
@@ -208,7 +235,7 @@ match queue.push("send_email", &"user@example.com").await {
 `max_jobs` counts ready, delayed, running, and retrying jobs together. A retry
 keeps its reservation; workers release it when the job completes, enters the
 dead-letter queue, or is cancelled. `max_payload_bytes` counts each outstanding
-job's serialized JSON payload once. It also stops serialization when one payload
+job's serialized JSON payload and its headers once. It also stops serialization when one payload
 would exceed the entire budget. It is not a bound on total process memory:
 handler-owned copies, job metadata, and caller-held snapshots are excluded.
 
@@ -288,8 +315,8 @@ A job on which more than five leases ran out becomes a dead letter.
 
 | Method | What the store does |
 | --- | --- |
-| `push` | Stores the job. For a waiting duplicate, or while the time of a `dedup_for` lasts, returns `Pushed::Duplicate` with its id. |
-| `reserve` | Leases one job that may run, of the names that have a handler here. |
+| `push` | Stores the job with its headers. For a waiting duplicate, or while the time of a `dedup_for` lasts, returns `Pushed::Duplicate` with its id. |
+| `reserve` | Leases one job that may run, of the names that have a handler here, with its payload and headers. |
 | `extend` | Lets the lease run out later. |
 | `complete` | Removes the job. |
 | `retry` | Puts the job back for after the delay and counts the attempt. |

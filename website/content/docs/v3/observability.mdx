@@ -72,9 +72,10 @@ The pieces:
   [metrics of their own](/docs/v3/middleware/metrics#queues). See the
   [metrics middleware](/docs/v3/middleware/metrics) reference for details.
 - **Tracing** — `Traceparent` parses W3C Trace Context and stores a
-  `TraceContext` extension; `TraceContext::to_header()` renders the
-  `traceparent` value to forward on outbound calls. Its ids display as
-  lowercase hex.
+  `TraceContext` extension. `TraceContext::headers()` gives the headers for
+  outbound calls and for [the jobs of a queue](/docs/v3/queue#headers-and-traces),
+  whose handlers go on with `TraceContext::from_headers(..)`. Its ids display
+  as lowercase hex.
 - **Health** — `Healthcheck::new()` exposes `/live`, `/ready`,
   `/__drain` with configurable paths via
   `.live_path(..)`, `.ready_path(..)`, `.drain_path(..)`.

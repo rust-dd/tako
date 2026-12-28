@@ -2,6 +2,7 @@ use std::time::Instant;
 
 use bytes::Bytes;
 
+use super::JobHeaders;
 use super::QueueError;
 use super::backend::JobId;
 
@@ -13,6 +14,8 @@ pub struct Job {
   /// Zero for the first run.
   pub attempt: u32,
   pub id: JobId,
+  /// From [`PushOptions::headers`](super::PushOptions::headers), the same for every run.
+  pub headers: JobHeaders,
 }
 
 impl Job {
@@ -33,6 +36,7 @@ pub struct DeadJob {
   pub id: JobId,
   pub name: String,
   pub payload: Vec<u8>,
+  pub headers: JobHeaders,
   pub attempts: u32,
   pub error: String,
   /// When the job entered the dead letter queue.

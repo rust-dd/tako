@@ -40,9 +40,8 @@ impl Queue {
     name: impl Into<String>,
     payload: &(impl serde::Serialize + ?Sized),
   ) -> Result<JobId, EnqueueError> {
-    let payload = |limit| serialize(payload, limit);
-    let options = PushOptions::default();
-    self.enqueue(name.into(), payload, options).await
+    let (name, payload) = (name.into(), |limit| serialize(payload, limit));
+    self.enqueue(name, payload, PushOptions::default()).await
   }
 
   /// Like [`push`](Self::push), with a delay, a deduplication key or a wait for room.
@@ -78,13 +77,15 @@ impl Queue {
       let Some(dead) = dead_letters.iter().find(|dead| dead.id == id).cloned() else {
         return Ok(false);
       };
-      let permit = (inner.budget).reserve(dead.payload.len(), &inner.limits, false)?;
+      let bytes = dead.payload.len() + dead.headers.bytes();
+      let permit = (inner.budget).reserve(bytes, &inner.limits, false)?;
       dead_letters.remove(|dead| dead.id == id);
       pending.push_ready(PendingJob {
         _permit: Some(permit),
         id,
         name: dead.name.clone(),
         payload: dead.payload.clone().into(),
+        headers: dead.headers.clone(),
         attempt: 0,
         lost: 0,
         run_after: inner.observers.now(),
@@ -117,13 +118,13 @@ impl Queue {
   ) -> Enqueued<'_> {
     let inner = &*self.inner;
     let news = News::new(inner, &name);
-    if inner.shutdown.load(Ordering::SeqCst) {
-      let refused = Err(QueueError::Shutdown.into());
-      return Either::Left(ready(news.tell(inner, refused)));
-    }
     if inner.remote.is_none() && options.wait.is_none() {
       let pushed = inner.admit(name, payload, options, false);
       return Either::Left(ready(news.tell(inner, pushed)));
+    }
+    if inner.shutdown.load(Ordering::SeqCst) {
+      let refused = Err(QueueError::Shutdown.into());
+      return Either::Left(ready(news.tell(inner, refused)));
     }
     let limit = match inner.remote {
       Some(_) => None,
@@ -151,10 +152,21 @@ impl QueueInner {
     options: PushOptions,
     first: bool,
   ) -> Result<Pushed, EnqueueError> {
-    let delayed = options.delay.is_some();
-    let run_after = options.delay.map(after);
+    // In parts, so that the compiler sees which of them a plain push has.
+    let PushOptions {
+      dedup_key,
+      dedup_for,
+      delay,
+      wait: _,
+      headers,
+    } = options;
+    if self.shutdown.load(Ordering::SeqCst) {
+      return Err(QueueError::Shutdown.into());
+    }
+    let delayed = delay.is_some();
+    let run_after = delay.map(after);
     // Jobs of all names wait in one queue, and a key is that of its name's jobs.
-    let dedup_key = (options.dedup_key).map(|key| Arc::<str>::from(format!("{name}\0{key}")));
+    let dedup_key = dedup_key.map(|key| Arc::<str>::from(format!("{name}\0{key}")));
     if let Some(key) = &dedup_key {
       let pending = self.pending.lock();
       if self.shutdown.load(Ordering::SeqCst) {
@@ -172,9 +184,10 @@ impl QueueInner {
     if let Some(id) = dedup_key.as_ref().and_then(|key| pending.existing_id(key)) {
       return Ok(Pushed::Duplicate(id));
     }
-    let permit = (self.budget).reserve(payload.len(), &self.limits, first)?;
+    let bytes = payload.len() + headers.bytes();
+    let permit = (self.budget).reserve(bytes, &self.limits, first)?;
     let id = JobId::new(self.next_id.fetch_add(1, Ordering::SeqCst).into());
-    if let (Some(key), Some(time)) = (&dedup_key, options.dedup_for) {
+    if let (Some(key), Some(time)) = (&dedup_key, dedup_for) {
       pending.hold(key.clone(), id, time);
     }
     let job = PendingJob {
@@ -182,6 +195,7 @@ impl QueueInner {
       id,
       name,
       payload,
+      headers,
       attempt: 0,
       lost: 0,
       run_after: run_after.or_else(|| self.observers.now()),

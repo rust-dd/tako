@@ -136,6 +136,7 @@ async fn run(inner: &QueueInner, remote: &Remote, job: &ReservedJob, inflight: &
       name: job.queue.clone(),
       attempt,
       id,
+      headers: job.headers.clone(),
     },
   );
   let result = match select(pin!(work), pin!(remote.keep(&held))).await {

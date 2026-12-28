@@ -169,7 +169,7 @@ impl QueueInner {
   }
 
   pub(crate) fn dead_letter(&self, job: PendingJob, attempts: u32, error: String) -> Arc<DeadJob> {
-    let bytes = job.payload.len();
+    let bytes = job.bytes();
     let dead = Arc::new(job.into_dead(attempts, error));
     self.dead_letters.lock().push(Arc::clone(&dead), bytes);
     dead
