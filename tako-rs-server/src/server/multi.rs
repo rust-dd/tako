@@ -99,32 +99,34 @@ impl ServerBuilder<MultiThreaded<Tokio>> {
   /// An invalid configuration, a router setup failure, or a socket that could not bind.
   pub fn start(self, router: Router) -> Result<ServerHandle, ServerError> {
     let Self { mut mode, common } = self;
-    if mode.backlog <= 0 {
-      let error = io::Error::new(io::ErrorKind::InvalidInput, "backlog must be positive");
-      return Err(error.into());
-    }
     let listen = std::mem::take(&mut mode.listeners);
-    let threads = mode
-      .worker_threads
-      .unwrap_or_else(|| std::thread::available_parallelism().map_or(1, std::num::NonZero::get));
-    let super::Prepared {
-      ctx,
-      bound,
-      listeners,
-      notices,
-    } = super::prepare(
+    let mut runtime = tokio::runtime::Builder::new_multi_thread();
+    if let Some(threads) = mode.worker_threads {
+      runtime.worker_threads(threads);
+    }
+    let runtime = runtime.enable_all().thread_name("tako-worker").build()?;
+    let threads = runtime.metrics().num_workers();
+    let prepared = super::prepare(
       common,
       listen,
       1,
       quic_drivers(threads),
       mode.backlog,
       router,
-    )?;
-    let mut runtime = tokio::runtime::Builder::new_multi_thread();
-    if let Some(threads) = mode.worker_threads {
-      runtime.worker_threads(threads);
-    }
-    let runtime = runtime.enable_all().thread_name("tako-worker").build()?;
+    );
+    let super::Prepared {
+      ctx,
+      bound,
+      listeners,
+      notices,
+    } = match prepared {
+      Ok(prepared) => prepared,
+      Err(error) => {
+        // Its drop would panic in a caller that is async itself.
+        runtime.shutdown_background();
+        return Err(error);
+      }
+    };
     let supervisor = Supervisor::new(1, notices, ctx.config.drain_timeout);
     let runtime = WorkerRuntime::new(runtime, &supervisor);
     let config = Arc::clone(&ctx.config);

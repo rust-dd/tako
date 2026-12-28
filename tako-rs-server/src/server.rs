@@ -209,6 +209,10 @@ fn prepare<B: Runtime, M: ServeMode>(
   router: Router<M>,
 ) -> Result<Prepared<B, M>, ServerError> {
   common.config.validate()?;
+  if backlog <= 0 {
+    let error = std::io::Error::new(std::io::ErrorKind::InvalidInput, "backlog must be positive");
+    return Err(error.into());
+  }
   #[cfg(feature = "tako-tracing")]
   tako_rs_core::tracing::init_tracing();
   #[cfg(feature = "plugins")]

@@ -104,6 +104,7 @@ pub use tako_rs_server::socket_activation;
 /// The server builder: worker models, runtimes, listener protocols and addresses.
 pub mod server {
   pub use tako_rs_server::AcceptBackoff;
+  pub use tako_rs_server::Address;
   pub use tako_rs_server::Backend;
   #[cfg(feature = "http3")]
   pub use tako_rs_server::BidiStream;
@@ -122,6 +123,7 @@ pub mod server {
   pub use tako_rs_server::Http1;
   pub use tako_rs_server::IntoAddress;
   pub use tako_rs_server::Listen;
+  pub use tako_rs_server::Listener;
   pub use tako_rs_server::Mode;
   pub use tako_rs_server::MultiThreaded;
   #[cfg(feature = "proxy-protocol")]
