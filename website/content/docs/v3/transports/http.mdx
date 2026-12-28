@@ -92,6 +92,20 @@ fn main() -> Result<(), ServerError> {
 }
 ```
 
+## Handler panics
+
+A connection's handlers are polled inside its task. A handler that panics while
+its future is made or polled answers `500`, and the panic is logged once at
+error level. On HTTP/1.1 the request body is then treated as one the handler
+dropped unread: the connection stays open when the body was read or the rest is
+short enough to skip, and the `500` says `Connection: close` otherwise. The
+[3.0 migration guide](/docs/v3/reference/migration-3-0#request-bodies) gives the
+limits. On HTTP/2 the connection's other streams go on.
+
+A response body that panics is treated as one that fails. HTTP/1.1 closes the
+connection, so the client sees the body cut short, and HTTP/2 resets the stream
+with `INTERNAL_ERROR`. [HTTP/3](/docs/v3/transports/http3) does the same.
+
 ## Limits and shutdown
 
 `.config(ServerConfig { .. })` sets the limits every listener shares: the idle

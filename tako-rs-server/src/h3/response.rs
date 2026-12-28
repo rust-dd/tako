@@ -13,6 +13,7 @@ use http_body::Frame;
 use quinn_proto::StreamId;
 use quinn_proto::WriteError;
 use tako_rs_core::body::TakoBody;
+use tako_rs_core::server_support::guard;
 use tako_rs_core::server_support::http_date;
 use tako_rs_core::types::BoxError;
 use tako_rs_core::types::Response;
@@ -20,8 +21,6 @@ use tako_rs_proto::h3::Code;
 use tako_rs_proto::h3::conn::encode_head;
 use tako_rs_proto::h3::conn::encode_trailers;
 use tako_rs_proto::h3::frame;
-
-use crate::quic::guard;
 
 /// Body bytes copied behind their frame head into one chunk; larger ones go out as they are.
 const INLINE_BODY: usize = 4096;

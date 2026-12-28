@@ -1,20 +1,17 @@
 //! Runs a connection's handler, writes its output once per wake-up and closes the connection.
 
 use std::future::Future;
-use std::panic::AssertUnwindSafe;
 use std::pin::Pin;
 use std::task::Context;
 use std::task::Poll;
 use std::time::Duration;
-
-use futures_util::FutureExt;
-use futures_util::future::CatchUnwind;
 
 use super::CloseCode;
 use super::runtime::Sleep;
 use super::runtime::sleep;
 use super::socket::Core;
 use crate::router::Locality;
+use crate::server_support::guard;
 
 // A peer that stops reading cannot keep a closing connection's task alive longer than this.
 const CLOSE_TIMEOUT: Duration = Duration::from_secs(5);
@@ -29,7 +26,7 @@ enum Phase {
 
 pub(crate) struct Driver<L: Locality, F> {
   shared: L::Cell<Core>,
-  handler: Option<Pin<Box<CatchUnwind<AssertUnwindSafe<F>>>>>,
+  handler: Option<Pin<Box<F>>>,
   lifetime: Option<Sleep>,
   shutdown: Option<Pin<Box<dyn Future<Output = ()> + Send>>>,
   close_timer: Option<Sleep>,
@@ -40,7 +37,7 @@ impl<L: Locality, F: Future<Output = ()>> Driver<L, F> {
   pub(crate) fn new(shared: L::Cell<Core>, handler: F, max_lifetime: Option<Duration>) -> Self {
     Self {
       shared,
-      handler: Some(Box::pin(AssertUnwindSafe(handler).catch_unwind())),
+      handler: Some(Box::pin(handler)),
       lifetime: max_lifetime.map(sleep),
       shutdown: None,
       close_timer: None,
@@ -82,7 +79,7 @@ impl<L: Locality, F: Future<Output = ()>> Driver<L, F> {
       return Poll::Ready(());
     };
     L::lock(&self.shared).owner.enter();
-    let result = handler.as_mut().poll(cx);
+    let result = guard::poll("WebSocket handler", handler.as_mut(), cx);
     {
       let mut core = L::lock(&self.shared);
       core.owner.leave();

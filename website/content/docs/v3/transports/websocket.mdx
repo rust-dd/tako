@@ -74,7 +74,8 @@ from another task, for example after `split()`, `send()` writes at once.
 other combinators work. Through `Sink`, `poll_flush` always writes.
 
 When the handler returns and no `WebSocket` handle is left, tako closes the
-connection with code 1000. A handler that panics closes it with 1011.
+connection with code 1000. A handler that panics closes it with 1011, and the
+panic is logged once at error level.
 
 ## Server shutdown
 

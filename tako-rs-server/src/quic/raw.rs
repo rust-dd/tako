@@ -20,6 +20,7 @@ use quinn_proto::VarInt;
 pub use session::QuicError;
 pub use session::RawQuicSession;
 use session::Shared;
+use tako_rs_core::server_support::guard;
 
 use super::App;
 use super::Conn;
@@ -142,13 +143,13 @@ impl RawConn {
     match &app.handler {
       QuicHandler::Shared(handler) => {
         let handler = Arc::clone(handler);
-        let run = super::guard::run(WHAT, move || handler(session));
+        let run = guard::run(WHAT, move || handler(session));
         io.tasks.push(Box::pin(finished(run, shared)));
       }
       #[cfg(feature = "compio")]
       QuicHandler::Local(handler) => {
         let handler = Arc::clone(handler);
-        let run = super::guard::run(WHAT, move || handler(session));
+        let run = guard::run(WHAT, move || handler(session));
         if io
           .tasks
           .push_local(Box::pin(finished(run, shared)))

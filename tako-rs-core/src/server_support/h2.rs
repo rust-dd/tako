@@ -31,6 +31,8 @@ use tokio::io::AsyncWrite;
 
 use super::Graceful;
 use super::ShutdownSignal;
+use super::guard;
+use super::guard::internal_error;
 use super::request;
 use super::wire::Idle;
 use super::wire::Linger;
@@ -94,6 +96,9 @@ type StreamSet = HashSet<u32, BuildHasherDefault<IdHasher>>;
 /// Empty slots a connection keeps for its next streams.
 const SPARE_SLOTS: usize = 32;
 
+const HANDLER: &str = "HTTP/2 request handler";
+const BODY: &str = "HTTP/2 response body";
+
 /// Moves out of `events` each request body that came whole, in one DATA frame, in the same
 /// batch as its head; that frame is left empty.
 fn take_whole_bodies(events: &mut [Event], open: &mut StreamSet, whole: &mut StreamMap<Bytes>) {
@@ -127,12 +132,13 @@ fn take_whole_bodies(events: &mut [Event], open: &mut StreamSet, whole: &mut Str
 /// A handler still running after its first poll.
 struct Running<F>(Slot<F>);
 
-impl<F: Future> Future for Running<F> {
-  type Output = F::Output;
+impl<F: Future<Output = Response>> Future for Running<F> {
+  type Output = Response;
 
-  fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<F::Output> {
+  fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Response> {
     match self.0.as_mut().as_pin_mut() {
-      Some(future) => future.poll(cx),
+      Some(future) => guard::poll(HANDLER, future, cx)
+        .map(|answer| answer.unwrap_or_else(|guard::Panicked| internal_error())),
       None => Poll::Pending,
     }
   }
@@ -330,7 +336,12 @@ where
       return;
     };
     let mut slot = self.spare.pop().unwrap_or_else(|| Box::pin(None));
-    slot.set(Some((self.start)(req)));
+    let start = &mut self.start;
+    if guard::catch(HANDLER, || slot.set(Some(start(req)))).is_err() {
+      self.spare.push(slot);
+      self.respond(stream_id, internal_error());
+      return;
+    }
     if complete {
       self.first_poll(stream_id, slot, cx);
     } else {
@@ -353,12 +364,15 @@ where
     let Some(future) = slot.as_mut().as_pin_mut() else {
       return;
     };
-    if let Poll::Ready(response) = future.poll(cx) {
+    if let Poll::Ready(answer) = guard::poll(HANDLER, future, cx) {
       slot.set(None);
       if self.spare.len() < SPARE_SLOTS {
         self.spare.push(slot);
       }
-      self.respond(stream_id, response);
+      self.respond(
+        stream_id,
+        answer.unwrap_or_else(|guard::Panicked| internal_error()),
+      );
       return;
     }
     let (handle, registration) = AbortHandle::new_pair();
@@ -429,8 +443,8 @@ where
           Some(queued) if queued >= stream_buffer => return true,
           Some(_) => {}
         }
-        match Pin::new(&mut *body).poll_frame(cx) {
-          Poll::Ready(Some(Ok(frame))) => {
+        match guard::catch(BODY, || Pin::new(&mut *body).poll_frame(cx)) {
+          Ok(Poll::Ready(Some(Ok(frame)))) => {
             progress = true;
             match frame.into_data() {
               Ok(data) => {
@@ -447,15 +461,15 @@ where
               }
             }
           }
-          Poll::Ready(Some(Err(_))) => {
+          Ok(Poll::Ready(Some(Err(_)))) | Err(guard::Panicked) => {
             engine.reset(*id, Reason::INTERNAL_ERROR);
             return false;
           }
-          Poll::Ready(None) => {
+          Ok(Poll::Ready(None)) => {
             let _ = engine.send_data(*id, Bytes::new(), true);
             return false;
           }
-          Poll::Pending => return true,
+          Ok(Poll::Pending) => return true,
         }
       }
     });
@@ -478,8 +492,11 @@ where
     if !self.writer.is_idle() {
       return false;
     }
+    // A client that closed can neither finish a request body nor open a flow-control window,
+    // so its streams end with it, as they do in h2.
     self.closing
-      || ((self.read_closed || self.engine.is_going_away())
+      || self.read_closed
+      || (self.engine.is_going_away()
         && self.engine.active_streams() == 0
         && self.handlers.is_empty()
         && self.bodies.is_empty())

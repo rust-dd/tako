@@ -24,6 +24,8 @@ use tokio::sync::oneshot;
 use super::Graceful;
 use super::ShutdownSignal;
 use super::UpgradeRegistry;
+use super::guard;
+use super::guard::internal_error;
 use super::wire::Idle;
 use super::wire::Linger;
 use super::wire::POLL_BUDGET;
@@ -51,6 +53,9 @@ const PIPELINE_BUFFER: usize = 16 << 10;
 const PIPELINE_BATCH: usize = 64;
 /// A `content-length` body up to this size that is already buffered goes to the handler whole.
 const WHOLE_BODY: u64 = 64 << 10;
+
+const HANDLER: &str = "HTTP/1.1 request handler";
+const BODY: &str = "HTTP/1.1 response body";
 
 /// HTTP/1.1 settings of [`super::serve_connection`].
 #[derive(Clone)]
@@ -267,7 +272,10 @@ where
       upgrading: false,
       phase: Phase::Handler,
     });
-    self.handler.set(Some((self.start)(request)));
+    let handler = &mut self.handler;
+    let start = &mut self.start;
+    // A panic leaves the slot empty, which `drive` answers.
+    let _ = guard::catch(HANDLER, || handler.set(Some(start(request))));
   }
 
   /// Answers a head that cannot be served, then closes.
@@ -303,14 +311,16 @@ where
       .as_ref()
       .is_some_and(|exchange| matches!(exchange.phase, Phase::Handler))
     {
-      let Some(handler) = self.handler.as_mut().as_pin_mut() else {
-        return false;
+      let answer = match self.handler.as_mut().as_pin_mut() {
+        Some(handler) => match guard::poll(HANDLER, handler, cx) {
+          Poll::Ready(answer) => answer,
+          Poll::Pending => return false,
+        },
+        None => Err(guard::Panicked),
       };
-      let Poll::Ready(response) = handler.poll(cx) else {
-        return false;
-      };
+      // Dropped before `respond`, which must see a request body a panicked handler let go of.
       self.handler.set(None);
-      self.respond(response);
+      self.respond(answer.unwrap_or_else(|guard::Panicked| internal_error()));
       progress = true;
     }
     progress | self.poll_body(cx)
@@ -383,8 +393,8 @@ where
       if self.output.backlog() >= RESPONSE_BUFFER {
         return progress;
       }
-      match Pin::new(&mut *body).poll_frame(cx) {
-        Poll::Ready(Some(Ok(frame))) => {
+      match guard::catch(BODY, || Pin::new(&mut *body).poll_frame(cx)) {
+        Ok(Poll::Ready(Some(Ok(frame)))) => {
           progress = true;
           match frame.into_data() {
             Ok(data) => {
@@ -401,10 +411,10 @@ where
             }
           }
         }
-        Poll::Ready(None) => break self.output.end_body(*encoder, None),
+        Ok(Poll::Ready(None)) => break self.output.end_body(*encoder, None),
         // The client sees the body cut short, as the connection closes without its end.
-        Poll::Ready(Some(Err(_))) => break false,
-        Poll::Pending => return progress,
+        Ok(Poll::Ready(Some(Err(_)))) | Err(guard::Panicked) => break false,
+        Ok(Poll::Pending) => return progress,
       }
     };
     exchange.meta.keep_alive &= complete;

@@ -35,6 +35,7 @@ guides first, up to [2.6](/docs/v2/reference/migration-2-6), then the
 | Upgrades | `hyper::upgrade` | `tako::upgrade` |
 | Wrapping another body | `TakoBody::incoming` for hyper bodies | `TakoBody::new` |
 | Request body errors | `hyper::Error` | `tako::body::BodyAborted` |
+| HTTP/1.1 handler panic | connection closed without a response | `500` |
 | `h2_max_pending_accept_reset_streams` | `ServerConfig` field | removed |
 | `header_read_timeout` | HTTP/1 header deadline | idle deadline for HTTP/1.1 and HTTP/2 |
 | PROXY v2 CRC32C mismatch | logged; `crc32c_verified` is `Some(false)` | header rejected; `crc32c_verified` is a `bool` |
@@ -374,6 +375,12 @@ Graceful shutdown finishes the request in flight, then closes the connection.
 When a streamed response body fails, the connection closes and the client sees
 the body cut short.
 
+A handler that panics answers `500`, where 2.8 closed the connection without a
+response. Its request body is then treated as one the handler dropped unread,
+as described under [Request bodies](#request-bodies). A response body that
+panics closes the connection, as one that fails does. Each panic is logged once
+at error level.
+
 HTTP/1.1 and HTTP/2 connections close with FIN instead of RST. After the last
 response or GOAWAY, the server shuts down its write side and drops further input
 until the client closes, stays quiet for 200 ms, or 2 s pass, so a client does
@@ -401,6 +408,10 @@ These floods close the connection with `GOAWAY(ENHANCE_YOUR_CALM)`:
 - more than 100 empty DATA frames that do not end their stream;
 - more than 1,000 PING and SETTINGS frames received before tako writes their
   acknowledgements.
+
+A handler that panics answers `500` on its stream, and a response body that
+panics resets its stream with `INTERNAL_ERROR`. The connection's other streams
+go on, and the panic is logged once at error level.
 
 Idle connections and keep-alive PINGs follow `header_read_timeout` and
 `h2_keep_alive_interval`, described under [ServerConfig](#serverconfig).
@@ -546,6 +557,8 @@ it changes as follows:
 or Compio. To answer with a router, pass
 `move |req| respond(Arc::clone(&router), req, &info)`, with `router` from
 `connection_router`, which gives the connection its own reference count.
+A `start` that panics, or a future it returns that panics, gets the same `500`
+as on tako's listeners.
 `Graceful`, `ShutdownSignal`, `Leased`, `UpgradeRegistry`, `UpgradeSupervisor`,
 and `dispatch_with_info` remain.
 

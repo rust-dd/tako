@@ -13,6 +13,7 @@ use futures_util::future::Abortable;
 use quinn_proto::Dir;
 use quinn_proto::StreamId;
 use tako_rs_core::router::Mode;
+use tako_rs_core::server_support::guard;
 use tako_rs_proto::h3::Code;
 use tako_rs_proto::h3::conn::encode_webtransport_stream;
 
@@ -21,7 +22,6 @@ use super::conn::Ctx;
 use super::conn::Stream;
 use super::request::Exchange;
 use super::varint;
-use crate::quic::guard;
 use crate::webtransport::WebTransportClose;
 use crate::webtransport::WebTransportSession;
 use crate::webtransport::session;
