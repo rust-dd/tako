@@ -39,7 +39,8 @@ impl super::sealed::Sealed for Tokio {
   type UdpSocket = tokio::net::UdpSocket;
 
   const NAME: &'static str = "Tokio";
-  const SHARES_SOCKETS: bool = true;
+  #[cfg(feature = "udp")]
+  const SHARES_UDP: bool = true;
 
   #[cfg(all(target_os = "linux", feature = "vsock"))]
   const VSOCK: bool = true;
@@ -129,19 +130,19 @@ pub(crate) async fn serve_socket<M: ServeMode, L: Locality>(
   #[cfg(unix)]
   use crate::serve::on_tokio::UnixSocket;
   use crate::serve::on_tokio::accept_loop;
+  use crate::server::balance::on_tokio::Balanced;
 
   let config = &ctx.config;
   let http = |protocol| Arc::new(HttpServing::new(ctx.service(protocol), config, L::LOCAL));
   match (serve, socket) {
     (Serve::Http(protocol), Socket::Tcp(listener)) => {
-      let listener = tokio::net::TcpListener::from_std(for_http(listener))?;
-      match balance {
-        Some(balance) => {
-          let listener = crate::server::balance::on_tokio::Balanced::new(listener, balance)?;
-          accept_loop::<L, _, _>(listener, http(protocol), config, stop).await
-        }
-        None => accept_loop::<L, _, _>(listener, http(protocol), config, stop).await,
+      let listener = for_http(listener);
+      if let Some(balance) = balance {
+        let listener = Balanced::new(listener, balance)?;
+        return accept_loop::<L, _, _>(listener, http(protocol), config, stop).await;
       }
+      let listener = tokio::net::TcpListener::from_std(listener)?;
+      accept_loop::<L, _, _>(listener, http(protocol), config, stop).await
     }
     #[cfg(unix)]
     (
@@ -173,7 +174,12 @@ pub(crate) async fn serve_socket<M: ServeMode, L: Locality>(
       crate::quic::serve::<_, _, L>(socket, seat, connections, app, config, stop).await
     }
     (Serve::Tcp(handler), Socket::Tcp(listener)) => {
-      let listener = tokio::net::TcpListener::from_std(without_nagle(listener))?;
+      let listener = without_nagle(listener);
+      if let Some(balance) = balance {
+        let listener = Balanced::new(listener, balance)?;
+        return accept_loop::<L, _, _>(listener, RawTcp(handler), config, stop).await;
+      }
+      let listener = tokio::net::TcpListener::from_std(listener)?;
       accept_loop::<L, _, _>(listener, RawTcp(handler), config, stop).await
     }
     #[cfg(unix)]

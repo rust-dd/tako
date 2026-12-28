@@ -134,8 +134,8 @@ wakeups and work stealing, and it is what the fastest results on the
 - Workers hand a new connection to the least busy worker when their own is
   ahead (`balance_connections`, on by default, on both runtimes). That evens out
   `SO_REUSEPORT` on kernels such as macOS's that send every connection to one
-  socket. With Compio on Windows only one worker can accept, so it always hands
-  connections to the others there.
+  socket. In Windows the first worker accepts for all, on both runtimes, so it
+  always hands connections to the others there.
 - `.pin_to_core(true)` pins worker N to the Nth CPU the process may use. It is
   off by default.
 - Every worker serves the same router. A worker failure stops the others, and

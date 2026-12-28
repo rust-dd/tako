@@ -15,8 +15,6 @@ use super::LiveConnection;
 use super::Movable;
 use super::WorkerBalance;
 use crate::serve::Peer;
-use crate::server::backend::Compio;
-use crate::server::backend::sealed::Sealed;
 
 impl Movable for TcpStream {
   fn detach(self) -> io::Result<std::net::TcpStream> {
@@ -77,10 +75,12 @@ pub(crate) struct Balanced {
 impl Balanced {
   pub(crate) fn new(listener: std::net::TcpListener, balance: WorkerBalance) -> io::Result<Self> {
     let label = listener.local_addr()?.to_string();
-    let accepts = Compio::SHARES_SOCKETS || balance.worker == 0;
-    let listener = accepts.then(|| TcpListener::from_std(listener));
+    let listener = balance
+      .accepts()
+      .then(|| TcpListener::from_std(listener))
+      .transpose()?;
     Ok(Self {
-      listener: listener.transpose()?.map(Rc::new),
+      listener: listener.map(Rc::new),
       accepting: None,
       balance,
       label,

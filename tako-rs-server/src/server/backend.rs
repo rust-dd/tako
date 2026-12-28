@@ -49,8 +49,9 @@ pub(crate) mod sealed {
 
     const NAME: &'static str;
 
-    /// Whether several workers can use one socket; if not, the first one accepts for all of them.
-    const SHARES_SOCKETS: bool;
+    /// Whether several workers can read one UDP socket; if not, the first one reads for all.
+    #[cfg(feature = "udp")]
+    const SHARES_UDP: bool;
 
     /// Whether it has vsock sockets, which compio lacks.
     #[cfg(all(target_os = "linux", feature = "vsock"))]
