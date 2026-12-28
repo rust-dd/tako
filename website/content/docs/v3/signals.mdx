@@ -153,6 +153,23 @@ answer, so its request goes on, and is abandoned when
 request that starts. Every start has one end, so the difference is the number of
 requests in progress.
 
+`Router::observe` reports a request when its answer is ready. `done.body` is the
+size of the response body, or `None` when the body is a stream that is still to be
+sent. `Router::observe_streams` reports those when they end:
+
+```rust
+router.observe_streams(|stream| {
+  let route = stream.route.unwrap_or("unmatched");
+  tracing::debug!(route, bytes = stream.end.bytes, outcome = ?stream.end.outcome);
+});
+```
+
+The outcome is `Complete`, `Failed` when the stream returned an error or panicked,
+or `Dropped` when the client left before the end. A complete stream was handed to
+the connection as a whole; its last bytes may still be on their way.
+[`TakoBody::on_end`](/docs/v3/streams#when-a-body-ends) reports the same for a
+single body.
+
 Observers of a nested router see every request of the router it is nested in,
 as its signal handlers do. The [metrics plugin](/docs/v3/middleware/metrics) is
 built on this.

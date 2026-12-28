@@ -52,6 +52,8 @@ pub(crate) use chain::Chain;
 pub use definition::Router;
 pub(crate) use dispatch::drop_forbidden;
 pub(crate) use dispatch::empty_status_response;
+#[doc(hidden)]
+pub use dispatch::is_bodiless;
 pub(crate) use fast_path::Dispatch;
 pub(crate) use guarded::Guard;
 pub(crate) use guarded::Guarded;
@@ -69,4 +71,5 @@ pub(crate) use mode::Responding;
 pub use mode::Shared;
 pub use mounting::TAKO_ROUTES;
 pub use observe::Completed;
+pub use observe::EndedStream;
 pub use observe::Outcome;

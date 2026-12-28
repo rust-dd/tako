@@ -352,7 +352,7 @@ where
     let Some(exchange) = &mut self.exchange else {
       return;
     };
-    let (parts, mut body) = response.into_parts();
+    let (parts, body) = response.into_parts();
     if parts.status == StatusCode::SWITCHING_PROTOCOLS
       && exchange
         .upgrade
@@ -391,7 +391,7 @@ where
       if encoder == BodyEncoder::Close {
         self.close = Close::CutsBody;
       }
-      let direct = self.calls.send_file.is_some() && file::is_sendable(&mut body, encoder);
+      let direct = self.calls.send_file.is_some() && file::is_sendable(&body, encoder);
       exchange.phase = if direct {
         Phase::File(body, encoder)
       } else {

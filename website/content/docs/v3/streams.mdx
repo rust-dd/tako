@@ -126,6 +126,30 @@ rewritten in place can carry parts of both versions.
 
 <RustExample path="examples/file-stream/src/main.rs" />
 
+## When a body ends
+
+A handler is done before its streamed response is sent. `TakoBody::on_end` calls a
+function when a body ends, with the bytes taken from it and how it ended:
+
+```rust
+use tako::body::{BodyOutcome, TakoBody};
+use tako::types::Response;
+
+fn export(rows: impl Stream<Item = Result<Bytes, io::Error>> + Send + 'static) -> Response {
+  Response::new(TakoBody::from_stream(rows).on_end(|end| match end.outcome {
+    BodyOutcome::Complete => tracing::info!(end.bytes, "export sent"),
+    BodyOutcome::Failed => tracing::error!(end.bytes, "the source failed"),
+    BodyOutcome::Dropped => tracing::info!(end.bytes, "the client left"),
+  }))
+}
+```
+
+The function runs once, on the request's worker, and must not block. A complete body
+was handed to the connection as a whole; its last bytes may still be on their way.
+The answer to a `HEAD` request drops its body unsent. A file keeps being sent by the
+kernel where the platform supports it. The [metrics](/docs/v3/middleware/metrics)
+and the [access log](/docs/v3/observability) report ends without code of your own.
+
 ## WebTransport
 
 W3C WebTransport sessions run on the HTTP/3 server behind the `webtransport`

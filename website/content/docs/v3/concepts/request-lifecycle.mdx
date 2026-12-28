@@ -88,6 +88,18 @@ async fn auth(req: Request, next: Next) -> Response {
 }
 ```
 
+What a middleware puts into the request's extensions lives as long as the request.
+A handler that does not take the whole `Request` runs after the request is gone, so
+a value that has to live until the handler is done, such as a permit or a timer
+that acts when it is dropped, stays in the middleware itself:
+
+```rust
+async fn limited(req: Request, next: Next) -> Response {
+  let _permit = PERMITS.acquire().await;
+  next.run(req).await
+}
+```
+
 Global middleware (added on the router) runs on every request; per-route
 middleware is attached by chaining `.middleware(mw)` on the `Arc<Route>` that
 `Router::route` returns. A middleware can short-circuit by returning a

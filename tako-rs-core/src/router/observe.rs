@@ -13,7 +13,11 @@ use http::StatusCode;
 
 use super::Mode;
 use super::Router;
+use super::dispatch::is_bodiless;
+use crate::body::BodyEnd;
+use crate::body::TakoBody;
 use crate::server_support::guard;
+use crate::types::Response;
 
 /// How a request ended for its router.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -47,15 +51,33 @@ pub struct Completed<'a> {
   pub outcome: Outcome,
   /// The time since the request was routed; its response body may still be on the way.
   pub elapsed: Duration,
+  /// The size of the response body, or `None` for a stream, which [`Router::observe_streams`]
+  /// reports once it has ended.
+  pub body: Option<u64>,
+}
+
+/// A streamed response body that has ended, as [`Router::observe_streams`] reports it.
+#[derive(Clone, Copy, Debug)]
+#[non_exhaustive]
+pub struct EndedStream<'a> {
+  pub method: &'a Method,
+  /// The path the matched route was registered with; `None` when no route matched.
+  pub route: Option<&'a str>,
+  pub status: StatusCode,
+  pub end: BodyEnd,
+  /// The time since the request was routed.
+  pub elapsed: Duration,
 }
 
 type Observer = Arc<dyn Fn(&Completed<'_>) + Send + Sync>;
 type StartObserver = Arc<dyn Fn(&Method, Option<&str>) + Send + Sync>;
+type StreamObserver = Arc<dyn Fn(&EndedStream<'_>) + Send + Sync>;
 
 #[derive(Default)]
 pub(crate) struct Observers {
   starts: ArcSwap<Vec<StartObserver>>,
   ends: ArcSwap<Vec<Observer>>,
+  streams: ArcSwap<Vec<StreamObserver>>,
   any: AtomicBool,
 }
 
@@ -83,6 +105,9 @@ impl Observers {
     }
     for observer in child.ends.load().iter() {
       self.add(&self.ends, observer);
+    }
+    for observer in child.streams.load().iter() {
+      self.add(&self.streams, observer);
     }
   }
 }
@@ -118,6 +143,29 @@ impl<M: Mode> Router<M> {
   {
     let observers = &self.observers;
     observers.add(&observers.starts, &(Arc::new(observer) as StartObserver));
+    self
+  }
+
+  /// Calls `observer` once with each response body that was a stream, when it has ended: sent,
+  /// failed, or cut because its client left. Of other bodies, [`observe`](Self::observe) has the
+  /// size. It runs on the request's worker and must not block.
+  ///
+  /// # Examples
+  ///
+  /// ```rust
+  /// use tako::router::Router;
+  ///
+  /// let router = Router::new();
+  /// router.observe_streams(|stream| {
+  ///     println!("{:?} {:?} {:?}", stream.route, stream.end, stream.elapsed);
+  /// });
+  /// ```
+  pub fn observe_streams<F>(&self, observer: F) -> &Self
+  where
+    F: Fn(&EndedStream<'_>) + Send + Sync + 'static,
+  {
+    let observers = &self.observers;
+    observers.add(&observers.streams, &(Arc::new(observer) as StreamObserver));
     self
   }
 
@@ -157,9 +205,40 @@ pub(super) struct Observed<'a> {
 }
 
 impl Observed<'_> {
-  pub(super) fn answered(self, status: StatusCode) {
+  /// Reports the answer, whose body, if it is a stream, will report its end.
+  pub(super) fn answered(self, response: &mut Response) {
     // Not dropped, so that an observer that panics here does not get a second report.
-    ManuallyDrop::new(self).report(Outcome::Answered(status));
+    let this = ManuallyDrop::new(self);
+    let status = response.status();
+    let size = if is_bodiless(this.method, status) {
+      Some(0)
+    } else {
+      response.body().buffered_len()
+    };
+    this.report(Outcome::Answered(status), size);
+    if size.is_none() {
+      this.watch(response.body_mut(), status);
+    }
+  }
+
+  #[cold]
+  fn watch(&self, body: &mut TakoBody, status: StatusCode) {
+    let streams = self.observers.streams.load_full();
+    if streams.is_empty() {
+      return;
+    }
+    let (method, started) = (self.method.clone(), self.started);
+    let route = self.route.map(Box::<str>::from);
+    *body = std::mem::take(body).on_end(move |end| {
+      let ended = EndedStream {
+        method: &method,
+        route: route.as_deref(),
+        status,
+        end,
+        elapsed: started.elapsed(),
+      };
+      streams.iter().for_each(|observer| observer(&ended));
+    });
   }
 
   /// Leaves the report to a later [`Router::resume_observed`].
@@ -167,12 +246,13 @@ impl Observed<'_> {
     ManuallyDrop::new(self).started
   }
 
-  fn report(&self, outcome: Outcome) {
+  fn report(&self, outcome: Outcome, body: Option<u64>) {
     let completed = Completed {
       method: self.method,
       route: self.route,
       outcome,
       elapsed: self.started.elapsed(),
+      body,
     };
     for observer in self.observers.ends.load().iter() {
       observer(&completed);
@@ -188,6 +268,6 @@ impl Drop for Observed<'_> {
       Outcome::Abandoned
     };
     // A second panic while the first one unwinds would end the process.
-    let _ = guard::catch("a request observer", || self.report(outcome));
+    let _ = guard::catch("a request observer", || self.report(outcome, Some(0)));
   }
 }

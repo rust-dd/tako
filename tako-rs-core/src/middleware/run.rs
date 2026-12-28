@@ -90,7 +90,10 @@ impl<M: Mode> Future for Run<M> {
   #[inline(never)]
   fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Response> {
     let mut this = self.project();
-    let mut response = ready!(this.pending.as_mut().poll(cx));
+    let unwinding = Unwinding(this.entered);
+    let polled = this.pending.as_mut().poll(cx);
+    std::mem::forget(unwinding);
+    let mut response = ready!(polled);
     while let Some((hook, carry)) = this.entered.pop() {
       // SAFETY: the carry was made by this hook's `before`, and is taken once.
       match unsafe { hook.after(carry, response) } {
@@ -103,6 +106,15 @@ impl<M: Mode> Future for Run<M> {
       }
     }
     Poll::Ready(response)
+  }
+}
+
+/// Ends the hooks while a panic passes them, so that they can tell it from a dropped request.
+struct Unwinding<'a, M: Mode>(&'a mut Entered<M>);
+
+impl<M: Mode> Drop for Unwinding<'_, M> {
+  fn drop(&mut self) {
+    self.0.discard();
   }
 }
 

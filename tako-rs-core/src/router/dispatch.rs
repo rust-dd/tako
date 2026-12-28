@@ -30,6 +30,13 @@ pub(crate) fn empty_status_response(status: StatusCode) -> Response {
   crate::responder::FrameworkGenerated::mark(resp)
 }
 
+/// Whether HTTP lets no body follow a response with `status` to `method`.
+pub fn is_bodiless(method: &Method, status: StatusCode) -> bool {
+  *method == Method::HEAD
+    || status.is_informational()
+    || matches!(status, StatusCode::NO_CONTENT | StatusCode::NOT_MODIFIED)
+}
+
 /// Drops the body that no response to a HEAD and no 204 or 304 may have, and the length of a 204.
 /// A HEAD gets the length that the body had, if it is known.
 #[inline]
@@ -202,7 +209,7 @@ impl<M: Mode> Router<M> {
       response
     };
     let outcome = super::timeout::run_with_timeout(lifecycle, effective_timeout).await;
-    let response = if let Ok(response) = outcome {
+    let mut response = if let Ok(response) = outcome {
       response
     } else {
       let response = timeout_router.handle_timeout(fallback_request).await;
@@ -210,7 +217,7 @@ impl<M: Mode> Router<M> {
     };
     // Completion signal hooks can still time out, so only here is the client's answer known.
     if let Some(observed) = observed {
-      observed.answered(response.status());
+      observed.answered(&mut response);
     }
     response
   }

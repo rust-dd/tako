@@ -134,9 +134,9 @@ impl<M: Mode, R: Held<M>> Future for Guarded<M, R> {
       this.guard.started = observed.map(Observed::pause);
       return Poll::Pending;
     };
-    let response = router.maybe_apply_error_handler(response);
+    let mut response = router.maybe_apply_error_handler(response);
     if let Some(observed) = observed {
-      observed.answered(response.status());
+      observed.answered(&mut response);
     }
     Poll::Ready(response)
   }

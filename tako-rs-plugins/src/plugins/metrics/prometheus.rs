@@ -24,6 +24,7 @@ pub mod prometheus_backend {
   use prometheus::core::Collector;
   use tako_rs_core::Method;
   use tako_rs_core::router::Completed;
+  use tako_rs_core::router::EndedStream;
   use tako_rs_core::signals::Signal;
 
   use super::super::recorder::transport_label;
@@ -113,6 +114,10 @@ pub mod prometheus_backend {
 
     fn on_request_completed(&self, request: &Completed<'_>) {
       self.requests.record(request);
+    }
+
+    fn on_stream_ended(&self, stream: &EndedStream<'_>) {
+      self.requests.record_stream(stream);
     }
 
     fn on_connection_opened(&self, signal: &Signal) {

@@ -50,6 +50,7 @@ pub use crate::recycle::annotate;
 pub use crate::recycle::recycle_headers;
 use crate::router::Mode;
 use crate::router::Router;
+pub use crate::router::is_bodiless;
 
 /// What a connection speaks, with its settings.
 #[derive(Clone)]
