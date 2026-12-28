@@ -33,20 +33,14 @@ impl Connection {
     if end_stream {
       stream.send_open = false;
     }
-    let buf = &mut self.header_buf;
-    self.encoder.begin(buf);
-    self.encoder.status(status, buf);
-    for (name, value, sensitive) in fields {
-      self.encoder.field(name, value, sensitive, buf);
-    }
-    frame::headers(
-      self.output.buf(),
-      stream_id,
-      buf,
-      end_stream,
-      self.remote.max_frame_size,
-    );
-    buf.clear();
+    let max_frame = self.remote.max_frame_size;
+    frame::headers(self.output.buf(), stream_id, end_stream, max_frame, |buf| {
+      self.encoder.begin(buf);
+      self.encoder.status(status, buf);
+      for (name, value, sensitive) in fields {
+        self.encoder.field(name, value, sensitive, buf);
+      }
+    });
     self.finish_if_done(stream_id);
     Ok(())
   }
@@ -162,19 +156,13 @@ impl Connection {
     stream_id: u32,
     fields: impl IntoIterator<Item = (&'a [u8], &'a [u8], bool)>,
   ) {
-    let buf = &mut self.header_buf;
-    self.encoder.begin(buf);
-    for (name, value, sensitive) in fields {
-      self.encoder.field(name, value, sensitive, buf);
-    }
-    frame::headers(
-      self.output.buf(),
-      stream_id,
-      buf,
-      true,
-      self.remote.max_frame_size,
-    );
-    buf.clear();
+    let max_frame = self.remote.max_frame_size;
+    frame::headers(self.output.buf(), stream_id, true, max_frame, |buf| {
+      self.encoder.begin(buf);
+      for (name, value, sensitive) in fields {
+        self.encoder.field(name, value, sensitive, buf);
+      }
+    });
   }
 
   /// DATA bytes of a response still waiting for flow control.
@@ -315,6 +303,7 @@ impl Connection {
       && !stream.send_open
       && stream.pending.is_empty()
     {
+      // Any earlier, and the client would lose the response (RFC 9113, section 8.1).
       self.remove_stream(id);
       self.send_reset(id, Reason::NO_ERROR);
     }
@@ -322,11 +311,11 @@ impl Connection {
 
   /// Answers a request that will not reach the application, then stops its upload.
   pub(super) fn reject(&mut self, id: u32, status: u16, end_stream: bool) {
-    let buf = &mut self.header_buf;
-    self.encoder.begin(buf);
-    self.encoder.status(status, buf);
-    frame::headers(self.output.buf(), id, buf, true, self.remote.max_frame_size);
-    buf.clear();
+    let max_frame = self.remote.max_frame_size;
+    frame::headers(self.output.buf(), id, true, max_frame, |buf| {
+      self.encoder.begin(buf);
+      self.encoder.status(status, buf);
+    });
     if end_stream {
       self.recent_resets.insert(id);
     } else {

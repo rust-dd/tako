@@ -1,17 +1,14 @@
-use bytes::BufMut;
 use bytes::Bytes;
-use bytes::BytesMut;
 
 use super::static_table;
 use super::table::Table;
 use super::table::entry_size;
 
 /// Fields whose values rarely repeat, so indexing them would only churn the table.
-const NOT_INDEXED: [&[u8]; 7] = [
+const NOT_INDEXED: [&[u8]; 6] = [
   b"age",
   b"content-length",
   b"content-range",
-  b"date",
   b"etag",
   b"last-modified",
   b"set-cookie",
@@ -22,6 +19,11 @@ const NOT_INDEXED: [&[u8]; 7] = [
 #[derive(Debug)]
 pub struct Encoder {
   table: Table,
+  /// The table order of a field sent before, by a hash of its lengths. Without it each field
+  /// would be searched for behind the `date` of every past second.
+  hints: [u64; 16],
+  /// A `date` is indexed when it is sent again, as most connections see each second once.
+  last_date: [u8; 29],
   cap: usize,
   pending: Option<(usize, usize)>,
 }
@@ -33,6 +35,8 @@ impl Encoder {
     let size = cap.min(4096);
     Self {
       table: Table::new(size),
+      hints: [0; 16],
+      last_date: [0; 29],
       cap,
       pending: (size < 4096).then_some((size, size)),
     }
@@ -52,7 +56,7 @@ impl Encoder {
   }
 
   /// Starts a field block, signalling any table size change first (RFC 7541, section 4.2).
-  pub fn begin(&mut self, out: &mut BytesMut) {
+  pub fn begin(&mut self, out: &mut Vec<u8>) {
     if let Some((smallest, last)) = self.pending.take() {
       if smallest < last {
         integer(out, smallest, 5, 0x20);
@@ -61,7 +65,7 @@ impl Encoder {
     }
   }
 
-  pub fn status(&mut self, code: u16, out: &mut BytesMut) {
+  pub fn status(&mut self, code: u16, out: &mut Vec<u8>) {
     let index = match code {
       200 => 8,
       204 => 9,
@@ -85,7 +89,7 @@ impl Encoder {
   }
 
   /// Encodes one field; `name` must already be lowercase.
-  pub fn field(&mut self, name: &[u8], value: &[u8], sensitive: bool, out: &mut BytesMut) {
+  pub fn field(&mut self, name: &[u8], value: &[u8], sensitive: bool, out: &mut Vec<u8>) {
     let known = static_table::find(name, value);
     if sensitive {
       literal(out, 0x10, 4, known.map(|(index, _)| index), name, value);
@@ -95,44 +99,73 @@ impl Encoder {
       integer(out, index, 7, 0x80);
       return;
     }
-    if let Some(position) = self.table.position(name, value) {
-      integer(out, 62 + position, 7, 0x80);
-      return;
-    }
     let name_index = known.map(|(index, _)| index);
-    if NOT_INDEXED.contains(&name) || entry_size(name, value) * 4 > self.table.max_size() {
+    if !self.is_indexed(name, value) {
       literal(out, 0x00, 4, name_index, name, value);
       return;
     }
+    let hint = (name.len() * 7 + value.len()) % self.hints.len();
+    if let Some(index) = self.position(name, value, hint) {
+      integer(out, 62 + index, 7, 0x80);
+      return;
+    }
     literal(out, 0x40, 6, name_index, name, value);
-    self
-      .table
-      .insert(Bytes::copy_from_slice(name), Bytes::copy_from_slice(value));
+    let name = name_index.map_or_else(
+      || Bytes::copy_from_slice(name),
+      |index| Bytes::from_static(static_table::STATIC[index - 1].0),
+    );
+    self.table.insert(name, Bytes::copy_from_slice(value));
+    self.hints[hint] = self.table.order(0);
+  }
+
+  /// Whether the field belongs in the table.
+  fn is_indexed(&mut self, name: &[u8], value: &[u8]) -> bool {
+    if name == b"date" && self.last_date != value {
+      if let Ok(date) = value.try_into() {
+        self.last_date = date;
+      }
+      return false;
+    }
+    !NOT_INDEXED.contains(&name) && entry_size(name, value) * 4 <= self.table.max_size()
+  }
+
+  fn position(&mut self, name: &[u8], value: &[u8], hint: usize) -> Option<usize> {
+    let hinted = self.table.index_of(self.hints[hint]);
+    if let Some(index) = hinted
+      && let Some((n, v)) = self.table.get(index)
+      && n == name
+      && v == value
+    {
+      return hinted;
+    }
+    let index = self.table.position(name, value)?;
+    self.hints[hint] = self.table.order(index);
+    Some(index)
   }
 }
 
-fn integer(out: &mut BytesMut, value: usize, prefix: u8, flags: u8) {
+fn integer(out: &mut Vec<u8>, value: usize, prefix: u8, flags: u8) {
   let max = (1usize << prefix) - 1;
   if value < max {
-    out.put_u8(flags | value as u8);
+    out.push(flags | value as u8);
     return;
   }
-  out.put_u8(flags | max as u8);
+  out.push(flags | max as u8);
   let mut rest = value - max;
   while rest >= 0x80 {
-    out.put_u8((rest & 0x7f) as u8 | 0x80);
+    out.push((rest & 0x7f) as u8 | 0x80);
     rest >>= 7;
   }
-  out.put_u8(rest as u8);
+  out.push(rest as u8);
 }
 
-fn string(out: &mut BytesMut, raw: &[u8]) {
+fn string(out: &mut Vec<u8>, raw: &[u8]) {
   integer(out, raw.len(), 7, 0x00);
-  out.put_slice(raw);
+  out.extend_from_slice(raw);
 }
 
 fn literal(
-  out: &mut BytesMut,
+  out: &mut Vec<u8>,
   flags: u8,
   prefix: u8,
   name_index: Option<usize>,

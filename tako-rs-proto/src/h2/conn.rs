@@ -15,11 +15,13 @@ use crate::fields::Field;
 use crate::fields::RequestHead;
 
 mod output;
+mod pool;
 mod recv;
 mod send;
 mod stream;
 
 pub use output::Output;
+pub use pool::recycle_fields;
 pub use send::StreamGone;
 pub use stream::IdHasher;
 use stream::RecentResets;
@@ -134,9 +136,6 @@ pub struct Connection {
   calm: Calm,
   /// Highest stream ID still served after our GOAWAY.
   going_away: Option<u32>,
-  header_buf: BytesMut,
-  /// Emptied field lists handed back by [`Connection::recycle_fields`].
-  spare_fields: Vec<Vec<Field>>,
   /// Payload of our PING still waiting for its ACK.
   ping: Option<[u8; 8]>,
 }
@@ -169,8 +168,6 @@ impl Connection {
       block: None,
       calm: Calm::default(),
       going_away: None,
-      header_buf: BytesMut::new(),
-      spare_fields: Vec::new(),
       ping: None,
     };
     let local = Settings {
@@ -193,33 +190,20 @@ impl Connection {
   }
 
   /// The buffer the adapter reads socket bytes into before calling [`Self::process`].
-  /// Takes back a request's field list once its fields are moved out, so the next request
-  /// head is decoded without allocating one. One batch opens at most the concurrent stream
-  /// limit of streams, so that many lists are kept.
-  pub fn recycle_fields(&mut self, mut fields: Vec<Field>) {
-    fields.clear();
-    if self.spare_fields.len() < self.config.max_concurrent_streams as usize
-      && fields.capacity() <= 64
-    {
-      self.spare_fields.push(fields);
-    }
-  }
-
-  pub(crate) fn field_list(&mut self) -> Vec<Field> {
-    self
-      .spare_fields
-      .pop()
-      .unwrap_or_else(|| Vec::with_capacity(8))
-  }
-
   pub fn input(&mut self) -> &mut BytesMut {
     &mut self.input
   }
 
-  /// Bytes to write to the socket; taking them also resets the control-frame flood counter.
+  /// Bytes to write to the socket; borrowing them also resets the control-frame flood counter.
   pub fn output(&mut self) -> &mut Output {
     self.calm.control = 0;
     &mut self.output
+  }
+
+  /// Bytes the socket has not taken yet.
+  #[must_use]
+  pub fn backlog(&self) -> usize {
+    self.output.len()
   }
 
   /// Streams opened by the peer that have not finished yet.
@@ -233,22 +217,26 @@ impl Connection {
     self.streams.shrink_to_fit();
   }
 
-  /// Frees the buffers, tables and streams of a connection that is over and whose output was
-  /// taken; it decodes and sends nothing more.
+  /// Lends the stream table of a connection without streams to others on this thread.
+  pub fn rest(&mut self) {
+    if self.streams.is_empty() {
+      pool::give_back_streams(&mut self.streams);
+    }
+  }
+
+  /// Frees the input, tables and streams of a connection that is over and whose output was
+  /// written; it decodes and sends nothing more.
   pub fn shed(&mut self) {
     if !matches!(self.phase, Phase::Closed(_)) {
       self.phase = Phase::Closed(Reason::NO_ERROR);
     }
     self.input = BytesMut::new();
-    self.output = Output::default();
     self.decoder = Decoder::new(0, 0);
     self.encoder = Encoder::new(0);
     self.streams = Streams::default();
     self.ready = VecDeque::new();
     self.held = 0;
     self.block = None;
-    self.header_buf = BytesMut::new();
-    self.spare_fields = Vec::new();
   }
 
   /// Decodes everything buffered in [`Self::input`] and appends what happened to `events`.
@@ -313,8 +301,8 @@ impl Connection {
     self.flush_connection_window();
   }
 
-  /// The rest of this stream's request body is read and dropped, still checked against its
-  /// `content-length`; once its window runs out the peer gets `RST_STREAM(NO_ERROR)`.
+  /// Drops the rest of this stream's request body, still checked against its `content-length`.
+  /// With the response complete and the window used up, the peer gets `RST_STREAM(NO_ERROR)`.
   pub fn stop_receiving(&mut self, stream_id: u32) {
     if let Some(stream) = self.streams.get_mut(&stream_id)
       && stream.recv == Recv::Open

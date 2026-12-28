@@ -29,9 +29,11 @@ use super::date::http_date_bytes;
 /// Bytes waiting for the socket before a connection stops reading.
 #[cfg(feature = "http2")]
 pub(crate) const WRITE_HIGH_WATER: usize = 1 << 20;
+/// Response bytes waiting for the socket before a body is polled again.
+pub(crate) const RESPONSE_BUFFER: usize = 256 << 10;
 /// Loop turns per poll before yielding, so one busy connection cannot starve its worker.
 pub(crate) const POLL_BUDGET: usize = 32;
-const MAX_IOV: usize = 64;
+pub(crate) const MAX_IOV: usize = 64;
 
 /// Chunks queued for the socket, written vectored without copying them together.
 #[derive(Debug, Default)]
@@ -223,6 +225,12 @@ impl Idle {
   /// Something happened that keeps the connection alive.
   pub(crate) fn touch(&mut self) {
     self.busy = true;
+  }
+
+  /// Whether a whole tick passed without activity, and none came since.
+  #[cfg(feature = "http2")]
+  pub(crate) fn is_quiet(&self) -> bool {
+    self.quiet_ticks > 0 && !self.busy
   }
 
   /// Whether the connection has been idle for 1 to 1.5 times the timeout: two quiet ticks in a

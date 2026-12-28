@@ -13,6 +13,8 @@ pub(crate) fn entry_size(name: &[u8], value: &[u8]) -> usize {
 #[derive(Debug)]
 pub(crate) struct Table {
   entries: VecDeque<(Bytes, Bytes)>,
+  /// Entries ever added; an entry is known by its place in that order while its index moves.
+  added: u64,
   size: usize,
   max_size: usize,
 }
@@ -21,6 +23,7 @@ impl Table {
   pub(crate) fn new(max_size: usize) -> Self {
     Self {
       entries: VecDeque::new(),
+      added: 0,
       size: 0,
       max_size,
     }
@@ -29,6 +32,17 @@ impl Table {
   /// Entry by dynamic index, 0 being the newest.
   pub(crate) fn get(&self, index: usize) -> Option<&(Bytes, Bytes)> {
     self.entries.get(index)
+  }
+
+  /// How many entries were added up to and including the one at `index`.
+  pub(crate) fn order(&self, index: usize) -> u64 {
+    self.added - index as u64
+  }
+
+  /// The index of the entry [`order`](Self::order) gave `order` for, if it was not evicted.
+  pub(crate) fn index_of(&self, order: u64) -> Option<usize> {
+    let index = usize::try_from(self.added - order).ok()?;
+    (index < self.entries.len()).then_some(index)
   }
 
   pub(crate) fn position(&self, name: &[u8], value: &[u8]) -> Option<usize> {
@@ -52,6 +66,7 @@ impl Table {
     self.evict_to(self.max_size - size);
     self.size += size;
     self.entries.push_front((name, value));
+    self.added += 1;
   }
 
   pub(crate) fn resize(&mut self, max_size: usize) {

@@ -5,6 +5,8 @@ use super::Block;
 use super::Connection;
 use super::Event;
 use super::Phase;
+use super::pool::take_fields;
+use super::pool::take_streams;
 use super::stream::Recv;
 use super::stream::Stream;
 use crate::fields;
@@ -129,12 +131,7 @@ impl Connection {
     }
     if discarding {
       self.unreleased += data.flow_len;
-      if stream.recv != Recv::Closed && stream.recv_window <= 0 {
-        self.remove_stream(id);
-        self.send_reset(id, Reason::NO_ERROR);
-      } else {
-        self.finish_if_done(id);
-      }
+      self.finish_if_done(id);
       return Ok(());
     }
     let padding = data.flow_len as usize - data.payload.len();
@@ -222,7 +219,7 @@ impl Connection {
     end_stream: bool,
     events: &mut Vec<Event>,
   ) -> Result<(), Reason> {
-    let mut fields = self.field_list();
+    let mut fields = take_fields();
     let fits = self
       .decoder
       .decode(block, &mut fields)
@@ -283,6 +280,9 @@ impl Connection {
     );
     stream.expected_len = expected_len;
     stream.recv = if end_stream { Recv::Closed } else { Recv::Open };
+    if self.streams.capacity() == 0 {
+      self.streams = take_streams();
+    }
     self.streams.insert(id, stream);
     events.push(Event::Request {
       stream_id: id,
