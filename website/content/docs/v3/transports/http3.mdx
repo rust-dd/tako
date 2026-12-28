@@ -121,6 +121,7 @@ apply on both runtimes:
 | `h3_enable_datagrams` | Enable QUIC datagrams (RFC 9221) on the connection; always on with `webtransport`. |
 | `h3_use_retry` | Issue a QUIC Retry packet to validate source addresses (anti-amplification). |
 | `h3_goaway_grace` | Per-connection grace for in-flight streams after GOAWAY (default 10 s). |
+| `h3_socket_buffer` | `SO_RCVBUF` and `SO_SNDBUF` of each UDP socket (default 2 MiB; `None` keeps the kernel's). |
 
 ```rust
 use tako::router::Router;
@@ -155,6 +156,19 @@ the total shutdown past the global drain budget.
 `h3_goaway_grace` larger than `drain_timeout` is a no-op beyond the global
 ceiling. Raise `drain_timeout` too if you need a longer overall drain window.
 </Callout>
+
+### UDP socket buffers
+
+A UDP socket drops whatever arrives while its receive buffer is full, and QUIC
+then has to detect the loss and resend. With the Linux default of 208 KiB, a
+burst from many busy connections overflows it. tako asks the kernel for
+`h3_socket_buffer` bytes on every HTTP/3 and raw QUIC socket, 2 MiB by default.
+Linux grants at most `net.core.rmem_max` and `net.core.wmem_max`, which are
+often 208 KiB as well; `start` then logs a warning, and you raise the limits:
+
+```bash
+sysctl -w net.core.rmem_max=4194304 net.core.wmem_max=4194304
+```
 
 ## QUIC diagnostics with qlog
 

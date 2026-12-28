@@ -212,7 +212,7 @@ impl Udp {
       // A lost datagram is QUIC's to recover.
       Poll::Ready(result) => {
         if let Err(error) = result {
-          tracing::debug!("HTTP/3 datagram not sent: {error}");
+          tracing::debug!("QUIC datagram not sent: {error}");
         }
         true
       }

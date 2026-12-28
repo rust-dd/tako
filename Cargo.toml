@@ -79,9 +79,8 @@ prometheus = "0.14.0"
 prost = "0.14.1"
 prost-types = "0.14.1"
 quinn = { version = "0.11.12", default-features = false, features = ["bloom", "runtime-tokio", "rustls-aws-lc-rs"] }
-# Enforce patched transitive versions for downstream HTTP/3 users too.
-quinn-proto = { version = "0.11.19", default-features = false }
-quinn-udp = { version = "0.5.16", default-features = false }
+quinn-proto = { version = "0.11.19", default-features = false, features = ["bloom", "rustls-aws-lc-rs"] }
+quinn-udp = { version = "0.5.16", default-features = false, features = ["tracing"] }
 quote = { version = "1" }
 rcgen = { version = "0.14.10", default-features = false, features = ["aws_lc_rs"] }
 rustls = "0.23.45"

@@ -60,6 +60,15 @@ impl ServerConfig {
       ));
     }
 
+    if let Some(size) = self.h3_socket_buffer
+      && (size == 0 || i32::try_from(size).is_err())
+    {
+      return Err(ServerConfigError::new(
+        "h3_socket_buffer",
+        "must be between 1 and i32::MAX",
+      ));
+    }
+
     if let Some(timeout) = self.h3_max_idle_timeout
       && timeout.as_millis() > (1_u128 << 62) - 1
     {

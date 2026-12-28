@@ -86,10 +86,6 @@ pub(crate) type TokioUnixHandler = Arc<
     + Sync,
 >;
 
-#[cfg(all(feature = "http3", not(feature = "compio")))]
-pub(crate) type TokioQuicHandler =
-  Arc<dyn Fn(crate::RawQuicSession) -> Pin<Box<dyn Future<Output = ()> + Send>> + Send + Sync>;
-
 #[cfg(not(feature = "compio"))]
 impl Runtime for Tokio {
   type TcpHandler = TokioTcpHandler;
@@ -98,7 +94,7 @@ impl Runtime for Tokio {
   #[cfg(unix)]
   type UnixHandler = TokioUnixHandler;
   #[cfg(feature = "http3")]
-  type QuicHandler = TokioQuicHandler;
+  type QuicHandler = crate::quic::QuicHandler;
 }
 
 #[cfg(not(feature = "compio"))]
@@ -128,10 +124,6 @@ pub(crate) type CompioUnixHandler = Arc<
     + Sync,
 >;
 
-#[cfg(all(feature = "http3", feature = "compio"))]
-pub(crate) type CompioQuicHandler =
-  Arc<dyn Fn(crate::RawQuicSession) -> Pin<Box<dyn Future<Output = ()>>> + Send + Sync>;
-
 #[cfg(feature = "compio")]
 impl Runtime for Compio {
   type TcpHandler = CompioTcpHandler;
@@ -140,5 +132,5 @@ impl Runtime for Compio {
   #[cfg(unix)]
   type UnixHandler = CompioUnixHandler;
   #[cfg(feature = "http3")]
-  type QuicHandler = CompioQuicHandler;
+  type QuicHandler = crate::quic::QuicHandler;
 }

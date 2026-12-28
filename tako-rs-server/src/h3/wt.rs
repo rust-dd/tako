@@ -1,5 +1,5 @@
-//! WebTransport on the driver: one session per connection on its CONNECT stream, and the
-//! session's streams and datagrams moved between QUIC and the handles the handler holds.
+//! WebTransport on the driver: one session per connection on its CONNECT stream, over the QUIC
+//! session queues and stream pumps that raw QUIC uses too.
 
 use std::sync::Arc;
 use std::time::Instant;
@@ -9,10 +9,7 @@ use bytes::BytesMut;
 use futures_util::future::AbortHandle;
 use futures_util::future::Abortable;
 use quinn_proto::Dir;
-use quinn_proto::ReadError;
 use quinn_proto::StreamId;
-use quinn_proto::VarInt;
-use quinn_proto::WriteError;
 use tako_rs_core::router::Mode;
 use tako_rs_proto::h3::Code;
 use tako_rs_proto::h3::conn::encode_webtransport_stream;
@@ -22,90 +19,10 @@ use super::conn::Ctx;
 use super::conn::Stream;
 use super::request::Exchange;
 use super::varint;
-use crate::webtransport::BidiStream;
-use crate::webtransport::RecvStream;
 use crate::webtransport::WebTransportClose;
 use crate::webtransport::WebTransportSession;
 use crate::webtransport::session;
-use crate::webtransport::stream;
-use crate::webtransport::stream::WINDOW;
 use crate::webtransport::upgrade::SessionHandler;
-
-/// The driver's side of a WebTransport stream.
-pub(super) struct WtStream {
-  shared: Arc<stream::Shared>,
-  reading: bool,
-  writing: bool,
-}
-
-impl WtStream {
-  /// Moves bytes both ways as far as QUIC and the handles allow; `true` once both are done.
-  pub(super) fn pump(&mut self, quic: &mut quinn_proto::Connection, id: StreamId) -> bool {
-    let mut state = self.shared.lock();
-    if self.reading && state.reader_gone {
-      let _ = quic.recv_stream(id).stop(VarInt::from_u32(0));
-      self.reading = false;
-    }
-    if self.reading {
-      match quic.recv_stream(id).read(true) {
-        Ok(mut chunks) => loop {
-          if state.recv_len >= WINDOW {
-            state.recv_blocked = true;
-            break;
-          }
-          match chunks.next(WINDOW) {
-            // A copy, so a held chunk does not pin the receive buffer it came in.
-            Ok(Some(chunk)) => state.received(Bytes::copy_from_slice(&chunk.bytes)),
-            Ok(None) => {
-              state.fin = true;
-              break;
-            }
-            Err(ReadError::Blocked) => break,
-            Err(ReadError::Reset(code)) => {
-              state.reset = Some(code.into_inner());
-              break;
-            }
-          }
-        },
-        Err(_) => state.fin = true,
-      }
-      if state.fin || state.reset.is_some() {
-        self.reading = false;
-        state.wake_reader();
-      }
-    }
-    // Writes until QUIC says Blocked: only that registers the stream for Writable.
-    while self.writing && state.stopped.is_none() && !state.send.is_empty() {
-      match quic.send_stream(id).write_chunks(state.sending()) {
-        Ok(written) if written.bytes > 0 => state.sent(written.chunks, written.bytes),
-        Ok(_) | Err(WriteError::Blocked) => break,
-        Err(WriteError::Stopped(code)) => state.stopped = Some(code.into_inner()),
-        Err(WriteError::ClosedStream) => state.stopped = Some(0),
-      }
-    }
-    if self.writing && state.stopped.is_some() {
-      state.wake_writer();
-      self.writing = false;
-    }
-    if self.writing && state.send.is_empty() && (state.finish || state.writer_gone) {
-      let _ = quic.send_stream(id).finish();
-      self.writing = false;
-    }
-    !self.reading && !self.writing
-  }
-
-  pub(super) fn stopped(&mut self, code: VarInt) {
-    let mut state = self.shared.lock();
-    state.stopped = Some(code.into_inner());
-    state.wake_writer();
-    self.writing = false;
-  }
-
-  /// The connection is gone.
-  pub(super) fn close(&mut self) {
-    self.shared.lock().close();
-  }
-}
 
 /// The session a connection carries, and where it is in its end.
 pub(super) struct Session {
@@ -169,15 +86,14 @@ impl<M: Mode> Conn<M> {
     handler: SessionHandler,
     ctx: &mut Ctx<'_, '_, M>,
   ) {
-    let peer = self.core.quic.remote_address();
-    let shared = session::Shared::new(connect.into(), peer, ctx.ready.waker(ctx.key, connect));
-    shared.lock().max_datagram = self.core.quic.datagrams().max_size();
+    let queues = crate::quic::Session::new(&mut self.core.quic, ctx.ready.waker(ctx.key, connect));
+    let shared = session::Shared::new(connect.into(), queues);
     let future = handler(WebTransportSession::new(Arc::clone(&shared)));
     let (handle, registration) = AbortHandle::new_pair();
     let done = Arc::clone(&shared);
     ctx.tasks.push(Box::pin(async move {
       let _ = Abortable::new(future, registration).await;
-      done.handler_finished();
+      done.quic.handler_finished();
     }));
     self.session = Some(Session {
       connect,
@@ -192,7 +108,7 @@ impl<M: Mode> Conn<M> {
     let session = self
       .session
       .as_ref()
-      .filter(|s| u64::from(s.connect) == handoff.session_id && !s.shared.is_ended());
+      .filter(|s| u64::from(s.connect) == handoff.session_id && !s.shared.quic.is_ended());
     let Some(session) = session else {
       let code = varint(Code::H3_REQUEST_REJECTED);
       let _ = self.core.quic.recv_stream(id).stop(code);
@@ -201,25 +117,13 @@ impl<M: Mode> Conn<M> {
       }
       return;
     };
-    let shared = stream::Shared::new(ctx.ready.waker(ctx.key, id), None);
-    if !handoff.rest.is_empty() {
-      shared
-        .lock()
-        .received(Bytes::copy_from_slice(&handoff.rest));
-    }
-    let bidi = id.dir() == Dir::Bi;
-    if bidi {
-      session.shared.push_bidi(BidiStream::new(&shared));
-    } else {
-      session.shared.push_uni(RecvStream::new(&shared));
-    }
-    let mut stream = WtStream {
-      shared,
-      reading: true,
-      writing: bidi,
-    };
-    if !stream.pump(&mut self.core.quic, id) {
-      self.streams.insert(id, Stream::Wt(stream));
+    let waker = ctx.ready.waker(ctx.key, id);
+    if let Some(pump) = session
+      .shared
+      .quic
+      .accept(&mut self.core.quic, id, &handoff.rest, waker)
+    {
+      self.streams.insert(id, Stream::Wt(pump));
     }
   }
 
@@ -235,6 +139,7 @@ impl<M: Mode> Conn<M> {
       // A copy, so a queued datagram does not pin the receive buffer it came in.
       session
         .shared
+        .quic
         .push_datagram(Bytes::copy_from_slice(&datagram[len..]));
     }
   }
@@ -245,26 +150,28 @@ impl<M: Mode> Conn<M> {
       return;
     };
     let (connect, shared) = (session.connect, Arc::clone(&session.shared));
-    let (datagrams, opens, capsule) = {
-      let mut state = shared.lock();
-      state.max_datagram = self.core.quic.datagrams().max_size();
-      (
-        std::mem::take(&mut state.outgoing),
-        std::mem::take(&mut state.opens),
-        state.capsule.take(),
-      )
+    let header = |bidi| {
+      let mut header = BytesMut::with_capacity(16);
+      encode_webtransport_stream(bidi, connect.into(), &mut header);
+      Some(header.freeze())
     };
-    for datagram in datagrams {
-      let _ = self.core.quic.datagrams().send(datagram, true);
-    }
-    self.open_streams(connect, &shared, opens, ctx);
+    let (ready, key, streams) = (ctx.ready, ctx.key, &mut self.streams);
+    shared.quic.drive(
+      &mut self.core.quic,
+      header,
+      |id| ready.waker(key, id),
+      |id, pump| {
+        streams.insert(id, Stream::Wt(pump));
+      },
+    );
+    let capsule = shared.take_capsule();
     let now = ctx.now;
     let grace = self.grace;
     let session = self.session.as_mut().expect("checked above");
-    if session.phase == Phase::Active && shared.is_ended() {
+    if session.phase == Phase::Active && shared.quic.is_ended() {
       session.phase = Phase::Ending(now + grace);
     }
-    let returned = shared.is_handler_done() && !matches!(session.phase, Phase::Closing(_));
+    let returned = shared.quic.is_handler_done() && !matches!(session.phase, Phase::Closing(_));
     if returned {
       session.phase = Phase::Closing(now + grace);
     }
@@ -295,45 +202,6 @@ impl<M: Mode> Conn<M> {
     }
   }
 
-  fn open_streams(
-    &mut self,
-    connect: StreamId,
-    shared: &session::Shared,
-    mut opens: std::collections::VecDeque<Arc<session::Open>>,
-    ctx: &mut Ctx<'_, '_, M>,
-  ) {
-    while let Some(open) = opens.pop_front() {
-      if open.is_abandoned() {
-        continue;
-      }
-      let dir = if open.bidirectional {
-        Dir::Bi
-      } else {
-        Dir::Uni
-      };
-      let Some(id) = self.core.quic.streams().open(dir) else {
-        // Retried once the client allows more streams.
-        opens.push_front(open);
-        let mut state = shared.lock();
-        opens.append(&mut state.opens);
-        state.opens = opens;
-        return;
-      };
-      let mut header = BytesMut::with_capacity(16);
-      encode_webtransport_stream(open.bidirectional, connect.into(), &mut header);
-      let stream = stream::Shared::new(ctx.ready.waker(ctx.key, id), Some(header.freeze()));
-      let mut driven = WtStream {
-        shared: Arc::clone(&stream),
-        reading: open.bidirectional,
-        writing: true,
-      };
-      if !driven.pump(&mut self.core.quic, id) {
-        self.streams.insert(id, Stream::Wt(driven));
-      }
-      open.complete(Ok(stream));
-    }
-  }
-
   /// Ends the session from this side, as when the server shuts down.
   pub(super) fn end_session(&self) {
     if let Some(session) = &self.session {
@@ -347,10 +215,10 @@ impl<M: Mode> Conn<M> {
       return;
     };
     session.shared.end(WebTransportClose::default());
-    session.shared.fail_opens();
+    session.shared.quic.lose();
     for stream in self.streams.values_mut() {
-      if let Stream::Wt(stream) = stream {
-        stream.close();
+      if let Stream::Wt(pump) = stream {
+        pump.close();
       }
     }
   }

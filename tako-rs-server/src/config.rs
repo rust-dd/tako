@@ -53,9 +53,12 @@ pub struct ServerConfig {
   /// Sends a QUIC Retry to every unvalidated client address, which stops spoofed-source
   /// amplification at the cost of one round-trip per new client.
   pub h3_use_retry: bool,
-  /// How long in-flight HTTP/3 streams may finish after a connection's GOAWAY; capped at
-  /// `drain_timeout`.
+  /// How long in-flight HTTP/3 streams may finish after a connection's GOAWAY, and a session's
+  /// streams after its WebTransport or raw QUIC handler returns; capped at `drain_timeout`.
   pub h3_goaway_grace: Duration,
+  /// `SO_RCVBUF` and `SO_SNDBUF` of HTTP/3 and raw QUIC sockets, 2 MiB by default; `None` keeps
+  /// the kernel's. Linux caps them at `net.core.rmem_max` and `wmem_max`, and the server warns.
+  pub h3_socket_buffer: Option<usize>,
   /// Cap on concurrent connections, `None` for none; an upgraded connection such as a WebSocket
   /// counts until its socket closes. Raw TCP, Unix and QUIC connections count until their
   /// handler returns.
@@ -89,6 +92,7 @@ impl Default for ServerConfig {
       h3_enable_datagrams: false,
       h3_use_retry: false,
       h3_goaway_grace: Duration::from_secs(10),
+      h3_socket_buffer: Some(2 << 20),
       max_connections: None,
       proxy_read_timeout: Duration::from_secs(10),
       tls_handshake_timeout: Duration::from_secs(10),

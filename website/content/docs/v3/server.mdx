@@ -321,7 +321,8 @@ fn main() -> Result<(), ServerError> {
 | `h3_congestion` | `H3Congestion::Cubic` | QUIC congestion controller: `Cubic`, `NewReno` or `Bbr` |
 | `h3_enable_datagrams` | `false` | QUIC datagrams on HTTP/3; always on with `webtransport` and on raw `Quic` listeners |
 | `h3_use_retry` | `false` | Sends a QUIC Retry to every new client address, against spoofed-source amplification |
-| `h3_goaway_grace` | 10 s | How long HTTP/3 streams may finish after GOAWAY, capped at `drain_timeout` |
+| `h3_goaway_grace` | 10 s | How long HTTP/3 streams may finish after GOAWAY, and a WebTransport or raw QUIC session's streams after its handler returns; capped at `drain_timeout` |
+| `h3_socket_buffer` | 2 MiB | `SO_RCVBUF` and `SO_SNDBUF` of every HTTP/3 and raw QUIC socket; `None` keeps the kernel's. Linux caps it at `net.core.rmem_max` and `wmem_max`, and `start` logs a warning when it does |
 | `max_connections` | `None` | Concurrent connections; on UDP, concurrent datagram handlers |
 | `proxy_read_timeout` | 10 s | Deadline for the PROXY protocol header |
 | `tls_handshake_timeout` | 10 s | Deadline for a client's TLS handshake |

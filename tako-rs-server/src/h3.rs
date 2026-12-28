@@ -1,56 +1,43 @@
-//! HTTP/3 on tako's engine over `quinn-proto`: one driver per UDP socket owns the endpoint and its
-//! connections and polls request handlers inline, with no task per connection or per request.
+//! HTTP/3 on tako's engine, as an application of the QUIC driver: request handlers are polled
+//! inline, with no task per request.
 
 mod conn;
 mod control;
-mod driver;
 mod handlers;
 mod request;
 mod response;
-mod udp;
-mod wake;
 #[cfg(feature = "webtransport")]
 mod wt;
 
-use std::future::Future;
-use std::pin::Pin;
 use std::sync::Arc;
+use std::task::Context;
+use std::task::Poll;
 use std::time::Duration;
 
+use quinn_proto::StreamId;
 use quinn_proto::VarInt;
 use tako_rs_core::router::Mode;
 use tako_rs_core::router::Router;
-#[cfg(feature = "signals")]
-use tako_rs_core::signals::transport as signal_tx;
-use tako_rs_core::types::BoxError;
+use tako_rs_core::server_support::Answer;
+use tako_rs_core::types::Response;
 use tako_rs_proto::h3::Code;
 use tako_rs_proto::h3::conn::Config;
-#[cfg(feature = "compio")]
-pub(crate) use udp::CompioSocket;
-use udp::Socket;
-#[cfg(not(feature = "compio"))]
-pub(crate) use udp::TokioSocket;
 
 use crate::ServerConfig;
-use crate::quic::ConnectionConfig;
+use crate::quic::Io;
 
-/// Work besides requests a driver polls, such as lifecycle signals.
-#[cfg(not(feature = "compio"))]
-type Task = Pin<Box<dyn Future<Output = ()> + Send>>;
-#[cfg(feature = "compio")]
-type Task = Pin<Box<dyn Future<Output = ()>>>;
-
-/// The `ServerConfig` fields a driver reads.
-struct Settings {
+/// The HTTP/3 side of one driver: the router, and what its connections share.
+pub(crate) struct Http3<M: Mode> {
+  router: Arc<Router<M>>,
+  handlers: handlers::Handlers<Answer<M>>,
+  scratch: conn::Scratch,
   engine: Config,
+  /// How long requests may finish after GOAWAY, and a WebTransport session after its end.
   goaway_grace: Duration,
-  drain_timeout: Duration,
-  retry: bool,
-  max_connections: Option<usize>,
 }
 
-impl Settings {
-  fn new(config: &ServerConfig) -> Self {
+impl<M: Mode> Http3<M> {
+  pub(crate) fn new(router: Arc<Router<M>>, config: &ServerConfig) -> Self {
     // Browsers require extended CONNECT, datagrams and the session limit before a session.
     #[cfg(feature = "webtransport")]
     let engine = Config {
@@ -62,44 +49,43 @@ impl Settings {
     #[cfg(not(feature = "webtransport"))]
     let engine = Config::default();
     Self {
+      router,
+      handlers: handlers::Handlers::new(),
+      scratch: conn::Scratch::default(),
       engine,
       goaway_grace: config.h3_goaway_grace.min(config.drain_timeout),
-      drain_timeout: config.drain_timeout,
-      retry: config.h3_use_retry,
-      max_connections: config.max_connections,
     }
   }
 }
 
-/// Serves HTTP/3 on `socket` until `stop`, then sends GOAWAY, gives requests the GOAWAY grace
-/// and connections the drain timeout.
-pub(crate) async fn serve<M: Mode, S: Socket>(
-  socket: S,
-  listener: Arc<ConnectionConfig>,
-  router: Arc<Router<M>>,
-  config: &ServerConfig,
-  stop: impl Future<Output = ()>,
-) -> Result<(), BoxError> {
-  let addr = socket.local_addr()?.to_string();
-  #[cfg(feature = "signals")]
-  signal_tx::emit_server_started(&addr, "quic", true).await;
-  tracing::debug!("Tako HTTP/3 listening on {addr}");
-  let settings = Settings::new(config);
-  let mut driver = driver::Driver::new(socket, Arc::clone(&listener), settings, router, stop)?;
-  let served = std::future::poll_fn(|cx| driver.poll(cx)).await;
-  let deadline = driver.drain_deadline();
-  drop(driver);
-  #[cfg(feature = "http3-qlog")]
-  if let Some(deadline) = deadline {
-    let left = deadline.saturating_duration_since(std::time::Instant::now());
-    let _ = tako_rs_core::rt::timeout(left, listener.finish()).await;
+impl<M: Mode> crate::quic::App for Http3<M> {
+  type Conn = conn::Conn<M>;
+  type Done = (StreamId, Response);
+
+  const NAME: &'static str = "HTTP/3";
+
+  fn grace(&self) -> Duration {
+    self.goaway_grace
   }
-  #[cfg(not(feature = "http3-qlog"))]
-  let _ = (deadline, listener);
-  tracing::debug!("HTTP/3 server shut down gracefully");
-  #[cfg(feature = "signals")]
-  signal_tx::emit_server_stopped(&addr, "quic", true).await;
-  Ok(served?)
+
+  fn connect(&mut self, quic: quinn_proto::Connection, _: &mut Io<'_, '_>) -> conn::Conn<M> {
+    conn::Conn::new(quic, self)
+  }
+
+  fn begin(&mut self) {
+    self.scratch.date = None;
+  }
+
+  fn poll_done(&mut self, cx: &mut Context<'_>) -> Poll<Option<(usize, Self::Done)>> {
+    loop {
+      match std::task::ready!(self.handlers.poll_next(cx)) {
+        Some((key, id, Ok(response))) => return Poll::Ready(Some((key, (id, response)))),
+        // Aborted with its connection.
+        Some((_, _, Err(_))) => {}
+        None => return Poll::Ready(None),
+      }
+    }
+  }
 }
 
 fn varint(code: Code) -> VarInt {

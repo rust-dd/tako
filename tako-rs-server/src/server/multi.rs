@@ -107,7 +107,7 @@ impl ServerBuilder<MultiThreaded<Tokio>> {
       common,
       listeners,
       1,
-      h3_drivers(threads),
+      quic_drivers(threads),
       mode.backlog,
       router,
     )?;
@@ -156,7 +156,7 @@ impl ServerBuilder<CurrentRuntime<Tokio>> {
       .map_err(|_| ServerError::from("`on_current_runtime` needs a running Tokio runtime"))?;
     let Self { mut mode, common } = self;
     let listeners = std::mem::take(&mut mode.inner.listeners);
-    let threads = h3_drivers(runtime.metrics().num_workers());
+    let threads = quic_drivers(runtime.metrics().num_workers());
     let super::Prepared { ctx, bound, addrs } =
       super::prepare(common, listeners, 1, threads, mode.inner.backlog, router)?;
     let supervisor = Supervisor::new(1);
@@ -191,9 +191,9 @@ impl ServerBuilder<CurrentRuntime<Tokio>> {
   }
 }
 
-/// HTTP/3 drivers per listener: one per runtime thread, each on its own `SO_REUSEPORT` socket,
-/// as a driver polls its handlers inline. Only Linux spreads datagrams over such sockets.
-fn h3_drivers(threads: usize) -> usize {
+/// QUIC drivers per HTTP/3 or QUIC listener: one per runtime thread, each on its own socket,
+/// as a driver polls its handlers inline. Only Linux spreads datagrams over `SO_REUSEPORT`.
+fn quic_drivers(threads: usize) -> usize {
   if cfg!(target_os = "linux") {
     threads.max(1)
   } else {

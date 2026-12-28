@@ -1,5 +1,7 @@
-//! WebTransport streams with `tokio::io` and `futures::io` traits. The HTTP/3 driver moves the
-//! bytes between QUIC and the queues here, so a stream may live on any task.
+//! Streams of raw QUIC and WebTransport sessions, with `tokio::io` and `futures::io` traits. The
+//! driver moves the bytes between QUIC and the queues here, so a stream may live on any task.
+
+mod pump;
 
 use std::collections::VecDeque;
 use std::io;
@@ -14,13 +16,14 @@ use std::task::Waker;
 
 use bytes::Buf;
 use bytes::Bytes;
+pub(crate) use pump::Pump;
 use tokio::io::ReadBuf;
 
 /// Bytes a stream buffers each way before the reader or the writer waits.
-pub(crate) const WINDOW: usize = 64 << 10;
+const WINDOW: usize = 64 << 10;
 
 /// What a stream's handles and the driver share.
-pub(crate) struct Shared {
+struct Shared {
   state: Mutex<State>,
   /// Wakes the driver for this stream.
   driver: Waker,
@@ -31,28 +34,28 @@ pub(crate) struct Shared {
   clippy::struct_excessive_bools,
   reason = "each direction ends on its own, by either side"
 )]
-pub(crate) struct State {
-  pub(crate) recv: VecDeque<Bytes>,
-  pub(crate) recv_len: usize,
-  pub(crate) fin: bool,
-  pub(crate) reset: Option<u64>,
+struct State {
+  recv: VecDeque<Bytes>,
+  recv_len: usize,
+  fin: bool,
+  reset: Option<u64>,
   /// The driver stopped reading for a full window.
-  pub(crate) recv_blocked: bool,
+  recv_blocked: bool,
   reader: Option<Waker>,
-  pub(crate) reader_gone: bool,
-  pub(crate) send: VecDeque<Bytes>,
+  reader_gone: bool,
+  send: VecDeque<Bytes>,
   send_len: usize,
-  pub(crate) finish: bool,
-  pub(crate) stopped: Option<u64>,
+  finish: bool,
+  stopped: Option<u64>,
   writer: Option<Waker>,
-  pub(crate) writer_gone: bool,
+  writer_gone: bool,
   /// The connection is gone.
-  pub(crate) gone: bool,
+  gone: bool,
 }
 
 impl Shared {
   /// A stream whose send side starts with `header`, if any.
-  pub(crate) fn new(driver: Waker, header: Option<Bytes>) -> Arc<Self> {
+  fn new(driver: Waker, header: Option<Bytes>) -> Arc<Self> {
     let mut state = State::default();
     if let Some(header) = header {
       state.send_len = header.len();
@@ -64,66 +67,66 @@ impl Shared {
     })
   }
 
-  pub(crate) fn lock(&self) -> MutexGuard<'_, State> {
+  fn lock(&self) -> MutexGuard<'_, State> {
     self.state.lock().unwrap_or_else(PoisonError::into_inner)
   }
 }
 
 impl State {
   /// Queues received bytes for the reader.
-  pub(crate) fn received(&mut self, data: Bytes) {
+  fn received(&mut self, data: Bytes) {
     self.recv_len += data.len();
     self.recv.push_back(data);
     self.wake_reader();
   }
 
-  pub(crate) fn wake_reader(&mut self) {
+  fn wake_reader(&mut self) {
     if let Some(waker) = self.reader.take() {
       waker.wake();
     }
   }
 
   /// Chunks for the driver to write; QUIC advances a chunk it takes in part.
-  pub(crate) fn sending(&mut self) -> &mut [Bytes] {
+  fn sending(&mut self) -> &mut [Bytes] {
     self.send.make_contiguous()
   }
 
   /// QUIC took `bytes`, which end `chunks` whole chunks.
-  pub(crate) fn sent(&mut self, chunks: usize, bytes: usize) {
+  fn sent(&mut self, chunks: usize, bytes: usize) {
     self.send.drain(..chunks);
     self.send_len -= bytes;
     self.wake_writer();
   }
 
-  pub(crate) fn wake_writer(&mut self) {
+  fn wake_writer(&mut self) {
     if let Some(waker) = self.writer.take() {
       waker.wake();
     }
   }
 
   /// The connection is gone: every waiting handle wakes to an error.
-  pub(crate) fn close(&mut self) {
+  fn close(&mut self) {
     self.gone = true;
     self.wake_reader();
     self.wake_writer();
   }
 }
 
-/// A bidirectional WebTransport stream; [`split`](Self::split) it to read and write from
-/// separate tasks. Shutting down the write side finishes the stream.
+/// A bidirectional QUIC stream; [`split`](Self::split) it to read and write from separate tasks.
+/// Shutting down the write side finishes the stream.
 pub struct BidiStream {
   send: SendStream,
   recv: RecvStream,
 }
 
-/// The sending side of a WebTransport stream (`AsyncWrite`); dropping it finishes the stream.
+/// The sending side of a QUIC stream (`AsyncWrite`); dropping it finishes the stream.
 pub struct SendStream(Arc<Shared>);
 
-/// The receiving side of a WebTransport stream (`AsyncRead`).
+/// The receiving side of a QUIC stream (`AsyncRead`).
 pub struct RecvStream(Arc<Shared>);
 
 impl BidiStream {
-  pub(crate) fn new(shared: &Arc<Shared>) -> Self {
+  fn new(shared: &Arc<Shared>) -> Self {
     Self {
       send: SendStream(Arc::clone(shared)),
       recv: RecvStream(Arc::clone(shared)),
@@ -137,7 +140,7 @@ impl BidiStream {
 }
 
 impl SendStream {
-  pub(crate) fn new(shared: &Arc<Shared>) -> Self {
+  fn new(shared: &Arc<Shared>) -> Self {
     Self(Arc::clone(shared))
   }
 
@@ -190,7 +193,7 @@ impl Drop for SendStream {
 }
 
 impl RecvStream {
-  pub(crate) fn new(shared: &Arc<Shared>) -> Self {
+  fn new(shared: &Arc<Shared>) -> Self {
     Self(Arc::clone(shared))
   }
 
