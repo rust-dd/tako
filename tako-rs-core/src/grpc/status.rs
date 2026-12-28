@@ -62,6 +62,9 @@ fn hex_upper(n: u8) -> char {
   }
 }
 
+const GRPC_STATUS: http::HeaderName = http::HeaderName::from_static("grpc-status");
+const GRPC_MESSAGE: http::HeaderName = http::HeaderName::from_static("grpc-message");
+
 pub(crate) fn build_grpc_error_response(status: GrpcStatusCode, message: &str) -> Response {
   let mut resp = Response::new(TakoBody::empty());
   resp.headers_mut().insert(
@@ -70,11 +73,11 @@ pub(crate) fn build_grpc_error_response(status: GrpcStatusCode, message: &str) -
   );
   resp
     .headers_mut()
-    .insert("grpc-status", status.header_value());
+    .insert(GRPC_STATUS, status.header_value());
   if !message.is_empty()
     && let Ok(val) = http::HeaderValue::from_str(&percent_encode_grpc_message(message))
   {
-    resp.headers_mut().insert("grpc-message", val);
+    resp.headers_mut().insert(GRPC_MESSAGE, val);
   }
   resp
 }
@@ -107,11 +110,11 @@ impl GrpcStatus {
 
   pub(crate) fn write_trailers(&self) -> HeaderMap {
     let mut t = HeaderMap::new();
-    t.insert("grpc-status", self.code.header_value());
+    t.insert(GRPC_STATUS, self.code.header_value());
     if let Some(msg) = self.message.as_deref()
       && let Ok(v) = http::HeaderValue::from_str(&percent_encode_grpc_message(msg))
     {
-      t.insert("grpc-message", v);
+      t.insert(GRPC_MESSAGE, v);
     }
     t
   }

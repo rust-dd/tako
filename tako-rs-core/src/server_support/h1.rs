@@ -16,6 +16,7 @@ use http::header::DATE;
 use http_body::Body;
 use tako_rs_proto::h1;
 use tako_rs_proto::h1::BodyDecoder;
+use tako_rs_proto::h1::BodyEncoder;
 use tako_rs_proto::h1::Limits;
 use tokio::io::AsyncRead;
 use tokio::io::AsyncWrite;
@@ -29,7 +30,6 @@ use super::respond;
 use super::wire::Idle;
 use super::wire::POLL_BUDGET;
 use super::wire::PollDate;
-use super::wire::Writer;
 use super::wire::poll_read;
 use crate::body::TakoBody;
 use crate::conn_info::ConnInfo;
@@ -38,11 +38,12 @@ use crate::types::Request;
 use crate::types::Response;
 use crate::upgrade::Upgraded;
 
+mod output;
 mod request;
 mod response;
 mod upload;
 
-use response::Framing;
+use output::Output;
 use upload::Upload;
 
 /// Response bytes waiting for the socket before a body is polled again.
@@ -140,7 +141,7 @@ where
 
 enum Phase {
   Handler,
-  Body(TakoBody, Framing),
+  Body(TakoBody, BodyEncoder),
   Sent,
 }
 
@@ -163,8 +164,7 @@ enum Input {
 struct Driver<S, M, F, T, Z> {
   io: Option<S>,
   read: BytesMut,
-  out: BytesMut,
-  writer: Writer,
+  output: Output,
   start: M,
   /// Allocated once per connection and reused by every request.
   handler: Pin<Box<Option<F>>>,
@@ -193,8 +193,7 @@ where
     Self {
       io: Some(io),
       read: BytesMut::with_capacity(8 << 10),
-      out: BytesMut::with_capacity(8 << 10),
-      writer: Writer::default(),
+      output: Output::new(),
       start,
       handler: Box::pin(None),
       limits: options.limits,
@@ -240,11 +239,11 @@ where
     let mut progress = false;
     for _ in 0..PIPELINE_BATCH {
       if self.exchange.is_none() {
-        if self.closing || self.writer.backlog() + self.out.len() >= RESPONSE_BUFFER {
+        if self.closing || self.output.backlog() >= RESPONSE_BUFFER {
           self.want_input(false);
           return progress;
         }
-        match h1::parse_request(&mut self.read, &self.limits) {
+        match h1::RequestHead::parse(&mut self.read, &self.limits) {
           Ok(Some(head)) => self.begin(head),
           Ok(None) => {
             self.want_input(true);
@@ -273,7 +272,7 @@ where
     }
     let meta = response::Exchange {
       version: head.version,
-      head_request: head.method[..] == *b"HEAD",
+      head_request: head.method() == b"HEAD",
       keep_alive: self.keep_alive && head.keep_alive,
     };
     let upgrade = head.upgrade;
@@ -281,7 +280,10 @@ where
       TakoBody::empty()
     } else {
       if head.expect_continue {
-        self.out.put_slice(b"HTTP/1.1 100 Continue\r\n\r\n");
+        self
+          .output
+          .buf()
+          .put_slice(b"HTTP/1.1 100 Continue\r\n\r\n");
       }
       let (sender, body) = TakoBody::channel();
       self.upload = Upload::Feeding {
@@ -291,7 +293,7 @@ where
       };
       body
     };
-    let Some(mut request) = request::build(head, body) else {
+    let Some(mut request) = request::build(&head, body) else {
       self.upload = Upload::Done;
       self.reject(h1::Error::Malformed);
       return;
@@ -316,17 +318,7 @@ where
 
   /// Answers a head that cannot be served, then closes.
   fn reject(&mut self, error: h1::Error) {
-    let status = StatusCode::from_u16(error.status()).unwrap_or(StatusCode::BAD_REQUEST);
-    h1::status_line(
-      &mut self.out,
-      h1::Version::Http11,
-      status.as_u16(),
-      status.canonical_reason().unwrap_or(""),
-    );
-    h1::field(&mut self.out, b"content-length", b"0");
-    h1::field(&mut self.out, b"connection", b"close");
-    h1::field(&mut self.out, b"date", self.date.get().as_bytes());
-    h1::end_head(&mut self.out);
+    response::rejection(self.output.buf(), error, self.date.get());
     self.closing = true;
     self.want_input(false);
   }
@@ -389,29 +381,23 @@ where
       }
       exchange.upgrade = None;
     }
-    self.out.reserve(4096);
     let date = (!parts.headers.contains_key(DATE)).then(|| self.date.get());
     let exact = body.size_hint().exact();
-    let (mut framing, keep_alive) = response::head(
-      &mut self.out,
-      parts.status,
-      &parts.headers,
-      exact,
-      &exchange.meta,
-      date,
-    );
+    let (mut encoder, keep_alive) =
+      exchange
+        .meta
+        .head(self.output.buf(), parts.status, &parts.headers, exact, date);
     exchange.meta.keep_alive = keep_alive && !exchange.upgrading;
-    if exchange.upgrading || framing == Framing::None {
+    if exchange.upgrading || encoder == BodyEncoder::None {
       exchange.phase = Phase::Sent;
       return;
     }
     if !body.is_buffered() {
-      exchange.phase = Phase::Body(body, framing);
+      exchange.phase = Phase::Body(body, encoder);
       return;
     }
     let data = body.into_full_bytes().unwrap_or_default();
-    let complete = response::data(&mut self.out, &mut self.writer, &mut framing, data)
-      && response::finish(&mut self.out, framing, None);
+    let complete = self.output.body(&mut encoder, data) && self.output.end_body(encoder, None);
     exchange.meta.keep_alive &= complete;
     exchange.phase = Phase::Sent;
   }
@@ -421,12 +407,12 @@ where
     let Some(exchange) = &mut self.exchange else {
       return false;
     };
-    let Phase::Body(body, framing) = &mut exchange.phase else {
+    let Phase::Body(body, encoder) = &mut exchange.phase else {
       return false;
     };
     let mut progress = false;
     let complete = loop {
-      if self.writer.backlog() + self.out.len() >= RESPONSE_BUFFER {
+      if self.output.backlog() >= RESPONSE_BUFFER {
         return progress;
       }
       match Pin::new(&mut *body).poll_frame(cx) {
@@ -434,20 +420,20 @@ where
           progress = true;
           match frame.into_data() {
             Ok(data) => {
-              if !response::data(&mut self.out, &mut self.writer, framing, data) {
+              if !self.output.body(encoder, data) {
                 break false;
               }
               if body.is_end_stream() {
-                break response::finish(&mut self.out, *framing, None);
+                break self.output.end_body(*encoder, None);
               }
             }
             Err(frame) => {
               let trailers = frame.into_trailers().ok();
-              break response::finish(&mut self.out, *framing, trailers.as_ref());
+              break self.output.end_body(*encoder, trailers.as_ref());
             }
           }
         }
-        Poll::Ready(None) => break response::finish(&mut self.out, *framing, None),
+        Poll::Ready(None) => break self.output.end_body(*encoder, None),
         // The client sees the body cut short, as the connection closes without its end.
         Poll::Ready(Some(Err(_))) => break false,
         Poll::Pending => return progress,
@@ -521,21 +507,20 @@ where
     this.poll_timers(cx);
     for _ in 0..POLL_BUDGET {
       let mut progress = this.advance(cx);
-      response::flush(&mut this.out, &mut this.writer);
       let Some(io) = this.io.as_mut() else {
         return Poll::Ready(Ok(()));
       };
-      if let Poll::Ready(result) = this.writer.poll_write(io, cx) {
+      if let Poll::Ready(result) = this.output.poll_write(io, cx) {
         progress |= result?;
       }
-      if this.writer.is_idle() && this.upgrade_ready() {
+      if this.output.is_idle() && this.upgrade_ready() {
         this.hand_over();
         return Poll::Ready(Ok(()));
       }
       let Some(io) = this.io.as_mut() else {
         return Poll::Ready(Ok(()));
       };
-      if this.writer.is_idle()
+      if this.output.is_idle()
         && this.exchange.is_none()
         && (this.closing || this.input == Input::Closed)
       {

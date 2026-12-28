@@ -7,12 +7,9 @@ mod response;
 pub use body::BodyDecoder;
 pub use body::Decoded;
 pub use request::RequestHead;
-pub use request::parse_request;
-pub use response::chunk_head;
-pub use response::end_head;
-pub use response::field;
-pub use response::last_chunk;
-pub use response::status_line;
+pub use response::BodyEncoder;
+pub use response::Piece;
+pub use response::ResponseHead;
 
 /// Bounds on what one request may make the server buffer.
 #[derive(Debug, Clone, Copy)]
@@ -73,5 +70,5 @@ impl Error {
   }
 }
 
-/// Maximum number of header fields `parse_request` can accept, whatever the limits say.
+/// Maximum number of header fields [`RequestHead::parse`] can accept, whatever the limits say.
 pub(crate) const MAX_HEADERS: usize = 256;

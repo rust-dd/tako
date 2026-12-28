@@ -121,9 +121,11 @@ fn check_regular(field: &Field) -> Result<(), Malformed> {
   check_value(&field.value)
 }
 
+/// RFC 9113 forbids NUL, CR and LF in a value; RFC 9110's field-vchar rules out every other
+/// control byte but HTAB, and DEL, so a value that passes needs no second check upstream.
 fn check_value(value: &[u8]) -> Result<(), Malformed> {
   let edge = |b: Option<&u8>| matches!(b, Some(b' ' | b'\t'));
-  if value.iter().any(|&b| matches!(b, 0 | b'\n' | b'\r'))
+  if value.iter().any(|&b| (b < 0x20 && b != b'\t') || b == 0x7f)
     || edge(value.first())
     || edge(value.last())
   {

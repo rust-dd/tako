@@ -70,7 +70,9 @@ fn headers(fields: Vec<Field>) -> Option<HeaderMap> {
       joined.put_slice(&field.value);
       continue;
     }
-    let mut value = HeaderValue::from_maybe_shared(field.value).ok()?;
+    // SAFETY: the engine's request validation rejects every control byte but HTAB, and DEL,
+    // which is the whole of what HeaderValue refuses.
+    let mut value = unsafe { HeaderValue::from_maybe_shared_unchecked(field.value) };
     value.set_sensitive(field.sensitive);
     map.append(name, value);
   }
