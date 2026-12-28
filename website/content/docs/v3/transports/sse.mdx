@@ -24,7 +24,8 @@ There are two construction paths:
 - `Sse::new(stream)` — the legacy raw-bytes path. Each `Bytes` item is wrapped as
   `data: …\n\n`.
 - `Sse::events(stream)` — the structured path. Each item is an `SseEvent` carrying
-  any of `event:`, `id:`, `retry:`, comment, and `data:` fields.
+  any of `event:`, `id:`, `retry:`, comment, and `data:` fields, or an `SseFrame`
+  encoded from one.
 
 ## A minimal event stream
 
@@ -119,6 +120,29 @@ event — a field-injection bug if the payload comes from untrusted input. The
 is safe for caller-controlled data. Reserve `Sse::new` for bytes you have already
 encoded yourself.
 </Callout>
+
+### One event for many clients
+
+`Sse::events` also takes a stream of `SseFrame`, an event that is already
+encoded. Its clones share the bytes, so a broadcast encodes each event once and
+not once per client:
+
+```rust
+use futures_util::StreamExt;
+use tako::responder::Responder;
+use tako::sse::{Sse, SseEvent, SseFrame};
+use tokio::sync::broadcast;
+use tokio_stream::wrappers::BroadcastStream;
+
+fn publish(feed: &broadcast::Sender<SseFrame>, price: &str) {
+  let _ = feed.send(SseEvent::data(price).event("price").into());
+}
+
+fn subscribe(feed: &broadcast::Sender<SseFrame>) -> impl Responder + use<> {
+  let frames = BroadcastStream::new(feed.subscribe());
+  Sse::events(frames.filter_map(|frame| async { frame.ok() }))
+}
+```
 
 ## Keep-alive
 

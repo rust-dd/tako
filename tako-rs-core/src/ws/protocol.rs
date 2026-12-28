@@ -16,6 +16,8 @@ use super::receiver::Receiver;
 
 const MAX_CONTROL_PAYLOAD: usize = 125;
 const MAX_CLOSE_REASON: usize = MAX_CONTROL_PAYLOAD - 2;
+/// Up to this size, copying a payload costs less than writing it from a buffer of its own.
+const COPY_LIMIT: usize = 4 << 10;
 
 #[cfg(test)]
 mod regression_tests;
@@ -80,18 +82,23 @@ impl Protocol {
     }))
   }
 
-  /// Encodes a user message; a Close starts the closing handshake.
-  pub(crate) fn encode(&mut self, message: Message, out: &mut BytesMut) -> Result<(), Error> {
+  /// Encodes a user message; a Close starts the closing handshake. A large payload is returned
+  /// instead of copied: it goes out after what `out` holds.
+  pub(crate) fn encode(
+    &mut self,
+    message: Message,
+    out: &mut BytesMut,
+  ) -> Result<Option<Bytes>, Error> {
     if self.state != State::Open {
       return if message.is_close() {
-        Ok(())
+        Ok(None)
       } else {
         Err(Error::Closed)
       };
     }
     match message {
-      Message::Text(text) => put_frame(out, OpCode::Text, text.as_bytes()),
-      Message::Binary(data) => put_frame(out, OpCode::Binary, &data),
+      Message::Text(text) => return Ok(put_data(out, OpCode::Text, text.into())),
+      Message::Binary(data) => return Ok(put_data(out, OpCode::Binary, data)),
       Message::Ping(data) => put_frame(out, OpCode::Ping, control_payload(&data)?),
       Message::Pong(data) => put_frame(out, OpCode::Pong, control_payload(&data)?),
       Message::Close(frame) => {
@@ -108,7 +115,7 @@ impl Protocol {
         self.state = State::CloseSent;
       }
     }
-    Ok(())
+    Ok(None)
   }
 
   pub(crate) fn drain_pong(&mut self, out: &mut BytesMut) {
@@ -175,6 +182,15 @@ impl Protocol {
     self.state = State::CloseReceived;
     Message::Close(close)
   }
+}
+
+fn put_data(out: &mut BytesMut, opcode: OpCode, payload: Bytes) -> Option<Bytes> {
+  if payload.len() > COPY_LIMIT {
+    encode_header(out, opcode, payload.len());
+    return Some(payload);
+  }
+  put_frame(out, opcode, &payload);
+  None
 }
 
 fn put_frame(out: &mut BytesMut, opcode: OpCode, payload: &[u8]) {

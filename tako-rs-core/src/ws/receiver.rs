@@ -11,6 +11,7 @@ use super::frame::Header;
 use super::frame::OpCode;
 use super::frame::parse_header;
 use super::mask::unmask;
+use super::mask::unmasked;
 use super::utf8::Utf8Validator;
 
 // A frame is read at most this far ahead, so its header alone cannot allocate it.
@@ -197,9 +198,8 @@ impl Partial {
 
 fn take_payload(buf: &mut BytesMut, len: usize, mask: [u8; 4]) -> Bytes {
   if len <= COPY_THRESHOLD {
-    let mut payload = buf[..len].to_vec();
+    let payload = unmasked(&buf[..len], mask);
     buf.advance(len);
-    unmask(&mut payload, mask);
     Bytes::from(payload)
   } else {
     let mut payload = buf.split_to(len);

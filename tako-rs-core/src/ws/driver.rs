@@ -11,6 +11,7 @@ use super::runtime::Sleep;
 use super::runtime::sleep;
 use super::socket::Core;
 use crate::router::Locality;
+use crate::server_support::Watch;
 use crate::server_support::guard;
 
 // A peer that stops reading cannot keep a closing connection's task alive longer than this.
@@ -28,7 +29,7 @@ pub(crate) struct Driver<L: Locality, F> {
   shared: L::Cell<Core>,
   handler: Option<Pin<Box<F>>>,
   lifetime: Option<Sleep>,
-  shutdown: Option<Pin<Box<dyn Future<Output = ()> + Send>>>,
+  shutdown: Option<Watch>,
   close_timer: Option<Sleep>,
   phase: Phase,
 }
@@ -45,8 +46,8 @@ impl<L: Locality, F: Future<Output = ()>> Driver<L, F> {
     }
   }
 
-  pub(crate) fn with_shutdown(mut self, registry: crate::server_support::UpgradeRegistry) -> Self {
-    self.shutdown = Some(Box::pin(async move { registry.stopping().await }));
+  pub(crate) fn with_shutdown(mut self, shutdown: Option<Watch>) -> Self {
+    self.shutdown = shutdown;
     self
   }
 
@@ -70,7 +71,7 @@ impl<L: Locality, F: Future<Output = ()>> Driver<L, F> {
       || self
         .shutdown
         .as_mut()
-        .is_some_and(|shutdown| shutdown.as_mut().poll(cx).is_ready())
+        .is_some_and(|shutdown| shutdown.triggered(cx))
   }
 
   fn poll_handler(&mut self, cx: &mut Context<'_>) -> Poll<()> {

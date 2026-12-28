@@ -124,11 +124,11 @@ pub(crate) enum Peer {
 }
 
 impl Peer {
-  /// The label lifecycle signals carry; only TCP peers emit them.
+  /// The address lifecycle signals carry; only TCP peers emit them.
   #[cfg(feature = "signals")]
-  pub(crate) fn signal_label(&self) -> Option<String> {
+  pub(crate) fn signal_addr(&self) -> Option<SocketAddr> {
     match self {
-      Self::Tcp(addr) => Some(addr.to_string()),
+      Self::Tcp(addr) => Some(*addr),
       _ => None,
     }
   }
@@ -252,6 +252,7 @@ impl Settings {
       h1: H1Options {
         keep_alive: config.keep_alive,
         idle_timeout,
+        half_close_timeout: config.half_close_timeout,
         upgrades: Some(upgrades.worker_handle()),
         ..H1Options::default()
       },

@@ -1,7 +1,6 @@
 use std::time::Duration;
 
 use bytes::Bytes;
-use bytes::BytesMut;
 
 /// One event frame; newlines in `event` and `id` become spaces, while `data` and `comment`
 /// span one field per line.
@@ -51,49 +50,66 @@ impl SseEvent {
 
   /// The wire frame, ending in a blank line.
   pub fn encode(&self) -> Bytes {
-    let mut buf = BytesMut::with_capacity(64);
-    if let Some(c) = self.comment.as_deref() {
-      for line in c.split('\n') {
-        buf.extend_from_slice(b": ");
-        buf.extend_from_slice(strip_cr(line).as_bytes());
-        buf.extend_from_slice(b"\n");
-      }
+    let retry = self.retry_ms.map(|ms| ms.to_string());
+    let mut len = 0;
+    self.write(retry.as_deref(), |part| len += part.len());
+    let mut frame = Vec::with_capacity(len);
+    self.write(retry.as_deref(), |part| {
+      frame.extend_from_slice(part.as_bytes());
+    });
+    Bytes::from(frame)
+  }
+
+  fn write(&self, retry: Option<&str>, mut put: impl FnMut(&str)) {
+    if let Some(comment) = &self.comment {
+      put_lines(": ", comment, &mut put);
     }
-    if let Some(e) = self.event.as_deref() {
-      buf.extend_from_slice(b"event: ");
-      buf.extend_from_slice(sanitize_single_line(e).as_bytes());
-      buf.extend_from_slice(b"\n");
+    if let Some(event) = &self.event {
+      put_line("event: ", event, &mut put);
     }
-    if let Some(i) = self.id.as_deref() {
-      buf.extend_from_slice(b"id: ");
-      buf.extend_from_slice(sanitize_single_line(i).as_bytes());
-      buf.extend_from_slice(b"\n");
+    if let Some(id) = &self.id {
+      put_line("id: ", id, &mut put);
     }
-    if let Some(r) = self.retry_ms {
-      buf.extend_from_slice(b"retry: ");
-      buf.extend_from_slice(r.to_string().as_bytes());
-      buf.extend_from_slice(b"\n");
+    if let Some(retry) = retry {
+      put_line("retry: ", retry, &mut put);
     }
-    if let Some(d) = self.data.as_deref() {
-      for line in d.split('\n') {
-        buf.extend_from_slice(b"data: ");
-        buf.extend_from_slice(strip_cr(line).as_bytes());
-        buf.extend_from_slice(b"\n");
-      }
+    if let Some(data) = &self.data {
+      put_lines("data: ", data, &mut put);
     }
-    buf.extend_from_slice(b"\n");
-    buf.freeze()
+    put("\n");
   }
 }
 
 /// CR and LF become spaces, so a single-line field cannot inject fields such as `id:`.
-fn sanitize_single_line(s: &str) -> String {
-  s.replace(['\n', '\r'], " ")
+fn put_line(name: &str, text: &str, put: &mut impl FnMut(&str)) {
+  put(name);
+  for (i, part) in text.split(['\n', '\r']).enumerate() {
+    if i > 0 {
+      put(" ");
+    }
+    put(part);
+  }
+  put("\n");
 }
 
-/// Callers split on `\n` first.
-fn strip_cr(s: &str) -> String {
-  s.replace('\r', "")
+/// One field per line of `text`, without its CRs.
+fn put_lines(name: &str, text: &str, put: &mut impl FnMut(&str)) {
+  for line in text.split('\n') {
+    put(name);
+    line.split('\r').for_each(&mut *put);
+    put("\n");
+  }
+}
+
+/// An encoded [`SseEvent`] whose clones share its bytes, so that an event sent to many clients
+/// is encoded once; [`Sse::events`](super::Sse::events) takes either.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SseFrame(pub(super) Bytes);
+
+impl From<SseEvent> for SseFrame {
+  fn from(event: SseEvent) -> Self {
+    Self(event.encode())
+  }
 }
 
 #[cfg(test)]

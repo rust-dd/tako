@@ -135,7 +135,7 @@ impl FileStream<FileByteStream> {
     let size = file.size;
     let modified = file.modified;
     Ok(Self {
-      stream: file.into_stream(0, size).await?,
+      stream: file.into_stream(0, size)?,
       file_name: path
         .as_ref()
         .file_name()
@@ -167,7 +167,7 @@ impl FileStream<FileByteStream> {
     let end = end.min(size - 1);
     let modified = file.modified;
     let stream = Self {
-      stream: file.into_stream(start, end - start + 1).await?,
+      stream: file.into_stream(start, end - start + 1)?,
       file_name: None,
       content_size: None,
       etag: modified.map(|ts| weak_etag_from_metadata(size, ts)),

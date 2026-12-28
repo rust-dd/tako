@@ -198,10 +198,10 @@ impl<M: Mode> HttpServing<M> {
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
   {
     #[cfg(feature = "signals")]
-    let label = peer.signal_label();
+    let addr = peer.signal_addr();
     #[cfg(feature = "signals")]
-    if let Some(label) = &label {
-      signal_tx::emit_connection_opened(label, false, None).await;
+    if let Some(addr) = addr {
+      signal_tx::emit_connection_opened(addr, false, None).await;
     }
     let result = serve_http(
       io,
@@ -213,8 +213,8 @@ impl<M: Mode> HttpServing<M> {
     )
     .await;
     #[cfg(feature = "signals")]
-    if let Some(label) = &label {
-      signal_tx::emit_connection_closed(label, false, None).await;
+    if let Some(addr) = addr {
+      signal_tx::emit_connection_closed(addr, false, None).await;
     }
     result
   }
@@ -252,10 +252,10 @@ impl<M: Mode> HttpServing<M> {
     let wire = Wire::from_alpn(tls.alpn.as_deref());
 
     #[cfg(feature = "signals")]
-    let label = peer.signal_label();
+    let addr = peer.signal_addr();
     #[cfg(feature = "signals")]
-    if let Some(label) = &label {
-      signal_tx::emit_connection_opened(label, true, None).await;
+    if let Some(addr) = addr {
+      signal_tx::emit_connection_opened(addr, true, None).await;
     }
     let io = Leased::new(HyperStream::new_tls(stream).compat(), lease);
     let result = serve_http(
@@ -268,8 +268,8 @@ impl<M: Mode> HttpServing<M> {
     )
     .await;
     #[cfg(feature = "signals")]
-    if let Some(label) = &label {
-      signal_tx::emit_connection_closed(label, true, None).await;
+    if let Some(addr) = addr {
+      signal_tx::emit_connection_closed(addr, true, None).await;
     }
     result
   }

@@ -70,6 +70,11 @@ more than `write_buffer_size` bytes are queued, or on `flush()`. An echo loop
 that receives 16 pipelined messages answers them with a single write. Called
 from another task, for example after `split()`, `send()` writes at once.
 
+A payload over 4 KiB is not copied: `send()` keeps the message's own memory
+until the socket took it, so one `Bytes` or `Utf8Bytes` cloned to many sockets
+stays a single buffer. A connection that waits for its peer with nothing left to
+write holds no read or write buffer.
+
 `WebSocket` also implements `Stream` and `Sink`, so `split`, `forward` and the
 other combinators work. Through `Sink`, `poll_flush` always writes.
 
@@ -136,7 +141,7 @@ handler runs:
 | `.allowed_origins(list)` | any origin | Reject upgrades whose `Origin` is not on the list with `403`. |
 | `.max_frame_size(n)` | 1 MiB | Largest frame payload; a larger frame closes the connection with 1009. |
 | `.max_message_size(n)` | 1 MiB | Largest reassembled message; a larger one closes the connection with 1009. |
-| `.read_buffer_size(n)` | 4 KiB | Initial capacity, from 1 byte to 64 KiB; the buffer grows with incoming frame data. |
+| `.read_buffer_size(n)` | 4 KiB | Least room for one read, from 1 byte to 64 KiB; the buffer grows with incoming frame data. |
 | `.write_buffer_size(n)` | 64 KiB | Queued bytes past which `send()` writes at once. |
 | `.upgrade_timeout(d)` | none | Give up if the server never hands over the upgraded connection. |
 | `.max_lifetime(d)` | none | Close with 1001 once the connection has been open this long. |

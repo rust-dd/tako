@@ -333,6 +333,7 @@ fn main() -> Result<(), ServerError> {
 | --- | --- | --- |
 | `drain_timeout` | 30 s | How long shutdown waits for open connections before dropping them |
 | `header_read_timeout` | 30 s | Idle deadline of HTTP/1.1 and HTTP/2 connections without a request in flight, partial request heads included; `None` or zero turns it off |
+| `half_close_timeout` | 30 s | How long an HTTP/1.1 request goes on without a response byte once its client closed its side; `None` waits forever, zero drops the request at once. See [Clients that leave](/docs/v3/transports/http#clients-that-leave) |
 | `keep_alive` | `true` | HTTP/1.1 keep-alive |
 | `h2_max_concurrent_streams` | 100 | HTTP/2 `SETTINGS_MAX_CONCURRENT_STREAMS` |
 | `h2_max_header_list_size` | 16 KiB | HTTP/2 `SETTINGS_MAX_HEADER_LIST_SIZE` |

@@ -3,11 +3,11 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::task::Context;
 use std::task::Poll;
-use std::task::Waker;
 
 use pin_project_lite::pin_project;
 
 use super::ShutdownSignal;
+use super::shutdown::Watch;
 
 pin_project! {
   /// Runs a connection, shut down gracefully once [`ShutdownSignal`] triggers; it registers its
@@ -29,11 +29,7 @@ where
     Self {
       conn,
       graceful: Some(graceful),
-      watch: Watch {
-        signal,
-        slot: None,
-        waker: None,
-      },
+      watch: Watch::new(signal),
     }
   }
 }
@@ -47,39 +43,11 @@ where
 
   fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
     let mut this = self.project();
-    this.watch.observe(cx);
-    if this.watch.signal.is_triggered()
+    if this.watch.triggered(cx)
       && let Some(graceful) = this.graceful.take()
     {
       graceful(this.conn.as_mut());
     }
     this.conn.poll(cx)
-  }
-}
-
-struct Watch {
-  signal: Arc<ShutdownSignal>,
-  slot: Option<usize>,
-  waker: Option<Waker>,
-}
-
-impl Watch {
-  /// Keeps the current task registered.
-  fn observe(&mut self, cx: &Context<'_>) {
-    let current = cx.waker();
-    match (self.slot, &self.waker) {
-      (Some(_), Some(waker)) if waker.will_wake(current) => return,
-      (Some(slot), _) => self.signal.update(slot, current),
-      (None, _) => self.slot = Some(self.signal.register(current)),
-    }
-    self.waker = Some(current.clone());
-  }
-}
-
-impl Drop for Watch {
-  fn drop(&mut self) {
-    if let Some(slot) = self.slot.take() {
-      self.signal.deregister(slot);
-    }
   }
 }

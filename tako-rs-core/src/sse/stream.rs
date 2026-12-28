@@ -13,7 +13,7 @@ use http::header;
 use http_body_util::StreamBody;
 use pin_project_lite::pin_project;
 
-use super::SseEvent;
+use super::SseFrame;
 use super::timer::KeepAliveTimer;
 use crate::body::TakoBody;
 use crate::responder::Responder;
@@ -85,10 +85,10 @@ pub struct SseEvents<S> {
 }
 
 impl<S> Sse<S> {
-  /// A responder whose events are encoded with [`SseEvent::encode`].
+  /// A responder over [`SseEvent`](super::SseEvent)s, or over [`SseFrame`]s encoded before.
   pub fn events(stream: S) -> SseEvents<S>
   where
-    S: Stream<Item = SseEvent> + Send + 'static,
+    S: Stream<Item: Into<SseFrame>> + Send + 'static,
   {
     SseEvents {
       stream,
@@ -107,12 +107,12 @@ impl<S> SseEvents<S> {
 
 impl<S> Responder for SseEvents<S>
 where
-  S: Stream<Item = SseEvent> + Send + 'static,
+  S: Stream<Item: Into<SseFrame>> + Send + 'static,
 {
   fn into_response(self) -> Response {
     let mapped = self
       .stream
-      .map(|ev| Ok::<_, Infallible>(http_body::Frame::data(ev.encode())));
+      .map(|event| Ok::<_, Infallible>(http_body::Frame::data(event.into().0)));
 
     let body = if let Some(period) = self.keepalive {
       let stream = KeepAliveStream::new(mapped, period, Bytes::from_static(KEEPALIVE_FRAME));

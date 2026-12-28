@@ -106,8 +106,11 @@ default (`cache_capacity` changes or disables it), and checks each cached file
 with one `stat` per request, so a replaced file is served on the next request.
 Each worker thread answers from its own copy of an entry, sharing the file's
 bytes, so a cached response takes no lock and no count other workers touch.
-Larger files stream in 64 KiB chunks. Dotfiles are denied by default. Use an explicit fallback file path
-and keep served roots read-only to untrusted processes.
+Larger files stream in chunks of up to 96 KiB, the next one read while the last
+is sent; a download whose client stalls holds less than 512 KiB over HTTP/1.1.
+A file cut short while it is sent ends the body with an error. Dotfiles are
+denied by default. Use an explicit fallback file path and keep served roots
+read-only to untrusted processes.
 
 <RustExample path="examples/file-stream/src/main.rs" />
 

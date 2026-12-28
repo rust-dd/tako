@@ -32,10 +32,14 @@ pub use lease::Leased;
 pub use request::build as build_request;
 pub use request::trailers as request_trailers;
 pub use shutdown::ShutdownSignal;
+#[cfg(feature = "ws")]
+pub(crate) use shutdown::Watch;
 pub use upgrades::UpgradeRegistry;
 #[cfg(feature = "ws")]
 pub(crate) use upgrades::UpgradeSession;
 pub use upgrades::UpgradeSupervisor;
+#[cfg(feature = "ws")]
+pub(crate) use wire::Writer;
 
 pub use crate::recycle::recycle_headers;
 use crate::router::Mode;

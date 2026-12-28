@@ -41,7 +41,8 @@ impl From<ServerConfigError> for std::io::Error {
 impl ServerConfig {
   /// Validates limits and deadlines before startup, and the size in `TAKO_MEMORY_BUDGET`.
   ///
-  /// Zero shutdown and handshake deadlines expire immediately; zero disables HTTP/3 idle timeout.
+  /// Zero shutdown, half-close and handshake deadlines expire immediately; zero disables HTTP/3
+  /// idle timeout.
   /// Protocol stream, header, and send-buffer limits may also be zero.
   pub fn validate(&self) -> Result<(), ServerConfigError> {
     if let Some(limit) = self.max_connections
@@ -85,6 +86,7 @@ impl ServerConfig {
     for (field, timeout) in [
       ("drain_timeout", Some(self.drain_timeout)),
       ("header_read_timeout", self.header_read_timeout),
+      ("half_close_timeout", self.half_close_timeout),
       ("h2_keep_alive_interval", self.h2_keep_alive_interval),
       ("h3_max_idle_timeout", self.h3_max_idle_timeout),
       ("h3_goaway_grace", Some(self.h3_goaway_grace)),

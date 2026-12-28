@@ -4,6 +4,7 @@ use serde::Deserialize;
 use serde::Serialize;
 
 pub use super::cleanup::TempFileCleanup;
+use super::content::with_whole_data;
 use super::runtime;
 use super::writer::UploadWriter;
 use crate::multipart::MultipartConfig;
@@ -161,7 +162,7 @@ impl FromMultipartField for InMemoryFile {
   async fn from_field(field: multer::Field<'_>) -> anyhow::Result<Self> {
     let file_name = field.file_name().map(std::borrow::ToOwned::to_owned);
     let content_type = field.content_type().map(std::string::ToString::to_string);
-    let data = field.bytes().await?.to_vec();
+    let data = field.bytes().await?.into();
 
     Ok(InMemoryFile {
       file_name,
@@ -173,11 +174,31 @@ impl FromMultipartField for InMemoryFile {
 
 /// A file field kept in memory, or spilled to disk past the config's `disk_spill_threshold`;
 /// called directly through `from_field`, it reads the process-global [`MultipartConfig`].
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Serialize)]
 #[serde(untagged)]
 pub enum BufferedUploadedFile {
   Memory(InMemoryFile),
   Disk(UploadedFile),
+}
+
+impl<'de> Deserialize<'de> for BufferedUploadedFile {
+  fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+    mod untagged {
+      #[derive(serde::Deserialize)]
+      #[serde(untagged)]
+      pub(super) enum BufferedUploadedFile {
+        Memory(super::InMemoryFile),
+        Disk(super::UploadedFile),
+      }
+    }
+
+    with_whole_data(|| untagged::BufferedUploadedFile::deserialize(deserializer)).map(|file| {
+      match file {
+        untagged::BufferedUploadedFile::Memory(file) => Self::Memory(file),
+        untagged::BufferedUploadedFile::Disk(file) => Self::Disk(file),
+      }
+    })
+  }
 }
 
 impl FromMultipartField for BufferedUploadedFile {
