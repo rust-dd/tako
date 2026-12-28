@@ -77,7 +77,7 @@ impl<'a> FromRequestParts<'a> for RawPath {
 }
 
 /// Path parameters as `T`: a primitive, a tuple, a `Vec`, an `Option` (`None` without
-/// captures), or a `Deserialize` struct.
+/// captures), or a `Deserialize` struct. Values are percent-decoded.
 ///
 /// # Examples
 ///

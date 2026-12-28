@@ -11,10 +11,14 @@ use crate::extractors::FromRequestParts;
 use crate::extractors::Ready;
 use crate::types::Request;
 
-/// The matched parameters as `(name, value)` pairs, in path order.
+/// The matched parameters as `(name, value)` pairs, in path order and percent-decoded.
 #[derive(Clone, Default)]
 #[doc(hidden)]
 pub struct PathParams(pub SmallVec<[(std::sync::Arc<str>, String); 4]>);
+
+/// Takes the place of [`PathParams`] when the named value does not decode to UTF-8.
+#[derive(Clone)]
+pub(crate) struct InvalidPathParam(pub(crate) std::sync::Arc<str>);
 
 /// Deserializes the matched path parameters into `T`: a struct, a tuple or a single value.
 #[doc(alias = "params")]
@@ -58,6 +62,10 @@ where
 {
   fn extract_params(extensions: &http::Extensions) -> Result<Params<T>, ParamsError> {
     let Some(path_params) = extensions.get::<PathParams>() else {
+      if let Some(InvalidPathParam(name)) = extensions.get::<InvalidPathParam>() {
+        let error = format!("`{name}` is not valid UTF-8");
+        return Err(ParamsError::DeserializationError(error));
+      }
       // A route without parameters suits only a `T` that needs none, such as an `Option`.
       return T::deserialize(PathParamsDeserializer(&[]))
         .map(Params)

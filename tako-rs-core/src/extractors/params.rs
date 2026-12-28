@@ -38,5 +38,6 @@ mod error;
 mod extractor;
 
 pub use error::ParamsError;
+pub(crate) use extractor::InvalidPathParam;
 pub use extractor::Params;
 pub use extractor::PathParams;
