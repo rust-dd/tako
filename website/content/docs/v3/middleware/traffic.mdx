@@ -128,7 +128,7 @@ response with a strong `ETag` gets the weak form of it, since a strong one names
 the exact bytes.
 
 Each thread that compresses keeps the state of its encoders for the next
-response: 32 KiB for gzip and DEFLATE at level 1, about 370 KiB for each of the
+response: 64 KiB for gzip and DEFLATE at level 1, about 370 KiB for each of the
 two at any other level, and for zstd up to 1.3 MiB at level 3 and never more
 than 4 MiB.
 
