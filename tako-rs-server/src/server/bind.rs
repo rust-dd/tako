@@ -21,6 +21,7 @@ use super::listen::Kind;
 use super::listen::Spec;
 use super::listen::Where;
 use super::socket;
+use crate::config::Spoken;
 use crate::serve::Protocol;
 
 /// What a bound listener serves.
@@ -50,6 +51,18 @@ impl<B: Runtime> Serve<B> {
       Self::RawUnix(_) => "raw Unix",
       #[cfg(feature = "http3")]
       Self::Quic(..) => "raw QUIC",
+    }
+  }
+
+  /// Adds what it speaks to `spoken`.
+  pub(super) fn tell(&self, spoken: &mut Spoken) {
+    match self {
+      Self::Http(protocol) => protocol.tell(spoken),
+      #[cfg(feature = "http3")]
+      Self::H3(_) => spoken.http3 = true,
+      #[cfg(feature = "http3")]
+      Self::Quic(..) => spoken.raw_quic = true,
+      _ => {}
     }
   }
 

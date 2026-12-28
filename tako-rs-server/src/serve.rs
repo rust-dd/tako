@@ -37,6 +37,7 @@ use tokio::io::AsyncRead;
 use tokio::io::AsyncWrite;
 
 use crate::ServerConfig;
+use crate::config::Spoken;
 #[cfg(feature = "proxy-protocol")]
 use crate::proxy_protocol::Forwarding;
 #[cfg(feature = "proxy-protocol")]
@@ -122,13 +123,36 @@ impl Protocol {
       #[cfg(feature = "http2")]
       Self::Http => "HTTP/1.1 and HTTP/2",
       #[cfg(feature = "tls")]
-      Self::Tls(config) if config.alpn_protocols.iter().any(|id| id == b"h2") => {
-        "HTTP/1.1 and HTTP/2 over TLS"
-      }
+      Self::Tls(config) if offers_http2(config) => "HTTP/1.1 and HTTP/2 over TLS",
       #[cfg(feature = "tls")]
       Self::Tls(_) => "HTTP/1.1 over TLS",
       #[cfg(feature = "proxy-protocol")]
       Self::ProxyHttp1 => "HTTP/1.1 behind the PROXY protocol",
+    }
+  }
+
+  /// Adds what it speaks to `spoken`.
+  pub(crate) fn tell(&self, spoken: &mut Spoken) {
+    match self {
+      Self::Http1 => spoken.http1 = true,
+      #[cfg(feature = "http2")]
+      Self::H2c => spoken.http2 = true,
+      #[cfg(feature = "http2")]
+      Self::Http => {
+        spoken.http1 = true;
+        spoken.http2 = true;
+      }
+      #[cfg(feature = "tls")]
+      Self::Tls(config) => {
+        spoken.tls = true;
+        spoken.http1 = true;
+        spoken.http2 |= offers_http2(config);
+      }
+      #[cfg(feature = "proxy-protocol")]
+      Self::ProxyHttp1 => {
+        spoken.proxy = true;
+        spoken.http1 = true;
+      }
     }
   }
 
@@ -142,6 +166,11 @@ impl Protocol {
     };
     tls
   }
+}
+
+#[cfg(feature = "tls")]
+fn offers_http2(config: &rustls::ServerConfig) -> bool {
+  config.alpn_protocols.iter().any(|id| id == b"h2")
 }
 
 /// The HTTP version spoken once any TLS or PROXY preamble is done.

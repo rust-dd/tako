@@ -230,6 +230,11 @@ fn prepare<B: Runtime, M: ServeMode>(
     alt_svc: alt_svc(&bound),
   };
   tracing::debug!(config = ?ctx.config, "server configuration");
+  #[cfg(feature = "http3-qlog")]
+  let qlog = common.qlog_dir.is_some();
+  #[cfg(not(feature = "http3-qlog"))]
+  let qlog = false;
+  listener::check_settings(&bound, &ctx.config, qlog);
   listener::check_file_limit(&bound, ctx.config.max_connections);
   let listeners = (bound.iter())
     .map(|bound| Listener::new(&bound.serve, bound.sockets.first()))
