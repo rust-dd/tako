@@ -8,7 +8,7 @@ use crate::types::Response;
 /// # Examples
 ///
 /// ```rust,ignore
-/// use tako::openapi::ui::Scalar;
+/// use tako::openapi::ui::{Scalar, ScalarTheme};
 ///
 /// async fn scalar_handler(_: tako::types::Request) -> Scalar {
 ///     Scalar::new("/openapi.json")
