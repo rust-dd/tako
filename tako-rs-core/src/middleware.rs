@@ -169,10 +169,10 @@ impl<M: Mode> Step<M> {
   /// A closure registered with `Router::middleware` or `Route::middleware`.
   pub(crate) fn closure<F, Fut>(f: F) -> Self
   where
-    F: Fn(Request, Next<M>) -> Fut + Send + Sync + 'static,
+    F: FnOnce(Request, Next<M>) -> Fut + Clone + Send + Sync + 'static,
     Fut: IntoBoxFuture<M>,
   {
-    Self::middleware(Arc::new(move |req, next| f(req, next).into_box()))
+    Self::middleware(Arc::new(move |req, next| f.clone()(req, next).into_box()))
   }
 
   /// The request entries the step reads: every one for a middleware, which may run any

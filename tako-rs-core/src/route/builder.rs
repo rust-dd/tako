@@ -24,10 +24,11 @@ use crate::signals::SignalArbiter;
 use crate::types::Request;
 
 impl<M: Mode> Route<M> {
-  /// Adds middleware that runs after the router's global middleware.
+  /// Adds middleware that runs after the router's global middleware. The closure is cloned for
+  /// every request.
   pub fn middleware<F, Fut, R>(&self, f: F) -> &Self
   where
-    F: Fn(Request, Next<M>) -> Fut + Clone + Send + Sync + 'static,
+    F: FnOnce(Request, Next<M>) -> Fut + Clone + Send + Sync + 'static,
     Fut: std::future::Future<Output = R> + IntoBoxFuture<M>,
     R: Responder + 'static,
   {

@@ -74,7 +74,7 @@ impl<M: Mode> Router<M> {
   /// Adds middleware with a mutable receiver for chaining builder methods.
   pub fn layer<F, Fut, R>(&mut self, f: F) -> &mut Self
   where
-    F: Fn(Request, Next<M>) -> Fut + Clone + Send + Sync + 'static,
+    F: FnOnce(Request, Next<M>) -> Fut + Clone + Send + Sync + 'static,
     Fut: std::future::Future<Output = R> + IntoBoxFuture<M>,
     R: Responder + 'static,
   {
@@ -84,17 +84,17 @@ impl<M: Mode> Router<M> {
 
   /// Adds middleware that runs, in registration order, before every route's own middleware.
   /// Takes `&self` so plugins can register it during setup; [`Router::layer`] chains instead.
+  /// The closure is cloned for every request, so keep a large capture in an `Arc`.
   ///
   /// # Examples
   ///
   /// ```rust
-  /// use tako::{router::Router, middleware::Next, types::Request};
-  /// use tako::responder::Responder;
+  /// use tako::{StatusCode, responder::Responder, router::Router};
   ///
   /// let mut router = Router::new();
   ///
   /// // Logging middleware
-  /// router.middleware(|req, next| async move {
+  /// router.middleware(async |req, next| {
   ///     println!("Request: {} {}", req.method(), req.uri());
   ///     let response = next.run(req).await;
   ///     println!("Response: {}", response.status());
@@ -102,17 +102,17 @@ impl<M: Mode> Router<M> {
   /// });
   ///
   /// // Authentication middleware
-  /// router.middleware(|req, next| async move {
+  /// router.middleware(async |req, next| {
   ///     if req.headers().contains_key("authorization") {
   ///         next.run(req).await
   ///     } else {
-  ///         "Unauthorized".into_response()
+  ///         (StatusCode::UNAUTHORIZED, "Unauthorized").into_response()
   ///     }
   /// });
   /// ```
   pub fn middleware<F, Fut, R>(&self, f: F) -> &Self
   where
-    F: Fn(Request, Next<M>) -> Fut + Clone + Send + Sync + 'static,
+    F: FnOnce(Request, Next<M>) -> Fut + Clone + Send + Sync + 'static,
     Fut: std::future::Future<Output = R> + IntoBoxFuture<M>,
     R: Responder + 'static,
   {
@@ -158,7 +158,7 @@ impl<M: Mode> Router<M> {
   /// ```
   pub fn fallback<F, Fut, R>(&mut self, handler: F) -> &mut Self
   where
-    F: Fn(Request) -> Fut + Clone + Send + Sync + 'static,
+    F: FnOnce(Request) -> Fut + Clone + Send + Sync + 'static,
     Fut: std::future::Future<Output = R> + 'static,
     R: Responder + 'static,
     F: RouteHandler<(Request,), M>,
@@ -227,7 +227,7 @@ impl<M: Mode> Router<M> {
   /// ```
   pub fn timeout_fallback<F, Fut, R>(&mut self, handler: F) -> &mut Self
   where
-    F: Fn(Request) -> Fut + Clone + Send + Sync + 'static,
+    F: FnOnce(Request) -> Fut + Clone + Send + Sync + 'static,
     Fut: std::future::Future<Output = R> + 'static,
     R: Responder + 'static,
     F: RouteHandler<(Request,), M>,

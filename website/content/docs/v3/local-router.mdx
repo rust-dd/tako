@@ -118,7 +118,7 @@ use std::rc::Rc;
 use tako::router::Router;
 
 let router = Router::local();
-router.middleware(|req, next| async move {
+router.middleware(async |req, next| {
     let path = Rc::new(req.uri().path().to_owned());
     let mut response = next.run(req).await;
     if let Ok(value) = path.parse() {

@@ -46,29 +46,19 @@ fn main() -> Result<()> {
   let mut router = Router::new();
 
   // GraphiQL UI
-  router.route(Method::GET, "/graphiql", move || async move {
+  router.route(Method::GET, "/graphiql", async || {
     graphiql("/graphql", Some("ws://127.0.0.1:8080/ws"))
   });
 
   // POST /graphql
   router.route(Method::POST, "/graphql", {
     let schema = schema.clone();
-    move |GraphQLRequest(req): GraphQLRequest| {
-      let schema = schema.clone();
-      async move {
-        let resp = schema.execute(req).await;
-        GraphQLResponse(resp)
-      }
-    }
+    async move |GraphQLRequest(req): GraphQLRequest| GraphQLResponse(schema.execute(req).await)
   });
 
   // GET /ws for subscriptions (graphql-transport-ws or graphql-ws)
-  router.route(Method::GET, "/ws", {
-    let schema = schema.clone();
-    move |req: TakoRequest| {
-      let schema = schema.clone();
-      async move { GraphQLSubscription::new(req, schema) }
-    }
+  router.route(Method::GET, "/ws", async move |req: TakoRequest| {
+    GraphQLSubscription::new(req, schema)
   });
 
   println!("GraphQL: POST http://127.0.0.1:8080/graphql");

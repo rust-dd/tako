@@ -181,38 +181,34 @@ fn http_to_https_router_inner(
 ) -> crate::router::Router {
   let allowed = std::sync::Arc::new(allowed_hosts);
   let mut router = crate::router::Router::new();
-  router.fallback(move |req: crate::types::Request| {
-    let port = https_port;
-    let allowed = allowed.clone();
-    async move {
-      let host_header = req
-        .headers()
-        .get(http::header::HOST)
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("");
-      let Some(host) = validate_host(host_header) else {
-        return http::Response::builder()
-          .status(StatusCode::BAD_REQUEST)
-          .body(TakoBody::from("invalid Host header"))
-          .expect("static 400 response is well-formed");
-      };
-      if !allowed.is_empty() && !allowed.contains(&host.to_ascii_lowercase()) {
-        return http::Response::builder()
-          .status(StatusCode::MISDIRECTED_REQUEST)
-          .body(TakoBody::from("host not allowed"))
-          .expect("static 421 response is well-formed");
-      }
-      let path_and_query = req
-        .uri()
-        .path_and_query()
-        .map_or("/", http::uri::PathAndQuery::as_str);
-      let location = if port == 443 {
-        format!("https://{host}{path_and_query}")
-      } else {
-        format!("https://{host}:{port}{path_and_query}")
-      };
-      Redirect::permanent(location).into_response()
+  router.fallback(async move |req: crate::types::Request| {
+    let host_header = req
+      .headers()
+      .get(http::header::HOST)
+      .and_then(|v| v.to_str().ok())
+      .unwrap_or("");
+    let Some(host) = validate_host(host_header) else {
+      return http::Response::builder()
+        .status(StatusCode::BAD_REQUEST)
+        .body(TakoBody::from("invalid Host header"))
+        .expect("static 400 response is well-formed");
+    };
+    if !allowed.is_empty() && !allowed.contains(&host.to_ascii_lowercase()) {
+      return http::Response::builder()
+        .status(StatusCode::MISDIRECTED_REQUEST)
+        .body(TakoBody::from("host not allowed"))
+        .expect("static 421 response is well-formed");
     }
+    let path_and_query = req
+      .uri()
+      .path_and_query()
+      .map_or("/", http::uri::PathAndQuery::as_str);
+    let location = if https_port == 443 {
+      format!("https://{host}{path_and_query}")
+    } else {
+      format!("https://{host}:{https_port}{path_and_query}")
+    };
+    Redirect::permanent(location).into_response()
   });
   router
 }

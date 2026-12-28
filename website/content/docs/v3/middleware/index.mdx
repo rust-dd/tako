@@ -27,7 +27,7 @@ use tako::responder::Responder;
 use tako::router::Router;
 
 let router = Router::new();
-router.middleware(|req, next| async move {
+router.middleware(async |req, next| {
   if req.headers().contains_key("authorization") {
     next.run(req).await
   } else {
@@ -37,7 +37,23 @@ router.middleware(|req, next| async move {
 ```
 
 The closure must be `Clone + Send + Sync + 'static`, and its future may return
-anything that implements `Responder`.
+anything that implements `Responder`. A closure that returns an `async` block, as in
+`|req, next| async move { .. }`, works too.
+
+An `async move` closure can use its captures across an `.await`:
+
+```rust
+use std::sync::Arc;
+
+let audit = Arc::new(AuditLog::open());
+router.middleware(async move |req, next| {
+  audit.record(req.method(), req.uri()).await;
+  next.run(req).await
+});
+```
+
+The router clones the closure for every request. Keep a large value in an `Arc`, or write
+a type that implements [`Middleware`](#named-middleware), which the router does not clone.
 
 ## Registering the chain
 
@@ -156,7 +172,7 @@ its trailers, for the layers and the handler that come next:
 use tako::extractors::body::buffer_body;
 use tako::responder::Responder;
 
-router.middleware(|mut req, next| async move {
+router.middleware(async |mut req, next| {
   let body = match buffer_body(&mut req, Some(64 * 1024)).await {
     Ok(body) => body,
     Err(rejection) => return rejection.into_response(),
