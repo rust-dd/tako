@@ -74,8 +74,7 @@ what the test asks for. The message says what was wrong.
 ## Sessions and cookies
 
 A client keeps the cookies that responses set, with their path and lifetime, and
-sends them back. A login therefore lasts for the later requests of the same client,
-and a second client is a second user:
+sends them back. A login therefore lasts for the later requests of the same client:
 
 ```rust
 use tako::extractors::form::Form;
@@ -104,7 +103,18 @@ async fn visits_are_counted() {
 ```
 
 `cookie(name)` reads one, `set_cookie` adds one and `clear_cookies` forgets them.
-`Domain` and `Secure` are ignored.
+`Domain` and `Secure` are ignored. For a second user, `another()` makes a client of the
+same application that has no cookies yet:
+
+```rust
+use tako::testing::TestClient;
+
+async fn users_do_not_share_visits(ada: TestClient) {
+  let grace = ada.another();
+  assert_eq!(ada.post("/visit").send().await.text().await, "1");
+  assert_eq!(grace.post("/visit").send().await.text().await, "1");
+}
+```
 
 ## The connection
 

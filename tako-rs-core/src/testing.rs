@@ -28,6 +28,7 @@
 use std::fmt;
 use std::net::Ipv4Addr;
 use std::net::SocketAddr;
+use std::sync::Arc;
 
 use http::HeaderMap;
 use http::HeaderName;
@@ -51,7 +52,7 @@ pub use response::TestResponse;
 ///
 /// Its methods panic when a request cannot be built, which fails the test.
 pub struct TestClient<M: Mode = Shared> {
-  router: Router<M>,
+  router: Arc<Router<M>>,
   conn: ConnInfo,
   headers: HeaderMap,
   cookies: Mutex<cookies::Jar>,
@@ -71,9 +72,20 @@ impl<M: Mode> TestClient<M> {
       panic!("{error}");
     }
     Self {
-      router,
+      router: Arc::new(router),
       conn: ConnInfo::tcp(SocketAddr::from((Ipv4Addr::LOCALHOST, 50_000))),
       headers: HeaderMap::new(),
+      cookies: Mutex::default(),
+    }
+  }
+
+  /// A client of the same application without the cookies of this one, for a second user.
+  #[must_use]
+  pub fn another(&self) -> Self {
+    Self {
+      router: self.router.clone(),
+      conn: self.conn.clone(),
+      headers: self.headers.clone(),
       cookies: Mutex::default(),
     }
   }
