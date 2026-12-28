@@ -78,7 +78,7 @@ description: <one sentence, 20-160 chars>     # required; comfort window 24-152
 category: transport                           # concept | guide | transport | extractor | middleware | plugin | tutorial | reference
 subcategory: diffusion                        # optional, free string
 crate: tako-rs-server                         # optional; must match /^tako-rs(-[a-z]+)*$/
-module_path: tako::server::serve_h3           # optional
+module_path: tako::server                     # optional
 since: 2.0.0                                   # optional; /^\d+\.\d+(\.\d+)?(-[a-z0-9.]+)?$/
 status: stable                                # stable | experimental | deprecated
 runtime: both                                 # tokio | compio | both — tako's dual-runtime axis
@@ -88,7 +88,7 @@ replaced_by: <slug>                            # REQUIRED when status: deprecate
 ```
 
 Current house convention: every page carries `title`, `description`,
-`category`, `since: 2.0.0`, `status: stable`. Add `crate`, `runtime`, and
+`category`, `since` (the release that brought its subject) and `status`. Add `crate`, `runtime`, and
 `features` on catalog pages (transports / extractors / middleware) where
 they are meaningful. `description` is the OG meta + search snippet — keep
 it one sentence, ≤ 152 chars to avoid the soft warning.
@@ -106,7 +106,7 @@ title: HTTP/3
 description: …
 category: transport
 crate: tako-rs-server
-runtime: tokio
+runtime: both
 features: [http3]
 since: 2.0.0
 status: stable
@@ -119,7 +119,7 @@ status: stable
 ## Serving it
 
 ```rust
-// minimal serve example, real API names from tako-rs-server
+// `Server::builder()` with one `listen` call for the transport
 ```
 
 ## Configuration            ## TLS / certificates (if relevant)
@@ -145,9 +145,7 @@ Group page (auth / security / traffic / metrics). Lead with the
 middleware model (in 3.0 `router.wrap(..)` for a `Middleware<M>`, in 2.x
 `.into_middleware()`, vs `router.plugin(...)`), then one
 `##` per middleware: constructor, what it does, ordering notes. Verify the
-real type names against `tako-rs-plugins` — they differ from the README's
-friendly names (`Csrf` not `CsrfMiddleware`, `CookieSigned` not
-`SignedCookieJar`).
+real type names against `tako-rs-plugins` (`Csrf`, not `CsrfMiddleware`).
 
 ### 3.4 Plugin — base: `plugins.mdx`
 
@@ -177,7 +175,7 @@ focused snippets.
 
 Normative: the cargo feature graph, migration ledger,
 API index. Tables + exact, exhaustive content. The feature page must cover
-every flag in the README "Feature Flags" table.
+every feature in `tako-rs/Cargo.toml`.
 
 ## 4. meta.json sidebar wiring
 
@@ -221,10 +219,12 @@ unversioned `/docs/foo` link fails the audit.
 Accuracy is the whole job. Read the crate source before writing — do not
 invent signatures or type names. Prefer `<RustExample>` pointing at a real
 file in `examples/` over a hand-written snippet. Keep tokio-only vs compio
-support correct (the README transport matrix is the reference: HTTP/2 +
-TLS, h2c, HTTP/3, WebTransport, raw TCP/UDP/QUIC, Unix sockets, and PROXY protocol on both runtimes). When a
-type's friendly name in the README differs from its exported name, document
-the exported name and mention the catalog name once.
+support correct (the matrix in `transports/index.mdx` is the reference: every
+transport runs on both runtimes, except vsock).
+
+Write plain sentences that a reader can check: no marketing words, no empty
+openings or closings, no em dashes. What changed since 2.x belongs in the
+migration guide only.
 
 ## 7. The audit-script contract
 

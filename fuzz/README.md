@@ -4,9 +4,21 @@
 
 ## Targets
 
-- `proxy_protocol_parser` — exercises `tako_server::proxy_protocol::read_proxy_protocol` against arbitrary byte input.
-- `path_params_deserializer` — exercises `tako_core::extractors::params::Params<T>::from_request` with arbitrary `(name, value)` slot pairs.
-- `grpc_timeout_parser` — exercises `tako_core::grpc::parse_grpc_timeout` against arbitrary UTF-8.
+| Target | Feeds arbitrary input to |
+| --- | --- |
+| `content_negotiation` | The `Accept` and `Accept-Language` extractors, and `Accept-Encoding` for the compression plugin |
+| `cookies` | `CookieJar::from_headers` |
+| `forwarded_ip` | `IpAddr::resolve` with `Forwarded` and `X-Forwarded-For` from a trusted proxy |
+| `grpc_timeout_parser` | `parse_grpc_timeout` |
+| `multipart_body` | `TakoMultipart` and the fields of the form |
+| `path_params_deserializer` | `Params<T>`, with arbitrary names and values |
+| `proxy_protocol_parser` | `read_proxy_protocol`, versions 1 and 2 |
+| `query_multi` | `QueryMulti<T>` with a comma-separated key |
+| `range_header` | `Range::from_headers` and the ranges it resolves to |
+| `sse_encoder` | `SseEvent::encode` |
+| `ws_frame` | The WebSocket frame decoder |
+
+A target fails when the code panics or a check in the target does not hold.
 
 ## Running locally
 
@@ -14,12 +26,10 @@
 # install once
 cargo install cargo-fuzz
 
-# pick a target and run
+# run a target until it fails
 cargo +nightly fuzz run proxy_protocol_parser
-cargo +nightly fuzz run path_params_deserializer
-cargo +nightly fuzz run grpc_timeout_parser
 
-# bound the run to e.g. 5 minutes
+# stop after 5 minutes
 cargo +nightly fuzz run proxy_protocol_parser -- -max_total_time=300
 ```
 
@@ -28,11 +38,9 @@ cargo +nightly fuzz run proxy_protocol_parser -- -max_total_time=300
 
 ## In CI
 
-Two jobs:
-
-- `fuzz-build` — compiles every target on every PR. Catches bit rot.
-- `fuzz-smoke` — runs each target for 60 s on PRs labeled `run-fuzz`. Failures
-  become CI failures and the corpus is uploaded as an artifact.
+- `fuzz-build` compiles every target on each pull request.
+- `fuzz-smoke` runs each target for 60 seconds, every Monday and on pull requests
+  with the label `run-fuzz`.
 
 ## Adding a target
 
@@ -61,17 +69,3 @@ cargo +nightly fuzz run <target> fuzz/artifacts/<target>/<file>
 ```
 
 Then write a regression unit test against the same input and fix the parser.
-
-## Roadmap follow-ups
-
-The following targets are on the roadmap but not yet wired:
-
-- `JSON` extractor (covers both `serde_json` and the `simd-json` / `sonic-rs`
-  fast paths)
-- `urlencoded` form parsing
-- JWT verification
-- Cookie parsing
-
-When adding any of these, follow the same pattern: feed the raw bytes into
-the public extractor entry point and ignore the result — we are gating on
-"does not panic", not "produces a specific value".

@@ -1,38 +1,18 @@
-# File Stream Example
+# File stream
 
-A simple demonstration of Tako's `FileStream` for serving files over HTTP.
+Serves `test.txt` from the working directory with `FileStream`, which reads the
+file in chunks while it sends it.
 
-## Quick Start
+```bash
+cd examples/file-stream
+echo "Hello from a file" > test.txt
+cargo run
+```
 
-1. **Create a test file:**
-   ```bash
-   echo "Hello, Tako FileStream!" > test.txt
-   ```
+```bash
+curl -i http://127.0.0.1:8080/file
+```
 
-2. **Run the example:**
-   ```bash
-   cargo run
-   ```
-
-3. **Test the endpoints:**
-   ```bash
-   # Basic file serving
-   curl http://127.0.0.1:8080/file
-
-   # Range request (first 10 bytes)
-   curl -H "Range: bytes=0-10" http://127.0.0.1:8080/video
-   ```
-
-## Endpoints
-
-- `GET /file` - Serves the test.txt file
-- `GET /video` - Serves the file with range request support
-
-## What it demonstrates
-
-- Basic file streaming without loading entire file into memory
-- HTTP range requests for partial content (useful for video streaming)
-- Automatic file metadata detection (size, filename)
-- Proper error handling for missing files
-
-That's it! A simple example of efficient file serving with Tako.
+`FileStream::from_path` also sets the size, the `ETag` and `Last-Modified`, and
+`FileStream::try_range_response` answers a `Range` request. See
+[Streams](https://tako.rust-dd.com/docs/v3/streams).
