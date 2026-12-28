@@ -107,8 +107,12 @@ impl Section {
     self.unparsable |= self.headers.try_append(name.clone(), value).is_err();
   }
 
-  /// RFC 9113, section 8.2.3: cookie crumbs are joined back into one field.
+  /// RFC 9113, section 8.2.3: cookie crumbs are joined back into one field. An empty one would
+  /// end it in a space, which section 8.2.1 forbids.
   fn push_cookie(&mut self, crumb: &HeaderValue) {
+    if crumb.is_empty() && !matches!(self.cookie, Cookie::None) {
+      return;
+    }
     let mut joined = match mem::replace(&mut self.cookie, Cookie::None) {
       Cookie::None => {
         self.cookie = Cookie::One(crumb.clone());
