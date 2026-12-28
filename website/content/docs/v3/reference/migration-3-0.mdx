@@ -388,6 +388,12 @@ contend on one reference count. A `StateRef` moves into a spawned task as an
 `Arc` would; where code needs the `Arc<T>` itself, call
 `StateRef::to_arc(&value)`.
 
+`QueryMulti` hands an empty value on to an `Option` field, as `Query` does. For
+`?q=`, an `Option<String>` is now `Some("")`, where 2.8 gave `None`. An `Option`
+of a type that cannot be read from an empty string, such as a date or an enum,
+now fails with `400`. Options of numbers and of `bool` still give `None`. A
+`bool` also accepts `on`, which browsers send for a checkbox.
+
 `State<T>` reads the state of the route's router, then of the routers it is
 nested in, and no longer the process-global store. The same goes for
 `MultipartConfig`, `IpAddrConfig`, `UriPartsConfig` and `GraphQLOptions`, so one
