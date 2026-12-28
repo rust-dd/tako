@@ -2,11 +2,11 @@ use bytes::Bytes;
 use bytes::BytesMut;
 
 use super::DecodeError;
-use super::Field;
-use super::huffman;
 use super::static_table::STATIC;
 use super::table::Table;
 use super::table::entry_size;
+use crate::fields::Field;
+use crate::huffman;
 
 /// HPACK decoder for one connection's request field blocks.
 #[derive(Debug)]
@@ -165,9 +165,9 @@ fn string(block: &Bytes, pos: &mut usize, arena: &mut BytesMut) -> Result<Bytes,
   if arena.capacity() - arena.len() < room {
     arena.reserve(room.max(ARENA_BLOCK));
   }
-  if let Err(error) = huffman::decode(&block[start..end], arena) {
+  if huffman::decode(&block[start..end], arena).is_err() {
     arena.clear();
-    return Err(error);
+    return Err(DecodeError::Huffman);
   }
   Ok(arena.split().freeze())
 }

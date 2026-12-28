@@ -5,9 +5,9 @@ use super::Block;
 use super::Connection;
 use super::Event;
 use super::Phase;
-use super::request;
 use super::stream::Recv;
 use super::stream::Stream;
+use crate::fields;
 use crate::h2::Reason;
 use crate::h2::frame;
 use crate::h2::frame::Data;
@@ -228,7 +228,7 @@ impl Connection {
         .is_none_or(|expected| expected == stream.received);
       let reason = if stream.recv == Recv::Closed {
         Some(Reason::STREAM_CLOSED)
-      } else if !end_stream || !complete || request::trailers(&fields).is_err() {
+      } else if !end_stream || !complete || fields::trailers(&fields).is_err() {
         Some(Reason::PROTOCOL_ERROR)
       } else if !fits {
         Some(Reason::ENHANCE_YOUR_CALM)
@@ -266,7 +266,7 @@ impl Connection {
       self.reject(id, 431, end_stream);
       return Ok(());
     }
-    let Ok((head, expected_len)) = request::request(fields, self.config.enable_connect_protocol)
+    let Ok((head, expected_len)) = fields::request(fields, self.config.enable_connect_protocol)
     else {
       self.send_reset(id, Reason::PROTOCOL_ERROR);
       return Ok(());

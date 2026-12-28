@@ -1,20 +1,30 @@
+//! Decoded fields and the request rules HTTP/2 and HTTP/3 share (RFC 9113, section 8; RFC 9114,
+//! section 4).
+
 use bytes::Bytes;
 
-use crate::h2::hpack::Field;
+/// A decoded header field; `sensitive` marks a never-indexed literal.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Field {
+  pub name: Bytes,
+  pub value: Bytes,
+  pub sensitive: bool,
+}
 
-/// The pseudo-header fields and regular fields of one request (RFC 9113, section 8.3.1).
+/// The pseudo-header fields and regular fields of one request.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RequestHead {
   pub method: Bytes,
   pub scheme: Option<Bytes>,
   pub authority: Option<Bytes>,
   pub path: Option<Bytes>,
-  /// Set by an extended CONNECT (RFC 8441).
+  /// Set by an extended CONNECT (RFC 8441, RFC 9220).
   pub protocol: Option<Bytes>,
   pub fields: Vec<Field>,
 }
 
-/// A request is malformed (section 8.1.1); the stream fails with `PROTOCOL_ERROR`.
+/// A request is malformed: HTTP/2 resets the stream with `PROTOCOL_ERROR`, HTTP/3 with
+/// `H3_MESSAGE_ERROR`.
 #[derive(Debug)]
 pub(crate) struct Malformed;
 
@@ -121,7 +131,7 @@ fn check_regular(field: &Field) -> Result<(), Malformed> {
   check_value(&field.value)
 }
 
-/// RFC 9113 forbids NUL, CR and LF in a value; RFC 9110's field-vchar rules out every other
+/// Both RFCs forbid NUL, CR and LF in a value; RFC 9110's field-vchar rules out every other
 /// control byte but HTAB, and DEL, so a value that passes needs no second check upstream.
 fn check_value(value: &[u8]) -> Result<(), Malformed> {
   let edge = |b: Option<&u8>| matches!(b, Some(b' ' | b'\t'));
