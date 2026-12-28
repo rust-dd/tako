@@ -52,6 +52,14 @@ pub struct ServerConfig {
   /// Idle timeout without QUIC packets in either direction, 30 s by default; zero disables it
   /// and `None` also means 30 s.
   pub h3_max_idle_timeout: Option<Duration>,
+  /// Bytes one QUIC connection holds for sending until the client acknowledges them, 4 MiB by
+  /// default. It sends at most this per round-trip: 335 Mbit/s at 100 ms.
+  pub h3_send_window: usize,
+  /// Received bytes one QUIC connection holds until they are read, 8 MiB by default, so also what
+  /// it receives per round-trip: 670 Mbit/s at 100 ms. Streams nobody reads use it up for others.
+  pub h3_receive_window: usize,
+  /// What one stream may take of `h3_receive_window`, 1 MiB by default: 84 Mbit/s at 100 ms.
+  pub h3_stream_receive_window: usize,
   /// HTTP/3 congestion controller, CUBIC by default.
   pub h3_congestion: H3Congestion,
   /// QUIC datagrams (RFC 9221) on HTTP/3 connections; always on with `webtransport`, whose
@@ -97,6 +105,9 @@ impl Default for ServerConfig {
       h3_max_concurrent_bidi_streams: 100,
       h3_max_concurrent_uni_streams: 8,
       h3_max_idle_timeout: Some(Duration::from_secs(30)),
+      h3_send_window: 4 << 20,
+      h3_receive_window: 8 << 20,
+      h3_stream_receive_window: 1 << 20,
       h3_congestion: H3Congestion::default(),
       h3_enable_datagrams: false,
       h3_use_retry: false,

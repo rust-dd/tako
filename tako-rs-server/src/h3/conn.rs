@@ -7,7 +7,6 @@ use std::time::Instant;
 
 use bytes::Bytes;
 use bytes::BytesMut;
-use http::HeaderValue;
 use quinn_proto::Dir;
 use quinn_proto::Event as QuicEvent;
 use quinn_proto::StreamEvent;
@@ -27,6 +26,7 @@ use tako_rs_proto::h3::conn::UniStream;
 use super::Http3;
 use super::handlers::Handlers;
 use super::request::Exchange;
+use super::response::DateLine;
 use super::varint;
 use crate::quic::Io;
 use crate::quic::Ready;
@@ -83,8 +83,7 @@ pub(super) struct Scratch {
   /// Where response heads and small bodies are encoded before they are split off.
   pub(super) buf: BytesMut,
   pub(super) events: Vec<Event>,
-  /// One `Date` value per driver poll.
-  pub(super) date: Option<HeaderValue>,
+  pub(super) date: DateLine,
 }
 
 #[allow(

@@ -152,7 +152,8 @@ impl RawQuicSession {
       .ok_or_else(|| self.error())
   }
 
-  /// Sends an unreliable datagram; it may be dropped or arrive out of order.
+  /// Queues an unreliable datagram, which may arrive out of order or not at all; past 1 MiB of
+  /// unsent ones the oldest are dropped.
   pub fn send_datagram(&self, data: Bytes) -> Result<(), DatagramError> {
     self.inner.quic.send_datagram(data)
   }

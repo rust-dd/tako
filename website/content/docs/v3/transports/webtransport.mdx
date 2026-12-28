@@ -83,7 +83,7 @@ const stream = await transport.createBidirectionalStream();
 | `accept_uni()` | The next unidirectional stream the client opens |
 | `open_bi()` / `open_uni()` | A stream opened by the server |
 | `read_datagram()` | The next datagram of the session |
-| `send_datagram(bytes)` | Sends an unreliable datagram |
+| `send_datagram(bytes)` | Queues an unreliable datagram; past 1 MiB of unsent ones the oldest go |
 | `remote_address()` / `session_id()` | The client and the session |
 
 The streams are `tako::server::{BidiStream, SendStream, RecvStream}`, the same
@@ -238,7 +238,7 @@ same server, sharing its shutdown and limits.
 | `open_bi()` | Opens a `BidiStream` once the peer's stream limit allows one. |
 | `open_uni()` | Opens a `SendStream` once the peer's stream limit allows one. |
 | `read_datagram()` | The next datagram; of 64 unread ones, the oldest goes when another arrives. |
-| `send_datagram(bytes)` | Sends an unreliable datagram, or returns a `DatagramError`. |
+| `send_datagram(bytes)` | Queues an unreliable datagram, or returns a `DatagramError`; past 1 MiB of unsent ones the oldest go. |
 | `close(code, reason)` | Closes the connection at once with an application error code. |
 | `closed()` | Resolves once the session ends, with the `QuicError` saying why. |
 

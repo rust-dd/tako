@@ -114,11 +114,14 @@ impl<M: Mode> Conn<M> {
     let Some(id) = self.control else {
       return;
     };
-    if let Ok(written) = self
-      .core
-      .quic
-      .send_stream(id)
-      .write_chunks(&mut self.control_out)
+    // Writes until QUIC says Blocked: only that registers the stream for Writable.
+    while !self.control_out.is_empty()
+      && let Ok(written) = self
+        .core
+        .quic
+        .send_stream(id)
+        .write_chunks(&mut self.control_out)
+      && written.bytes > 0
     {
       self.control_out.drain(..written.chunks);
     }

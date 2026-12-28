@@ -15,6 +15,15 @@ pub fn encode<'a>(
   if let Some(code) = status {
     encode_status(code, out);
   }
+  encode_fields(fields, out);
+}
+
+/// Appends only the lines of `fields`, which may be kept and copied into later field sections:
+/// without a dynamic table a line means the same in each.
+pub fn encode_fields<'a>(
+  fields: impl IntoIterator<Item = (&'a [u8], &'a [u8], bool)>,
+  out: &mut BytesMut,
+) {
   for (name, value, sensitive) in fields {
     field(name, value, sensitive, out);
   }

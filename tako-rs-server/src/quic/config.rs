@@ -116,6 +116,9 @@ fn transport(config: &crate::ServerConfig, datagrams: bool) -> TransportConfig {
   let mut tc = TransportConfig::default();
   tc.max_concurrent_bidi_streams(VarInt::from_u32(config.h3_max_concurrent_bidi_streams));
   tc.max_concurrent_uni_streams(VarInt::from_u32(config.h3_max_concurrent_uni_streams));
+  tc.send_window(config.h3_send_window as u64);
+  tc.receive_window(window(config.h3_receive_window));
+  tc.stream_receive_window(window(config.h3_stream_receive_window));
   if let Some(idle) = config.h3_max_idle_timeout
     && let Ok(idle) = idle.try_into()
   {
@@ -128,4 +131,8 @@ fn transport(config: &crate::ServerConfig, datagrams: bool) -> TransportConfig {
     H3Congestion::Bbr => tc.congestion_controller_factory(Arc::new(BbrConfig::default())),
   };
   tc
+}
+
+fn window(bytes: usize) -> VarInt {
+  VarInt::from_u64(bytes as u64).unwrap_or(VarInt::MAX)
 }

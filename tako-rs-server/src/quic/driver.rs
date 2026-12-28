@@ -31,7 +31,8 @@ use super::wake::Ready;
 const POLL_BUDGET: usize = 16;
 /// Receive batches per turn; responses to them go out before more is read.
 const RECV_BATCHES: usize = 2;
-/// quinn's `MAX_TRANSMIT_DATAGRAMS`: datagrams one connection sends before the next one's turn.
+/// Datagrams after which the next connection may send; checked between sends, so one full GSO
+/// batch is a turn.
 const TRANSMIT_BUDGET: usize = 20;
 
 /// The `ServerConfig` fields a driver reads.
@@ -45,7 +46,7 @@ pub(super) struct Settings {
 /// A connection with the driver's bookkeeping.
 struct Slot<C> {
   conn: C,
-  /// The deadline this connection has in the driver's timer set.
+  /// This connection's entry in the driver's timer set, at its deadline or before it.
   timer: Option<Instant>,
   dirty: bool,
   /// QUIC is done with it.
@@ -60,8 +61,9 @@ pub(super) struct Driver<A: App, S, St, L: Locality> {
   listener: Arc<ConnectionConfig>,
   settings: Settings,
   app: A,
-  /// By `ConnectionHandle`, which quinn-proto allocates densely.
-  conns: Vec<Option<Slot<A::Conn>>>,
+  /// By `ConnectionHandle`, which quinn-proto allocates densely. Boxed, as a slot takes several
+  /// KiB: growing would copy them all, and an ended connection would keep its part.
+  conns: Vec<Option<Box<Slot<A::Conn>>>>,
   live: usize,
   dirty: Vec<usize>,
   timers: BTreeSet<(Instant, usize)>,
@@ -180,7 +182,7 @@ impl<A: App, S: Socket, St: Future<Output = ()>, L: Locality> Driver<A, S, St, L
     );
     match event {
       Some(DatagramEvent::ConnectionEvent(handle, event)) => {
-        if let Some(slot) = self.conns.get_mut(handle.0).and_then(Option::as_mut) {
+        if let Some(slot) = self.conns.get_mut(handle.0).and_then(Option::as_deref_mut) {
           slot.conn.quic().handle_event(event);
           mark(&mut self.dirty, handle.0, slot);
         }
@@ -248,7 +250,7 @@ impl<A: App, S: Socket, St: Future<Output = ()>, L: Locality> Driver<A, S, St, L
           drained: false,
         };
         mark(&mut self.dirty, handle.0, &mut slot);
-        self.conns[handle.0] = Some(slot);
+        self.conns[handle.0] = Some(Box::new(slot));
         self.live += 1;
       }
       Err(error) => {
@@ -274,7 +276,7 @@ impl<A: App, S: Socket, St: Future<Output = ()>, L: Locality> Driver<A, S, St, L
         tasks,
         ..
       } = self;
-      if let Some(slot) = conns.get_mut(key).and_then(Option::as_mut) {
+      if let Some(slot) = conns.get_mut(key).and_then(Option::as_deref_mut) {
         let mut io = Io {
           key,
           now,
@@ -302,7 +304,7 @@ impl<A: App, S: Socket, St: Future<Output = ()>, L: Locality> Driver<A, S, St, L
       ..
     } = self;
     for (key, id) in woken.drain(..) {
-      if let Some(slot) = conns.get_mut(key).and_then(Option::as_mut) {
+      if let Some(slot) = conns.get_mut(key).and_then(Option::as_deref_mut) {
         let mut io = Io {
           key,
           now,
@@ -318,16 +320,35 @@ impl<A: App, S: Socket, St: Future<Output = ()>, L: Locality> Driver<A, S, St, L
   }
 
   fn expire(&mut self, now: Instant) {
-    while let Some(&(at, key)) = self.timers.first()
+    while self.timers.first().is_some_and(|&(at, _)| at <= now)
+      && let Some((at, key)) = self.next_timer()
       && at <= now
     {
       self.timers.pop_first();
-      if let Some(slot) = self.conns.get_mut(key).and_then(Option::as_mut) {
+      if let Some(slot) = self.conns.get_mut(key).and_then(Option::as_deref_mut) {
         slot.timer = None;
         slot.conn.quic().handle_timeout(now);
         mark(&mut self.dirty, key, slot);
       }
     }
+  }
+
+  /// The first entry that is at its connection's deadline; those before it that were not move to
+  /// theirs.
+  fn next_timer(&mut self) -> Option<(Instant, usize)> {
+    while let Some(&(at, key)) = self.timers.first() {
+      let slot = self.conns.get_mut(key).and_then(Option::as_deref_mut);
+      let due = slot.and_then(|slot| {
+        slot.timer = deadline(&mut slot.conn);
+        slot.timer
+      });
+      if due == Some(at) {
+        return Some((at, key));
+      }
+      self.timers.pop_first();
+      self.timers.extend(due.map(|due| (due, key)));
+    }
+    None
   }
 
   /// Handles the events of every connection that has some, then sends what they produced.
@@ -351,7 +372,7 @@ impl<A: App, S: Socket, St: Future<Output = ()>, L: Locality> Driver<A, S, St, L
       ..
     } = self;
     for (index, &key) in batch.iter().enumerate() {
-      let Some(slot) = conns.get_mut(key).and_then(Option::as_mut) else {
+      let Some(slot) = conns.get_mut(key).and_then(Option::as_deref_mut) else {
         continue;
       };
       if udp.is_held() {
@@ -384,7 +405,7 @@ impl<A: App, S: Socket, St: Future<Output = ()>, L: Locality> Driver<A, S, St, L
       let mut sent = 0;
       while sent < TRANSMIT_BUDGET && !udp.is_held() {
         udp.out.clear();
-        let max = udp.max_segments();
+        let max = udp.max_segments(quic.current_mtu());
         let Some(transmit) = quic.poll_transmit(now, max, &mut udp.out) else {
           break;
         };
@@ -396,22 +417,23 @@ impl<A: App, S: Socket, St: Future<Output = ()>, L: Locality> Driver<A, S, St, L
       if sent >= TRANSMIT_BUDGET || udp.is_held() {
         slot.dirty = true;
       }
-      if let Some(at) = slot.timer.take() {
-        timers.remove(&(at, key));
-      }
       if slot.drained && !slot.conn.is_running() {
         slot.conn.finish(&mut io);
+        if let Some(at) = slot.timer {
+          timers.remove(&(at, key));
+        }
         conns[key] = None;
         *live -= 1;
         endpoint.handle_event(ConnectionHandle(key), EndpointEvent::drained());
         continue;
       }
-      let quic = slot.conn.quic().poll_timeout();
-      slot.timer = match (quic, slot.conn.deadline()) {
-        (Some(quic), Some(app)) => Some(quic.min(app)),
-        (quic, app) => quic.or(app),
-      };
-      if let Some(at) = slot.timer {
+      // An entry before the deadline stays until it comes first: most packets move the deadline.
+      if let Some(at) = deadline(&mut slot.conn)
+        && slot.timer.is_none_or(|armed| at < armed)
+      {
+        if let Some(armed) = slot.timer.replace(at) {
+          timers.remove(&(armed, key));
+        }
         timers.insert((at, key));
       }
       if slot.dirty {
@@ -465,7 +487,7 @@ impl<A: App, S: Socket, St: Future<Output = ()>, L: Locality> Driver<A, S, St, L
       .shutdown
       .as_ref()
       .map(|s| s.grace.unwrap_or(s.drain).min(s.drain));
-    let next = self.timers.first().map(|&(at, _)| at);
+    let next = self.next_timer().map(|(at, _)| at);
     let Some(next) = next.into_iter().chain(shutdown).min() else {
       return false;
     };
@@ -493,6 +515,12 @@ impl<A: App, S: Socket, St: Future<Output = ()>, L: Locality> Driver<A, S, St, L
   pub(super) fn drain_deadline(&self) -> Option<Instant> {
     self.shutdown.as_ref().map(|s| s.drain)
   }
+}
+
+/// When `conn` next has to act without a packet or a wake.
+fn deadline<A: App>(conn: &mut impl Conn<A>) -> Option<Instant> {
+  let quic = conn.quic().poll_timeout();
+  quic.into_iter().chain(conn.deadline()).min()
 }
 
 fn mark<C>(dirty: &mut Vec<usize>, key: usize, slot: &mut Slot<C>) {

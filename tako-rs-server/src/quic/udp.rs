@@ -18,8 +18,8 @@ use quinn_udp::UdpSocketState;
 
 /// The most one GRO receive holds: the kernel coalesces into at most 64 KiB.
 const RECV_SLOT: usize = 1 << 16;
-/// quinn's `MAX_TRANSMIT_SEGMENTS`; more segments would pass the 64 KiB GSO limit.
-const MAX_SEGMENTS: usize = 10;
+/// The most one GSO send takes: a 64 KiB IP packet less its IPv4 and UDP headers.
+const MAX_SEND: usize = 65_507;
 
 /// A UDP socket the runtime reports readiness for.
 pub(crate) trait Socket {
@@ -148,7 +148,7 @@ impl Udp {
       state: UdpSocketState::new(socket.socket())?,
       recv: vec![0; RECV_SLOT * BATCH_SIZE].into_boxed_slice(),
       metas: [RecvMeta::default(); BATCH_SIZE],
-      out: Vec::with_capacity(1500 * MAX_SEGMENTS),
+      out: Vec::new(),
       held: None,
     })
   }
@@ -157,8 +157,10 @@ impl Udp {
     self.state.may_fragment()
   }
 
-  pub(super) fn max_segments(&self) -> usize {
-    self.state.max_gso_segments().min(MAX_SEGMENTS)
+  /// How many datagrams of up to `mtu` bytes one send takes, 1 without GSO.
+  pub(super) fn max_segments(&self, mtu: u16) -> usize {
+    let fitting = MAX_SEND / usize::from(mtu);
+    self.state.max_gso_segments().min(fitting)
   }
 
   /// Receives one batch into `into`, with one copy per GRO batch as quinn's endpoint makes.

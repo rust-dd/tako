@@ -8,6 +8,7 @@ mod static_table;
 
 pub use decoder::Decoder;
 pub use encoder::encode;
+pub use encoder::encode_fields;
 pub(crate) use instructions::DecoderStream;
 pub(crate) use instructions::check_encoder_stream;
 

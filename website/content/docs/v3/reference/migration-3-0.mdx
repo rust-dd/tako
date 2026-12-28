@@ -527,11 +527,19 @@ names; what changes:
   `RecvStream`, `open_uni` a `SendStream`, errors are a `QuicError`, and
   `send_datagram` returns a `DatagramError`. `connection()` is gone; the session
   is `Clone` and `closed()` resolves with why it ended.
+- A WebTransport or raw QUIC session queues at most 1 MiB of unsent datagrams,
+  about 32 bytes of overhead each included. `send_datagram` drops the oldest to
+  make room, and still returns `Ok`.
 - When a raw QUIC handler returns, its connection closes once the data written
   to its streams is delivered, or after `h3_goaway_grace`.
 - An HTTP/3 handler that panics answers `500`, and a response body that panics
   resets its stream with `H3_INTERNAL_ERROR`. A WebTransport or raw QUIC handler
   that panics ends only its session.
+- A QUIC connection holds at most 4 MiB of unacknowledged responses, and 8 MiB of
+  received bytes nobody has read, 1 MiB of it per stream. Before, it was 10 MB,
+  no limit, and 1.25 MB. `ServerConfig::h3_send_window`, `h3_receive_window` and
+  `h3_stream_receive_window` set them, for WebTransport and raw QUIC too; raise
+  them for [fast transfers over long distances](/docs/v3/transports/http3#flow-control-windows).
 - HTTP/3 and raw QUIC sockets get 2 MiB kernel buffers, set by
   `ServerConfig::h3_socket_buffer`.
 - A local router can serve HTTP/3 and WebTransport on a thread-per-core server.
