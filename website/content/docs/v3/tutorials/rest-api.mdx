@@ -12,7 +12,7 @@ features: [plugins, validator]
 
 This tutorial goes through a complete service: people sign in and keep notes that
 nobody else can read. The code is the crate
-[`examples/notes-api`](https://github.com/rust-dd/tako/tree/v3/examples/notes-api),
+[`examples/notes-api`](https://github.com/rust-dd/tako/tree/main/examples/notes-api),
 shown here file by file.
 
 | Request | Does |
@@ -32,47 +32,50 @@ If you have not served a handler before, read the
 argon2 = "0.6"
 http = "1"
 serde = { version = "1", features = ["derive"] }
-tako-rs = { git = "https://github.com/rust-dd/tako", branch = "v3", features = ["plugins", "validator"] }
+tako-rs = { git = "https://github.com/rust-dd/tako", branch = "main", features = ["plugins", "validator"] }
 tokio = { version = "1", features = ["rt"] }
 validator = { version = "0.21", features = ["derive"] }
 ```
 
 `tako-rs` is the package name; you import it as `tako`. Tako 3.0 is not on crates.io
-yet, so the dependency follows the `v3` branch. `plugins` adds the rate limiter and the
+yet, so the dependency points at the repository. `plugins` adds the rate limiter and the
 idempotency keys, `validator` the checks of request bodies.
 
 ## 2. Who is asking
 
 <RustExample path="examples/notes-api/src/account.rs" />
 
-- **`User` is an extractor of the application.** A handler that takes one can only run for
-  someone who has signed in; everyone else gets `401`. There is no check that a new handler
-  could forget. See [Extractors](/docs/v3/extractors).
-- **The password check leaves the worker's thread.** A password hash is slow on purpose,
-  and each worker serves many connections from one thread. `spawn_blocking` moves the
-  work away from them.
-- **`rotate` gives the session a new id at login**, so an id that someone planted in the
-  browser before is worth nothing. See [Sessions](/docs/v3/middleware/security#sessions).
-- **Ten attempts per minute and address** is what the rate limiter leaves to someone who
-  guesses passwords. It is a plugin of this one route.
+`User` is an [extractor](/docs/v3/extractors) of the application. A handler that takes one
+runs only for someone who has signed in, and everyone else gets `401`. A new handler cannot
+forget the check, because it needs the `User` to know whose notes to look for.
+
+A password hash is slow on purpose, and each worker serves many connections from one
+thread. `spawn_blocking` checks the password on another thread.
+
+`rotate` gives the session a new id at login, so an id that someone planted in the browser
+before is worth nothing. See [Sessions](/docs/v3/middleware/security#sessions). The rate
+limiter, a plugin of this one route, allows ten attempts per minute and address.
 
 ## 3. The notes
 
 <RustExample path="examples/notes-api/src/note.rs" />
 
-- **Each argument is an extractor.** `Params` reads `{id}`, `Query` the query string and
-  `Json` the body, and a request that does not fit never reaches the handler.
-- **`Validated` checks the body** against the rules on `Draft`. Its `422` names each field
-  that is wrong; see [Validation](/docs/v3/extractors/body#validation).
-- **The owner is part of the key.** A request for another user's note finds nothing, so it
-  gets the same `404` as an id that does not exist.
-- **Handlers return `Result<_, Problem>`.** A
-  [`Problem`](/docs/v3/routing#fallback-and-error-handlers) becomes an
-  `application/problem+json` response. Any type of yours that implements `Responder` can
-  take its place.
-- **A repeated `POST` adds nothing.** When a client sends the same `Idempotency-Key` again,
-  the [plugin](/docs/v3/middleware/traffic#idempotency) answers with the first response.
-  The key belongs to the signed-in user.
+Each argument of a handler is an extractor. `Params` reads `{id}`, `Query` the query string
+and `Json` the body, and a request that does not fit never reaches the handler. `Validated`
+checks the body against the rules on `Draft`, and its `422` names each field that is wrong.
+See [Validation](/docs/v3/extractors/body#validation).
+
+The owner is part of the key of a note. A request for another user's note finds nothing, so
+it gets the same `404` as an id that does not exist.
+
+The handlers return `Result<_, Problem>`. A
+[`Problem`](/docs/v3/routing#fallback-and-error-handlers) becomes an
+`application/problem+json` response. A type of your own that implements `Responder` can
+take its place.
+
+When a client repeats a `POST` with the same `Idempotency-Key`, the
+[plugin](/docs/v3/middleware/traffic#idempotency) answers with the first response and adds
+no second note. The key belongs to the signed-in user.
 
 The lock is held only for a few steps in memory and never over an `.await`. With a
 database, the handlers would await a query in its place.
@@ -161,8 +164,8 @@ The test needs `serde_json`, and Tokio's `macros` feature. See [Testing](/docs/v
 
 ## Before it goes live
 
-- Serve it over HTTPS and build the sessions with
-  `SessionMiddleware::new().secure(true)`, so that the cookie never travels in the clear.
+- Serve it over HTTPS. The session cookie is `Secure`, so browsers send it over plain HTTP
+  only to the local machine, if at all.
 - Replace the two maps with a database. Sessions, rate limits and idempotency keys also
   live in the memory of one process; behind a load balancer they need a
   [shared store](/docs/v3/middleware#state-and-stores).
@@ -171,7 +174,7 @@ The test needs `serde_json`, and Tokio's `macros` feature. See [Testing](/docs/v
 
 ## Next steps
 
-- [Realtime over WebSocket](/docs/v3/tutorials/realtime-chat) — the next tutorial.
-- [Routing](/docs/v3/routing) — scopes, typed path slots and the macro family.
-- [Middleware](/docs/v3/middleware) — everything that is bundled.
-- [Deployment](/docs/v3/deployment) — ship the binary.
+- [Realtime over WebSocket](/docs/v3/tutorials/realtime-chat): the next tutorial.
+- [Routing](/docs/v3/routing): nested routers, typed path parameters and the route macros.
+- [Middleware](/docs/v3/middleware): the middleware and plugins that Tako has.
+- [Deployment](/docs/v3/deployment): containers, load balancers and shutdown.

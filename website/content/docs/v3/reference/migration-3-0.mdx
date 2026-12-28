@@ -1,6 +1,6 @@
 ---
 title: Migrating to 3.0
-description: Draft guide for the unreleased v3 branch, with one server builder, tako's own HTTP/1.1 and HTTP/2 engines, local routers, and named middleware.
+description: What changes for an application that moves from Tako 2.8 to 3.0, with the code before and after.
 category: reference
 since: 3.0.0
 status: experimental
@@ -10,11 +10,11 @@ runtime: both
 
 # Migrating to 3.0
 
-> **Status:** draft. This guide describes the unreleased `v3` branch, not a
-> crates.io release, and grows as work lands there. It covers moving from 2.8.x.
+This guide covers moving from 2.8 to 3.0. Tako 3.0 is not on crates.io yet; its
+code is on the `main` branch.
 
-Tako 3.0 serves HTTP/1.1 and HTTP/2 on its own protocol engines instead of
-hyper, and starts every server from one builder. Routers, handlers, extractors,
+Tako 3.0 serves HTTP/1.1, HTTP/2 and HTTP/3 on its own protocol engines, and
+starts every server from one builder. Routers, handlers, extractors,
 middleware, plugins, and responders keep their API; routers gain a mode, and
 middleware a trait that works for both modes. Code needs changes where it
 starts a server, and where it names hyper types or the removed server
@@ -36,6 +36,7 @@ guides first, up to [2.6](/docs/v2/reference/migration-2-6), then the
 | Wrapping another body | `TakoBody::incoming` for hyper bodies | `TakoBody::new` |
 | Request body errors | `hyper::Error` | `tako::body::BodyAborted` |
 | HTTP/1.1 handler panic | connection closed without a response | `500` |
+| HTTP/1.1 request without a `Host` header | served | `400` |
 | `h2_max_pending_accept_reset_streams` | `ServerConfig` field | removed |
 | `header_read_timeout` | HTTP/1 header deadline | idle deadline for HTTP/1.1 and HTTP/2 |
 | HTTP/1.1 client that closes its side before the response | request dropped at once | answered for up to `half_close_timeout`, 30 s |
@@ -85,6 +86,7 @@ guides first, up to [2.6](/docs/v2/reference/migration-2-6), then the
 | Concurrent changes to one session | the last response replaces all of the data | changes to different keys are kept; a second change to one key gets a `409` |
 | A session nobody stored anything in | created on the first request | not created, no cookie |
 | `SessionStore` | an update keeps the version | every write changes the version; new `touch` |
+| Empty values of `QueryMulti`, such as `?q=` | `None` for every `Option` field | [passed on](#empty-query-values), except to numbers and `bool` |
 | `FormBorrowed` with a body that is not UTF-8 | wrong bytes are replaced | a `400`, as from `Form` |
 | `MemoryPersistedQueryStore` | 1,024 queries of any size, all dropped when it is full | up to 16 MiB too, and the queries not used lately go first |
 | Violations a `JsonSchema` answer lists | all | up to 32, or the first one for a body over 64 KiB |
@@ -141,8 +143,8 @@ Server::builder()
   compile, because Compio has no work-stealing mode.
 - Every `listen` adds a listener with the same router and shutdown. Protocols are
   `Http` (HTTP/1.1, and HTTP/2 for a connection that opens with its preface),
-  `Http1`, `H2c`, `Tls(cert)`, `H3(cert)`, `Proxy(Http1)`, `Tcp(handler)` and
-  `Udp(handler)` in `tako::server`; addresses are `"host:port"`, a
+  `Http1`, `H2c`, `Tls(cert)`, `H3(cert)`, `Proxy(Http1)`, `Tcp(handler)`,
+  `Udp(handler)`, `RawUnix(handler)` and `Quic(cert, handler)` in `tako::server`; addresses are `"host:port"`, a
   `SocketAddr`, `Unix(path)`, `Vsock { cid, port }`, or a bound
   `std::net::TcpListener`.
 - `start(router)` binds every socket before it returns, so a port in use is an
@@ -311,7 +313,7 @@ impl<M: Mode> Middleware<M> for Tag {
     }
 }
 
-let router = Router::new();
+let mut router = Router::new();
 router.wrap(Tag("v1"));
 ```
 
@@ -388,12 +390,6 @@ contend on one reference count. A `StateRef` moves into a spawned task as an
 `Arc` would; where code needs the `Arc<T>` itself, call
 `StateRef::to_arc(&value)`.
 
-`QueryMulti` hands an empty value on to an `Option` field, as `Query` does. For
-`?q=`, an `Option<String>` is now `Some("")`, where 2.8 gave `None`. An `Option`
-of a type that cannot be read from an empty string, such as a date or an enum,
-now fails with `400`. Options of numbers and of `bool` still give `None`. A
-`bool` also accepts `on`, which browsers send for a checkbox.
-
 `State<T>` reads the state of the route's router, then of the routers it is
 nested in, and no longer the process-global store. The same goes for
 `MultipartConfig`, `IpAddrConfig`, `UriPartsConfig` and `GraphQLOptions`, so one
@@ -451,8 +447,6 @@ fn app() -> Router {
 }
 ```
 
-A server does not start while a route asks for a state that none of its routers has.
-
 `get_state` and `get_or_init_state` still work where you call them yourself. The
 first router no longer stores its `SignalArbiter` there; for
 `State<SignalArbiter>`, add `router.with_state(router.signal_arbiter())`.
@@ -462,6 +456,16 @@ A server does not start while a route lacks the state its handler takes. State
 that used to be added after the start needs a holder from the beginning, such as
 an `Arc<OnceLock<T>>`. Custom extractors that read state can list it in the new
 `const STATE`, which defaults to none.
+
+### Empty query values
+
+`QueryMulti` hands an empty value on to an `Option` field, as `Query` does. For
+`?q=`, an `Option<String>` is now `Some("")`, where 2.8 gave `None`. An `Option`
+of a type that cannot be read from an empty string, such as a date or an enum,
+now fails with `400`. Options of numbers and of `bool` still give `None`. A
+`bool` also accepts `on`, which browsers send for a checkbox.
+
+### Multipart forms
 
 Forms are read by tako's own reader instead of `multer`:
 
@@ -646,13 +650,15 @@ closes:
 
 | Status | Cause |
 | --- | --- |
-| `400` | A malformed request line or field; a method, target, or field name the `http` crate rejects; `Content-Length` together with `Transfer-Encoding`; `Content-Length` values that differ or are not plain digits; `chunked` that is not the last coding or appears twice; `Transfer-Encoding` on HTTP/1.0; more than one `Host` |
+| `400` | A malformed request line or field; a method, target, or field name the `http` crate rejects; `Content-Length` together with `Transfer-Encoding`; `Content-Length` values that differ or are not plain digits; `chunked` that is not the last coding or appears twice; `Transfer-Encoding` on HTTP/1.0; more than one `Host`, or none over HTTP/1.1 |
 | `431` | More than 100 fields, or a head longer than 64 KiB |
 | `501` | A transfer coding other than `chunked` |
 | `505` | A version other than HTTP/1.0 and HTTP/1.1 |
 
-A request without `Host` is accepted, as in 2.8. In a chunked body, each chunk
-line must end in CRLF, since a bare LF is a request-smuggling vector; chunk
+2.8 served an HTTP/1.1 request without `Host`. Check health probes and scripts
+that write their requests by hand. An HTTP/1.0 request needs none.
+
+In a chunked body, each chunk line must end in CRLF, since a bare LF is a request-smuggling vector; chunk
 extensions are ignored, a chunk-size line may be 4 KiB, and the trailers 16 KiB.
 A malformed chunked body fails the handler's body read and closes the
 connection. Request trailers that do not parse are dropped. `ServerConfig` does
@@ -1036,6 +1042,10 @@ and handlers, retries, cron and shutdown work as they do in memory. In 2.8 only 
 pushed to one, and the application had to take the jobs out. That loop is gone:
 
 ```rust
+use std::sync::Arc;
+use tako::queue::cron::CronScheduler;
+use tako::queue::{Job, Queue};
+
 let queue = Queue::builder().backend(Arc::new(store)).build();
 queue.register("report", |job: Job| async move { write_report(job.deserialize()?).await });
 let workers = queue.spawn();

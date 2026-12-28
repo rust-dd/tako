@@ -10,27 +10,30 @@ runtime: both
 
 # Queue
 
-Tako ships a background job queue at `tako::queue`. Jobs are kept in memory, or
-in [a store of your own](#a-store-of-your-own) that survives restarts and that
-several processes share. The queue is
-designed for the "fire-and-forget" workloads that usually end up
-hand-rolled on top of `tokio::spawn` — send-email, dispatch-webhook,
-reindex, etc. — with retry, dead-lettering, deduplication, and
-delayed execution built in.
+`tako::queue` runs work that a request need not wait for: a mail, a webhook, an update of
+a search index. A failed job is retried, one that keeps failing is set aside as a dead
+letter, and a push can carry a delay or a key that collapses duplicates. The queue needs no
+feature flag.
 
-The same queue API runs on Tokio and native Compio. Workers spawn and sleep on
-the runtime of the thread that calls `start()` or `spawn()`. The example below runs
-them on the runtime of `main`, beside a thread-per-core server, and stops them after
-it. See [Work beside the server](/docs/v3/server#work-beside-the-server).
+Jobs are kept in memory, where they are lost when the process ends, or in
+[a store of your own](#a-store-of-your-own), which survives restarts and can be shared
+by several processes.
+
+The queue runs on Tokio and on Compio. Its workers use the runtime of the thread that
+calls `start()` or `spawn()`. This example runs them on the runtime of `main`, beside a
+thread-per-core server, and stops them after it. See
+[Work beside the server](/docs/v3/server#work-beside-the-server).
 
 <RustExample path="examples/job-queue/src/main.rs" />
 
-The builder gives you a fluent way to set worker count and retry
-policy. Job handlers are registered by name with
-`queue.register(name, handler)`; each handler returns `Result<(),
-QueueError>`. Push jobs with `queue.push(name, payload)`, or with
-`queue.push_with(name, payload, options)` to delay a job, to collapse
-duplicates by a key, or to [wait for room](#waiting-for-room):
+`Queue::new()` has 4 workers, no retries and no limits; `Queue::builder()` changes them.
+A handler belongs to the name it was registered under and returns
+`Result<(), QueueError>`. In memory, a job whose name has no handler becomes a dead
+letter when a worker takes it, so register the handlers before the workers start.
+
+`push(name, payload)` stores the payload as JSON. `push_with(name, payload, options)` can
+also delay the job, collapse duplicates by a key, add [headers](#headers-and-traces) or
+[wait for room](#waiting-for-room):
 
 ```rust
 use std::time::Duration;
@@ -50,20 +53,25 @@ Once a job runs, a push with its key adds a new one, because the running job may
 have read what has changed since. With `dedup_for(time)`, the key counts for that
 long from the push on, whatever becomes of the job.
 
-Operational helpers for jobs in memory:
+## Retries
 
-- `queue.pending_count()`, `queue.inflight_count()`, `queue.lag()` — the state of
-  the queue; [Metrics](#metrics) exports them.
-- `queue.dead_letters()` — read the dead-letter queue. Jobs that
-  exhaust their retry budget land here for manual inspection.
-- `queue.spawn()` — start workers and retain a `QueueHandle` for shutdown and completion.
-- `queue.shutdown(timeout)` — stop workers while ignoring the shutdown result.
-- `tako::queue::cron::CronScheduler` (feature `queue-cron`) — pushes a job
-  to a queue on a crontab schedule. Expressions start with seconds
-  (`sec min hour day-of-month month day-of-week [year]`), day-of-week 1 is
-  Sunday, and a restricted day-of-month and day-of-week must both match.
+The builder's `retry` sets one policy for all jobs of the queue:
 
-### Headers and traces
+| Policy | After an error |
+| --- | --- |
+| `RetryPolicy::None`, the default | The job becomes a dead letter. |
+| `RetryPolicy::fixed(max_retries, delay)` | It runs again after `delay`. |
+| `RetryPolicy::exponential(max_retries, base_delay)` | It runs again after `base_delay`, then after twice as long each time. |
+
+`max_retries` does not count the first run: `exponential(3, Duration::from_secs(1))` runs a
+job up to four times, with 1, 2 and 4 seconds between the runs. The delays have no jitter
+and no upper limit. `job.attempt` is 0 in the first run.
+
+A payload that does not deserialize is an error like any other and is retried. A handler
+that panics is not: its job becomes a dead letter at once, and the worker goes on with
+the next one.
+
+## Headers and traces
 
 A job can carry headers besides its payload, such as the tenant it works for or the
 trace of the request that pushed it. They stay with the job through retries, in the
@@ -92,50 +100,46 @@ OpenTelemetry write to them and read them with their `HeaderInjector` and
 
 ## Worker lifecycle
 
-`queue.start()` and `queue.spawn()` start the configured number of workers once.
-Repeated or concurrent calls across queue clones share those workers. A stopped
-queue cannot be restarted. `Queue::start()` retains its existing unit return type;
-`Queue::spawn()` adds an explicit, cloneable `QueueHandle`.
+`queue.start()` and `queue.spawn()` start the configured number of workers once. Clones
+of the queue share them, so another call starts no more. `spawn()` also returns a
+`QueueHandle`, which stops the queue and tells how that went. A stopped queue cannot be
+started again.
 
 Keep the handle for as long as the workers are needed. `handle.trigger()` stops
 accepting jobs immediately and moves ready and delayed jobs to the dead-letter
-queue. Running handlers may finish, but failed jobs are not retried after shutdown.
-`handle.join().await` waits for every worker and its running job to be released.
-`handle.result().await` also returns the shared completion result; multiple callers
-can wait safely.
+queue. Running handlers may finish, but a job that fails then is not retried and becomes
+a dead letter too. `handle.join().await` waits for every worker and its running job.
+`handle.result().await` waits as well and returns how the workers ended; several callers
+can wait for it.
 
 `handle.shutdown(timeout).await` triggers shutdown and returns `Ok(())` after all
-workers finish. It returns `QueueRunError::Timeout` when the deadline expires and
-requests cancellation of remaining workers. The timeout result is retained for
-later `result()` calls. Call `join()` after a timeout to await cleanup. Cancellation
-preserves unfinished jobs in the dead-letter queue, including a running handler's
-payload. Handlers must yield to the runtime for cancellation to run; synchronous
-blocking code cannot be interrupted.
+workers finish. When the deadline expires, it cancels the remaining workers and returns
+`QueueRunError::Timeout`, as later `result()` calls do. Call `join()` after a timeout to
+wait until the cancelled workers are gone. A cancelled job becomes a dead letter with
+its payload. Handlers must yield to the runtime for cancellation to take effect:
+synchronous blocking code cannot be interrupted.
 
 `handle.unfinished()` counts what shutdown left undone: the jobs that were still
 `waiting`, and those `cancelled` while they ran. The queue also logs both as a
-warning. With a store, only the cancelled ones are counted, since the others wait
-there for the next process.
+warning. [With a store](#a-store-of-your-own), only the cancelled ones are counted, since
+the others wait there for the next process.
 
-Job handler panics are recorded as failed jobs and leave the worker available.
-An unexpected worker panic produces `QueueRunError::WorkerPanicked`; a dropped
-worker runtime produces `QueueRunError::Aborted`.
+`queue.shutdown(timeout)` does the same as the handle's and discards the result. Use the
+handle when the application has to tell a clean stop from an expired deadline.
 
-Dropping the last `QueueHandle` cancels its workers even if other queue clones
-remain. With `start()`, dropping the last queue clone also stops the workers.
-A registered handler that captures a queue clone retains that ownership. To push
-from a handler to its own queue, capture `queue.downgrade()` instead, whose
-`upgrade()` returns the queue while it exists. A live explicit handle
-keeps workers running when application queue clones are dropped.
+A panic of a worker outside a handler produces `QueueRunError::WorkerPanicked`. When the
+runtime of the workers is dropped, the result is `QueueRunError::Aborted`.
 
-`queue.shutdown(timeout)` remains available and discards the result. It now waits
-for workers, including their cleanup, instead of only watching the in-flight job
-count. Use the handle when the application needs to distinguish clean shutdown
-from a deadline expiry.
+Dropping the last `QueueHandle` cancels its workers even if clones of the queue remain,
+and a handle keeps the workers running when all clones are dropped. With `start()` alone,
+dropping the last clone of the queue stops the workers. A registered handler that captures
+a clone counts as one. To push from a handler to its own queue, capture
+`queue.downgrade()` instead, whose `upgrade()` returns the queue while it exists.
 
 ## Scheduled jobs and signals
 
-A `CronScheduler` pushes a job at each time of its schedule:
+`tako::queue::cron::CronScheduler`, behind the feature `queue-cron`, pushes a job at each
+time of its schedule:
 
 ```rust
 use tako::queue::{PushOptions, cron::CronScheduler};
@@ -147,33 +151,20 @@ let nightly = CronScheduler::new("0 0 3 * * *", "report", "{}", queue.clone())?
 tokio::spawn(nightly.run());
 ```
 
-- **Time zone.** Schedules are in UTC unless `time_zone` names another zone. A time
-  that the clocks skip in spring runs right after the change, and one that they
-  repeat in autumn runs once. A schedule with a `*` or a step in its seconds,
-  minutes or hours, such as `0 */15 * * * *`, follows the clock instead: it skips the
-  hour in spring and runs in both in autumn.
-- **Failures.** A push that fails is logged with the queue, the scheduled time and
-  the error, and its occurrence is dropped. Later ones still run. With a `wait` in
-  the options, the scheduler first waits for room or for the store. Occurrences
-  that pass meanwhile are skipped.
-- **Overlap.** With a `dedup_key` in the options, an occurrence is skipped while the
-  job of an earlier one still waits. One that already runs does not count.
-- **Several processes.** Each scheduler pushes its own job. With
-  `once_per_store()`, the processes that share a store push each occurrence once.
-  The store keeps a key for it for an hour, so that clocks may differ. This key
-  replaces the one in the options.
-- **Restarts.** What was due while no process ran is missed. With `catch_up(time)`,
-  the scheduler also pushes the last occurrence of that much time before its start,
-  unless the store knows that it was pushed. It includes `once_per_store()` and needs
-  a store that outlives the process. Memory does not, so there each start pushes again.
-- **Suspended machines.** The scheduler looks at the clock at least every 30
-  seconds. After a suspension it pushes the last occurrence that it missed, late,
-  and skips the others. With `once_per_store()` it skips one that is over half an hour
-  late, or later than the time of `catch_up`, because the store may have forgotten its
-  key.
+An expression starts with the seconds: `sec min hour day-of-month month day-of-week
+[year]`. Day-of-week 1 is Sunday. If both the day of the month and the day of the week are
+restricted, both must match.
 
-`tako::queue::cron::scheduled_at(&job)` tells a handler when its job was due, which
-matters for a report about "yesterday" that runs late.
+`run()` ends when the queue shuts down or the schedule has no more times. Drop its future
+to stop it earlier.
+
+### Time zones
+
+Schedules are in UTC unless `time_zone` names another zone. A time that the clocks skip in
+spring runs right after the change, and one that they repeat in autumn runs once. A
+schedule with a `*` or a step in its seconds, minutes or hours, such as
+`0 */15 * * * *`, follows the clock instead: it skips the hour in spring and runs in both
+in autumn.
 
 Time zones come from the system's files, usually in `/usr/share/zoneinfo`. The images
 `scratch`, `alpine` and `ubuntu` lack them, and `time_zone` then returns an error.
@@ -185,18 +176,41 @@ jiff = { version = "1", features = ["tzdb-bundle-always"] }
 
 On Windows it is always built in.
 
-Signals are emitted for every job lifecycle event:
+### Missed and repeated times
 
-- `queue.job.queued`, `.started`, `.completed`, `.failed`,
-  `.retrying`, `.dead_letter`
+A push that fails is logged with the queue, the scheduled time and the error, and its
+occurrence is dropped. Later ones still run. With a `wait` in the options, the scheduler
+first waits for room or for the store. Occurrences that pass meanwhile are skipped.
 
-The canonical strings live under `tako::queue::signal_ids`. The queue integrates with
-the in-process [signals](/docs/v3/signals) bus, so any listener can react
-to job lifecycle events.
+With a `dedup_key` in the options, an occurrence is skipped while the job of an earlier
+one still waits. One that already runs does not count.
 
-See [`examples/job-queue`](https://github.com/rust-dd/tako/tree/v3/examples/job-queue)
-for a full end-to-end demo including retries, delayed jobs, and the
-dead-letter queue.
+Each process that runs a scheduler pushes its own job. With `once_per_store()`, the
+processes that share a store push each occurrence once. The store keeps a key for it for
+an hour, so that clocks may differ. This key replaces the one in the options.
+
+What was due while no process ran is missed. With `catch_up(time)`, the scheduler also
+pushes the last occurrence of that much time before its start, unless the store knows that
+it was pushed. It includes `once_per_store()`, and the store then keeps each key for `time`
+and half an hour, at least for an hour. It needs a store that outlives the process. Memory
+does not, so there each start pushes again.
+
+The scheduler looks at the clock at least every 30 seconds. After a suspension of the
+machine it pushes the last occurrence that it missed, late, and skips the others. With
+`once_per_store()` it skips one that is over half an hour late, or later than the time of
+`catch_up` if that is longer, because the store may have forgotten its key.
+
+`tako::queue::cron::scheduled_at(&job)` tells a handler when its job was due, which
+matters for a report about "yesterday" that runs late.
+
+### Signals
+
+With the `signals` feature, the queue emits an event for each step of a job on
+`app_signals()`: `queue.job.queued`, `.started`, `.completed`, `.failed`, `.retrying` and
+`.dead_letter`. The constants are in `tako::queue::signal_ids`. The metadata has the
+`name` and the `id` of the job, and all but `.queued` its `attempt`. Any listener of the
+[signals](/docs/v3/signals) bus can react to them. A worker may take a job before the
+event of its push is out, so `.queued` can arrive after `.started`.
 
 ## Metrics
 
@@ -249,6 +263,17 @@ queue.observe(move |report| {
 With a store, the process whose worker gave the job up reports it, and a shutdown reports
 nothing: the store keeps the jobs that wait.
 
+For jobs in memory, the queue also has counts to read at any time:
+
+| Method on `Queue` | Counts |
+| --- | --- |
+| `pending_count()` | Jobs that wait for a run, delayed ones included |
+| `inflight_count()` | Jobs that run, also with a store |
+| `lag()` | How long the next job could have run already. Jobs without a delay count only from the first `observe` on. |
+| `outstanding_count()`, `outstanding_payload_bytes()` | What waits and runs, as the [limits](#capacity-and-retention) count it |
+| `dead_letter_count()`, `dead_letter_payload_bytes()` | [Dead letters](#dead-letters) kept |
+| `dead_letter_evictions()` | Dead letters that the limits discarded |
+
 ## Capacity and retention
 
 Queues are unbounded by default. Set limits on the builder to reject new work
@@ -274,12 +299,12 @@ match queue.push("send_email", &"user@example.com").await {
 }
 ```
 
-`max_jobs` counts ready, delayed, running, and retrying jobs together. A retry
-keeps its reservation; workers release it when the job completes, enters the
-dead-letter queue, or is cancelled. `max_payload_bytes` counts each outstanding
-job's serialized JSON payload and its headers once. It also stops serialization when one payload
-would exceed the entire budget. It is not a bound on total process memory:
-handler-owned copies, job metadata, and caller-held snapshots are excluded.
+`max_jobs` counts ready, delayed, running and retrying jobs together. A job that waits for
+a retry keeps its place, which is free again when the job completes or becomes a dead
+letter. `max_payload_bytes` counts the JSON payload and the headers of each of these jobs
+once, and stops the serialization of a payload that alone would exceed it. It does not
+bound the memory of the process: copies that handlers make, the metadata of the jobs and
+dead letters are not counted.
 
 Without room, `push` returns `EnqueueError::Capacity` at once and queues nothing.
 A duplicate of a waiting job returns its id and takes no room.
@@ -297,31 +322,28 @@ queue.push_with("send_email", &"user@example.com", options).await?;
 Producers get room in the order in which they came. While one waits, `push`
 without a wait is refused, so small jobs cannot keep a large one out. The wait
 ends with `EnqueueError::Capacity` when its time is over, and with
-`QueueError::Shutdown` when the queue stops. After that, or if the caller drops
-the push, the job takes no room and never runs. A job that could never fit is
-refused at once.
+`EnqueueError::Queue(QueueError::Shutdown)` when the queue stops. After that, or if the
+caller drops the push, the job takes no room and never runs. A job whose payload and
+headers alone exceed `max_payload_bytes` is refused at once.
 
 With [a store of your own](#a-store-of-your-own), the queue asks again while the
 store is full or `Unavailable`, less and less often down to once a second, and
-other processes may take the room first. It repeats a push whose outcome is
-`Uncertain` only with `dedup_for`, since the store may already have the job.
+other processes may take the room first. The store may already have a job whose push
+ended as `Uncertain`, so the queue repeats that push only with a `dedup_key` and
+`dedup_for`, by which the store recognizes the job.
 
 ### Dead letters
 
-`requeue_dead_letter(id)` queues a dead letter again, with its id and all of its
+`dead_letters()` returns the dead letters with their payload, headers, number of attempts
+and last error. `requeue_dead_letter(id)` queues one again, with its id and all of its
 retries. It needs room like any job, and stays a dead letter if there is none.
 `remove_dead_letter(id)` discards one, and `clear_dead_letters()` all of them.
 
-Dead-letter limits are independent of the active-job budget. Retention evicts
-the oldest entries first; an entry larger than the entire byte limit is discarded
-without evicting smaller retained entries. `max_dead_letters(0)` disables retention. Inspect
-`dead_letter_evictions()` to count discarded records and
-`dead_letter_payload_bytes()` for retained payload bytes. Clearing dead letters
-does not reset the eviction counter. Snapshots already held by the caller stay
-alive until the caller drops them.
-
-`outstanding_count()` and `outstanding_payload_bytes()` report active admission
-usage. `pending_count()` continues to count only jobs waiting to run.
+The limits of dead letters are independent of those of the jobs. The oldest entries go
+first. An entry larger than the whole byte limit is discarded without evicting smaller
+ones, and `max_dead_letters(0)` keeps none. `dead_letter_evictions()` counts what was
+discarded this way, and clearing the dead letters does not reset it. The entries that
+`dead_letters()` returned stay in memory until the caller drops them.
 
 ## A store of your own
 
@@ -364,9 +386,11 @@ A job on which more than five leases ran out becomes a dead letter.
 | `retry` | Puts the job back for after the delay and counts the attempt. |
 | `release` | Puts the job back untouched, when shutdown comes before its run. |
 | `dead_letter` | Sets the job aside with its last error. |
-| `ready` | Optional: resolves when there may be a job, so that idle workers need not poll. |
+| `ready` | Optional: resolves when there may be a job. Without it, idle workers look every `poll_interval`, 1 s by default. |
 
-`reserve` may also tell how long the job has waited, for the metrics.
+`extend` and the four methods that settle a job return `BackendError::LeaseLost` once the
+lease has run out, even if nobody has reserved the job since. `reserve` may also tell how
+long the job has waited, for the metrics.
 
 A `JobId` has 128 bits, enough for a number, a UUID or a Redis stream id. Times
 are durations from now, so the store measures them on its own clock. A payload
@@ -375,16 +399,16 @@ the old one, or give the job a new name.
 
 `BackendError` tells what a failure left behind. After `Unavailable`, nothing
 has changed. After `Uncertain`, the job may or may not be stored; push it again
-only with a `dedup_for`. `Capacity` becomes `EnqueueError::Capacity`, as
+only with a `dedup_key` and `dedup_for`. `Capacity` becomes `EnqueueError::Capacity`, as
 for a queue in memory, and the others `EnqueueError::Backend`. Workers wait up
 to 30 seconds between attempts while the store fails. They stop waiting for an
-answer about a job once its lease is over. `reserve` has no such end, so give it a
-timeout of its own.
+answer about a job once its lease is over. `push` and `reserve` have no such end, so give
+them a timeout of their own.
 
-Shutdown leaves the jobs that wait in the store and lets running handlers
-finish. A handler that shutdown cancels runs again once its lease is over. The
-store has its own limits and dead letters: the builder's `limits` and the counts
-on `Queue`, except `inflight_count()`, are those of jobs in memory.
+Shutdown leaves the jobs that wait in the store and lets running handlers finish. One that
+fails meanwhile goes back to the store for its retry. A handler that shutdown cancels runs
+again once its lease is over. The store has its own limits and dead letters: the builder's
+`limits` and the counts on `Queue`, except `inflight_count()`, are those of jobs in memory.
 
 `MemoryBackend` implements the trait in memory, with the same `QueueLimits`. Use
 it to test handlers that run at least once.
@@ -417,5 +441,5 @@ lasts.
 
 <RustExample path="examples/queue-postgres/src/store.rs" />
 
-[`examples/queue-postgres`](https://github.com/rust-dd/tako/tree/v3/examples/queue-postgres)
+[`examples/queue-postgres`](https://github.com/rust-dd/tako/tree/main/examples/queue-postgres)
 has its tables and a server that uses it.

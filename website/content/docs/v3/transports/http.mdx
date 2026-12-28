@@ -1,6 +1,6 @@
 ---
 title: HTTP
-description: Serve HTTP/1.1, HTTP/2 cleartext (h2c), and HTTP/2 over TLS with ALPN negotiation on either runtime.
+description: How tako serves HTTP/1.1, cleartext HTTP/2 (h2c) and HTTP/2 over TLS, and what it does with slow, silent and leaving clients.
 category: transport
 since: 2.0.0
 status: stable
@@ -11,10 +11,9 @@ features: [http2, tls]
 
 # HTTP
 
-HTTP/1.1 is the default transport — no feature flag required. HTTP/2 is added
-with the `http2` feature, and TLS with `tls`. The same `Router` serves all
-three; the listener protocol you pass to `.listen` picks the wire protocol.
-HTTP/1.1, HTTP/2, and TLS all run on both the Tokio and Compio runtimes.
+HTTP/1.1 needs no feature flag. The `http2` feature adds HTTP/2, and `tls` adds TLS.
+The same `Router` serves all three, on Tokio and on Compio. The protocol you pass to
+`.listen` decides what a listener speaks.
 
 | Listener | Feature | Serves |
 |---|---|---|
@@ -24,7 +23,7 @@ HTTP/1.1, HTTP/2, and TLS all run on both the Tokio and Compio runtimes.
 | `Tls(cert)` | `tls` | TLS; ALPN `h2` gets HTTP/2 with `http2`, anything else HTTP/1.1 |
 
 All four take a TCP address, a [Unix socket](/docs/v3/transports/tcp-udp-unix#http-over-a-unix-socket),
-an already bound listener, or, on Tokio's multi-threaded server, a vsock address.
+an already bound listener or, on Tokio, a vsock address.
 See [Server](/docs/v3/server#addresses) for every listener and address.
 
 ## HTTP/1.1
@@ -59,13 +58,16 @@ blocks until Ctrl+C or SIGTERM and then drains. See
 
 <RustExample path="examples/hello-world/src/main.rs" />
 
-Tako parses HTTP/1.1 itself. Pipelined requests are answered in order, and their
-responses go out together, about 24 KiB at a time. A request head is answered with `400` and the
-connection closes when it carries both `Content-Length` and `Transfer-Encoding`,
-two different lengths, `chunked` anywhere but as the last coding, or more than
-one `Host`; a transfer coding other than `chunked` gets `501`. The
-[3.0 migration guide](/docs/v3/reference/migration-3-0#http11) lists every
-rejection. A request that asks for an upgrade carries a
+Pipelined requests are answered in order, and their responses go out together, about
+24 KiB at a time.
+
+A request head gets `400`, and the connection closes, when it carries both
+`Content-Length` and `Transfer-Encoding`, two different lengths, `chunked` anywhere but
+as the last coding, or more than one `Host`. A transfer coding other than `chunked`
+gets `501`, and a head over 64 KiB or 100 fields `431`. The
+[migration guide](/docs/v3/reference/migration-3-0#http11) lists every rejection.
+
+A request that asks for an upgrade carries a
 `tako::upgrade::OnUpgrade` in its extensions; once a `101` response is written, it
 resolves to the connection.
 
@@ -74,7 +76,7 @@ resolves to the connection.
 `Http` serves both protocols on one cleartext port. It reads a connection's first
 bytes: the HTTP/2 connection preface gets HTTP/2 with prior knowledge, anything
 else HTTP/1.1. The bytes it read are replayed, so HTTP/1.1 pays no extra system
-call. Without the `http2` feature `Http` is `Http1`.
+call. Without the `http2` feature, `Http` is the same as `Http1`.
 
 ```rust
 use tako::router::Router;
@@ -97,10 +99,9 @@ fn main() -> Result<(), ServerError> {
 A connection's handlers are polled inside its task. A handler that panics while
 its future is made or polled answers `500`, and the panic is logged once at
 error level. On HTTP/1.1 the request body is then treated as one the handler
-dropped unread: the connection stays open when the body was read or the rest is
-short enough to skip, and the `500` says `Connection: close` otherwise. The
-[3.0 migration guide](/docs/v3/reference/migration-3-0#request-bodies) gives the
-limits. On HTTP/2 the connection's other streams go on.
+dropped unread: the connection stays open when the body was read or at most 256 KiB of
+it is left to skip, and closes otherwise. When the `Content-Length` shows that up front,
+the `500` says `Connection: close`. On HTTP/2 the connection's other streams go on.
 
 A response body that panics is treated as one that fails. HTTP/1.1 closes the
 connection, so the client sees the body cut short, and HTTP/2 resets the stream
@@ -122,7 +123,8 @@ still reads and writes then, its other streams take turns with the handler, and
 a timeout still ends it.
 
 A handler that computes without an `.await` stops its connection, and on HTTP/3
-every connection of its worker. Move such work to `tokio::task::spawn_blocking`.
+every connection of its worker. Move such work to `tokio::task::spawn_blocking`, or on
+Compio to `compio::runtime::spawn_blocking`.
 
 ## Clients that leave
 
@@ -146,11 +148,11 @@ at once.
 
 ## Limits and shutdown
 
-`.config(ServerConfig { .. })` sets the limits every listener shares: the idle
-deadline (`header_read_timeout`), the time a request outlives a client that
-closed its side (`half_close_timeout`), keep-alive, the HTTP/2 caps,
-`max_connections`, the TLS handshake deadline, and the drain timeout. `start` returns a
-`ServerHandle` for shutting down from code:
+`.config(ServerConfig { .. })` sets the limits of every listener: the idle deadline
+(`header_read_timeout`), the time a request outlives a client that closed its side
+(`half_close_timeout`), keep-alive, the HTTP/2 limits, `max_connections`, the TLS
+handshake deadline and the drain timeout. `start` returns a `ServerHandle` for shutting
+down from code:
 
 ```rust
 use std::time::Duration;
@@ -178,18 +180,17 @@ fn main() -> Result<(), ServerError> {
 }
 ```
 
-An invalid setting, such as `max_connections: Some(0)`, makes `start` fail with a
-`ServerError` holding a `ServerConfigError`, whose `field()` and `reason()` name
-the problem. [Server](/docs/v3/server#configuration) lists every field and its
-default, and [Starting and stopping](/docs/v3/server#starting-and-stopping)
-every `ServerHandle` method.
+[Configuration](/docs/v3/server#configuration) lists every field, its default and what
+`start` does with an invalid value.
+[Starting and stopping](/docs/v3/server#starting-and-stopping) lists every
+`ServerHandle` method.
 
 ## HTTP/2 cleartext (h2c)
 
-Enable the `http2` feature. Prior-knowledge h2c is typically used behind an L7
-proxy (Envoy, Nginx) that terminates TLS and forwards cleartext h2c upstream, and
-for gRPC. `H2c` accepts only HTTP/2; use `Http` to accept HTTP/1.1 on the same
-port too. Both honor the HTTP/2 caps and keep-alive settings in `ServerConfig`.
+Enable the `http2` feature. h2c is mostly used for gRPC and behind an L7 proxy, such as
+Envoy, that ends TLS and forwards cleartext HTTP/2. `H2c` accepts only HTTP/2; use
+`Http` to accept HTTP/1.1 on the same port too. The HTTP/2 limits and keep-alive
+settings in `ServerConfig` apply to both.
 
 ```rust
 use tako::router::Router;
@@ -208,16 +209,15 @@ fn main() -> Result<(), ServerError> {
 ```
 
 <Callout type="warn">
-h2c has no ALPN negotiation — the client must use prior knowledge that the
-endpoint speaks HTTP/2. Expose h2c only behind a proxy you control, never
-directly to browsers.
+h2c has no ALPN negotiation, so the client must know in advance that the endpoint
+speaks HTTP/2. Browsers do not support it. Expose h2c only behind a proxy you control.
 </Callout>
 
 ## HTTP/2 over TLS (ALPN h2)
 
-For browser-facing HTTP/2, enable `http2` and `tls` and add a `Tls(cert)`
-listener. Tako advertises `h2` and `http/1.1` through ALPN, and the client picks
-the highest it supports — HTTP/2 if available, HTTP/1.1 otherwise.
+Browsers speak HTTP/2 only over TLS. Enable `http2` and `tls` and add a `Tls(cert)`
+listener. It offers `h2` and `http/1.1` through ALPN, and a client that supports both
+gets HTTP/2.
 
 ```rust
 use tako::router::Router;
@@ -236,12 +236,11 @@ fn main() -> Result<(), ServerError> {
 ```
 
 The certificate loads in `serve` or `start`, so a missing or invalid file is an
-error there. The HTTP/2 caps — `h2_max_concurrent_streams`,
+error there. These `ServerConfig` fields apply to HTTP/2: `h2_max_concurrent_streams`,
 `h2_max_header_list_size`, `h2_max_send_buf_size`, `h2_keep_alive_interval` and
-`h2_max_stalled_bytes` — live on `ServerConfig`, and the TLS handshake deadline
-is `tls_handshake_timeout` (10 s by default). Protection against rapid resets
-(CVE-2023-44487), CONTINUATION, PING and SETTINGS floods is built into tako's
-HTTP/2 engine.
+`h2_max_stalled_bytes`. `tls_handshake_timeout`, 10 s by default, is the deadline for the
+TLS handshake. Tako closes the connection of a client that floods it with rapid resets
+(CVE-2023-44487) or with CONTINUATION, PING or SETTINGS frames.
 
 A server that also has an [`H3` listener](/docs/v3/transports/http3) adds an
 `Alt-Svc` header to its TLS responses, so browsers move to HTTP/3. See
@@ -249,8 +248,8 @@ A server that also has an [`H3` listener](/docs/v3/transports/http3) adds an
 
 ### TLS without HTTP/2
 
-The `tls` feature works on its own; without `http2`, ALPN advertises only
-`http/1.1`. The same `Tls(cert)` listener applies.
+The `tls` feature works without `http2`. The `Tls(cert)` listener then offers only
+`http/1.1` through ALPN.
 
 ## Peers that stop reading
 
@@ -258,19 +257,18 @@ A streamed response body is produced only as fast as the client takes it: on
 HTTP/1.1 and HTTP/2, a body is not polled while 256 KiB of the connection's
 responses wait for its socket.
 
-An HTTP/2 response also waits for the client's flow-control windows. A client
-that opens streams and never opens its window (CVE-2019-9517), or opens it wide
-and never reads its socket, would have the server run every handler and hold
-every response. `h2_max_stalled_bytes` on `ServerConfig`, 64 MiB by default,
-bounds this for the whole process:
+An HTTP/2 response also waits for the client's flow-control windows. Without a limit,
+the server would run every handler and hold every response of a client that opens
+streams and never opens its window, or that opens it wide and never reads its socket
+(CVE-2019-9517). `h2_max_stalled_bytes` on `ServerConfig`, 64 MiB by default, bounds this
+for the whole process. Once more bytes wait:
 
-- Under it, nothing changes.
-- Over it, a new stream is refused with `RST_STREAM(REFUSED_STREAM)` before its
+- A new stream is refused with `RST_STREAM(REFUSED_STREAM)` before its
   handler runs, when its connection holds response bytes and the client let none
   of them out in the last second: it opened no window while bytes wait for one,
   or its socket took nothing while bytes wait for that. RFC 9113 §8.7 makes a
   refused stream safe to retry.
-- Over it, streamed bodies also wait at 16 KiB per connection instead of 256 KiB.
+- Streamed bodies wait at 16 KiB per connection instead of 256 KiB.
 - A client that reads, and so keeps opening its window, keeps getting streams. So
   does a connection that holds nothing, such as a new one with its first stream.
 
@@ -278,7 +276,7 @@ A response's bytes count while they wait for the window or the socket, and stop
 counting when they go out, when the stream is reset, and when the connection
 closes. A client that opens several streams at once while its window is already
 used up, before it has read anything, can see the later ones refused; browsers,
-Go and gRPC clients retry them. `None` turns the budget off.
+Go and gRPC clients retry them. `None` turns the limit off.
 
 On Linux, HTTP listeners set `TCP_NOTSENT_LOWAT` to 16 KiB, and the sockets they
 accept inherit it: a socket stops taking responses once that much waits unsent,
@@ -292,17 +290,11 @@ costs less, and on Windows for all of them, up to 72 KiB ahead of each socket.
 
 ## TLS material
 
-`TlsCert` is the certificate source of a `Tls` listener:
-
-- `TlsCert::pem_paths(cert, key)` — PEM cert and key files, read when the server
-  starts.
-- `TlsCert::der(certs, key)` — an in-memory DER chain and key, for certificates
-  from a secret store.
-- `TlsCert::resolver(resolver)` — a `rustls::server::ResolvesServerCert` for SNI
-  multi-cert serving or hot reload. `tako::ReloadableResolver` swaps its key with
-  one lock-free `Arc` clone per handshake.
-- `TlsCert::rustls(config)` — a prebuilt `rustls::ServerConfig`, used unchanged;
-  its ALPN list decides which HTTP versions the listener offers.
+A `Tls` listener takes its certificate from a `TlsCert`: PEM files, DER from memory, a
+resolver for SNI or hot reload, or a prebuilt rustls config, whose ALPN list then
+decides which HTTP versions the listener offers.
+[TLS certificates](/docs/v3/server#tls-certificates) describes each of them, and mutual
+TLS.
 
 Use an ECDSA P-256 certificate if your clients allow it. A connection with a full
 handshake and one request took 0.15 ms of CPU time with it and 0.70 ms with an
@@ -314,11 +306,6 @@ or zlib. The chains of eight large sites shrink by 22% to 39%. A
 `TlsCert::rustls` config keeps its own settings. The feature adds about 1 MB to a
 binary without the compression plugin, so `tls` alone leaves it off.
 
-Mutual TLS is a `ClientAuth` policy (`Optional` or `Required`) attached with
-`.with_client_auth(...)` to any variant but `rustls`, whose config keeps its own.
-Clone the `TlsCert` to serve the same certificate on several listeners. See
-[TLS certificates](/docs/v3/server#tls-certificates).
-
 ## Compio TLS
 
 On Compio, TLS is `compio` plus `tls`; there is no separate feature. The listener
@@ -329,7 +316,7 @@ when `http2` is on:
 
 ## Related
 
-- [Server](/docs/v3/server) — worker models, listeners, addresses, and shutdown.
-- [Routing](/docs/v3/routing) — declaring routes and handlers.
-- [HTTP/3](/docs/v3/transports/http3) — the QUIC transport.
-- [Feature flags](/docs/v3/reference/features) — `http2`, `tls`, `compio`.
+- [Server](/docs/v3/server): worker models, listeners, addresses, and shutdown.
+- [Routing](/docs/v3/routing): declaring routes and handlers.
+- [HTTP/3](/docs/v3/transports/http3): the QUIC transport.
+- [Feature flags](/docs/v3/reference/features): `http2`, `tls`, `compio`.

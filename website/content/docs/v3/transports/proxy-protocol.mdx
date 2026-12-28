@@ -1,6 +1,6 @@
 ---
 title: PROXY protocol
-description: Recover the real client address behind an L4 load balancer by parsing PROXY protocol v1/v2 headers into request extensions.
+description: How a tako server behind an L4 load balancer learns the real client address from a PROXY protocol v1 or v2 header.
 category: transport
 since: 2.0.0
 status: stable
@@ -11,23 +11,21 @@ runtime: both
 
 # PROXY protocol
 
-When Tako sits behind an L4 (TCP) load balancer — HAProxy, AWS NLB, fly.io edges —
-the kernel only sees the balancer's address, not the real client's. The
-[PROXY protocol](https://www.haproxy.org/download/2.8/doc/proxy-protocol.txt)
-solves this: the balancer prepends a small header to every TCP connection carrying
-the original source and destination. Tako parses that header and rewrites the
-request so handlers see the true client. Both **v1** (human-readable text) and
-**v2** (binary, TLV-extensible) formats are supported.
+Behind an L4 (TCP) load balancer such as HAProxy, AWS NLB or a fly.io edge, the kernel
+sees the balancer's address instead of the client's. With the
+[PROXY protocol](https://www.haproxy.org/download/2.8/doc/proxy-protocol.txt), the
+balancer starts every TCP connection with a small header that carries the original
+source and destination. Tako reads that header and gives handlers the client's
+address. It takes version 1, which is a line of text, and version 2, which is binary
+and can carry further fields (TLVs).
 
-This lives in `tako-rs-server` behind the `proxy-protocol` feature and works on
-both runtimes.
+The `proxy-protocol` feature adds it, on both runtimes.
 
 ## Serving with PROXY protocol
 
 The `Proxy(Http1)` listener serves your [`Router`](/docs/v3/routing) like an
-[`Http1`](/docs/v3/transports/http) listener, but reads and strips the PROXY header
-on each connection before the first request. A handler that reports what the
-server recovered:
+[`Http1`](/docs/v3/transports/http) listener, but first reads the PROXY header of each
+connection. This handler answers with what the header said:
 
 ```rust
 use tako::Method;
@@ -66,51 +64,56 @@ fn main() -> Result<(), ServerError> {
 ```
 
 On Compio, enable `compio` and write `Backend::Compio`; the handler does not
-change. `Proxy` wraps `Http1` only, and needs a TCP address: a `"host:port"`, a
-`SocketAddr`, or a bound `std::net::TcpListener`. A connection whose first bytes
-are not a valid v1 or v2 header is closed. Put the PROXY listener on its own port
-and let only the load balancer reach it; other listeners of the same server can
-serve direct clients.
+change. `Proxy` needs a TCP address: a `"host:port"`, a `SocketAddr`, or a bound
+`std::net::TcpListener`. It wraps `Http1` only, so the load balancer has to end TLS and
+forward cleartext HTTP/1.1.
+
+A connection whose first bytes are not a valid v1 or v2 header is closed. Put the PROXY
+listener on its own port and let only the load balancer reach it; other listeners of
+the same server can serve direct clients.
 
 <RustExample path="examples/proxy-protocol/src/main.rs" />
 
 ## What handlers see
 
-After parsing, the server populates the request extensions:
+The server puts these into the extensions of every request:
 
-- A `std::net::SocketAddr` — the real client address from the PROXY header. This
-  **overrides** the raw TCP peer address, so any extractor or middleware that reads
-  the client IP gets the true value.
-- A `ConnInfo` carrying the same address.
-- The full `ProxyHeader`, for code that needs the raw fields. All requests of a
+- A `std::net::SocketAddr` with the client address from the PROXY header. It takes the
+  place of the TCP peer's address, so extractors and middleware that read the client IP
+  see the client.
+- A `ConnInfo` with the same address.
+- The `ProxyHeader`, for code that needs its other fields. All requests of a
   connection share one, and a clone costs a reference count.
 
-The server also rewrites forwarding headers defensively: inbound `Forwarded` and
-every `X-Forwarded-*` header are stripped (a client behind the hop must not spoof
-its address), and a single RFC 7239 `Forwarded: for=…` is re-emitted from the
-PROXY-supplied source so downstream middleware sees a consistent view.
+The server also removes every `Forwarded` and `X-Forwarded-*` header of the request,
+because a client could have written them. It sets one RFC 7239 `Forwarded: for=…` header
+with the address from the PROXY header.
+
+Some headers name no client: `UNKNOWN` in v1, `LOCAL` in v2, which load balancers use for
+their own health checks, and Unix socket addresses. The `SocketAddr` and `ConnInfo` are
+then those of the TCP peer, that is the load balancer, and `Forwarded` is not set.
 
 ## The ProxyHeader type
 
 `ProxyHeader` derefs to `ProxyFields`, which holds the parsed connection plus PROXY
 v2 metadata. Tests can build one with `ProxyHeader::from(fields)`.
 
-- `version` — `ProxyVersion::V1` or `V2`.
-- `transport` — `ProxyTransport::Tcp`, `Udp`, or `Unknown`.
-- `source` / `destination` — the original `SocketAddr`s (`None` for `UNKNOWN`/`LOCAL`).
-- `source_unix` / `destination_unix` — `AF_UNIX` paths when the family is Unix.
-- `authority`, `alpn`, `aws_vpc_endpoint_id`, `tls`, `unique_id` — typed PROXY v2
-  TLVs surfaced where they map cleanly.
-- `tlvs` — the raw TLV list, for custom or future-defined types.
-- `crc32c_verified` — see below.
+| Field | Holds |
+| --- | --- |
+| `version` | `ProxyVersion::V1` or `V2` |
+| `transport` | `ProxyTransport::Tcp`, `Udp` or `Unknown` |
+| `source`, `destination` | The original `SocketAddr`s; `None` for `UNKNOWN` and `LOCAL` |
+| `source_unix`, `destination_unix` | The paths of a header for a Unix socket |
+| `authority`, `alpn`, `aws_vpc_endpoint_id`, `tls`, `unique_id` | The v2 TLVs that tako reads into types of their own |
+| `tlvs` | All TLVs as bytes, for other types |
+| `crc32c_verified` | Whether the header carried a checksum that matched |
 
 ## Security and robustness
 
-The v2 parser is TLV-aware and CRC32C-verified. When a `PP2_TYPE_CRC32C` TLV is
-present, the checksum is recomputed over the full reconstructed header (with the CRC
-field zeroed), as the specification requires of a receiver that supports it. A
-mismatch, or a CRC32C TLV that is not 4 bytes, rejects the header like any other
-malformed one: the listener closes the connection, and `read_proxy_protocol`
+When a v2 header has a `PP2_TYPE_CRC32C` TLV, tako computes the checksum over the whole
+header with the CRC field zeroed, as the specification requires of a receiver that
+supports it. A mismatch, or a CRC32C TLV that is not 4 bytes, rejects the header like
+any other malformed one: the listener closes the connection, and `read_proxy_protocol`
 returns an `InvalidData` error. `crc32c_verified` is `true` when the header carried
 the checksum, and `false` when it had none (it is optional) or is a v1 header.
 
@@ -134,12 +137,13 @@ line longer than the 107 bytes the specification allows is rejected.
 
 ## Manual parsing on raw TCP
 
-If you are running a custom protocol over [raw TCP](/docs/v3/transports/tcp-udp-unix)
-rather than HTTP, call `tako::proxy_protocol::read_proxy_protocol(&mut stream)` in
-a `Tcp` handler. It consumes the header and leaves the stream positioned at the
-start of your protocol data; a malformed header is an `InvalidData` error. It
-reads a Tokio stream; in a `Tcp` handler of a Compio server, call
-`read_proxy_protocol_compio`, which the `compio` feature adds.
+For a protocol of your own over [raw TCP](/docs/v3/transports/tcp-udp-unix), call
+`tako::proxy_protocol::read_proxy_protocol(&mut stream)` in a `Tcp` handler. It reads
+the header and leaves the stream at the first byte of your protocol; a malformed header
+is an `InvalidData` error. `proxy_read_timeout` does not apply here, so put a
+`tako::time::timeout` around the call. The function takes a Tokio stream; in a `Tcp`
+handler of a Compio server, call `read_proxy_protocol_compio`, which the `compio`
+feature adds.
 
 ```rust
 use std::io;
@@ -166,25 +170,25 @@ fn main() -> Result<(), ServerError> {
 
 ## Configuration and shutdown
 
-Pass a `ServerConfig` to the builder with `.config(…)` for connection caps,
-keep-alive, header and drain timeouts, and the PROXY read timeout — the same
-struct every listener uses. `start` returns a `ServerHandle` that drives graceful
-shutdown. See [Server](/docs/v3/server#configuration).
+The listener uses the same `ServerConfig` as every other: connection limits,
+keep-alive, idle and drain timeouts, and `proxy_read_timeout`. It also stops with the
+server. See [Configuration](/docs/v3/server#configuration) and
+[Starting and stopping](/docs/v3/server#starting-and-stopping).
 
 ## Testing
 
-You can exercise the v1 text format by hand — prepend the header line to a raw HTTP
-request:
+To try the v1 format by hand, put the header line before a raw HTTP request:
 
 ```bash
 printf 'PROXY TCP4 192.168.1.100 10.0.0.1 56324 8080\r\nGET / HTTP/1.1\r\nHost: localhost\r\n\r\n' | nc 127.0.0.1 8080
 ```
 
-## Example
+The first server on this page answers:
 
-- `examples/proxy-protocol` — HTTP server reading the real client address from the
-  PROXY header, with a `nc`-based v1 test command.
+```text
+Real client: 192.168.1.100:56324
+PROXY header: version=V1, transport=Tcp, src=Some(192.168.1.100:56324)
+```
 
-The header types (`ProxyHeader`, `ProxyVersion`, `ProxyTransport`, `ProxyTlv`,
-`ProxyTlsInfo`) are re-exported from `tako::proxy_protocol`; the parser itself has
-no I/O and is the same on both runtimes.
+The header types `ProxyHeader`, `ProxyFields`, `ProxyVersion`, `ProxyTransport`,
+`ProxyTlv` and `ProxyTlsInfo` are in `tako::proxy_protocol`.

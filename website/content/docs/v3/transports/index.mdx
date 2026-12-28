@@ -1,6 +1,6 @@
 ---
 title: Transports
-description: Every Tako transport — HTTP, HTTP/3, WebSocket, WebTransport, SSE, gRPC, raw sockets, and PROXY protocol — with runtime and feature-flag support.
+description: Every transport tako serves, from HTTP/1.1 to raw UDP, with the listener, the runtimes and the feature flag of each.
 category: transport
 since: 2.0.0
 status: stable
@@ -8,12 +8,11 @@ status: stable
 
 # Transports
 
-Tako runs the same `Router` across many transports. Each transport is a
-listener protocol on the one [server builder](/docs/v3/server): you add a
-`.listen(protocol, address)` call per transport, and every listener shares the
-router, the `ServerConfig` and the shutdown. Header read timeouts, keep-alive,
-drain timeout, max connections, HTTP/2 and HTTP/3 caps, and the PROXY read
-timeout all come from that one struct.
+Each transport is either a listener protocol of the
+[server builder](/docs/v3/server) or something a handler answers with, as
+WebSocket and SSE are. You add one `.listen(protocol, address)` call per
+listener. All listeners of a server share its router, its shutdown and its
+`ServerConfig`, which holds the timeouts and limits of every protocol.
 
 ## Transport matrix
 
@@ -26,16 +25,18 @@ timeout all come from that one struct.
 | WebSocket | `WebSocketUpgrade` in a handler | yes | yes | `ws` |
 | WebTransport | `WebTransport` in a handler on `H3` | yes | yes | `webtransport` |
 | SSE | `Sse` responder | yes | yes | `sse` |
-| gRPC (unary and streaming) | handlers on `H2c` or `Tls` | yes | yes | `grpc` + `http2` |
+| gRPC (unary and streaming) | handlers on `H2c`, `Http` or `Tls` | yes | yes | `grpc` + `http2` |
 | Raw TCP | `Tcp(handler)` | yes | yes | *default* |
 | Raw UDP | `Udp(handler)` | yes | yes | `udp` |
 | Raw QUIC | `Quic(cert, handler)` | yes | yes | `http3` |
 | Unix sockets | any HTTP listener on `Unix(path)`, or `RawUnix(handler)` | yes | yes | *default* (Unix only) |
+| vsock | any HTTP listener on `Vsock { cid, port }` | yes | no | `vsock` (Linux only) |
 | PROXY protocol v1/v2 | `Proxy(Http1)` | yes | yes | `proxy-protocol` |
 
-Every transport runs on both runtimes. The listener protocols live in
-`tako::server`. On Compio, TLS needs `compio` plus `tls`. See
-[Runtimes](/docs/v3/concepts/runtimes) and the
+The listener protocols and addresses live in `tako::server`. The Compio column
+also needs the `compio` feature, so TLS there is `compio` plus `tls`. A vsock
+listener runs on the multi-threaded server, or on a thread-per-core server with
+one worker. See [Runtimes](/docs/v3/concepts/runtimes) and the
 [feature reference](/docs/v3/reference/features).
 
 ## How transports attach to a server
@@ -75,25 +76,25 @@ and every `ServerConfig` field.
 
 ## Per-transport pages
 
-- [HTTP](/docs/v3/transports/http) — HTTP/1.1, HTTP/2 cleartext (h2c), and HTTP/2
+- [HTTP](/docs/v3/transports/http): HTTP/1.1, HTTP/2 cleartext (h2c), and HTTP/2
   over TLS via ALPN.
-- [HTTP/3](/docs/v3/transports/http3) — HTTP/3 over QUIC on either runtime; TLS required.
-- [WebSocket](/docs/v3/transports/websocket) — RFC 6455 upgrade inside an HTTP
-  handler, on both runtimes.
-- [WebTransport](/docs/v3/transports/webtransport) — W3C WebTransport sessions on the
-  HTTP/3 server, reachable from browsers, plus raw QUIC listeners.
-- [SSE](/docs/v3/transports/sse) — Server-Sent Events from any HTTP handler.
-- [gRPC](/docs/v3/transports/grpc) — unary and streaming RPCs with protobuf.
-- [TCP / UDP / Unix](/docs/v3/transports/tcp-udp-unix) — raw byte transports and
-  Unix domain sockets.
-- [PROXY protocol](/docs/v3/transports/proxy-protocol) — v1/v2 header parsing
-  behind an L4 load balancer.
+- [HTTP/3](/docs/v3/transports/http3): HTTP/3 over QUIC, its limits, and qlog traces.
+- [WebSocket](/docs/v3/transports/websocket): the RFC 6455 upgrade inside an HTTP
+  handler, and GraphQL subscriptions.
+- [WebTransport](/docs/v3/transports/webtransport): W3C WebTransport sessions on the
+  HTTP/3 server, and raw QUIC listeners.
+- [SSE](/docs/v3/transports/sse): Server-Sent Events from any HTTP handler.
+- [gRPC](/docs/v3/transports/grpc): unary and streaming RPCs with protobuf.
+- [TCP, UDP and Unix sockets](/docs/v3/transports/tcp-udp-unix): raw listeners, and
+  HTTP over a Unix socket.
+- [PROXY protocol](/docs/v3/transports/proxy-protocol): v1 and v2 headers from an L4
+  load balancer.
 
 ## WebSocket, SSE, and the HTTP handler
 
-WebSocket and SSE live inside HTTP handlers. `WebSocketUpgrade::new(req, handler)`
-performs an HTTP/1.1 Upgrade; it works on `Http`, `Http1` and on `Tls` connections
-that negotiated HTTP/1.1. HTTP/2 Extended CONNECT is not implemented.
+`WebSocketUpgrade::new(req, handler)` performs an HTTP/1.1 Upgrade. It works on
+`Http`, `Http1`, `Proxy(Http1)` and on `Tls` connections that negotiated HTTP/1.1.
+WebSocket over HTTP/2 or HTTP/3 (extended CONNECT) is not implemented.
 `tako::sse::Sse` wraps a stream in a `text/event-stream` response and works on
 any HTTP listener.
 
@@ -101,7 +102,7 @@ any HTTP listener.
 
 `Tcp(handler)`, `Udp(handler)`, `RawUnix(handler)` and `Quic(cert, handler)` skip
 the HTTP layer. The handler receives each accepted stream, datagram or QUIC
-connection, so you can implement a custom line protocol, relay, or proxy. They do
+connection, for example to implement a line protocol, a relay or a proxy. They do
 not use the router, but they share the server's limits and shutdown. See
-[TCP / UDP / Unix](/docs/v3/transports/tcp-udp-unix) and
+[TCP, UDP and Unix sockets](/docs/v3/transports/tcp-udp-unix) and
 [raw QUIC](/docs/v3/transports/webtransport#raw-quic-sessions).

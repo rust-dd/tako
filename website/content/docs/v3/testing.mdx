@@ -11,8 +11,7 @@ runtime: both
 # Testing
 
 `tako::testing::TestClient` sends requests straight to a router. They pass through
-the same routes, middleware, plugins and extractors as on a server, with no port to
-bind and nothing to wait for:
+the same routes, middleware, plugins and extractors as on a server, without a port:
 
 ```rust
 use serde::{Deserialize, Serialize};
@@ -69,7 +68,20 @@ what the test asks for. The message says what was wrong.
 | `.body(body)` | text, bytes, or a `TakoBody`, which can be a stream |
 | `.extension(value)` | a value in the request's extensions |
 
-`TestClient::header` adds a header to every request, such as `Authorization`.
+`get`, `head`, `post`, `put`, `patch` and `delete` take a path or a full URL, whose host is
+then sent, and `request(method, uri)` takes any method. `TestClient::header` adds a header
+to every request, such as `Authorization`.
+
+## Responses
+
+| Method | Returns |
+|---|---|
+| `.status()`, `.headers()` | the head of the response |
+| `.header(name)` | the first value of a header, or `None` |
+| `.bytes().await`, `.text().await`, `.json::<T>().await` | the whole body |
+| `.chunk().await` | the next piece of the body, see [Streams](#streams) |
+| `.trailers()` | the trailers, once the body has ended |
+| `.into_inner()` | the `Response` as the router returned it |
 
 ## Sessions and cookies
 
@@ -171,8 +183,8 @@ parameters, bodies and responses are not compared.
 ## Time
 
 With `#[tokio::test(start_paused = true)]` Tokio's clock jumps ahead when every task
-waits, and `tako::time` follows it. A test of a one-hour timeout takes no time. The
-attribute needs Tokio's `test-util` feature.
+waits, and `tako::time` and the timeouts of a router follow it, so a test of a one-hour
+timeout takes no time. The attribute needs Tokio's `test-util` feature.
 
 ## Compio
 
@@ -215,5 +227,5 @@ async fn a_panic_becomes_a_500(app: Router) -> Result<(), Box<dyn std::error::Er
 }
 ```
 
-Any HTTP client works against that address. The port is free by construction, so
-tests with a server can also run side by side.
+Any HTTP client works against that address. The system picks a free port, so tests with a
+server can run side by side.

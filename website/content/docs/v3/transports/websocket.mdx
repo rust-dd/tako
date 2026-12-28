@@ -1,6 +1,6 @@
 ---
 title: WebSocket
-description: Upgrade an HTTP request to a WebSocket inside a handler and run the message loop, on either runtime.
+description: Upgrade an HTTP request to a WebSocket in a handler, send and receive messages, and set limits, origins and keep-alive.
 category: transport
 since: 2.0.0
 status: stable
@@ -11,11 +11,11 @@ features: [ws]
 
 # WebSocket
 
-WebSocket is not a separate listener: it lives inside an HTTP handler on an
-`Http`, `Http1` or `Tls` listener that negotiated HTTP/1.1.
+A WebSocket starts as an HTTP/1.1 request to an ordinary route.
 `WebSocketUpgrade::new(req, handler)` answers the RFC 6455 handshake and runs
-`handler` on the upgraded connection. Enable the `ws` feature; one
-implementation serves both runtimes.
+`handler` on the upgraded connection. It needs the `ws` feature and works on both
+runtimes, on `Http`, `Http1`, `Proxy(Http1)` and `Tls` listeners, over TCP or a
+[Unix socket](/docs/v3/transports/tcp-udp-unix#http-over-a-unix-socket).
 
 ```rust
 use tako::Method;
@@ -47,9 +47,8 @@ fn main() -> Result<(), ServerError> {
 }
 ```
 
-The handler is an ordinary route. The `101 Switching Protocols` response is
-produced for you, and the connection runs on its own task once the handshake
-completes.
+The upgrade answers `101 Switching Protocols`, and the connection then runs on a
+task of its own.
 
 <RustExample path="examples/websocket/src/main.rs" />
 
@@ -58,9 +57,8 @@ completes.
 `recv()` returns `Option<Result<Message, Error>>`, and `None` once the
 connection is closed. It is cancel-safe, so it can race other futures in
 `tokio::select!`. A `Message` is `Text`, `Binary`, `Ping`, `Pong` or `Close`.
-tako answers pings and the closing handshake itself, so a handler only handles
-the messages it cares about. Extensions such as permessage-deflate are not
-negotiated.
+tako answers pings and the closing handshake itself, so a handler can ignore them.
+Extensions such as permessage-deflate are not negotiated.
 
 ## Sending and batching
 
@@ -80,7 +78,10 @@ other combinators work. Through `Sink`, `poll_flush` always writes.
 
 When the handler returns and no `WebSocket` handle is left, tako closes the
 connection with code 1000. A handler that panics closes it with 1011, and the
-panic is logged once at error level.
+panic is logged once at error level. To close with another code, call
+`close(Some(CloseFrame { code, reason }))`. `CloseCode` has constants such as
+`CloseCode::POLICY` (1008), and `CloseCode::new(4000)` makes a code of your own from
+3000 to 4999. The reason holds at most 123 bytes.
 
 After its own close frame, the server drops what the client still sends until the
 client closes, is quiet for a second, or 5 seconds are over. A connection that is
@@ -128,20 +129,28 @@ client has left.
 
 With `async-graphql` and `ws`, `tako::graphql::GraphQLSubscription::new(request,
 schema)` serves both GraphQL protocols over a WebSocket, `graphql-transport-ws` and
-`graphql-ws`. Up to 100 operations run on one connection at a time, and their
-messages take up to 1 MiB together; one more gets an `error` message, and the
-others go on. `operation_limits(max_operations, max_bytes)` changes both.
+`graphql-ws`. A client that offers neither is refused with `400`. Up to 100
+operations run on one connection at a time, and their messages take up to 1 MiB
+together; one more gets an `error` message, and the others go on.
+`operation_limits(max_operations, max_bytes)` changes both.
 
 A running subscription keeps its parsed query, which takes over a hundred times
 the memory of its text. `tako::graphql::limits::Limits` caps the depth and the
 complexity of a query, so a large one is refused before it runs.
 
+`with_data` gives every operation of the connection the same context data, and
+`on_connection_init` makes that data from the payload of the client's first message,
+for example from a token. `GraphQLSubscription` accepts any origin and uses the
+default [configuration](#configuration) of the WebSocket. To change that, run
+`tako::graphql::GraphQLWebSocket` inside a `WebSocketUpgrade`, as
+`examples/graphql-generic-ws` does.
+
 ## Server shutdown
 
-WebSocket sessions participate in the listener's shutdown on both runtimes and
+WebSocket sessions take part in the listener's shutdown on both runtimes and
 every worker model, GraphQL subscriptions included. Once draining starts,
 new upgrades return HTTP 503 and existing sessions send close code 1001.
-HTTP connections and WebSocket sessions share the configured drain deadline.
+HTTP connections and WebSocket sessions share the `drain_timeout`.
 
 The handler of an open session is dropped where it waits, as when the client is
 gone: code after its loop does not run. Release what it holds in a `Drop`, and give
@@ -150,8 +159,7 @@ work that has to finish a task of its own.
 After the deadline, remaining sessions are cancelled and their sockets are
 closed. `ServerHandle::shutdown()` waits for that cleanup before returning,
 including sockets whose WebSocket handles were moved into application tasks.
-Those application tasks remain responsible for their own lifecycle; retained
-handles report a closed connection.
+The tasks themselves go on, and their handles report a closed connection.
 
 ## Compio
 
@@ -179,45 +187,46 @@ use tako::types::Request;
 use tako::ws::{Message, WebSocketUpgrade};
 
 async fn chat(request: Request) -> impl Responder {
-    WebSocketUpgrade::new_local(request, |mut socket| async move {
-        let greeting = Rc::new("hi");
-        while let Some(Ok(_)) = socket.recv().await {
-            let _ = socket.send(Message::text(*greeting)).await;
-        }
-    })
+  WebSocketUpgrade::new_local(request, |mut socket| async move {
+    let greeting = Rc::new("hi");
+    while let Some(Ok(_)) = socket.recv().await {
+      let _ = socket.send(Message::text(*greeting)).await;
+    }
+  })
 }
 ```
 
 ## Configuration
 
-`WebSocketUpgrade` is a builder. Each option is a chained method before the
-handler runs:
+`WebSocketUpgrade` has a method for each option:
 
 | Method | Default | Effect |
 |---|---|---|
-| `.protocols(list)` | none | Subprotocol allow-list; the first server-preferred match the client offers is echoed back. |
-| `.allowed_origins(list)` | any origin | Reject upgrades whose `Origin` is not on the list with `403`. |
+| `.protocols(list)` | none | Subprotocols in order of preference; the response names the first one that the client offers. Without a match the connection opens with no subprotocol. |
+| `.allowed_origins(list)` | any origin | Rejects an upgrade with `403` when its `Origin` is not on the list or missing, which it is for most clients that are not browsers. |
 | `.max_frame_size(n)` | 1 MiB | Largest frame payload; a larger frame closes the connection with 1009. |
 | `.max_message_size(n)` | 1 MiB | Largest reassembled message; a larger one closes the connection with 1009. |
 | `.read_buffer_size(n)` | 4 KiB | Least room for one read, from 1 byte to 64 KiB; the buffer grows with incoming frame data. |
 | `.write_buffer_size(n)` | 64 KiB | Queued bytes past which `send()` writes at once. |
-| `.upgrade_timeout(d)` | none | Give up if the server never hands over the upgraded connection. |
-| `.keep_alive(d)` | none | Ping a client that was silent for `d`, and close with 1001 when it stays silent for another `d`. |
-| `.max_lifetime(d)` | none | Close with 1001 once the connection has been open this long. |
+| `.upgrade_timeout(d)` | none | Gives up if the server never hands over the upgraded connection. |
+| `.keep_alive(d)` | none | Pings a client that was silent for `d`, and closes with 1001 when it stays silent for another `d`. |
+| `.max_lifetime(d)` | none | Closes with 1001 once the connection has been open this long. |
 
-The 1 MiB frame and message caps bound what one connection can make the server
-hold while a fragmented message builds up: at 64 MiB, 64 clients sending
-continuation frames that never end fill a 4 GiB server. Raise both
-for larger messages; a browser sends each message as a single frame.
+A value that cannot work, such as a `read_buffer_size` over 64 KiB or a `keep_alive`
+of zero, makes every upgrade answer `500` and logs an error.
+
+The frame and message caps bound what one connection can make the server hold while
+a fragmented message builds up. Raise both for larger messages, since a browser
+sends each message as a single frame.
 
 Messages in progress also count toward the
 [memory budget](/docs/v3/deployment#memory-budget) that they share with request
 bodies: once one holds more than 8 KiB, all of it counts while the server waits
 for the rest. A message that finds no room closes its connection with 1013 (try
-again later), and one that arrives slower than the router's
-[`BodyPace`](/docs/v3/extractors/body#memory-budget) with 1008. Thousands of
-clients each building a message near the cap cannot hold gigabytes between them.
-Idle connections are not affected.
+again later), or with 1009 when it needs more than half of the budget. One that
+arrives slower than the router's
+[`BodyPace`](/docs/v3/extractors/body#memory-budget) closes it with 1008. Idle
+connections are not affected.
 
 ```rust
 use std::time::Duration;
@@ -256,14 +265,22 @@ reads gets the pongs from `recv()` as `Message::Pong` and can ignore them.
 For `wss://`, register the same handler on a router served by a `Tls(cert)`
 listener; `examples/websocket-tls` does that with
 `.listen(Tls(TlsCert::pem_paths("cert.pem", "key.pem")), addr)`. Upgrades
-negotiate HTTP/1.1; HTTP/2 Extended CONNECT (RFC 8441) is not supported. Invalid upgrade
-methods return 405, unsupported WebSocket versions return 426 with
-`Sec-WebSocket-Version: 13`, and malformed handshake headers or keys return 400.
+negotiate HTTP/1.1; WebSocket over HTTP/2 (RFC 8441) or HTTP/3 is not supported.
+
+## Rejected handshakes
+
+| Request | Response |
+|---|---|
+| A method other than GET | `405` with `Allow: GET` |
+| A WebSocket version other than 13 | `426` with `Sec-WebSocket-Version: 13` |
+| An HTTP version other than 1.1, or malformed handshake headers or key | `400` |
+| An `Origin` that is missing or not listed in `allowed_origins` | `403` |
+| The server is shutting down | `503` |
 
 ## Related
 
-- [Routing](/docs/v3/routing) — registering the upgrade handler as a route.
-- [HTTP](/docs/v3/transports/http) — the listeners WebSocket rides on.
-- [Local routers](/docs/v3/local-router) — `!Send` request handlers and middleware.
-- [Streams](/docs/v3/streams) — SSE and other streaming responses.
-- [Feature flags](/docs/v3/reference/features) — the `ws` feature.
+- [Routing](/docs/v3/routing): registering the upgrade handler as a route.
+- [HTTP](/docs/v3/transports/http): the listeners that accept the upgrade.
+- [Local routers](/docs/v3/local-router): `!Send` request handlers and middleware.
+- [Streams](/docs/v3/streams): SSE and other streaming responses.
+- [Feature flags](/docs/v3/reference/features): the `ws` feature.

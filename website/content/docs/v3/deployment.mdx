@@ -1,6 +1,6 @@
 ---
 title: Deployment
-description: Run tako in production with thread-per-core or multi-threaded workers, graceful shutdown, socket activation, and behind a load balancer.
+description: Settings for a tako server in production, from worker counts and shutdown to containers, memory limits and load balancers.
 category: guide
 since: 2.0.0
 status: stable
@@ -9,9 +9,8 @@ crate: tako-rs
 
 # Deployment
 
-Every deployment starts from the same builder; only the worker model, the
-listeners and the configuration change. A production server usually looks like
-this:
+A production server uses the same builder as any other, with limits set for the
+machine it runs on:
 
 ```rust
 use std::time::Duration;
@@ -46,39 +45,41 @@ stops accepting and drains open connections for up to `drain_timeout`.
 `thread_per_core(Backend::Tokio)` runs one current-thread Tokio runtime per
 worker, and `thread_per_core(Backend::Compio)` one Compio runtime, on
 `io_uring` (Linux), IOCP (Windows) or kqueue (macOS), with the `compio`
-feature. Many containers [refuse io_uring](#compio-in-a-container). Each worker binds its own `SO_REUSEPORT` socket for every listener,
-so the kernel spreads connections across workers, and a connection never
-leaves the worker that accepted it. This is the shape to start with.
+feature. Many containers [refuse io_uring](#compio-in-a-container). Each worker
+binds its own `SO_REUSEPORT` socket for every listener, so the kernel spreads
+connections across workers, and a connection stays on one worker. Start with this
+model unless a reason [below](#multi-threaded) applies.
 
 | Setting | Default | When to change it |
 | --- | --- | --- |
-| `.workers(n)` | The number of logical CPUs | Leave cores to other processes on a shared machine, or match a container's CPU quota |
-| `.pin_to_core(true)` | Off | When the server has the machine to itself; worker N then stays on the Nth CPU the process may use, which keeps its caches warm |
-| `.balance_connections(false)` | On | Rarely; balancing hands a new connection to the least busy worker when the kernel sends too many to one socket |
-| `.backlog(n)` | 1024 | Bursty accept rates; also raise `net.core.somaxconn` |
+| `.workers(n)` | The CPUs the process may use | To leave cores to other processes on a shared machine |
+| `.pin_to_core(true)` | Off | When the server has the machine to itself. Worker N then stays on the Nth CPU the process may use, which keeps its caches warm |
+| `.balance_connections(false)` | On | Rarely. Balancing hands a new connection to the least busy worker when the kernel sends too many to one socket |
+| `.backlog(n)` | 1024 | When many connections arrive at once. Linux caps it at `net.core.somaxconn`, so raise that too if it is lower |
 
-`std::thread::available_parallelism` counts the CPUs the process may use, which
-includes cgroup quotas in containers on Linux. Pinning is off by default
-because a pinned worker cannot leave a core that another process keeps busy.
+The default for `.workers(n)` is `std::thread::available_parallelism`. On Linux it
+counts CPU affinity and the cgroup quota, so a container with a limit of two CPUs gets
+two workers. Pinning is off by default because a pinned worker cannot leave a core
+that another process keeps busy.
 
-Kernel load balancing with `SO_REUSEPORT` is meant for Linux. On macOS, where
-the kernel sends every connection to one socket, workers still share the load
-through `balance_connections` on both runtimes. See
+Linux spreads connections over `SO_REUSEPORT` sockets by itself. macOS sends every
+connection to one of them, and there the workers share HTTP connections through
+`balance_connections`, on both runtimes. See
+[Worker models](/docs/v3/server#worker-models) for what it covers and for Windows, and
 [Thread-per-core](/docs/v3/concepts/runtimes#thread-per-core) for how the model
 differs from the multi-threaded one.
 
 ## Multi-threaded
 
 `multi_threaded(Backend::Tokio)` runs every listener on one work-stealing Tokio
-runtime. Prefer it when handlers block for long stretches or vary widely in
-cost, when the server lives inside an existing Tokio application
-(`.on_current_runtime()`), or for vsock listeners.
+runtime. Use it when handlers run for long stretches or vary widely in cost, or when
+the server runs inside an existing Tokio application (`.on_current_runtime()`). A vsock
+listener needs it too, unless one thread-per-core worker is enough.
 
-Consider jemalloc as the global allocator when handlers allocate. On a
-work-stealing runtime, connection tasks move between threads, so memory is
-often freed on a different thread than the one that allocated it, a pattern
-jemalloc usually handles better than the system allocator. Enable the
-`jemalloc` feature and declare:
+If handlers allocate, try jemalloc as the global allocator. On a work-stealing
+runtime, connection tasks move between threads, so memory is often freed on another
+thread than the one that allocated it. jemalloc usually handles that better than the
+system allocator. Enable the `jemalloc` feature and declare:
 
 ```rust
 #[global_allocator]
@@ -86,8 +87,7 @@ static GLOBAL: tako::Jemalloc = tako::Jemalloc;
 ```
 
 A hello-world request does not allocate, so the
-[benchmarks](/docs/v3/benchmarks) show no gain there; measure your own
-handlers.
+[benchmarks](/docs/v3/benchmarks) show no gain there. Measure with your own handlers.
 
 ## Graceful shutdown
 
@@ -129,11 +129,11 @@ such as systemd or Kubernetes can restart it.
 
 What an open connection does depends on its protocol:
 
-- **HTTP/1.1** finishes the request in flight. A request that a client sends on
-  an idle connection just as the server closes it is lost, as with any server;
+- An HTTP/1.1 connection finishes the request in flight. A request that a client sends
+  on an idle connection just as the server closes it is lost, as with any server;
   clients repeat it on a new connection if its method allows that.
-- **HTTP/2 and HTTP/3** ask the client with `GOAWAY` for no more requests. Those
-  it sent before it heard are still served, and then the open streams finish,
+- HTTP/2 and HTTP/3 connections ask the client with `GOAWAY` for no more requests.
+  Those it sent before it heard are still served, and then the open streams finish,
   over HTTP/3 within `h3_goaway_grace`. An idle client, or one that is still
   connecting over HTTP/3, has at most one second to hear of it.
 
@@ -159,7 +159,8 @@ drain until its timeout.
 - Make `shutdown_delay` longer than the load balancer takes to notice: its check
   interval times the failures it needs. In Kubernetes, a few seconds are enough.
 - Keep `shutdown_delay` and `drain_timeout` together at least five seconds below
-  the pod's `terminationGracePeriodSeconds`.
+  the pod's `terminationGracePeriodSeconds`. Both that and `drain_timeout` are 30
+  seconds by default, so change one of them.
 - Point the liveness probe at `/live`, which checks nothing but the server. A
   liveness probe that asks a database has every instance restarted when the
   database is down. Readiness probes may ask it.
@@ -170,18 +171,22 @@ drain until its timeout.
 ## Containers and systemd
 
 - Run one server process per container and let the orchestrator restart it.
-  Kubernetes sends SIGTERM before killing a pod; see
+- tako needs Rust 1.95 or newer, so build the image from a Rust image of at least that
+  version.
+- Start the binary itself, with the exec form of `ENTRYPOINT`. A shell in between does
+  not pass SIGTERM on, and the server is then killed without a drain.
+- Give the drain time. `docker stop` kills a container after 10 seconds unless
+  `-t`, or `stop_grace_period` in Compose, says otherwise. For Kubernetes, see
   [Leaving a load balancer](#leaving-a-load-balancer).
-- Set `.workers(n)` to the CPU limit when the runtime reports more CPUs than
-  the container may use.
 - Under systemd, `Restart=on-failure` restarts a server whose worker failed, and
-  `KillSignal=SIGTERM` (the default) triggers the drain.
+  `KillSignal=SIGTERM` (the default) triggers the drain. systemd kills the process
+  after `TimeoutStopSec=`, 90 seconds by default.
 
 ### Compio in a container
 
 Docker's default seccomp profile refuses io_uring, and so do some hosts, for
 example with the `kernel.io_uring_disabled` setting. A Compio server then fails to
-start and says so. Two ways out:
+start with an error that names io_uring. There are two ways out:
 
 - Let Compio fall back to epoll. Add it to your own dependencies with its `polling`
   feature, in the version that tako uses:
@@ -229,17 +234,17 @@ without one. On systems other than Linux that memory is taken as 4 GiB.
 | Value | Budget |
 | --- | --- |
 | `25%` | That share of the memory the process may use |
-| `512MiB`, `2Gi`, `500MB` | That size |
+| `512MiB`, `2Gi`, `500MB` | That size; `MiB` and `Gi` count in 1024s, `MB` in 1000s |
 | `536870912` | That many bytes |
 | `off` | No budget |
 
-A value it cannot read fails the start of the server. Code comes before the
+With a value it cannot read, the server does not start. Code can override the
 variable: `MemoryPool::process().resize(bytes)` changes the size at run time, and
-`router.memory_budget(..)` gives a router another budget altogether.
+`router.memory_budget(..)` gives a router a budget of its own.
 
 The budget counts the bytes received. The buffers behind an HTTP/1.1 body usually
-take up to 20% more, and about twice as much for a chunked body cut to waste
-them.
+take up to 20% more, and about twice as much when a client cuts a chunked body into
+pieces that waste them.
 
 HTTP/3, WebTransport and raw QUIC connections count with the
 [windows](/docs/v3/transports/http3#flow-control-windows) they have beyond the
@@ -277,7 +282,7 @@ fn main() {
 }
 ```
 
-`held()`, `limit()` and `refused()` also make good gauges. `held()` includes the
+Export `held()`, `limit()` and `refused()` as metrics too. `held()` includes the
 windows of QUIC connections, and `refused()` does not count a window that could
 not grow. For a policy of your own, such as a share for each tenant, implement
 `tako::budget::Budget`; its
@@ -323,31 +328,9 @@ HTTP/3, and TLS adds its own to the first two.
 
 ### Socket activation
 
-With the `socket-activation` feature, `tako::socket_activation::ListenFds`
-takes the sockets that systemd, s6 or catflap passed in (`LISTEN_FDS` and
-`LISTEN_PID`, or their equivalents). Each one is a std listener that `listen`
-takes as its address, so the same binary also runs without activation:
-
-```rust
-use tako::router::Router;
-use tako::server::Http;
-use tako::socket_activation::ListenFds;
-use tako::{Backend, Server};
-
-fn main() -> anyhow::Result<()> {
-  let mut fds = ListenFds::from_env();
-  let listener = match fds.tcp_listener(0)? {
-    Some(listener) => listener,
-    None => std::net::TcpListener::bind("0.0.0.0:8080")?,
-  };
-
-  Server::builder()
-    .thread_per_core(Backend::Tokio)
-    .listen(Http, listener)
-    .serve(Router::new())?;
-  Ok(())
-}
-```
+With socket activation, systemd holds the listening socket and passes it to the server.
+Connections that arrive while the service restarts wait in the socket's queue instead of
+being refused. A socket unit looks like this:
 
 ```ini
 # app.socket
@@ -358,24 +341,22 @@ ListenStream=8080
 WantedBy=sockets.target
 ```
 
-Every worker accepts from the inherited socket. `unix_listener(i)` takes an
-inherited Unix socket the same way, and `udp_socket(i)` a UDP socket for an `H3`,
-`Quic` or `Udp` listener; one worker serves an inherited HTTP/3 or QUIC socket.
-See [Socket activation](/docs/v3/server#socket-activation).
+The server takes the socket with `ListenFds` from the `socket-activation` feature and
+passes it to `listen`. [Socket activation](/docs/v3/server#socket-activation) has the
+code, for TCP, Unix and UDP sockets.
 
 ## Behind a load balancer
 
 L4 proxies that prepend a PROXY v1 or v2 header (HAProxy, AWS NLB, fly.io
 edges) connect to a `Proxy(Http1)` listener, with the `proxy-protocol`
-feature. The parser reads v2 TLVs and checks their CRC32C. The listener drops
-client-sent `Forwarded` and `X-Forwarded-*` headers and sets `Forwarded` and the
-connection's peer address from the PROXY header, so handlers see the real
-client. See [PROXY protocol](/docs/v3/transports/proxy-protocol) and
-[`examples/proxy-protocol`](https://github.com/rust-dd/tako/tree/v3/examples/proxy-protocol).
+feature. The listener drops client-sent `Forwarded` and `X-Forwarded-*` headers and
+sets `Forwarded` and the connection's peer address from the PROXY header, so handlers
+see the real client. See [PROXY protocol](/docs/v3/transports/proxy-protocol) and
+[`examples/proxy-protocol`](https://github.com/rust-dd/tako/tree/main/examples/proxy-protocol).
 
-L7 HTTP/2 proxies (Envoy, Nginx) that terminate TLS and forward cleartext h2c
-upstream connect to an `H2c` listener, or to `Http`, which takes HTTP/1.1 and
-h2c on one port. See [HTTP](/docs/v3/transports/http).
+L7 proxies such as Envoy and Nginx end TLS themselves. One that forwards cleartext
+HTTP/2 connects to an `H2c` listener, or to `Http`, which takes HTTP/1.1 and h2c on
+one port. See [HTTP](/docs/v3/transports/http).
 
 ```rust
 use tako::router::Router;
@@ -398,15 +379,15 @@ follow must reach the process that has the connection. Within one process tako
 [sees to that](/docs/v3/transports/http3#clients-that-change-address); between
 processes and machines it cannot.
 
-- **Behind a load balancer** that picks a server by address, a client whose
+- Behind a load balancer that picks a server by address, a client whose
   address changes reaches another server, and its connection ends after the idle
   timeout. Browsers then connect again. tako's connection IDs do not carry a
   server number that a load balancer could read.
-- **On one port**, a new server can start beside the old one on Linux when both
+- On one port, a new server can start beside the old one on Linux when both
   have several workers, as they bind with `SO_REUSEPORT`. New connections go to
   either server until the old one stops, and connections of the old one stay with
   it while it drains.
-- **From the second such restart on**, about half of the old server's connections
+- From the second such restart on, about half of the old server's connections
   are lost when the new one starts. The socket filter is what keeps them, and the
   kernel has one for each port: a server that started beside another runs without
   it. The same goes for a sandbox that forbids the filter. To restart often without
@@ -416,10 +397,8 @@ processes and machines it cannot.
 ## Router ownership
 
 The workers share one router through an `Arc`, and each worker keeps its own
-copy of the middleware chain. Graceful shutdown stops accepting, drains active
-work within `drain_timeout`, then drops what still runs. There is no API to
-swap the router of a running server; `ROUTER_HOT_RELOAD` is reserved for
-explicit application signals.
+copy of the middleware chain. The router of a running server cannot be swapped. The
+signal ID `ROUTER_HOT_RELOAD` is there for applications to emit; tako never does.
 
 ## Related
 

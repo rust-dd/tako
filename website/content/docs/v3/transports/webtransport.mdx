@@ -1,21 +1,20 @@
 ---
 title: WebTransport
-description: Browser-compatible W3C WebTransport over HTTP/3 on Tokio or Compio, routed through the Router, plus raw QUIC session listeners.
+description: Accept W3C WebTransport sessions from browsers on routes of the HTTP/3 server, or serve raw QUIC connections with a handler.
 category: transport
 crate: tako-rs-server
 runtime: both
 features: [webtransport]
-since: 2.0.0
+since: 2.3.0
 status: stable
 ---
 
 # WebTransport
 
-Tako serves W3C WebTransport over HTTP/3, the protocol behind the browser's
-`new WebTransport(url)`. A session carries bidirectional and unidirectional
-streams plus unreliable datagrams over one QUIC connection. It runs on the
-HTTP/3 server on either runtime, behind the `webtransport` feature, which also
-enables `http3`.
+W3C WebTransport is the protocol behind the browser's `new WebTransport(url)`. A
+session carries bidirectional and unidirectional streams and unreliable datagrams
+over one QUIC connection. tako accepts sessions on its HTTP/3 server, on either
+runtime, with the `webtransport` feature, which also enables `http3`.
 
 It speaks draft 02 of WebTransport over HTTP/3, the version that Chrome asks for.
 Streams of both kinds and datagrams were checked with Chrome 159 on both runtimes.
@@ -23,7 +22,7 @@ Other browsers were not checked.
 
 ```toml
 [dependencies]
-tako-rs = { git = "https://github.com/rust-dd/tako", branch = "v3", features = ["webtransport"] }
+tako-rs = { git = "https://github.com/rust-dd/tako", branch = "main", features = ["webtransport"] }
 ```
 
 ## Accepting sessions
@@ -69,7 +68,8 @@ fn main() -> Result<(), ServerError> {
 `on_session` answers `200 OK`, and the callback runs once the server has sent the
 response. To refuse a session, return any non-2xx response instead. The
 `WebTransport` extractor rejects requests that are not a WebTransport CONNECT with
-`400 Bad Request`, and a path without a CONNECT route answers `404`.
+`400 Bad Request`. A path without any route answers `404`, and one that has routes
+for other methods only answers `405`.
 
 In the browser:
 
@@ -86,19 +86,22 @@ const stream = await transport.createBidirectionalStream();
 | `accept_bi()` | The next bidirectional stream the client opens |
 | `accept_uni()` | The next unidirectional stream the client opens |
 | `open_bi()` / `open_uni()` | A stream opened by the server |
-| `read_datagram()` | The next datagram of the session |
-| `send_datagram(bytes)` | Queues an unreliable datagram; past 1 MiB of unsent ones the oldest go |
+| `read_datagram()` | The next datagram of the session; of 64 unread ones, the oldest goes when another arrives |
+| `send_datagram(bytes)` | Queues an unreliable datagram; past 1 MiB of unsent ones the oldest go. One that is too large for the connection is an error |
+| `close(code, reason)` | Ends the session with a code and a reason of at most 1,024 bytes; a longer one is cut |
+| `closed()` | Waits for the end of the session, see [Closing a session](#closing-a-session) |
 | `remote_address()` / `session_id()` | The client and the session |
 
 The streams are `tako::server::{BidiStream, SendStream, RecvStream}`, the same
 QUIC stream types [raw QUIC sessions](#raw-quic-sessions) use. They implement
 `AsyncRead` and `AsyncWrite` from both `tokio::io` and `futures::io`.
-`BidiStream::split` returns separate sending and receiving sides; shutting down
-the sending side finishes the stream.
+`BidiStream::split` returns separate sending and receiving sides. Shutting down
+the sending side finishes the stream, and so does dropping it.
 
 `WebTransportSession` is `Clone`, so one task can read datagrams while another
-accepts streams. Each QUIC connection carries one session. Other HTTP/3 requests
-that arrive on the same connection are still served by the router.
+accepts streams. Each QUIC connection carries one session: the extractor rejects a
+second CONNECT on it with `400`. Other HTTP/3 requests on the same connection are
+still served by the router.
 
 QUIC datagrams are always on with the `webtransport` feature, whatever
 `ServerConfig::h3_enable_datagrams` says, because WebTransport requires them.
@@ -112,10 +115,15 @@ A session ends when:
 - the handler returns, or panics, which closes the session with code 0;
 - the server shuts down.
 
-After that, `accept_bi`, `accept_uni`, and `read_datagram` return `Ok(None)`, so
-accept loops end on their own. `session.closed().await` resolves with a
-`WebTransportClose { code, reason }` from whichever side closed first, and the
-browser reads the server's code and reason from `transport.closed`.
+After that, `accept_bi`, `accept_uni`, and `read_datagram` return `Ok(None)` once
+they have handed out what had already arrived, so accept loops end on their own.
+`session.closed().await` resolves with a `WebTransportClose { code, reason }` from
+whichever side closed first, and the browser reads the server's code and reason
+from `transport.closed`.
+
+A handler that is still running then has `ServerConfig::h3_goaway_grace` (10 s by
+default, at most `drain_timeout`) to return. After that it is dropped where it
+waits. Tasks it spawned are not.
 
 While the server shuts down, it answers a request for a new session with `503`, also
 when the route had accepted it.
@@ -125,8 +133,8 @@ when the route had accepted it.
 <Tabs items={['Tokio','Compio']}>
 <Tab value="Tokio">
 
-The session and its streams are `Send`, so the example above hands each stream to
-`tokio::spawn`.
+The session and its streams are `Send`, so `tokio::spawn` takes a stream, as in the
+example above.
 
 </Tab>
 <Tab value="Compio">
@@ -183,9 +191,8 @@ async fn count(wt: WebTransport) -> Response {
 
 ## Certificates for local development
 
-Browsers only connect to a certificate they trust. During development, skip the
-certificate store by passing the certificate's SHA-256 hash to
-`serverCertificateHashes`:
+Browsers only connect to a certificate they trust. During development, pass the
+SHA-256 hash of your own certificate in `serverCertificateHashes` instead:
 
 ```js
 const transport = new WebTransport("https://127.0.0.1:4433/echo", {
@@ -201,12 +208,10 @@ The certificate must be an ECDSA P-256 certificate valid for at most 14 days.
 
 ## Raw QUIC sessions
 
-The `Quic(cert, handler)` listener in `tako::server` is a separate, lower-level
-transport. It binds a plain QUIC endpoint on a UDP address and hands each
-connection to your handler as a `tako::server::RawQuicSession`, with no HTTP/3 or
-WebTransport handshake. Browsers cannot connect to it; use it for private QUIC
-tunnels between peers you control. It runs on both runtimes and needs the
-`http3` feature, not `webtransport`.
+The `Quic(cert, handler)` listener in `tako::server` hands each QUIC connection to
+your handler as a `tako::server::RawQuicSession`, with no HTTP/3 or WebTransport
+handshake. Browsers cannot connect to it; use it between peers you control. It runs
+on both runtimes and needs only the `http3` feature.
 
 ```rust
 use tako::router::Router;
@@ -249,18 +254,17 @@ same server, sharing its shutdown and limits.
 | `close(code, reason)` | Closes the connection at once with an application error code. |
 | `closed()` | Resolves once the session ends, with the `QuicError` saying why. |
 
-The session and its streams are tako's own types, the same on Tokio and Compio,
-and the streams are those of WebTransport sessions: `AsyncRead` and `AsyncWrite`
-from both `tokio::io` and `futures::io`. Once the connection ends, the methods
-return a `QuicError`: `Closed { code, reason }` when the peer closed it,
-`LocallyClosed`, `TimedOut`, `Reset` or `Transport`. `RawQuicSession` is
-`Clone`, so one task can read datagrams while another accepts streams.
+The streams are those of [WebTransport sessions](#streams-and-datagrams). Once the
+connection ends, the methods return a `QuicError`: `Closed { code, reason }` when
+the peer closed it, `LocallyClosed`, `TimedOut`, `Reset` or `Transport`. A
+`DatagramError` is `Closed`, `TooLarge` or `Unsupported`, the last when the peer
+takes no datagrams. `RawQuicSession` is `Clone` too.
 
 Every UDP socket of the listener has one driver, which runs each session's
 handler as a task of its own, so a connection costs no Tokio or Compio task. A
 handler that panics ends only its session. When the handler returns, the session
 ends and the connection closes with code 0 once the data written to its streams
-is delivered, or after `ServerConfig::h3_goaway_grace`.
+is delivered, or after `ServerConfig::h3_goaway_grace` (at most `drain_timeout`).
 
 The listener shares the server's shutdown: new connections are refused, open
 sessions get `ServerConfig::drain_timeout` to end, and the rest are closed with

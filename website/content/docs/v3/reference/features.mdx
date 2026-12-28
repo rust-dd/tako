@@ -1,139 +1,113 @@
 ---
-title: Cargo feature graph
-description: Every cargo feature on the tako-rs 3.0 umbrella crate — transports, runtimes, local routers, plugins, extractors, and observability.
+title: Cargo features
+description: Every cargo feature of the tako-rs crate, what it adds, and which other features it turns on.
 category: reference
 since: 2.0.0
 status: stable
 crate: tako-rs
 ---
 
-# Cargo feature graph
+# Cargo features
 
-The umbrella crate `tako-rs` is the public entry point. Sub-crate
-features are reached through it — for example, `tako-rs/multipart`
-turns on `tako-rs-extractors/multipart` and `tako-rs-core/multipart`
-together. You should never need to depend on `tako-rs-core`,
-`tako-rs-extractors`, `tako-rs-proto`, `tako-rs-server`, or
-`tako-rs-plugins` directly.
+All features are off by default. A build without any has HTTP/1.1, raw TCP and
+Unix sockets on Tokio, static files, and the core extractors and middleware.
 
-To inspect the current shape locally:
-
-```bash
-cargo metadata --format-version 1 --no-deps \
-  | jq '.packages[] | select(.name == "tako-rs") | .features'
-```
+Set features on `tako-rs`. It passes them on to the other tako crates, so an
+application does not depend on those.
 
 ## Transports
 
-| Feature | Description | Gates |
-|---|---|---|
-| *(default)* | HTTP/1.1, raw TCP, Unix sockets, static files, core extractors and middleware. No optional flags are enabled. | always on |
-| `ws` | WebSocket upgrades over HTTP/1.1 on either runtime; GraphQL subscriptions also require `async-graphql` and run on Tokio. | `tako-rs-core/ws` |
-| `sse` | Server-Sent Events on either runtime. | `tako-rs-core/sse` |
-| `file-stream` | `FileStream` responder and range helpers; static file serving is available without this flag. | `tako-rs-core/file-stream` |
-| `proxy-protocol` | Trusted PROXY v1/v2 listener on either runtime. | `tako-rs-server/proxy-protocol` |
-| `udp` | Raw UDP datagrams on either runtime. | `tako-rs-server/udp` |
-| `socket-activation` | Inherit TCP and Unix listeners and UDP sockets through `ListenFds` and pass them to `listen`. | `tako-rs-server/socket-activation` |
-| `tls` | Server-side HTTPS via `rustls`. | `tako-rs-server/tls`, `tako-rs-core/tls` |
-| `certificate-compression` | Sends certificate chains compressed to TLS 1.3 clients that offer it. `http3` turns it on. | `tls`, `tako-rs-server/certificate-compression` |
-| `http2` | HTTP/2 cleartext (h2c) and ALPN-negotiated h2 over TLS. | `tako-rs-server/http2`, `tako-rs-core/http2` |
-| `http3` | HTTP/3 and raw QUIC listeners, on either runtime. Implies `tls`. | `tls`, `tako-rs-server/http3`, `tako-rs-core/http3` |
-| `http3-qlog` | Opt-in per-connection QUIC traces for HTTP/3 and WebTransport on either runtime. Set the builder's `.h3_qlog_dir(...)` to write files. | `http3`, `tako-rs-server/http3-qlog` |
-| `webtransport` | W3C WebTransport sessions on the HTTP/3 server, on either runtime. Implies `http3`. | `http3`, `tako-rs-server/webtransport`, `tako-rs-core/webtransport` |
-| `vsock` | Linux `Vsock { cid, port }` listener address for VM and sidecar workloads, on the multi-threaded Tokio server. | `tako-rs-server/vsock` |
+| Feature | Adds |
+|---|---|
+| `http2` | HTTP/2, without TLS (h2c) and over TLS with ALPN |
+| `tls` | TLS listeners with `rustls` |
+| `http3` | HTTP/3 and raw QUIC listeners. Turns on `tls` and `certificate-compression`. |
+| `webtransport` | WebTransport sessions on an HTTP/3 listener. Turns on `http3`. |
+| `ws` | WebSocket over HTTP/1.1 |
+| `sse` | Server-Sent Events |
+| `udp` | Raw UDP listeners |
+| `proxy-protocol` | Listeners behind a proxy that sends the PROXY protocol, v1 or v2 |
+| `vsock` | The `Vsock { cid, port }` address on Linux, for virtual machines and sidecars |
+| `socket-activation` | `ListenFds`, which takes over TCP, Unix and UDP sockets from systemd |
+| `certificate-compression` | Certificate chains compressed for TLS 1.3 clients that offer it. Turns on `tls`. |
+| `http3-qlog` | A qlog trace file for each QUIC connection, once the builder's `.h3_qlog_dir(..)` is set. Turns on `http3`. |
 
-## Runtime selection
+All of them work on Tokio and Compio, except `vsock`, which needs Tokio, and there a
+multi-threaded server or a single worker.
 
-| Feature | Description | Gates |
-|---|---|---|
-| `compio` | Add the Compio runtime (io_uring / IOCP / kqueue) next to Tokio: `Backend::Compio` for `thread_per_core` servers, and `read_proxy_protocol_compio`. `Backend::Tokio` and `multi_threaded` stay. TLS on Compio is `compio` plus `tls`. | `tako-rs-core/compio`, `tako-rs-extractors/compio`, `tako-rs-server/compio`, `tako-rs-plugins/compio` |
-| `local-router` | `Router::local()`, whose handler and middleware futures need not be `Send`; thread-per-core servers run it. Nightly only: on a stable compiler the feature builds shared routers alone and cargo prints a warning. | `tako-rs-core/local-router`, `tako-rs-plugins/local-router`, `tako-rs-server/local-router` |
+## Runtimes and router modes
 
-The thread-per-core server is always built; there is no feature for it. See
-[Runtimes](/docs/v3/concepts/runtimes) for the Tokio and Compio trade-offs,
-[Server](/docs/v3/server#worker-models) for the worker models, and
+| Feature | Adds |
+|---|---|
+| `compio` | `Backend::Compio` for thread-per-core servers, next to `Backend::Tokio` |
+| `local-router` | `Router::local()`, whose handlers and middleware need not be `Send`. It needs a nightly compiler. On stable it has no effect except a cargo warning. |
+
+Thread-per-core and multi-threaded servers are in every build. See
+[worker models](/docs/v3/server#worker-models),
+[Runtimes](/docs/v3/concepts/runtimes) and
 [Local routers](/docs/v3/local-router).
 
-## Plugins, middleware, signals
+## Extractors and bodies
 
-| Feature | Description | Gates |
-|---|---|---|
-| `plugins` | Bundled middleware and plugins (CORS, compression, rate limiting, idempotency). | `tako-rs-core/plugins`, `tako-rs-plugins/plugins`, `tako-rs-server/plugins` |
-| `signals` | In-process pub/sub bus, queue lifecycle signals, transport signals. | `tako-rs-core/signals`, `tako-rs-server/signals`, `tako-rs-plugins/signals` |
-| `ip-filter` | `IpFilter` middleware. | `tako-rs-plugins/ip-filter` |
-| `hmac-signature` | `HmacSignature` middleware. | `tako-rs-plugins/hmac-signature` |
-| `json-schema` | `JsonSchema` request-validation middleware. | `tako-rs-plugins/json-schema` |
-| `zstd` | Zstandard compression in `plugins::compression`. Implies `plugins`. | `tako-rs-plugins/zstd`, `tako-rs-core/zstd`, `plugins` |
+| Feature | Adds |
+|---|---|
+| `multipart` | `TakoMultipart` and `TakoTypedMultipart` for form uploads |
+| `file-stream` | `FileStream`, a response from a file with ranges. `ServeDir` and `ServeFile` need no feature. |
+| `protobuf` | `Protobuf<T>`, with `prost` |
+| `typed-header` | `TypedHeader<H>`, with the `headers` crate |
+| `validator` | [`Validated<T>`](/docs/v3/extractors/body#validation), with the `validator` crate |
+| `garde` | `Garded<T>`, with the `garde` crate |
+| `zero-copy-extractors` | Extractors that borrow from the request, such as `JsonBorrowed` and `QueryBorrowed` |
+| `simd-sonic` | `SonicJson<T>`. `Json<T>` uses `sonic-rs` for bodies of 2 MiB and more; `SimdJsonMode` changes that. |
+| `simd-json-impl` | `SimdJson<T>`, with `simd-json` |
+| `simd` | Both `simd-sonic` and `simd-json-impl` |
 
-## Extractors
+## Middleware and plugins
 
-| Feature | Description | Gates |
-|---|---|---|
-| `multipart` | `Multipart` / `TakoTypedMultipart` body extractors. | `tako-rs-extractors/multipart`, `tako-rs-core/multipart` |
-| `protobuf` | `Protobuf<T>` extractor via `prost`. | `tako-rs-extractors/protobuf`, `tako-rs-core/protobuf` |
-| `simd` | Umbrella that enables both `simd-sonic` and `simd-json-impl`. | `simd-sonic`, `simd-json-impl` |
-| `simd-sonic` | `sonic-rs`-backed JSON path. | `tako-rs-extractors/simd-sonic`, `tako-rs-core/simd-sonic` |
-| `simd-json-impl` | `simd-json`-backed JSON path. | `tako-rs-extractors/simd-json-impl`, `tako-rs-core/simd-json-impl` |
-| `typed-header` | `TypedHeader<H>` extractor (via `headers`). | `tako-rs-extractors/typed-header` |
-| `zero-copy-extractors` | Borrowed variants of `Json`, `Form`, `Query`, `HeaderMap`. | `tako-rs-extractors/zero-copy-extractors`, `tako-rs-core/zero-copy-extractors` |
-| `validator` | [`Validated<T>`](/docs/v3/extractors/body#validation) adapter for the [`validator`](https://crates.io/crates/validator) crate. | `tako-rs-extractors/validator` |
-| `garde` | `Validated<T>` adapter for the [`garde`](https://crates.io/crates/garde) crate. | `tako-rs-extractors/garde` |
-| `jwt-simple` | JWT decode / verify backed by [`jwt-simple`](https://crates.io/crates/jwt-simple). | `tako-rs-plugins/jwt-simple`, `tako-rs-core/jwt-simple` |
-| `ahash` | Swap the default request hasher for `ahash` across the workspace. | `tako-rs-core/ahash`, `tako-rs-extractors/ahash`, `tako-rs-plugins/ahash` |
+| Feature | Adds |
+|---|---|
+| `plugins` | CORS, compression, rate limiting and idempotency |
+| `zstd` | Zstandard for the compression plugin. Turns on `plugins`. |
+| `jwt-simple` | `MultiKeyVerifier` for `JwtAuth`, with the `jwt-simple` crate |
+| `ip-filter` | `IpFilter` |
+| `hmac-signature` | `HmacSignature` |
+| `json-schema` | `JsonSchema` |
 
-## Docs, GraphQL, gRPC, OpenAPI
+The other middleware need no feature. See the
+[middleware catalog](/docs/v3/middleware).
 
-| Feature | Description | Gates |
-|---|---|---|
-| `async-graphql` | GraphQL HTTP handlers; WebSocket subscriptions additionally need `ws`. | `tako-rs-core/async-graphql` |
-| `graphiql` | GraphiQL IDE endpoint. | `tako-rs-core/graphiql` |
-| `grpc` | gRPC unary and streaming RPCs via prost. | `tako-rs-core/grpc` |
-| `utoipa` | OpenAPI docs via [`utoipa`](https://crates.io/crates/utoipa). | `tako-rs-core/utoipa` |
-| `utoipa-yaml` | YAML output for the `utoipa` integration. Implies `utoipa`. | `utoipa`, `tako-rs-core/utoipa-yaml` |
-| `vespera` | OpenAPI docs via [`vespera`](https://crates.io/crates/vespera). | `tako-rs-core/vespera` |
+## GraphQL, gRPC and OpenAPI
 
-## Observability backends
+| Feature | Adds |
+|---|---|
+| `async-graphql` | GraphQL over HTTP, and subscriptions over WebSocket together with `ws` |
+| `graphiql` | The GraphiQL page |
+| `grpc` | gRPC, unary and streaming. Clients other than gRPC-Web need `http2` too. |
+| `utoipa` | OpenAPI documents with `utoipa` |
+| `utoipa-yaml` | The same as YAML. Turns on `utoipa`. |
+| `vespera` | OpenAPI documents with `vespera` |
 
-| Feature | Description | Gates |
-|---|---|---|
-| `tako-tracing` | `tracing-subscriber` integration helpers. | `tako-rs-core/tako-tracing`, `tako-rs-server/tako-tracing` |
-| `metrics-prometheus` | Prometheus scrape endpoint + histogram. Implies `plugins` and `signals`. | `tako-rs-plugins/metrics-prometheus`, `tako-rs-core/metrics-prometheus`, `plugins`, `signals` |
-| `metrics-opentelemetry` | OpenTelemetry OTLP metrics export. Implies `plugins` and `signals`. | `tako-rs-plugins/metrics-opentelemetry`, `tako-rs-core/metrics-opentelemetry`, `plugins`, `signals` |
+## Signals, queue and observability
 
-## Queue
+| Feature | Adds |
+|---|---|
+| `signals` | The in-process signal bus, and the signals of the server, the router and the queue |
+| `queue-cron` | Cron schedules for the queue. [Time zones](/docs/v3/queue#scheduled-jobs-and-signals) other than UTC need the zone data of the system. |
+| `metrics-prometheus` | Metrics for Prometheus to scrape. Turns on `plugins` and `signals`. |
+| `metrics-opentelemetry` | Metrics sent with OTLP. Turns on `plugins` and `signals`. |
+| `tako-tracing` | A `tracing` subscriber, which the server installs when it starts |
 
-`queue-cron` enables cron schedules in `tako-rs-core`, computed with `croner` and `jiff`. [Time zones](/docs/v3/queue#scheduled-jobs-and-signals) other than UTC need the data of the system.
+## Memory and hashing
 
-## Allocator
+| Feature | Adds |
+|---|---|
+| `jemalloc` | `tako::Jemalloc`. The application [makes it the global allocator](/docs/v3/deployment#multi-threaded) itself. |
+| `ahash` | `ahash` instead of the standard hasher in tako's own maps |
 
-| Feature | Description | Gates |
-|---|---|---|
-| `jemalloc` | Re-export `tikv-jemallocator`; the application installs its own global allocator. | `dep:tikv-jemallocator` |
+## Which features a build has
 
-## Runtime and protocol combinations
+```bash
+cargo tree -e features -i tako-rs
+```
 
-`--all-features` compiles both runtimes; on a stable compiler it leaves out the
-local router. h2c is available through `http2`,
-WebTransport through `webtransport`, HTTP/3 and raw QUIC through `http3`, PROXY
-protocol through `proxy-protocol`, Unix sockets on
-every unix target, and TLS with ALPN HTTP/2 through `compio` plus `tls` and `http2`.
-
-`http2` turns on tako's own HTTP/2 engine on both runtimes, and HTTP/1.1 runs on
-tako's own engine in every build. No tako crate depends on hyper. It only arrives
-through the OTLP exporter's HTTP client with `metrics-opentelemetry`, and it
-serves no connection. The workspace selects the Tokio runtime, I/O, timer,
-signal, filesystem, and synchronization features it uses instead of `full`.
-
-The workspace MSRV is Rust 1.95; `local-router` needs a nightly compiler.
-
-## Removed features
-
-| Feature | Removed in | Instead |
-|---|---|---|
-| `per-thread` | 3.0 | Nothing: `Server::builder().thread_per_core(..)` is always built |
-| `per-thread-compio` | 3.0 | `compio` |
-| `compio-tls` | 3.0 | `compio` plus `tls` |
-| `client`, `native-certs` | 2.3.0 | [reqwest](https://crates.io/crates/reqwest) or [ureq](https://crates.io/crates/ureq) for outbound HTTP |
-
-The [3.0 migration guide](/docs/v3/reference/migration-3-0#workspace) covers the
-3.0 removals.
+`--all-features` builds both runtimes. The minimum Rust version is 1.95.

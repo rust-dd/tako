@@ -1,86 +1,139 @@
 ---
-title: Design philosophy
-description: The principles behind tako — one service many transports, one model two runtimes, primitives included, and performance knobs when they matter.
+title: Design decisions
+description: Why tako has its own protocol engines, one server builder, connections that stay on one worker and two runtimes in one build, and what that costs.
 category: concept
 since: 2.0.0
 status: stable
 ---
 
-# Design philosophy
+# Design decisions
 
-Tako is built for teams that want fewer moving parts in production. Rather than
-gluing several partially overlapping libraries together, it offers one coherent
-framework that spans protocols, runtimes, and the operational primitives real
-services need. Four principles drive the design.
+This page gives the reasons behind the parts of Tako that differ most from other
+frameworks, and what each of them costs. [Architecture](/docs/v3/concepts/architecture)
+describes the parts themselves.
 
-## One service, many transports
+## Protocol engines without I/O
 
-A single application surface covers HTTP/1.1, HTTP/2, HTTP/3, WebSocket, SSE,
-gRPC, raw TCP, UDP, Unix sockets, and WebTransport — with one routing,
-middleware, and observability model. You serve REST, realtime, and
-protocol-gateway workloads from the same binary without switching frameworks.
+Tako parses and frames HTTP/1.1, HTTP/2, HTTP/3 and the PROXY protocol itself, in the
+`tako-rs-proto` crate. The engines take bytes and return bytes. They open no socket and
+await nothing; the connection drivers do the I/O. That is what lets one engine serve
+both Tokio, which reports when a socket is ready, and Compio, which reports when a read or
+write is complete.
 
-The mechanism behind this is the layering: routing, extraction, middleware, and
-responses live in `tako-rs-core` and are transport-agnostic, while
-`tako-rs-server` drives the concrete protocols and feeds requests into that
-unchanged core. Add a WebSocket or a gRPC endpoint next to your HTTP routes and
-the request model does not change.
+`tako-rs-proto` depends only on `bytes`, `http` and `httparse`. No Tako crate depends on
+hyper or h2; hyper gets into a build only with `metrics-opentelemetry`, through the client
+of the OTLP exporter. QUIC itself comes from `quinn-proto`, which is also a state
+machine without I/O.
 
-## One mental model, two runtimes
+What it costs:
 
-The same framework style runs on **Tokio** or **Compio**, selected at build
-time to match the deployment constraint, and one server builder starts both.
-Tokio runs thread-per-core, one single-threaded runtime per core, or as one
-multi-threaded work-stealing scheduler; Compio runs thread-per-core over
-io_uring / IOCP / kqueue. Handlers, extractors, middleware, and timers
-(`tako::time`) are written once and work on either — only the I/O machinery
-underneath differs. See
-[Runtimes](/docs/v3/concepts/runtimes) for the trade-offs and the transport
-coverage on each.
+- Every protocol feature has to be written in Tako. WebSocket over HTTP/2 (RFC 8441) is
+  missing, and HTTP/3 compresses headers with the static table of QPACK only.
+- Conformance is Tako's own job. The HTTP/2 engine passes the 146 tests of h2spec 2.6.0.
 
-## Application primitives included
+## One builder for every server
 
-Middleware, auth, metrics, signals, queues, graceful shutdown, and streaming
-are part of the framework story, not an afterthought you assemble yourself. The
-bundled middleware covers JWT / Basic / Bearer / API-key auth, CSRF, sessions,
-body limits, request IDs, security headers, rate limiting, CORS, idempotency,
-and compression. Beyond request handling, an in-process signal bus, a background
-job queue, and first-class graceful shutdown ship in the box. This is what makes
-Tako a strong fit for protocol-heavy infrastructure — gateways, internal
-platforms, telemetry collectors, and control planes — where coordinating these
-concerns by hand is the bulk of the work.
+`Server::builder()` starts every server, whatever the runtime, worker model or protocol.
+All its listeners share one router, one `ServerConfig` and one shutdown, so one drain
+covers HTTP/1.1, HTTP/3 and raw sockets.
 
-## Performance knobs when they matter
+`start` does everything that can fail before it accepts a connection. It loads the
+certificates, binds each socket for every worker, sets up the plugins and checks the
+routers' state. A port in use or a bad certificate is an error from `start` or `serve`.
 
-The fast paths are available without fragmenting the API. SIMD JSON
-(`sonic-rs` / `simd-json`), optional zero-copy extractors, brotli / gzip /
-deflate / zstd compression, jemalloc, and HTTP/3 are all opt-in cargo features
-layered on the same types — you turn them on where they pay off and ignore them
-elsewhere. The default build stays lean; the knobs are there when a workload
-needs them. See the [feature reference](/docs/v3/reference/features) for the full
-set.
+What it costs:
 
-## Who this is for
+- Listeners that need different routers or settings go into separate servers. One process
+  can run several.
+- The builder has a different type for each runtime and worker model, so a program that
+  picks one at run time has [a branch for each](/docs/v3/concepts/runtimes#feature-checks-in-your-own-code).
 
-Tako is a strong fit when your service needs one or more of:
+## Connections that stay on one worker
 
-- **More than REST** — HTTP APIs alongside WebSockets, SSE, gRPC, TCP, UDP, or
-  QUIC in the same application.
-- **Realtime coordination** — built-in signals, queues, and streaming
-  primitives instead of composing everything manually.
-- **Framework consolidation** — one coherent crate rather than several
-  overlapping libraries.
-- **Protocol-heavy infrastructure** — gateways, internal platforms, telemetry
-  collectors, control planes, and edge services.
+A thread-per-core server runs a single-threaded runtime on each worker. A connection, its
+HTTP/2 streams and its requests stay on one of them, so a request causes no wakeup on
+another thread.
 
-If you are building a plain JSON-over-HTTP service and never need the realtime
-or multi-transport surface, you can use Tako as a straight HTTP framework and
-ignore the rest. Nothing about the multi-transport design taxes the simple case.
+The rest of Tako is built to keep it that way. Each thread has its own copy of a route's
+middleware chain and its own handles to the router's state. A request then changes only
+reference counts that its own core uses. Memory that all workers write is where cores wait
+for each other.
 
-## Related
+A connection can move once, right after it is accepted, when the worker that accepted it
+has more connections than another. `SO_REUSEPORT` leaves the choice of the worker to the
+kernel, and outside Linux the kernel does not spread connections.
 
-- [Architecture](/docs/v3/concepts/architecture) — how the layers realise these
-  principles.
-- [Project layout](/docs/v3/getting-started/project-layout) — the crates that make
-  up the framework.
-- [Quickstart](/docs/v3/getting-started/quickstart) — the simple case, end to end.
+What it costs:
+
+- A handler that computes for long or blocks holds up every connection of its worker,
+  and no other thread takes over its work. `multi_threaded(Backend::Tokio)` suits such
+  handlers better.
+- `max_connections` counts for each worker and listener, not for the server.
+- Pinning workers to cores is off by default, because a pinned worker cannot leave a core
+  that another process keeps busy.
+
+## Two runtimes in one build
+
+Tokio is always compiled, and the `compio` feature adds Compio. Cargo turns a feature on
+for the whole build when any crate in it asks for it. If `compio` replaced Tokio, a
+dependency could take the Tokio server away from an application.
+
+Code that serves on both therefore cannot choose at compile time. Timers, file access and
+background tasks ask the calling thread which runtime it runs. `tako::time` gives
+applications the same timers.
+
+What it costs:
+
+- A Compio server still links Tokio.
+- A timer belongs to the thread that made it on Compio, and panics when it is polled or
+  dropped on another.
+- Raw listener handlers get the stream types of their server's runtime, so they are
+  written for one of the two.
+- Compio has no vsock sockets, so those need Tokio.
+
+## Futures that need not be `Send`
+
+A work-stealing runtime moves futures between threads, so the handlers of a shared
+router return `Send` futures. A thread-per-core worker never moves one.
+`Router::local()` uses that: its handlers and middleware may hold an `Rc` across an
+`.await`.
+
+What it costs:
+
+- It needs a nightly compiler, because it relies on the unstable return type notation.
+- Only thread-per-core servers run a local router.
+- The router is still built once and shared by the workers. A handler closure has to be
+  `Send + Sync` and cannot capture an `Rc`.
+
+## State checked at the start
+
+A router stores state by type and looks it up while it serves a request. The type of the
+router does not name its state, so the compiler cannot find a handler whose state nobody
+added. The server looks for one instead: it does not start while a route lacks a type
+that its handler takes, and the error names the types and the routes.
+
+What it costs: the mistake shows when the program or a test starts, not when it compiles.
+An extractor of your own has to list what it reads in its `STATE` constant, or the first
+request finds out with a `500`.
+
+## Middleware in two forms
+
+A `Middleware` or a closure gets the request and the rest of the chain. It can await, call
+the chain or answer itself, and it needs a boxed future for each request. A `Hook` is
+split into a `before` and an `after`, which run inside the router's own future. Up to four
+hooks in a row allocate nothing, as long as what `before` hands to `after` fits in two
+words. Most of the bundled middleware are hooks.
+
+What it costs: `before` cannot await, and a hook cannot delay or repeat the rest of the
+chain. Middleware that needs either is written in the first form.
+
+## Limits that are on by default
+
+Body extractors stop at 2 MiB, and an HTTP/1.1 or HTTP/2 connection without a request in
+flight closes after 30 to 45 seconds. Unfinished bodies, WebSocket messages and QUIC
+windows together may hold a quarter of the memory that the process may use. Without a
+common limit, many clients that each send a little and then stall could fill the server.
+
+What it costs: a route for large uploads has to raise its limit, and once the budget is
+used up new bodies get `503` until others end. [Deployment](/docs/v3/deployment#memory-budget)
+shows how to size it.

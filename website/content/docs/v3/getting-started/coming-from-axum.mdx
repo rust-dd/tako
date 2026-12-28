@@ -1,6 +1,6 @@
 ---
 title: Coming from Axum
-description: Map Axum routers, extractors, state, middleware, serving, and tests to their Tako equivalents, with the differences that matter when porting.
+description: The Tako counterpart of Axum's routers, extractors, state, middleware, serving and tests, and where the two behave differently.
 category: guide
 crate: tako-rs
 since: 2.2.0
@@ -12,9 +12,9 @@ features: [plugins, ws, sse]
 
 Tako's handler model is close to Axum's: handlers are async functions, their
 arguments are typed extractors, and their return values implement a response
-trait. Path syntax is the same `{id}` form Axum 0.8 uses. Most ports are
-mechanical; this page maps each Axum building block to Tako and calls out the
-places where the two differ.
+trait. Paths use the same `{id}` syntax as Axum 0.8. Code that compiles after a port can
+still behave differently, mostly in the [order of middleware](#middleware) and in
+[nested routers](#nesting-and-fallbacks).
 
 ## At a glance
 
@@ -28,7 +28,7 @@ places where the two differ.
 | `Router::with_state` | `router.with_state(value)` per type |
 | `middleware::from_fn` | `router.middleware(f)` |
 | A `Layer` type | `impl Middleware<M>`, registered with `router.wrap(..)` |
-| `route_layer` | `route.middleware(f)`, `route.wrap(..)` |
+| `get(h).route_layer(..)` | `route.middleware(f)`, `route.wrap(..)` |
 | `tower-http` layers | Bundled middleware and plugins |
 | `nest`, `fallback` | `router.nest`, `router.fallback` |
 | `axum::serve` | `Server::builder()...listen(Http, addr).serve(router)` |
@@ -36,6 +36,7 @@ places where the two differ.
 | `WebSocketUpgrade` | `WebSocketUpgrade::new(req, handler)` |
 | `sse::Sse`, `Event` | `Sse::new`, `SseEvent` |
 | `#[debug_handler]` | `#[tako::handler]`; the route macros include it |
+| `TypedPath` of `axum-extra` | `#[tako::get("/users/{id: u64}")]`, see [Routing](/docs/v3/routing#typed-slots-via-the-route-macro) |
 | `ServiceExt::oneshot` | `TestClient::new(router).get("/").send()` |
 
 ## Dependencies
@@ -43,10 +44,10 @@ places where the two differ.
 ```toml
 [dependencies]
 serde = { version = "1", features = ["derive"] }
-tako-rs = { git = "https://github.com/rust-dd/tako", branch = "v3", features = ["plugins", "ws", "sse"] }
+tako-rs = { git = "https://github.com/rust-dd/tako", branch = "main", features = ["plugins", "ws", "sse"] }
 ```
 
-Tako 3.0 is unreleased, so the dependency points at the `v3` branch. The
+Tako 3.0 is not on crates.io yet, so the dependency points at the repository. The
 package is `tako-rs` and the Rust import is `tako`. The crate named `tako` on
 crates.io is an unrelated project. Transports and integrations are Cargo
 features; the [feature reference](/docs/v3/reference/features) lists them all.
@@ -72,8 +73,9 @@ router.post("/users", create_user);
 router.get("/users/{id}", show_user);
 ```
 
-Handlers keep their shape. As in Axum, only the last argument may consume the
-request body.
+As in Axum, only the last argument of a handler may consume the request body, a `GET`
+route also answers `HEAD`, and a path without a route for the method answers `405` with
+`Allow`.
 
 ## Extractors
 
@@ -104,15 +106,18 @@ async fn create_user(Json(body): Json<serde_json::Value>) -> impl Responder {
 }
 ```
 
-Three differences matter when porting:
+The differences:
 
 - `State<T>` holds a `StateRef<T>` that derefs to `T`, and state is keyed by
   type. Call `with_state` once per type and extract any subset in each handler;
   there is no `FromRef`. `T` need not be an `Arc`: each worker counts its own
   handle to the stored value.
+- A JSON body that does not parse or does not fit the type gets `400`, and so does a
+  request without a JSON `Content-Type`. Axum answers `422` for a wrong type and `415` for
+  the missing `Content-Type`.
 - `HeaderMap` is a tuple wrapper around `http::HeaderMap`, so destructure it.
-- Buffered body extractors reject bodies over 2 MiB by default, much like Axum's
-  `DefaultBodyLimit`. Change it with `router.body_limit(bytes)`.
+- Extractors that buffer the body reject one over 2 MiB with `413`, the same default as
+  Axum's `DefaultBodyLimit`. Change it with `router.body_limit(bytes)`.
 
 The [extractor catalog](/docs/v3/extractors) covers the rest, including cookies,
 forms, multipart, JWT claims, and protobuf.
@@ -139,16 +144,19 @@ let mut router = Router::new();
 router.with_state(AppState { db_url: "postgres://localhost/app".into() });
 ```
 
-Routers nested under this one see the same state. Because state is looked up at
-runtime instead of being part of the router's type, a handler that extracts a
-type nobody registered compiles, and responds with `500 Internal Server Error`.
+Routers nested under this one see the same state. State is looked up at runtime and is
+not part of the router's type, so a handler that takes a type nobody registered compiles.
+The server then does not start, and `TestClient::new` panics, with the missing types and
+their routes in the message. See [State that is missing](/docs/v3/state#state-that-is-missing).
 
 ## Middleware
 
 An Axum `middleware::from_fn` function ports with the same signature:
 
 ```rust
+use tako::StatusCode;
 use tako::middleware::Next;
+use tako::responder::Responder;
 use tako::types::{Request, Response};
 
 async fn require_api_key(req: Request, next: Next) -> Response {
@@ -163,8 +171,17 @@ router.middleware(require_api_key);
 router.get("/admin", admin).middleware(require_api_key);
 ```
 
-`router.middleware` wraps every route; `.middleware` on a route wraps only that
-route, like Axum's `route_layer`.
+`router.middleware` wraps every route, and `.middleware` on a route only that route.
+Two things differ from `Router::layer`:
+
+- Middleware runs in the order in which you add it. In Axum the layer added last runs
+  first, so reverse the order when you port.
+- It wraps the routes added after it too. In Axum a layer covers only the routes that
+  exist when you add it.
+
+Like `Router::layer`, it also runs for requests that match no route. To leave those out,
+as `Router::route_layer` does, put the middleware on the routes or on a nested router,
+whose middleware runs for its own routes only.
 
 Tako does not implement Tower's `Service` and `Layer` traits, so `tower-http`
 layers do not plug in. The common ones have bundled equivalents:
@@ -179,8 +196,9 @@ layers do not plug in. The common ones have bundled equivalents:
 | `tower-sessions` | `tako::middleware::session::SessionMiddleware` |
 | `tower_governor` | `tako::plugins::rate_limiter::RateLimiterBuilder` (`plugins`) |
 
-Plugins register with `router.plugin(...)`, and middleware structs with
-`router.wrap(...)`:
+Plugins register with `router.plugin(...)`, which needs a `mut` router, and middleware
+structs with `router.wrap(...)`. The middleware of a plugin runs after the router's own,
+whichever you register first; see [Ordering](/docs/v3/middleware#ordering).
 
 ```rust
 use tako::middleware::request_id::RequestId;
@@ -192,10 +210,9 @@ router.wrap(RequestId::new());
 ```
 
 A middleware struct of your own implements `tako::middleware::Middleware`, the
-counterpart of a Tower `Layer`; see [Middleware](/docs/v3/middleware).
-
-Authentication (`BasicAuth`, `BearerAuth`, `ApiKeyAuth`, `JwtAuth`), CSRF, and
-security headers are covered in [Middleware](/docs/v3/middleware).
+counterpart of a Tower `Layer`. [Middleware](/docs/v3/middleware) covers it, and the
+bundled authentication (`BasicAuth`, `BearerAuth`, `ApiKeyAuth`, `JwtAuth`), CSRF and
+security headers.
 
 ## Nesting and fallbacks
 
@@ -207,6 +224,14 @@ let mut app = Router::new();
 app.nest("/api", api);
 app.fallback(|_req: Request| async { (StatusCode::NOT_FOUND, "nothing here") });
 ```
+
+A handler of a nested router sees the whole path in the request's URI, `/api/users/7`
+here. Axum strips the prefix and shows `/users/7`. The fallback and the error handlers of
+a nested router are not used: a path that nothing matches goes to the outer router's
+fallback.
+
+Axum decodes percent escapes in path parameters. Tako passes them on as they were sent, so
+a `Path<String>` for `/users/a%20b` holds `a%20b`.
 
 ## Serving and shutdown
 
@@ -235,10 +260,11 @@ fn main() -> Result<(), ServerError> {
 ```
 
 `serve` waits for Ctrl+C or SIGTERM, then drains in-flight requests within the
-drain timeout. `thread_per_core` runs one single-threaded runtime per CPU, like
-Actix Web; `multi_threaded(Backend::Tokio)` runs one work-stealing runtime, as
-`axum::serve` does. To keep `#[tokio::main]`, with `tokio` and its `macros` and
-`rt-multi-thread` features in your dependencies, run the server on that runtime:
+drain timeout. `thread_per_core` runs one single-threaded runtime per CPU.
+`multi_threaded(Backend::Tokio)` runs one work-stealing runtime, which is what
+`axum::serve` gets under `#[tokio::main]`. To keep `#[tokio::main]`, with `tokio` and its
+`macros` and `rt-multi-thread` features in your dependencies, run the server on that
+runtime:
 
 ```rust
 #[tokio::main]
@@ -253,16 +279,16 @@ async fn main() -> Result<(), tako::ServerError> {
 }
 ```
 
-`start(app)` returns a `ServerHandle` instead, for shutting down on your own
-terms. Further `listen` calls add TLS, h2c, HTTP/3, and Unix sockets to the same
-server; see [Server](/docs/v3/server). Axum needs `axum-server` or a rustls
-acceptor for TLS and has no HTTP/3 server.
+`start(app)` returns a `ServerHandle` instead, for a program that stops the server
+itself. Further `listen` calls add TLS, h2c, HTTP/3 and Unix sockets to the same
+server; see [Server](/docs/v3/server). `axum::serve` has neither TLS nor HTTP/3; TLS takes
+`axum-server` or a rustls acceptor there.
 
 ## WebSocket and SSE
 
 A Tako WebSocket handler receives the whole request instead of a
 `WebSocketUpgrade` extractor. The socket's `recv` and `send` work like those of
-axum's `WebSocket`:
+Axum's `WebSocket`:
 
 ```rust
 use tako::ws::WebSocketUpgrade;
@@ -290,8 +316,9 @@ async fn ticks(_: Request) -> impl Responder {
 }
 ```
 
-See [WebSocket](/docs/v3/transports/websocket) and
-[Server-Sent Events](/docs/v3/transports/sse) for keep-alive, limits, and Compio.
+With its `http2` feature, Axum also accepts WebSockets over HTTP/2. Tako accepts them over
+HTTP/1.1 only. See [WebSocket](/docs/v3/transports/websocket) and
+[Server-Sent Events](/docs/v3/transports/sse) for keep-alive, limits and Compio.
 
 ## Testing
 
@@ -310,12 +337,11 @@ See [Testing](/docs/v3/testing).
 
 ## No direct equivalent
 
-- **Tower compatibility.** Tako has its own middleware and plugin traits.
-- **Typed router state.** State lives in a per-router, type-keyed store instead
-  of `Router<S>`.
+- Tower's `Service` and `Layer`. Tako has its own middleware and plugin traits.
+- `Router<S>`. The type of a Tako router does not name its state.
+- WebSocket over HTTP/2.
 
-Tako also has pieces Axum does not ship: typed route macros such as
-`#[tako::get("/users/{id: u64}")]` (see [Routing](/docs/v3/routing)), background
-[queues](/docs/v3/queue), in-process [signals](/docs/v3/signals), the
-[thread-per-core server](/docs/v3/concepts/runtimes#thread-per-core), and
-[local routers](/docs/v3/local-router) for `!Send` handlers.
+The `axum` crate in turn has no background
+[queues](/docs/v3/queue), no in-process [signals](/docs/v3/signals), no
+[thread-per-core server](/docs/v3/concepts/runtimes#thread-per-core) and no
+[local routers](/docs/v3/local-router) for handlers whose futures are not `Send`.

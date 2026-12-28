@@ -9,28 +9,28 @@ status: stable
 
 # Authentication
 
-Tako ships four authentication middleware in `tako-rs-plugins`, re-exported
-under `tako::middleware::*`. Each is a builder; configure it, then register it
-with `wrap`, globally or per-route. All four return
-`401 Unauthorized` with the appropriate `WWW-Authenticate` challenge when
-credentials are missing or invalid, and the static-credential paths use
-constant-time comparison to avoid timing leaks.
+Four middleware in `tako::middleware` guard routes by the credentials of a request:
+`BasicAuth`, `BearerAuth`, `ApiKeyAuth` and `JwtAuth`. Configure one and register it with
+`wrap`, on the router or on a route. A request whose credentials are missing or wrong gets
+`401 Unauthorized` with a `WWW-Authenticate` header, and its handler does not run.
 
-This page covers the **middleware** that *guards* a route. To read already-parsed
-credentials inside a handler (for example `JwtClaimsVerified<T>` produced by
-`JwtAuth`), see the [auth extractors](/docs/v3/extractors/auth).
+Passwords, tokens and keys that you give as values are compared in constant time. What a
+closure of yours compares is up to the closure.
+
+To read credentials inside a handler, for example the claims that `JwtAuth` verified, see
+the [auth extractors](/docs/v3/extractors/auth).
 
 <Callout type="warn">
-  A static secret must not be empty: the constructors panic on one, because a
-  request with an empty key, token or password would get in. That way a variable
-  missing from the environment stops the start, not the protection. A verify
-  closure of your own needs the same check.
+  The constructors panic on an empty token or API key, and on one with white space around
+  it, because a variable missing from the environment would otherwise let everyone in.
+  `BasicAuth` panics on a user name with a colon, and when the user name and the password
+  are both empty. It accepts an empty password for a user with a name, so check that the
+  password is set before you pass it. A verify closure has to do such checks itself.
 </Callout>
 
 ## Basic auth
 
-RFC 7617 HTTP Basic. Configure a single user, multiple users, or a custom
-verify closure that returns `bool`.
+HTTP Basic, RFC 7617, for one user, several users, or a closure that returns `bool`.
 
 ```rust
 use tako::middleware::basic_auth::BasicAuth;
@@ -45,18 +45,19 @@ let multi = BasicAuth::multiple([
   ("bob", "secret2"),
 ]);
 
-// Dynamic verification — returns bool, not a user object.
+// A closure decides.
 let dynamic = BasicAuth::with_verify(|user, pass| {
   user == "admin" && pass == "pw"
 });
 ```
 
-`realm(...)` sets the `WWW-Authenticate` realm (default `"Restricted"`).
-`users_with_verify(...)` combines a static map with a fallback closure.
+`realm(...)` sets the realm in `WWW-Authenticate` (default `"Restricted"`).
+`users_with_verify(users, closure)` asks the closure when no pair of the list matches, so
+also about a listed user with another password.
 
 ## Bearer auth
 
-RFC 6750 bearer tokens from the `Authorization` header. The scheme name is
+Bearer tokens, RFC 6750, from the `Authorization` header. The scheme name is
 matched case-insensitively.
 
 ```rust
@@ -71,20 +72,19 @@ let multi = BearerAuth::static_tokens([
   "staging-key",
 ]);
 
-// Dynamic verification.
+// A closure decides.
 let dynamic = BearerAuth::with_verify(|token| {
   token.starts_with("user_")
 });
 ```
 
-`static_tokens_with_verify(...)` combines static tokens with a fallback
-closure. For decoding *claims* out of a JWT bearer token, reach for `JwtAuth`
-below instead — `BearerAuth` only answers yes/no.
+`static_tokens_with_verify(tokens, closure)` asks the closure about tokens that are not in
+the list. `BearerAuth` lets a request through or not. To get at the claims of a JWT, use
+[`JwtAuth`](#jwt-auth).
 
 ## API-key auth
 
-Validate an API key drawn from a header (default `X-API-Key`), a query
-parameter, or either.
+An API key from a header (default `X-API-Key`), a query parameter, or either.
 
 ```rust
 use tako::middleware::api_key_auth::{ApiKeyAuth, ApiKeyLocation};
@@ -100,64 +100,113 @@ let multi = ApiKeyAuth::from_keys(["key1", "key2"])
 let query = ApiKeyAuth::new("secret")
   .location(ApiKeyLocation::Query("api_key"));
 
-// Dynamic verification.
+// A closure decides.
 let dynamic = ApiKeyAuth::with_verify(|key| {
   key.len() == 32 && key.chars().all(|c| c.is_ascii_hexdigit())
 });
 ```
 
 `ApiKeyLocation` is `Header(name)`, `Query(name)`, or
-`HeaderOrQuery(header, query)` (header tried first). `header_name(...)` and
-`query_param(...)` are shorthands.
+`HeaderOrQuery(header, query)`, which reads the query only if the request does not have the
+header. `header_name(...)` and `query_param(...)` are shorthands for the first two.
+`from_keys_with_verify(keys, closure)` asks the closure about keys that are not in the list.
+
+A key in the query ends up in the logs of proxies and in browser histories, so prefer the
+header.
 
 ## JWT auth
 
-`JwtAuth<V>` is trait-based: implement `JwtVerifier` with your preferred JWT
-library, or enable the `jwt-simple` cargo feature for the bundled
-`MultiKeyVerifier` (HMAC, RSA, RSA-PSS, ECDSA, EdDSA, BLAKE2b). On success the
-decoded claims are inserted into the request extensions, where a handler can
-read them. It runs as a [hook](/docs/v3/middleware#hooks) unless it has to wait
-for a key provider or an introspection.
+`JwtAuth<V>` takes the token from `Authorization: Bearer` and gives it to a `JwtVerifier`.
+Implement that trait with the JWT library you use, or enable the `jwt-simple` feature for
+`MultiKeyVerifier`:
 
 ```rust
-use tako::middleware::jwt_auth::{JwtAuth, VerifyConstraints};
+use std::collections::HashMap;
+use std::sync::Arc;
 
-// `verifier` implements JwtVerifier (e.g. the jwt-simple MultiKeyVerifier).
-let jwt = JwtAuth::new(verifier)
-  .constraints(VerifyConstraints {
+use jwt_simple::prelude::{HS256Key, JWTClaims};
+use serde::{Deserialize, Serialize};
+use tako::extractors::jwt::JwtClaimsVerified;
+use tako::middleware::jwt_auth::{AnyVerifyKey, JwtAuth, MultiKeyVerifier, VerifyConstraints};
+use tako::router::Router;
+
+#[derive(Clone, Serialize, Deserialize)]
+struct Role {
+  role: String,
+}
+
+async fn me(JwtClaimsVerified(claims): JwtClaimsVerified<JWTClaims<Role>>) -> String {
+  format!("{:?} is {}", claims.subject, claims.custom.role)
+}
+
+fn app(secret: &[u8]) -> Router {
+  let mut keys = HashMap::default();
+  keys.insert("HS256", AnyVerifyKey::HS256(Arc::new(HS256Key::from_bytes(secret))));
+  let jwt = JwtAuth::new(MultiKeyVerifier::<Role>::new(keys)).constraints(VerifyConstraints {
     issuer: Some("https://issuer.example".into()),
     audience: Some("my-api".into()),
     leeway_secs: 30,
   });
+
+  let mut router = Router::new();
+  router.get("/me", me).wrap(jwt);
+  router
+}
 ```
 
-Capabilities:
+The claims go into the request extensions under the verifier's `Claims` type, which is
+`JWTClaims<C>` for `MultiKeyVerifier<C>`. `JwtAuth` runs as a
+[hook](/docs/v3/middleware#hooks) unless it has to wait for a key provider or an
+introspection.
 
-- **JWKS rotation** — the `jwt-simple` `MultiKeyVerifier` selects keys by `kid`
-  and exposes `rotate_key` / `revoke_kid` for runtime rotation without a
-  restart.
-- **Shared key provider** — `.store(provider)` on `JwtAuth` calls
-  `JwksProvider::keys_for(kid)` before verification. Providers return
-  `VerificationKey::new(algorithm, bytes)`; the verifier checks its algorithm
-  allow-list before using raw MAC or DER key bytes. Provider failures return
-  `503`; invalid candidates return `401`. An empty key set permits the static
-  verifier fallback. `JwksCache` is the provider for the
-  [keys an issuer publishes](#keys-of-an-issuer).
-- **Constraints** — `VerifyConstraints` enforces `iss`, `aud`, and a clock
-  `leeway_secs` uniformly across algorithms. The default verifier **fails
-  closed** if constraints are set but the verifier cannot enforce them.
-- **Revocation** — `.revocation(list, extractor)` checks a `RevocationList`
-  (the bundled `InMemoryRevocationList` is keyed by `jti`) after signature
-  verification. `revoke_until(jti, expires)` keeps an id until its token has
-  expired, `revoke(jti)` for good.
-- **Introspection** — `.introspect(closure)` runs an async callback on every
-  request, the correct hook for opaque tokens or tenant-scoped revocation.
+### What is checked
+
+`JwtAuth` makes these checks in order and answers `401` at the first that fails:
+
+1. The signature and the times, by the verifier.
+2. `iss` and `aud`, if `VerifyConstraints` name them.
+3. The revocation list, if there is one.
+4. The introspection, if there is one.
+
+`MultiKeyVerifier` verifies HS256, HS384, HS512, keyed BLAKE2b, RS256, RS384, RS512, PS256,
+PS384, PS512, ES256, ES256K, ES384 and EdDSA. A key works for its own algorithm only, so a
+token cannot make an RSA public key pass as an HMAC secret.
+
+<Callout type="warn">
+  `exp`, `nbf` and `iat` are checked when a token has them. A token without `exp` is
+  accepted and never expires. If your issuer can sign such tokens, refuse them in the
+  handler or with a verifier of your own.
+</Callout>
+
+The clocks may differ by `leeway_secs`, 0 by default. Constraints set on `JwtAuth` replace
+those set on the `MultiKeyVerifier`. For a verifier of your own, implement
+`validate_constraints`. Its default accepts no constraint at all: every token gets `401`
+once `iss`, `aud` or a leeway is configured, so that none of them is silently ignored.
+
+### Keys
+
+`MultiKeyVerifier` looks for a key by the `kid` in the header of the token, then by its
+algorithm among the keys given to `new`.
+
+- `rotate_key(kid, key)` adds or replaces the key for a `kid` while the server runs, and
+  `revoke_kid(kid)` removes it. Clones of the verifier share these keys, so keep one. A
+  token with an unknown or removed `kid` is still checked with the key that `new` got for
+  its algorithm.
+- `.store(provider)` on `JwtAuth` asks a `JwksProvider` for the keys of the token's `kid`
+  first. If the provider has none for it, or the token has no `kid`, the verifier's own
+  keys decide. A provider that fails gives `503`.
+- `allowed_algorithms([..])` lists the algorithms that keys of a provider may use. By
+  default these are the algorithms of the keys given to `new`, so set it when `new` gets
+  none.
+
+A provider returns `VerificationKey::new(algorithm, bytes)` with the raw secret or the DER
+of the public key. `tako::stores::memory::StaticJwksProvider` holds keys that you insert.
 
 ### Keys of an issuer
 
 Auth0, Keycloak, Entra ID, Google and other issuers publish their public keys as a
 JWK set, and change them from time to time. `JwksCache` fetches the set when it is
-needed and keeps it. The HTTP client is yours:
+needed and keeps it. Pass it to `.store(..)`. The HTTP client is yours, here `reqwest`:
 
 ```rust
 use std::collections::HashMap;
@@ -187,7 +236,7 @@ let jwt = JwtAuth::new(verifier)
 |---|---|---|
 | `refresh_after` | 10 minutes | A set this old is fetched again. Requests go on with the old one meanwhile. |
 | `stale_for` | 24 hours | How much longer the old set is used while the issuer cannot be reached. After that, requests get `503`. |
-| `cooldown` | 30 seconds | The time between two fetches for a `kid` that is not in the set, or after an error. |
+| `cooldown` | 30 seconds | The time between two fetches for a `kid` that is not in the set, or after an error. Without any set yet, a failed fetch is tried again after 3 seconds at most. |
 | `timeout` | 10 seconds | The longest a fetch may take. |
 
 - However many requests need the set, one fetch runs at a time, and it goes on when
@@ -208,22 +257,26 @@ let jwt = JwtAuth::new(verifier)
 - An RSA key without an `alg` can be used with every RSA algorithm in the
   `allowed_algorithms` of the verifier. Name only the ones your issuer signs with.
 
-### When a check cannot tell
+### Revocation and introspection
 
-A list or an introspection that cannot tell returns an error, which answers `503`.
-A `401` would make clients throw away tokens that are still good.
+`.revocation(list, extractor)` looks up each token in a `RevocationList`. The extractor
+returns the id to look for, usually `jti`. A token for which it returns `None` is not
+looked up and passes. `InMemoryRevocationList` keeps the ids in the process:
+`revoke_until(jti, expires)` until an hour after the token has expired, `revoke(jti)` for
+good, and `unrevoke(jti)` takes an id out.
 
-<Callout type="warn">
-  A `VerifyConstraints` set on `JwtAuth` only takes effect if the verifier
-  enforces it. The default `validate_constraints` rejects (returns `401`) when
-  any non-default constraint is configured on a verifier that does not override
-  it — this prevents silently dropping `iss` / `aud` / `leeway`.
-</Callout>
+`.introspect(closure)` runs an async callback with the token after the other checks have
+passed, for example for a revocation list that only the issuer knows. `Ok(false)` gives
+`401`. It runs for every request, so cache the answers in the callback. Because the verifier
+comes first, opaque tokens need a `JwtVerifier` of your own that accepts them.
+
+A list or an introspection that cannot tell returns an error, which gives `503`. A `401`
+would make clients throw away tokens that are still good.
 
 ## Where to register
 
-Attach an auth middleware per-route to guard only the protected paths, or
-globally if the whole router is behind auth:
+Attach an auth middleware to the routes it protects, or to the router if all of it is
+behind auth:
 
 ```rust
 use tako::Method;
@@ -234,11 +287,9 @@ router
   .wrap(BasicAuth::single("admin", "pw"));
 ```
 
-Each of them implements `Middleware<M>` for both router modes, so the same
-value guards a [local router](/docs/v3/local-router) too. The 2.x form,
-`.middleware(BasicAuth::single("admin", "pw").into_middleware())`, still
-compiles on the shared `Router`.
+On the router it also answers a browser's CORS preflight with `401`, see
+[Ordering](/docs/v3/middleware#ordering). All four work on a
+[local router](/docs/v3/local-router) too.
 
-See the [middleware model](/docs/v3/middleware) for chain ordering, and the
-runnable [`examples/auth`](https://github.com/rust-dd/tako/tree/v3/examples/auth)
-for a full Basic + Bearer setup.
+[`examples/auth`](https://github.com/rust-dd/tako/tree/main/examples/auth) has routes with
+Basic and with Bearer authentication.

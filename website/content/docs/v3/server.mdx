@@ -1,6 +1,6 @@
 ---
 title: Server
-description: Start every tako server with one builder. Pick thread-per-core or multi-threaded workers, add listeners, then serve or start the router.
+description: How to start a tako server with the builder, covering worker models, listeners, addresses, shutdown, configuration and TLS certificates.
 category: guide
 crate: tako-rs-server
 module_path: tako::server
@@ -12,9 +12,9 @@ runtime: both
 # Server
 
 Every server starts from `Server::builder()`. Pick a worker model and a runtime,
-add one `listen` call per protocol and address, then hand the router to `serve`
-or `start`. All listeners of one server share its router, its `ServerConfig`
-and its shutdown, so one process can speak HTTP/1.1, TLS and HTTP/3 on three
+add one `listen` call per protocol and address, then pass the router to `serve`
+or `start`. All listeners of a server share its router, its `ServerConfig` and
+its shutdown, so one process can serve HTTP/1.1, TLS and HTTP/3 on three
 addresses.
 
 ```rust
@@ -40,39 +40,51 @@ blocks until Ctrl+C or SIGTERM, then drains open connections.
 
 | Builder | Runtime | Use it for |
 | --- | --- | --- |
-| `.thread_per_core(Backend::Tokio)` | One current-thread Tokio runtime per worker | The default choice: no work stealing, no cross-core wakeups |
+| `.thread_per_core(Backend::Tokio)` | One current-thread Tokio runtime per worker | Most servers: no work stealing, no wakeups across cores |
 | `.thread_per_core(Backend::Compio)` | One Compio runtime per worker (`io_uring`, IOCP or kqueue) | Completion-based I/O; needs the `compio` feature |
 | `.multi_threaded(Backend::Tokio)` | One work-stealing Tokio runtime that the server builds | Uneven, long-running handlers; vsock |
 | `.multi_threaded(Backend::Tokio).on_current_runtime()` | The Tokio runtime that calls `start`, such as `#[tokio::main]` | Embedding the server in an existing Tokio application |
 
-**Thread-per-core.** Each worker thread runs its own runtime and gets its own
-`SO_REUSEPORT` socket for every listener, so a connection stays on the core that
-accepted it. Windows has no such option. There the first worker accepts every TCP
-connection and hands it to the least busy worker, and it serves all of an `H3` or
-`Quic` listener. Settings:
+### Thread-per-core
 
-- `.workers(n)`: the number of workers, the number of logical CPUs by default.
-- `.pin_to_core(true)`: pins worker N to the Nth CPU the process may use. Off by
-  default; turn it on when the server owns the machine.
-- `.backlog(n)`: the listen backlog of every TCP socket, 1024 by default.
-- `.balance_connections(bool)`: hands a new connection to the least busy worker
-  when its own is ahead, which evens out `SO_REUSEPORT` on kernels that send
-  every connection to one socket. On by default, and always on in Windows, where
-  one worker accepts for all.
+Each worker thread runs its own runtime and gets its own `SO_REUSEPORT` socket for
+every listener. A connection stays on one worker until it closes.
 
-**Multi-threaded.** All listeners share one work-stealing runtime.
-`.worker_threads(n)` sizes it (Tokio's default is one thread per CPU), and
-`.backlog(n)` works as above. Only Tokio has this model;
-`multi_threaded(Backend::Compio)` does not compile.
+| Setting | Default | Does |
+| --- | --- | --- |
+| `.workers(n)` | The CPUs the process may use | The number of worker threads. The default respects CPU affinity and, on Linux, cgroup quotas |
+| `.pin_to_core(true)` | Off | Pins worker N to the Nth CPU the process may use. Turn it on when the server has the machine to itself. Where the system refuses, as macOS does on Apple silicon, the server logs a warning and runs unpinned |
+| `.backlog(n)` | 1024 | The listen backlog of every TCP socket |
+| `.balance_connections(bool)` | On | A worker with over an eighth more connections than the least busy one hands its new connections to that one. This evens out kernels that send every connection to one `SO_REUSEPORT` socket |
+
+Balancing applies to the HTTP listeners on TCP addresses: `Http`, `Http1`, `H2c`,
+`Tls` and `Proxy`. A raw `Tcp` connection and one on a Unix socket stay on the worker
+that accepted them. With more than eight workers, a worker compares itself with seven
+others at a time and goes through all of them in turn.
+
+Windows has no `SO_REUSEPORT`. There the first worker accepts every TCP connection,
+raw `Tcp` ones included, and hands it on by the same rule, whatever
+`balance_connections` says. The first worker also serves every connection of an `H3`
+or `Quic` listener and, on Compio, reads every `Udp` listener.
+
+### Multi-threaded
+
+All listeners share one work-stealing runtime. `.worker_threads(n)` sizes it (Tokio's
+default is one thread per CPU), and `.backlog(n)` works as above. Only Tokio has this
+model; `multi_threaded(Backend::Compio)` does not compile.
+
+### Both runtimes in one process
 
 The `compio` feature adds `Backend::Compio` and keeps everything Tokio has, so
 one process can run servers on both runtimes. The raw listener handlers take the
 streams of their server's runtime. See [Runtimes](/docs/v3/concepts/runtimes).
 
-Thread-per-core servers also run a [local router](/docs/v3/local-router), whose
-handler futures need not be `Send`, and raw listener handlers whose futures
-need not be `Send`. `multi_threaded` takes only the shared `Router` and `Send`
-raw handler futures.
+### Futures that are not `Send`
+
+A thread-per-core server also takes a [local router](/docs/v3/local-router), whose
+handler futures need not be `Send`, and raw listener handlers whose futures need not
+be `Send`. `multi_threaded` takes only the shared `Router` and raw handlers with
+`Send` futures.
 
 ## Listeners
 
@@ -92,13 +104,13 @@ raw handler futures.
 | `RawUnix(handler)` | none, Unix only | Raw Unix sockets: `handler(stream, peer)` per connection | Unix |
 | `Quic(cert, handler)` | `http3` | Raw QUIC: `handler(session)` per connection | UDP |
 
-`Http` reads a connection's first bytes to tell the HTTP/2 preface from an
-HTTP/1.1 request, then replays them, so HTTP/1.1 pays no extra system call.
-Without the `http2` feature it is `Http1`.
+`Http` reads a connection's first bytes to tell HTTP/2 from HTTP/1.1. Without the
+`http2` feature it is the same as `Http1`. See
+[HTTP/1.1 and HTTP/2 on one port](/docs/v3/transports/http#http11-and-http2-on-one-port).
 
-The raw listeners do not use the router, but they share the server's
-configuration, connection limits and shutdown. A server that only has raw
-listeners still passes a router: `serve(Router::new())`.
+The raw listeners do not use the router, but the server's configuration,
+connection limits and shutdown apply to them too. A server with only raw listeners
+still needs a router: `serve(Router::new())`.
 
 ```rust
 use std::io;
@@ -159,7 +171,7 @@ The second argument of `listen` is anything that implements `IntoAddress`:
 | Address | Example | Notes |
 | --- | --- | --- |
 | `"host:port"` | `"0.0.0.0:8080"`, `"localhost:8080"` | A `&str` or `String`; a host name resolves to its first address |
-| `SocketAddr` | `([127, 0, 0, 1], 8080)` also works | Port 0 picks a free port; `ServerHandle::local_addr` reports it |
+| `SocketAddr` | `([127, 0, 0, 1], 8080)` and an `(IpAddr, u16)` pair also work | Port 0 picks a free port; `ServerHandle::local_addr` reports it |
 | `Unix(path)` | `Unix("/run/app.sock")` | Unix only. A path that starts with `@` names a Linux abstract socket. The server removes the socket file after shutdown |
 | `Vsock { cid, port }` | `Vsock { cid: 3, port: 5000 }` | Linux with the `vsock` feature, on Tokio only: a Compio server with one fails to start. Needs the multi-threaded server, or one thread-per-core worker |
 | `std::net::TcpListener` | from `bind_with_port_fallback` or socket activation | Already bound; every worker accepts from the same socket |
@@ -181,14 +193,14 @@ such server already serves, since its workers share the port in the same way. Th
 kernel then sends connections to either server. A restart
 [can use that](/docs/v3/deployment#http3-with-several-processes), but it also happens
 when you forget that the server already runs in another terminal. A debug build
-therefore tries to connect to the port before it starts, and warns when somebody
-answers. A release build does not try.
+therefore tries to connect to a TCP port before it binds it, and logs a warning when
+somebody answers. A release build does not try.
 
 ### Socket activation
 
 With the `socket-activation` feature, `tako::socket_activation::ListenFds` takes
-the sockets that systemd, s6 or catflap passed in, by their index in the unit
-file:
+the sockets that systemd, s6 or catflap passed in (`LISTEN_FDS` and `LISTEN_PID`), by
+their index in the unit file. This server also runs without activation:
 
 ```rust
 use tako::router::Router;
@@ -247,22 +259,31 @@ must not block. Several hooks run in the order they were added.
 accepting. Handlers and background tasks that hold a clone await
 `signal.begun()`, for instance to
 [end an event stream](/docs/v3/transports/sse#ending-at-shutdown) that would
-otherwise hold the drain. WebSocket sessions need no signal: they are closed with
-code 1001.
+otherwise hold the drain. `signal.has_begun()` answers without waiting. One signal can
+belong to several servers and begins when the first of them stops accepting. WebSocket
+sessions need no signal: they are closed with code 1001.
 
-Binding happens inside `start`, so a port in use, a certificate that does not
-load, an invalid `ServerConfig` or a missing qlog directory is an error there,
-before any request is served. A server without any `listen` call is an error
-too. If a worker cannot start, `start` stops the others and returns its
-`WorkerError` once their addresses are free again.
+`start` returns an error, before any request is served, for:
 
-Once everything runs, the server logs at the `INFO` level what it serves:
+- an address it cannot bind, such as a port in use;
+- a certificate that does not load, or a missing qlog directory;
+- an invalid `ServerConfig`, `workers(0)`, or a `backlog` that is not positive;
+- a handler that extracts `State<T>` when the router
+  [has no `T`](/docs/v3/state);
+- a server without any `listen` call.
+
+If a worker cannot start, `start` stops the others and returns its `WorkerError` once
+their addresses are free again.
+
+Once everything runs, the server logs what it serves at the `INFO` level:
 
 ```text
 tako serves HTTP/1.1 and HTTP/2 over TLS on 0.0.0.0:443, HTTP/3 on 0.0.0.0:443; 8 Tokio workers, thread-per-core
 ```
 
-The `ServerConfig` it runs with is logged at the `DEBUG` level.
+It logs the `ServerConfig` it runs with at the `DEBUG` level. The log goes through
+`tracing`, so the program needs a subscriber to see it. With the `tako-tracing` feature,
+`start` installs one if the program has none.
 
 `ServerHandle` controls a running server. Dropping it leaves the server running.
 
@@ -282,20 +303,6 @@ The `ServerConfig` it runs with is logged at the `DEBUG` level.
 From a plain `main`, stop the server with `trigger` and `wait`. The async
 methods need a Tokio or Compio runtime on the calling thread; do not call
 `wait` on a thread the server runs on.
-
-### Blocking code at shutdown
-
-A connection is dropped at an `.await` of its handler. A handler that blocks its
-thread, with a synchronous database call or a loop that never awaits, cannot be
-dropped, and a thread cannot be stopped from outside. Five seconds after the
-deadline the shutdown therefore ends without the workers that still run such
-code: `serve`, `wait` and `result` return an error of kind `TimedOut`, an error is
-logged, and the threads end with the process.
-
-Work that a handler gave to `tokio::task::spawn_blocking` gets until the deadline
-to finish; what still runs then goes on in the background until the process ends.
-Compio does not wait for its own `spawn_blocking` tasks, so await the ones that
-matter.
 
 ```rust
 use std::time::Duration;
@@ -325,6 +332,20 @@ returns a `ServerError` that holds a `tako::server::WorkerError`. Get it with
 `error.downcast_ref::<WorkerError>()`; its `worker()` is the index and its
 `kind()` one of `Startup`, `Io`, `Panic` and `UnexpectedExit`. The
 multi-threaded server is worker 0.
+
+### Blocking code at shutdown
+
+At the drain deadline the server drops the connections that are still open, each at an
+`.await` of its handler. A handler that blocks its thread, with a synchronous database
+call or a loop that never awaits, cannot be dropped, and a thread cannot be stopped
+from outside. Five seconds after the deadline the shutdown therefore ends without the
+workers that still run such code: `serve`, `wait` and `result` return an error of kind
+`TimedOut`, an error is logged, and the threads end with the process.
+
+Work that a handler gave to `tokio::task::spawn_blocking` gets until the deadline
+to finish; what still runs then goes on in the background until the process ends.
+Compio does not wait for its own `spawn_blocking` tasks, so await the ones that
+matter.
 
 ### Work beside the server
 
@@ -382,7 +403,7 @@ async fn main() -> anyhow::Result<()> {
   thread, nothing else would run meanwhile.
 - On Compio, do the same in `#[compio::main]` with `Backend::Compio`.
 
-A stop can now take `drain_timeout` and then the time you give the queue. Allow for both
+Such a stop can take `drain_timeout` and then the time you give the queue. Allow for both
 in the [grace period](/docs/v3/deployment#leaving-a-load-balancer) of the process.
 
 ### Inside an existing Tokio runtime
@@ -443,17 +464,17 @@ fn main() -> Result<(), ServerError> {
 | --- | --- | --- |
 | `drain_timeout` | 30 s | How long shutdown waits for open connections before dropping them |
 | `shutdown_delay` | 0 | How long `serve` and `shutdown_on_signal` still accept connections after Ctrl+C or SIGTERM. A second signal ends the wait. See [Leaving a load balancer](/docs/v3/deployment#leaving-a-load-balancer) |
-| `header_read_timeout` | 30 s | Idle deadline of HTTP/1.1 and HTTP/2 connections without a request in flight, partial request heads included; it starts over while the client takes what is left of a response; `None` or zero turns it off |
+| `header_read_timeout` | 30 s | Idle deadline of HTTP/1.1 and HTTP/2 connections without a request in flight, partial request heads included. It starts over while the client takes what is left of a response, and the connection closes after 1 to 1.5 times the value. `None` or zero turns it off |
 | `half_close_timeout` | 30 s | How long an HTTP/1.1 request goes on without a response byte once its client closed its side; `None` waits forever, zero drops the request at once. See [Clients that leave](/docs/v3/transports/http#clients-that-leave) |
 | `keep_alive` | `true` | HTTP/1.1 keep-alive |
 | `h2_max_concurrent_streams` | 100 | HTTP/2 `SETTINGS_MAX_CONCURRENT_STREAMS` |
 | `h2_max_header_list_size` | 16 KiB | HTTP/2 `SETTINGS_MAX_HEADER_LIST_SIZE` |
 | `h2_max_send_buf_size` | 1 MiB | HTTP/2 send buffer per stream |
-| `h2_keep_alive_interval` | `None` | HTTP/2 PING interval. A client that neither answers nor sends anything until the next PING loses its connection; while response bytes wait for a full socket, it has three intervals to read some |
+| `h2_keep_alive_interval` | `None` | HTTP/2 PING interval; `None` or zero sends none. A client that neither answers nor sends anything until the next PING loses its connection; while response bytes wait for a full socket, it has three intervals to read some |
 | `h2_max_stalled_bytes` | 64 MiB | HTTP/2 response bytes that wait for a flow-control window or for the client's socket, process-wide. Over it, a connection that holds some and whose client let none out in the last second gets new streams refused with `REFUSED_STREAM`; `None` turns it off. See [Peers that stop reading](/docs/v3/transports/http#peers-that-stop-reading) |
 | `h3_max_concurrent_bidi_streams` | 100 | Concurrent client bidirectional QUIC streams |
-| `h3_max_concurrent_uni_streams` | 8 | Concurrent client unidirectional QUIC streams |
-| `h3_max_idle_timeout` | 30 s | QUIC idle timeout |
+| `h3_max_concurrent_uni_streams` | 8 | Concurrent client unidirectional QUIC streams. An `H3` listener allows at least 3, which HTTP/3 itself needs |
+| `h3_max_idle_timeout` | 30 s | QUIC idle timeout. Zero turns it off; `None` also means 30 s |
 | `h3_send_window` | 4 MiB | Most bytes one QUIC connection sends before the client acknowledges them. It starts with 64 KiB, and more counts in the [memory budget](/docs/v3/deployment#memory-budget) |
 | `h3_receive_window` | 8 MiB | Most bytes one QUIC connection receives before they are read. It grows as `h3_send_window` does |
 | `h3_stream_receive_window` | 1 MiB | The part of `h3_receive_window` one stream may use. See [Flow-control windows](/docs/v3/transports/http3#flow-control-windows) |
@@ -462,10 +483,10 @@ fn main() -> Result<(), ServerError> {
 | `h3_use_retry` | `false` | Sends a QUIC Retry to every new client address, against spoofed-source amplification |
 | `h3_goaway_grace` | 10 s | How long HTTP/3 streams may finish after GOAWAY, and a WebTransport or raw QUIC session's streams after its handler returns; capped at `drain_timeout` |
 | `h3_socket_buffer` | 2 MiB | `SO_RCVBUF` and `SO_SNDBUF` of every HTTP/3 and raw QUIC socket; `None` keeps the kernel's. Linux caps it at `net.core.rmem_max` and `wmem_max`, and `start` logs a warning when it does |
-| `max_connections` | `None` | Concurrent connections; on UDP, concurrent datagram handlers |
+| `max_connections` | `None` | Concurrent connections. An upgraded one, such as a WebSocket, counts until its socket closes. On a `Udp` listener it limits the datagram handlers that run at once, and datagrams beyond that are dropped |
 | `proxy_read_timeout` | 10 s | Deadline for the PROXY protocol header |
 | `tls_handshake_timeout` | 10 s | Deadline for a client's TLS handshake |
-| `accept_backoff` | 5 ms doubling to 1 s | Backoff after `accept` errors such as `EMFILE` and UDP receive errors such as `ENOBUFS`; the listener keeps serving |
+| `accept_backoff` | 5 ms doubling to 1 s | Pause after `accept` errors such as `EMFILE` and UDP receive errors such as `ENOBUFS`; the listener keeps serving. `AcceptBackoff::new()` is the only schedule |
 
 A setting for a protocol that no listener of the server speaks has no effect, such as
 `h3_use_retry` without an `H3` or `Quic` listener. `start` logs one warning that names
@@ -473,13 +494,13 @@ the settings you changed in vain.
 
 An invalid value, such as `max_connections: Some(0)`, makes `start` fail with a
 `ServerError` that holds a `ServerConfigError`, whose `field()` and `reason()`
-name the problem. `ServerConfig::validate()` runs the same check up front. It
-also covers the `TAKO_MEMORY_BUDGET` variable, which sizes the
+name the problem. `ServerConfig::validate()` runs the same check without starting a
+server. It also covers the `TAKO_MEMORY_BUDGET` variable, which sizes the
 [memory budget](/docs/v3/deployment#memory-budget) of request bodies and QUIC
 connections.
 
-With the `http3-qlog` feature, `.h3_qlog_dir(path)` writes one qlog file per
-HTTP/3 connection into an existing directory.
+With the `http3-qlog` feature, `.h3_qlog_dir(path)` on the builder writes one qlog file
+per HTTP/3 or raw QUIC connection into an existing directory.
 
 ## TLS certificates
 
@@ -494,8 +515,32 @@ HTTP/3 connection into an existing directory.
 
 `.with_client_auth(ClientAuth::Required(roots))` or `ClientAuth::Optional(roots)`
 adds mutual TLS to the first three; a `rustls` config keeps its own client
-authentication. `tako::ReloadableResolver::from_pem(cert, key)` is a resolver
-whose key `reload_from_pem` swaps while the server runs.
+authentication.
+
+`tako::ReloadableResolver` is a resolver whose certificate can change while the server
+runs. `reload_from_pem(cert, key)` reads new files, and `reload(certified_key)` takes a
+rustls `CertifiedKey`. New handshakes use the new certificate, and open connections go
+on. This one reads its files again twice a day:
+
+```rust
+use std::sync::Arc;
+use std::time::Duration;
+use tako::{ReloadableResolver, TlsCert};
+
+fn renewed_cert() -> anyhow::Result<TlsCert> {
+    let resolver = Arc::new(ReloadableResolver::from_pem("cert.pem", "key.pem")?);
+    let reloading = Arc::clone(&resolver);
+    std::thread::spawn(move || {
+        loop {
+            std::thread::sleep(Duration::from_secs(12 * 60 * 60));
+            if let Err(error) = reloading.reload_from_pem("cert.pem", "key.pem") {
+                eprintln!("the certificate was not reloaded: {error}");
+            }
+        }
+    });
+    Ok(TlsCert::resolver(resolver))
+}
+```
 
 ALPN differs per listener. A `Tls` listener offers `h2` (with the `http2`
 feature) and `http/1.1`, unless its cert is a `rustls` config, whose ALPN list
@@ -536,4 +581,4 @@ another process serves, use the
 - [Runtimes](/docs/v3/concepts/runtimes): Tokio, Compio, and `tako::time`.
 - [Deployment](/docs/v3/deployment): worker counts, pinning, and shutdown in production.
 - [Local routers](/docs/v3/local-router): `!Send` handlers on thread-per-core workers.
-- [Migrating to 3.0](/docs/v3/reference/migration-3-0#one-server-builder): from the 2.x `spawn_*` methods.
+- [Migrating to 3.0](/docs/v3/reference/migration-3-0#one-server-builder): how 2.x server code maps to the builder.

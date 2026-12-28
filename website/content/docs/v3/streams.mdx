@@ -1,6 +1,6 @@
 ---
 title: Streams
-description: Server-Sent Events, WebSocket, ranged file streaming, and WebTransport over HTTP/3 in tako.
+description: Stream response bodies, serve files and directories with ranges and conditional requests, and learn when a streamed body has ended.
 category: guide
 since: 2.0.0
 status: stable
@@ -10,113 +10,129 @@ features: [file-stream]
 
 # Streams
 
-Tako's streaming surface covers Server-Sent Events, WebSocket,
-file streaming with range / conditional GET, and WebTransport over
-HTTP/3. SSE, WebSocket and file streaming live in `tako-rs-core`, WebTransport
-in `tako-rs-server`; all four are re-exported under `tako::*`.
+A handler can answer with a body that is still being produced. The protocols that keep a
+connection open have pages of their own:
 
-## Server-Sent Events
+| Stream | Type | Feature |
+| --- | --- | --- |
+| [Server-Sent Events](/docs/v3/transports/sse) | `tako::sse::Sse` | `sse` |
+| [WebSocket](/docs/v3/transports/websocket) | `tako::ws::WebSocketUpgrade` | `ws` |
+| [gRPC streams](/docs/v3/transports/grpc#server-streaming) | `tako::grpc::GrpcServerStream` | `grpc` |
+| [WebTransport](/docs/v3/transports/webtransport) | `tako::webtransport::WebTransport` | `webtransport` |
 
-`Sse::new(stream)` sends each item of a `Send` stream as one event of a
-`text/event-stream` response: text and bytes, `SseEvent`s, or `SseFrame`s encoded
-before. Default headers include `Cache-Control:
-no-cache` plus `X-Accel-Buffering: no` so reverse proxies do not
-buffer the response.
+This page covers streamed bodies and files.
+
+## Streaming a body
+
+`TakoBody::from_stream` takes a `Send` stream of `Result<Bytes, E>` and sends each item as
+it comes:
 
 ```rust
+use std::convert::Infallible;
 use std::time::Duration;
 use futures_util::stream;
-use tako::Method;
-use tako::responder::Responder;
-use tako::router::Router;
-use tako::server::Http;
-use tako::sse::Sse;
-use tako::{Backend, Server, ServerError};
+use tako::Bytes;
+use tako::body::TakoBody;
+use tako::types::Response;
 
-async fn ticker() -> impl Responder {
-  let s = stream::unfold(0u64, |i| async move {
+async fn countdown() -> Response {
+  let lines = stream::unfold(3, |left| async move {
     tako::time::sleep(Duration::from_secs(1)).await;
-    Some((format!("tick: {i}"), i + 1))
+    (left > 0).then(|| (Ok::<_, Infallible>(Bytes::from(format!("{left}\n"))), left - 1))
   });
-  Sse::new(s)
-}
-
-fn main() -> Result<(), ServerError> {
-  let mut router = Router::new();
-  router.route(Method::GET, "/events", ticker);
-
-  Server::builder()
-    .thread_per_core(Backend::Tokio)
-    .listen(Http, "127.0.0.1:8080")
-    .serve(router)
+  Response::new(TakoBody::from_stream(lines))
 }
 ```
 
-`tako::time::sleep` runs on the runtime of the worker that serves the request,
-and its timers are `Send`, so they drive an `Sse` stream on both runtimes. See
+The length is not known, so HTTP/1.1 sends the body chunked. An error in the stream ends
+the response early, and the client sees that it was cut. `TakoBody::from_try_stream` takes
+`http_body::Frame`s, which can also be trailers.
+
+`tako::time::sleep` runs on the runtime of the worker that serves the request, and its
+timers are `Send`, so they can drive a stream on both runtimes. See
 [Runtimes](/docs/v3/concepts/runtimes#timers-on-either-runtime).
-
-The `SseEvent` builder adds `event:`, `id:`, and `retry:` fields, and
-`.keep_alive(Duration::from_secs(15))` sends `:keepalive` comments
-during idle periods. `tako::sse::last_event_id(headers)` reads the
-`Last-Event-ID` header sent by EventSource clients on reconnect.
-
-See [SSE transport](/docs/v3/transports/sse) for the full transport reference.
-
-SSE requires the `sse` feature.
-
-## WebSocket
-
-`WebSocketUpgrade::new(req, handler)` performs the upgrade from inside an HTTP
-handler and runs `handler` on the upgraded `WebSocket`:
-
-```rust
-use tako::responder::Responder;
-use tako::types::Request;
-use tako::ws::WebSocketUpgrade;
-
-async fn ws_echo(req: Request) -> impl Responder {
-  WebSocketUpgrade::new(req, |mut ws| async move {
-    while let Some(Ok(message)) = ws.recv().await {
-      if message.is_text() && ws.send(message).await.is_err() {
-        break;
-      }
-    }
-  })
-}
-```
-
-Enable `ws`; together with `compio` it runs on Compio. Configure subprotocols,
-frame and message limits, buffer sizes, allowed origins, and the upgrade timeout
-on the builder. tako answers pings and the closing handshake; permessage-deflate
-is not provided. `WebSocketUpgrade::new_local` takes a session handler that
-need not be `Send`.
-
-See [WebSocket transport](/docs/v3/transports/websocket) for the full transport reference.
 
 ## File serving
 
-`tako::file_stream::FileStream` (feature `file-stream`) streams an open file
-and provides conditional and single-range response helpers. Metadata validators
-are weak ETags. `tako::r#static::ServeDirBuilder` and `ServeFile` stream assets,
-handle HEAD and conditional/range requests, and optionally select `.br` / `.gz`
-sidecars. `ServeDir` keeps files up to 1 MiB in memory, 64 MiB per directory by
-default. `cache_capacity` changes that, and 0 keeps no contents. Once the memory
-is used up, files that were not asked for lately make room. One `stat` per
-request checks the file by its path, so the next request gets the new contents
-after a file was replaced, and also after a link on the way was changed, such as
-a `current` link that a deployment moves to the next release. Each worker thread
-answers from its own copy of an entry, sharing the file's bytes, so a cached
-response waits for no lock and writes to no count that other workers use.
-Larger files stream in chunks of up to 96 KiB, the next one read while the last
-is sent; a download whose client stalls holds less than 512 KiB over HTTP/1.1.
-A file cut short while it is sent ends the body with an error. Dotfiles are
-denied by default. Use an explicit fallback file path and keep served roots
-read-only to untrusted processes.
+### Directories and single files
 
-On Linux, a path that leads nowhere mostly gets its 404 or the fallback at once,
-without a blocking thread. With Tokio, files that are in the page cache take
-shorter ways as well:
+`ServeDir` serves the files under a directory and `ServeFile` one file. They need no
+feature:
+
+```rust
+use tako::r#static::{PrecompressedPolicy, ServeDir, ServeFile};
+use tako::router::Router;
+use tako::types::Request;
+
+fn site(router: &mut Router) {
+  let icon = std::sync::Arc::new(ServeFile::builder("site/icon.png").build());
+  router.get("/favicon.ico", move |request: Request| {
+    let icon = icon.clone();
+    async move { icon.handle(request).await }
+  });
+
+  let site = ServeDir::builder("site")
+    .precompressed(PrecompressedPolicy::both())
+    .fallback("site/index.html")
+    .build();
+  router.fallback(move |request: Request| {
+    let site = site.clone();
+    async move { site.handle(request).await }
+  });
+}
+```
+
+As the [fallback](/docs/v3/routing#fallback-and-error-handlers) of the router, `ServeDir`
+gets every request that no route matches. It looks for the whole path of the request:
+`/css/site.css` is `site/css/site.css` here, and a route under `/assets` needs a directory
+`site/assets`. `ServeFile` ignores the path. Both answer `GET` and `HEAD`, and
+`405` to other methods.
+
+| `ServeDirBuilder` | Default | Effect |
+| --- | --- | --- |
+| `fallback(path)` | none | The file for a path that leads nowhere, as a single-page application needs it. Otherwise that is a `404`. |
+| `index_files(names)` | `index.html`, `index.htm` | The files that answer for a directory |
+| `precompressed(policy)` | off | Sends `file.br` or `file.gz` to a client that accepts it |
+| `cache_control(value)` | none | The `Cache-Control` of `200`, `206` and `304` answers |
+| `allow_dotfiles(true)` | denied | Also serves paths with a part that begins with a dot, such as `.well-known` |
+| `cache_capacity(bytes)` | 64 MiB | Memory for the contents of small files; 0 keeps none |
+
+`ServeFileBuilder` has `cache_control`.
+
+A path cannot leave the directory, not even through a link. Keep the directory read-only to
+processes that you do not trust: the check cannot stop one that swaps a part of the path
+at the same moment.
+
+### Ranges and conditional requests
+
+`ServeDir` and `ServeFile` answer a `Range` with `206`, or with `416` when it lies past the
+end. A request for several ranges gets the whole file. The `ETag` is a weak one, made from
+the size and the modification time. `If-None-Match` and `If-Modified-Since` get a `304`,
+and `If-Match` and `If-Unmodified-Since` a `412` when they fail. As `If-Match` and
+`If-Range` ask for a strong `ETag`, `If-Match` fails here unless it is `*`, and a request
+with `If-Range` gets the whole file.
+
+### The memory of a directory
+
+`ServeDir` keeps files up to 1 MiB in memory. Once `cache_capacity` is used up, files that
+were not asked for lately make room. One `stat` per request checks the file by its path, so
+the next request gets the new contents after a file was replaced, and also after a link on
+the way was changed, such as a `current` link that a deployment moves to the next release.
+Each worker thread answers from its own copy of an entry, sharing the file's bytes, so a
+cached response waits for no lock and writes to no count that other workers use.
+
+Larger files are streamed. On Tokio the chunks have up to 96 KiB, and the next one is read
+while the last is sent; a download whose client stalls holds less than 512 KiB over
+HTTP/1.1. On Compio the chunks have up to 64 KiB. A file cut short while it is sent ends
+the body with an error.
+
+Replace a file by renaming a new one over it. A download of a file that is
+rewritten in place can carry parts of both versions.
+
+### Files on Linux
+
+A path that leads nowhere mostly gets its 404 or the fallback at once, without a blocking
+thread. With Tokio, files that are in the page cache take shorter ways as well:
 
 - They are opened and read on the worker itself, if the file system can tell what
   is cached: ext4 and XFS can, overlayfs and tmpfs cannot. In a container, serve
@@ -126,8 +142,27 @@ shorter ways as well:
   in memory. This takes Linux 6.5, and the server's user must own the file or be
   allowed to write it, or the kernel does not say what is cached.
 
-Replace a file by renaming a new one over it. A download of a file that is
-rewritten in place can carry parts of both versions.
+### A file from a handler
+
+`tako::file_stream::FileStream`, behind the feature `file-stream`, is for files that a
+handler chooses. `from_path` opens one and names it as a download, with its length, a weak
+`ETag` and a content type guessed from its extension:
+
+```rust
+use tako::StatusCode;
+use tako::file_stream::FileStream;
+use tako::responder::Responder;
+
+async fn invoice() -> Result<impl Responder, StatusCode> {
+  let file = FileStream::from_path("invoices/2026-12.pdf").await;
+  file.map_err(|_| StatusCode::NOT_FOUND)
+}
+```
+
+It does not look at the headers of the request. For a range, `try_range_response(path,
+start, end)` returns the `206` or the `416`. For a conditional request, call
+`evaluate_conditional(headers, etag, modified)`, which returns the `304` or `412` if there
+is one. `FileStream::new` takes any stream of bytes in place of a file, as here:
 
 <RustExample path="examples/file-stream/src/main.rs" />
 
@@ -137,6 +172,9 @@ A handler is done before its streamed response is sent. `TakoBody::on_end` calls
 function when a body ends, with the bytes taken from it and how it ended:
 
 ```rust
+use std::io;
+use futures_util::Stream;
+use tako::Bytes;
 use tako::body::{BodyOutcome, TakoBody};
 use tako::types::Response;
 
@@ -151,33 +189,16 @@ fn export(rows: impl Stream<Item = Result<Bytes, io::Error>> + Send + 'static) -
 
 The function runs once, on the request's worker, and must not block. A complete body
 was handed to the connection as a whole; its last bytes may still be on their way.
-The answer to a `HEAD` request drops its body unsent. A file keeps being sent by the
-kernel where the platform supports it. The [metrics](/docs/v3/middleware/metrics)
-and the [access log](/docs/v3/observability) report ends without code of your own.
+A body that is already in memory reports at once. The answer to a `HEAD` request drops its
+body unsent. A file keeps being sent by the kernel where the platform supports it. The
+[metrics](/docs/v3/middleware/metrics) and the [access log](/docs/v3/observability) report
+ends without code of your own.
 
-## WebTransport
+## Examples
 
-W3C WebTransport sessions run on the HTTP/3 server behind the `webtransport`
-feature, on either runtime: a `CONNECT` route takes the `WebTransport` extractor
-and gets streams and datagrams that browsers can reach. See
-[WebTransport](/docs/v3/transports/webtransport).
-
-See also:
-
-- [`examples/streams`](https://github.com/rust-dd/tako/tree/v3/examples/streams)
-  and [`examples/http3-sse`](https://github.com/rust-dd/tako/tree/v3/examples/http3-sse)
-  for SSE,
-- [`examples/websocket`](https://github.com/rust-dd/tako/tree/v3/examples/websocket),
-  [`examples/websocket-tls`](https://github.com/rust-dd/tako/tree/v3/examples/websocket-tls),
-  and [`examples/websocket-compio`](https://github.com/rust-dd/tako/tree/v3/examples/websocket-compio)
-  for WebSocket,
-- [`examples/file-stream`](https://github.com/rust-dd/tako/tree/v3/examples/file-stream)
-  for ranged file serving,
-- [`examples/webtransport`](https://github.com/rust-dd/tako/tree/v3/examples/webtransport)
-  for browser WebTransport, and
-  [`examples/raw-quic`](https://github.com/rust-dd/tako/tree/v3/examples/raw-quic)
-  for raw QUIC sessions.
-
-<Callout type="info">
-Multipart byteranges are a deferred follow-up item.
-</Callout>
+- [`examples/streams`](https://github.com/rust-dd/tako/tree/main/examples/streams): bodies
+  from a stream, and Server-Sent Events.
+- [`examples/streams-compio`](https://github.com/rust-dd/tako/tree/main/examples/streams-compio):
+  the same on Compio.
+- [`examples/file-stream`](https://github.com/rust-dd/tako/tree/main/examples/file-stream):
+  the file above.

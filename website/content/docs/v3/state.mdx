@@ -1,6 +1,6 @@
 ---
 title: State
-description: Share database pools, configuration, and handles with handlers with per-router State<T>, and with code outside requests.
+description: Share database pools, configuration and other values with handlers through State<T>, and with code that runs outside requests.
 category: guide
 since: 2.0.0
 status: stable
@@ -9,15 +9,13 @@ crate: tako-rs-core
 
 # State
 
-Handlers share application state — database pools, configuration,
-signal arbiters, queue handles — through their router.
-`Router::with_state(value)` stores one value per type, and `State<T>`
-reads it. Two routers in one process can hold different values of the
-same type, and neither sees the other's.
+Handlers get database pools, configuration and the like from their router.
+`Router::with_state(value)` stores one value per type, and the `State<T>` extractor
+reads it. Two routers in one process can hold different values of the same type, and
+neither sees the other's.
 
 Code that runs outside a request can use the
-[process-global store](#process-global-state) instead. `State<T>` does not
-read that one.
+[process-global store](#process-global-state). `State<T>` does not read that one.
 
 ## Per-router state
 
@@ -50,16 +48,17 @@ fn main() -> Result<(), ServerError> {
 }
 ```
 
-`with_state` writes into the router's `Arc<RouterState>`. The
-`State<T>` extractor surfaces the stored value as a `tako::state::StateRef<T>`,
-which derefs to `T`. Values must be
-`Clone + Send + Sync + 'static`, on [local routers](/docs/v3/local-router) too.
-A router that has never held a value does not attach its state to requests.
+In the handler, the value is a `tako::state::StateRef<T>`, which derefs to `T`. A
+value must be `Clone + Send + Sync + 'static`, on
+[local routers](/docs/v3/local-router) too. A second `with_state` of the same type
+replaces the value. A router that has never held a value does not attach its state to
+requests.
 
 Each worker thread keeps its own handle to every value it has read, so
 extracting `State<T>` takes no lock and changes no reference count that other
-workers touch. A later `with_state` or `router_state().insert(...)` reaches the
-next request on every thread. `StateRef::to_arc(&value)` returns the stored
+workers touch. To replace a value while the server runs, keep a clone of
+`router.router_state()` and call `insert(...)` on it; the next request on every thread
+reads the new one. `StateRef::to_arc(&value)` returns the stored
 `Arc<T>` for code that needs one; its count is the one all threads share.
 
 Prefer `State<T>` to a value captured in a handler closure: the closure is
@@ -87,30 +86,32 @@ without a `T` gets a `500`, and the log names the type.
 
 ### Several types
 
-You can call `with_state` multiple times, once per type:
+Call `with_state` once per type. A handler takes the ones it needs:
 
 ```rust
+async fn report(
+  State(db): State<DbPool>,
+  State(metrics): State<MetricsHandle>,
+) -> impl Responder {
+  metrics.count("report");
+  db.orders().await
+}
+
 let mut router = Router::new();
 router
   .with_state(db_pool)
   .with_state(redis_pool)
   .with_state(metrics);
+router.get("/report", report);
 ```
 
-Each handler can extract any subset:
-
-```rust
-async fn handler(
-  State(db): State<DbPool>,
-  State(metrics): State<MetricsHandle>,
-) -> impl Responder { ... }
-```
+The type is the key, so give two values of one type, such as two `String`s, a struct
+each.
 
 ## Multiple routers, distinct state
 
-Every listener of one server shares its router. To serve two routers — for
-example a public API on port `8080` and an internal admin API on `8081`, each
-with its own state — start two servers:
+All listeners of a server share its router. Two routers need two servers, for example
+a public API on port 8080 and an internal one on 8081:
 
 ```rust
 let mut public = Router::new();
@@ -137,7 +138,8 @@ admin_server.trigger();
 admin_server.wait()?;
 ```
 
-Both routers carry an `AppConfig`, but the values differ.
+Here both routers hold an `AppConfig`, with different values. See
+[Server](/docs/v3/server#starting-and-stopping) for `start`, `trigger` and `wait`.
 
 ## Nested routers
 
@@ -164,9 +166,6 @@ The extractors' own settings follow the same order. `MultipartConfig`,
 request's extensions if a middleware put one there, then from the child router,
 then from its parent.
 
-See [Server](/docs/v3/server#starting-and-stopping) for `start`, `trigger`
-and `wait`.
-
 ## Process-global state
 
 The global store is for code that has no `Router` in hand, such as background
@@ -187,11 +186,9 @@ if let Some(counter) = get_state::<Counter>() {
 }
 ```
 
-`get_or_init_state` stores the value its closure returns the first time
-a `T` is requested and returns the stored `Arc<T>` afterwards;
-`get_state::<T>()` returns `Option<Arc<T>>`. A handler that needs such a value
-calls `get_state` too, or the router gets its own:
-`router.with_state(Counter(0))`.
+`get_or_init_state` calls its closure if the store has no `T` yet, and returns the
+stored `Arc<T>`. `get_state::<T>()` returns `Option<Arc<T>>`. A handler that needs
+such a value calls `get_state` too.
 
-See [`examples/with-state`](https://github.com/rust-dd/tako/tree/v3/examples/with-state)
-for a runnable demonstration.
+[`examples/with-state`](https://github.com/rust-dd/tako/tree/main/examples/with-state)
+is a program that uses `State<T>`.

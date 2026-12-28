@@ -1,6 +1,6 @@
 ---
 title: Extractors
-description: Typed handler arguments that read shape out of a request — JSON, form, query, path, headers, cookies, JWT, and more.
+description: Every extractor of Tako, its feature flag and its error answers, and how to write an extractor of your own.
 category: extractor
 since: 2.0.0
 status: stable
@@ -8,14 +8,8 @@ status: stable
 
 # Extractors
 
-Extractors read shape out of a request and surface it as typed handler
-arguments. Any type implementing
-[`FromRequest`](https://docs.rs/tako-rs/latest/tako/extractors/trait.FromRequest.html)
-(consumes the body) or
-[`FromRequestParts`](https://docs.rs/tako-rs/latest/tako/extractors/trait.FromRequestParts.html)
-(headers / URL only) can be used as a handler parameter. A handler
-may take any number of extractors; Tako runs them in order before
-calling the handler.
+An extractor is a handler argument that is read from the request: a JSON body, the
+query, a header, a cookie, shared state.
 
 ```rust
 use serde::{Deserialize, Serialize};
@@ -72,102 +66,171 @@ fn main() -> Result<(), ServerError> {
 
 ## How binding works
 
-Each extractor is a wrapper type you destructure in the argument
-position — `Json(payload): Json<T>`, `Path(p): Path<T>`, and so on. The
-body extractors (`FromRequest`) consume the request body and must come
-last in the argument list, because the body can only be read once. The
-parts extractors (`FromRequestParts`) only touch headers and the URI,
-so any number of them can run before the body extractor.
+A handler takes up to 12 arguments, which are extracted from left to right. All but
+the last implement
+[`FromRequestParts`](https://docs.rs/tako-rs/latest/tako/extractors/trait.FromRequestParts.html)
+and read the head of the request: method, URI, headers and extensions. The last one
+implements
+[`FromRequest`](https://docs.rs/tako-rs/latest/tako/extractors/trait.FromRequest.html),
+which gets the body too. The body can be read once, so an extractor of the body comes
+last and there is only one.
 
-If extraction fails — a malformed JSON body, a missing required query
-parameter, a bad `Authorization` header — the extractor's error type is
-turned into a `Responder` (usually a `400` or `401`) and the handler is
-never called. Route-level error handlers and
-[`use_problem_json()`](/docs/v3/routing) can reshape those errors before
-they hit the wire.
+When an extractor fails, the handler is not called, and the extractor's error is the
+response: a plain-text message with the status that the tables below give. The
+message says what was wrong with the input, so a client sees, for example, which
+field of its JSON did not parse. The router's
+[error handlers](/docs/v3/routing#fallback-and-error-handlers) can rewrite these
+responses, and `use_problem_json()` turns them into problem documents.
+
+`Option<T>` and `Result<T, E>` are not extractors, apart from the two `Option`s in the
+tables. A handler that wants to go on after a failure takes the `Request` and calls
+`T::from_request(&mut request).await` itself.
 
 <RustExample path="examples/extractors-multi/src/main.rs" />
 
 ## Catalog
 
-Tako ships 22+ bundled extractors. They fall into five groups, each
-with its own reference page.
+The paths are relative to `tako::extractors` unless they start with `tako::`.
 
-### Body — `/docs/v3/extractors/body`
+### Body
 
-| Extractor | Description |
-|---|---|
-| [`Json<T>`](/docs/v3/extractors/body) | JSON body (with optional SIMD acceleration) |
-| [`Form<T>`](/docs/v3/extractors/body) | URL-encoded form body |
-| [`Bytes`](/docs/v3/extractors/body) | Raw request body stream |
-| [`Protobuf<T>`](/docs/v3/extractors/body) | Protocol Buffers body (feature `protobuf`) |
-| [`SimdJson<T>`](/docs/v3/extractors/body) | Force SIMD JSON parsing (feature `simd`) |
-| [`Multipart`](/docs/v3/extractors/body) | Multipart form data (feature `multipart`) |
+These read the body, so they are the last argument.
+[Body extractors](/docs/v3/extractors/body) has the details and the limits.
 
-### Request metadata — `/docs/v3/extractors/request-meta`
+| Extractor | Gives | Errors |
+|---|---|---|
+| [`json::Json<T>`](/docs/v3/extractors/body#jsont) | A JSON body as `T` | 400 |
+| [`form::Form<T>`](/docs/v3/extractors/body#formt) | A URL-encoded form as `T` | 400 |
+| [`String`, `tako::Bytes`](/docs/v3/extractors/body#string-bytes-and-request) | The whole body as text or bytes | 400 |
+| [`tako::types::Request`](/docs/v3/extractors/body#string-bytes-and-request) | The request itself, with its body as a stream | none |
+| [`protobuf::Protobuf<T>`](/docs/v3/extractors/body#protobuft) | A Protocol Buffers message (feature `protobuf`) | 400 |
+| [`simdjson::SimdJson<T>`](/docs/v3/extractors/body#simdjsont) | JSON parsed by `simd-json` (feature `simd-json-impl`) | 400 |
+| [`simdjson::SonicJson<T>`](/docs/v3/extractors/body#simdjsont) | JSON parsed by `sonic-rs` (feature `simd-sonic`) | 400 |
+| [`multipart::TakoMultipart`](/docs/v3/extractors/body#multipart) | The parts of a form, one after the other (feature `multipart`) | 400, 413, 415 |
+| [`multipart::TakoTypedMultipart<T, F>`](/docs/v3/extractors/body#multipart) | A multipart form as `T`, with files as `F` (feature `multipart`) | 400, 413, 415 |
+| [`tako::graphql::GraphQLRequest`](/docs/v3/extractors/body#graphqlrequest) | A GraphQL request (feature `async-graphql`) | 400, 413, 415 |
+| [`tako::graphql::GraphQLBatchRequest`](/docs/v3/extractors/body#graphqlbatchrequest) | The same, or a JSON array of them | 400, 413, 415 |
+| [`tako::grpc::GrpcRequest<T>`](/docs/v3/transports/grpc#unary-rpcs) | The message of a unary call (feature `grpc`) | a gRPC status |
+| [`tako::grpc::GrpcClientStream<T>`](/docs/v3/transports/grpc#client-streaming) | The messages of a call as a stream (feature `grpc`) | a gRPC status |
+| [`tako::grpc::GrpcBidi<Req, Resp>`](/docs/v3/transports/grpc#bidirectional-streaming) | The same, for a call that answers with a stream (feature `grpc`) | a gRPC status |
 
-| Extractor | Description |
-|---|---|
-| [`Query<T>`](/docs/v3/extractors/request-meta) | URL query parameters |
-| [`Path<T>`](/docs/v3/extractors/request-meta) | Typed route path parameters |
-| [`Params<T>`](/docs/v3/extractors/request-meta) | Dynamic path params map |
-| [`HeaderMap`](/docs/v3/extractors/request-meta) | Full request headers |
-| [`Accept`](/docs/v3/extractors/request-meta) | Content negotiation |
-| [`AcceptLanguage`](/docs/v3/extractors/request-meta) | Language negotiation |
-| [`Range`](/docs/v3/extractors/request-meta) | HTTP Range header |
-| [`IpAddr`](/docs/v3/extractors/request-meta) | Client IP address |
+Extractors that collect the whole body also answer `413` when it is too large, `503`
+when the memory budget has no room, and `408` when it arrives too slowly. See
+[Buffering limits](/docs/v3/extractors/body#buffering-limits).
 
-### Auth — `/docs/v3/extractors/auth`
+### Request metadata
 
-| Extractor | Description |
-|---|---|
-| [`Basic`](/docs/v3/extractors/auth) | HTTP Basic credentials (`BasicAuth`) |
-| [`Bearer`](/docs/v3/extractors/auth) | Bearer token (`BearerAuth`) |
-| [`ApiKey`](/docs/v3/extractors/auth) | API key from header or query |
-| [`JwtClaimsUnverified<T>`](/docs/v3/extractors/auth) | JWT claims, signature **not** checked |
-| [`JwtClaimsVerified<T>`](/docs/v3/extractors/auth) | Signature-verified JWT claims |
+[Request metadata extractors](/docs/v3/extractors/request-meta) describes these.
 
-### Cookies — `/docs/v3/extractors/cookies`
+| Extractor | Gives | Errors |
+|---|---|---|
+| [`query::Query<T>`](/docs/v3/extractors/request-meta#queryt) | The query as `T` | 400 |
+| [`query_multi::QueryMulti<T>`](/docs/v3/extractors/request-meta#querymultit) | The query as `T`, with lists for repeated keys | 400 |
+| [`path::Path<T>`](/docs/v3/extractors/request-meta#patht) | The path parameters: one value, a tuple, a struct or a map | 400 |
+| [`params::Params<T>`](/docs/v3/extractors/request-meta#paramst) | The same as `Path<T>` | 400 |
+| [`typed_params::TypedParams<T>`](/docs/v3/routing#typed-slots-via-the-route-macro) | The struct that a route macro generates | 400 |
+| [`path::RawPath`](/docs/v3/extractors/request-meta#the-uri) | The path as it was sent | none |
+| [`uri_parts::OriginalUri`](/docs/v3/extractors/request-meta#the-uri) | The URI before anything rewrote it | none |
+| [`matched_path::MatchedPath`](/docs/v3/extractors/request-meta#the-uri) | The route's template, such as `/users/{id}` | 500 |
+| [`uri_parts::Host`](/docs/v3/extractors/request-meta#host-and-tenant-subdomains) | The host the client asked for | 400 |
+| [`uri_parts::Scheme`](/docs/v3/extractors/request-meta#host-and-tenant-subdomains) | `http` or `https` | none |
+| [`header_map::HeaderMap`](/docs/v3/extractors/request-meta#headermap) | All headers | none |
+| [`typed_header::TypedHeader<H>`](/docs/v3/extractors/request-meta#typedheaderh) | One header, parsed (feature `typed-header`) | 400 |
+| [`accept::Accept`](/docs/v3/extractors/request-meta#accept) | The media types the client takes | none |
+| [`acc_lang::AcceptLanguage`](/docs/v3/extractors/request-meta#acceptlanguage) | The languages the client prefers | 400 |
+| [`Option<range::Range>`](/docs/v3/extractors/request-meta#range) | The `Range` header, `None` without one | 416 |
+| [`ipaddr::IpAddr`](/docs/v3/extractors/request-meta#ipaddr) | The client's IP address | 400 |
+| [`connect_info::ConnectInfo<T>`](/docs/v3/extractors/request-meta#connectinfot) | The connection: peer, transport, TLS | 500 |
 
-| Extractor | Description |
-|---|---|
-| [`CookieJar`](/docs/v3/extractors/cookies) | Cookie reading / writing |
-| [`CookieSigned`](/docs/v3/extractors/cookies) | HMAC-signed cookies (`SignedCookieJar`) |
-| [`CookiePrivate`](/docs/v3/extractors/cookies) | Encrypted cookies (`PrivateCookieJar`) |
+### Auth
 
-### State — `/docs/v3/state`
+| Extractor | Gives | Errors |
+|---|---|---|
+| [`basic::Basic`](/docs/v3/extractors/auth#basic) | HTTP Basic credentials, not checked | 401 |
+| [`bearer::Bearer`](/docs/v3/extractors/auth#bearer) | A bearer token, not checked | 401 |
+| [`jwt::Jwt`](/docs/v3/extractors/auth#jwt) | A JWT and its decoded parts, signature **not** checked | 401 |
+| [`jwt::JwtClaimsUnverified<T>`](/docs/v3/extractors/auth#jwtclaimsunverifiedt) | The claims of a JWT, signature **not** checked | 401 |
+| [`jwt::JwtClaimsVerified<T>`](/docs/v3/extractors/auth#jwtclaimsverifiedt) | The claims that the `JwtAuth` middleware verified | 401 |
 
-| Extractor | Description |
-|---|---|
-| [`State<T>`](/docs/v3/state) | Shared application state, as a `StateRef<T>` that derefs to `T` |
+API keys are checked by a [middleware](/docs/v3/middleware/auth#api-key-auth); there is
+no extractor for them.
 
-## Beyond the catalog
+### Cookies
 
-The crate also bundles `QueryMulti<T>` (repeated keys), `RawPath` /
-`RawQuery`, `MatchedPath`, `OriginalUri`, `Host`, `Scheme`,
-`TypedHeader<H>`, `Extension<T>`, `ConnectInfo<T>`, `ContentLengthLimit<T, N>`,
-and [`Validated<T>`](/docs/v3/extractors/body#validation) (behind the `validator` /
-`garde` features). The
-`zero-copy-extractors` feature enables borrowing variants of the body and
-header extractors for hot-path handlers. See the
-[crate rustdoc](https://docs.rs/tako-rs/latest/tako/extractors/) for the
-complete list.
+| Extractor | Gives | Errors |
+|---|---|---|
+| [`cookie_jar::CookieJar`](/docs/v3/extractors/cookies#cookiejar) | Cookies in plain text | none |
+| [`cookie_signed::CookieSigned`](/docs/v3/extractors/cookies#cookiesigned) | Cookies with an HMAC signature | 500 without a key |
+| [`cookie_private::CookiePrivate`](/docs/v3/extractors/cookies#cookieprivate) | Encrypted cookies | 500 without a key |
+| [`cookie_key_expansion::CookieKeyExpansion`](/docs/v3/extractors/cookies#several-keys-from-one-secret) | Keys derived from one master key | 500 without a configuration |
+
+### State and extensions
+
+| Extractor | Gives | Errors |
+|---|---|---|
+| [`state::State<T>`](/docs/v3/state) | A value of the router | 500, but a server does not start without it |
+| [`extension::Extension<T>`](/docs/v3/extractors/request-meta#extensiont) | A value that a middleware put into the request's extensions; `T: Clone` | 500 |
+
+### Around another extractor
+
+| Extractor | Does | Errors |
+|---|---|---|
+| [`validate::Validated<T>`](/docs/v3/extractors/body#validation) | Checks the value with `validator` or `garde` (feature of that name) | 422, and those of `T` |
+| [`validate::Garded<T>`](/docs/v3/extractors/body#validation) | Checks the value with `garde`, also when `validator` is on | 422, and those of `T` |
+| [`content_length_limit::ContentLengthLimit<T, N>`](/docs/v3/extractors/body#buffering-limits) | Limits the body of one route to `N` bytes | 413, and those of `T` |
+
+### Protocols
+
+| Extractor | Gives | Errors |
+|---|---|---|
+| [`tako::webtransport::WebTransport`](/docs/v3/transports/webtransport#accepting-sessions) | A WebTransport session to accept (feature `webtransport`) | 400 |
+| [`tako::graphql::GraphQLProtocol`](/docs/v3/transports/websocket#graphql-subscriptions) | The GraphQL subprotocol of a WebSocket request (feature `async-graphql`) | 400 |
+| [`Option<tako::grpc::GrpcDeadline>`](/docs/v3/transports/grpc#deadlines-and-cancellation) | The deadline of a gRPC call (feature `grpc`) | none |
+
+## Borrowed variants
+
+Extractors that borrow from the request cannot be handler arguments, because a
+handler's arguments own their data. A handler that takes the `Request` can call them,
+and so can a middleware:
+
+```rust
+use serde::Deserialize;
+use tako::StatusCode;
+use tako::extractors::FromRequest;
+use tako::types::Request;
+use tako::zero_copy_extractors::json::JsonBorrowed;
+
+#[derive(Deserialize)]
+struct Event<'a> {
+  #[serde(borrow)]
+  kind: &'a str,
+}
+
+async fn ingest(mut request: Request) -> Result<String, StatusCode> {
+  let event = JsonBorrowed::<Event>::from_request(&mut request)
+    .await
+    .map_err(|_| StatusCode::BAD_REQUEST)?;
+  Ok(event.0.kind.to_owned())
+}
+```
+
+The `zero-copy-extractors` feature adds `tako::zero_copy_extractors` with
+`BytesBorrowed`, `BodySliceBorrowed`, `JsonBorrowed`, `FormBorrowed`, `QueryBorrowed`,
+`RawQueryBorrowed`, `PathBorrowed`, `HeaderMapBorrowed`, `AuthorizationBorrowed` and
+`AuthorizationOptBorrowed`. Those of the body collect it once, into the request's
+extensions, so several of them can read the same body one after the other.
 
 ## Writing an extractor
 
-The last handler argument must implement `FromRequest`; earlier ones must
-implement `FromRequestParts`. An extractor that only reads headers, the URI, or
-extensions implements `FromRequestParts` and adds an empty `FromRequestViaParts`
-impl, which derives `FromRequest` from it so the extractor fits any position.
-Set `ENTRIES` to the framework entries it reads; this one reads none:
+An extractor that only reads headers, the URI or extensions implements
+`FromRequestParts`, and adds an empty `FromRequestViaParts` impl, which derives
+`FromRequest` from it. It then fits any position. `ENTRIES` lists the
+[router's entries](#entries) that it reads; this one reads none:
 
 ```rust
 use http::request::Parts;
 use tako::StatusCode;
-use tako::extractors::Entries;
-use tako::extractors::FromRequestParts;
-use tako::extractors::FromRequestViaParts;
-use tako::extractors::Ready;
+use tako::extractors::{Entries, FromRequestParts, FromRequestViaParts, Ready};
 
 struct RequestId(String);
 
@@ -189,28 +252,30 @@ impl<'a> FromRequestParts<'a> for RequestId {
 impl FromRequestViaParts for RequestId {}
 ```
 
-A type that also implements `FromRequest` by hand skips `FromRequestViaParts`.
-Both traits return a `Send` future, on [local routers](/docs/v3/local-router)
-too; the extracted value itself may be `!Send` there.
+`Parts` comes from the `http` crate, version 1. A type that implements `FromRequest`
+by hand does without `FromRequestViaParts`. Both traits return a `Send` future, on
+[local routers](/docs/v3/local-router) too; the extracted value itself may be `!Send`
+there.
 
-The `Error` of every built-in extractor implements `std::error::Error`, so an
-extractor that wraps one can log it, or return it with `?` as an
-`anyhow::Error`. If the request body was too large, too slow, or over the
-memory budget, a `BodyReadError` is in its `source()` chain.
+### Errors
 
-`READY` says when the future completes on its first poll: `Ready::Always`, as
-for this one, which never awaits; `Ready::IfBuffered`, once the whole request
-body has arrived, as for the body extractors; or `Ready::Never`, the default.
-When every extractor of a handler is ready for the request at hand, the handler
-extracts its arguments at once and its future is not boxed. An extractor that
-claims to be ready and then returns `Pending` gets a 500.
+`Error` can be any `Responder`. The errors of the built-in extractors also implement
+`std::error::Error`, so an extractor that wraps one can log it, or return it with `?` as
+an `anyhow::Error`. When a body was too large, too slow, or over the memory budget, the
+error of `String` and `Bytes` is a `BodyReadError`, and the errors of `Json`, `SimdJson`,
+`SonicJson`, `Form` and `Protobuf` have it as their `source()`.
+
+### State
 
 An extractor that reads router state lists the types in `STATE`, and then a server
 [does not start](/docs/v3/state#state-that-is-missing) while one of its routes has
 none:
 
 ```rust
+use http::request::Parts;
+use tako::StatusCode;
 use tako::extractors::state::State;
+use tako::extractors::{FromRequestParts, FromRequestViaParts};
 use tako::router_state::StateType;
 
 struct User(String);
@@ -226,22 +291,36 @@ impl<'a> FromRequestParts<'a> for User {
     sessions.user(&parts.headers).map(User).ok_or(StatusCode::UNAUTHORIZED)
   }
 }
+
+impl FromRequestViaParts for User {}
 ```
+
+### Ready
+
+`READY` says when the future completes on its first poll: `Ready::Always`, as for an
+extractor that never waits; `Ready::IfBuffered`, once the whole request body has
+arrived, as for most body extractors; or `Ready::Never`, the default. When every
+extractor of a handler is ready for the request at hand, the handler extracts its
+arguments at once and its future is not boxed. An extractor that claims to be ready
+and then returns `Pending` gets a 500.
+
+### Entries
 
 The router can attach these entries to a request's extensions:
 
 | Entry | Attaches | Read by |
 | --- | --- | --- |
-| `Entries::CONN` | `ConnInfo` and the peer `SocketAddr` | `ConnectInfo<T>`, `IpAddr` |
+| `Entries::CONN` | `ConnInfo` and the peer `SocketAddr` | `ConnectInfo<T>`, `IpAddr`, `Host`, `Scheme` |
 | `Entries::MATCHED_PATH` | `MatchedPath` | `MatchedPath` |
 | `Entries::PARAMS` | the matched path parameters | `Path<T>`, `Params<T>`, `TypedParams<T>` |
-| `Entries::STATE` | router and route state | `State<T>`, `IpAddr` |
-| `Entries::BODY_LIMIT` | the body size limit | `Json<T>`, `Form<T>`, `Bytes`, `String`, `Protobuf<T>`, `SimdJson<T>` |
+| `Entries::STATE` | router and route state | `State<T>`, `IpAddr`, `Host`, `Scheme` |
+| `Entries::BODY_LIMIT` | the body limit, memory budget and body pace | `Json<T>`, `Form<T>`, `Bytes`, `String`, `Protobuf<T>`, `SimdJson<T>`, `SonicJson<T>`, `GrpcRequest<T>` |
 | `Entries::SIMD_JSON` | the route's SIMD JSON mode | `Json<T>` |
 
 A route without middleware, or one whose middleware are all
 [hooks](/docs/v3/middleware#hooks) that list their own entries, gets only the
 entries its handler's extractors and its hooks list, which saves work on every
 request; all other requests get every entry. Combine entries with
-`Entries::CONN.union(Entries::STATE)`. `ENTRIES` defaults to `Entries::ALL`, which is always correct. An extractor that
-reads an entry it does not list finds it missing on those routes.
+`Entries::CONN.union(Entries::STATE)`. `ENTRIES` defaults to `Entries::ALL`, which is
+always correct. An extractor that reads an entry it does not list finds it missing on
+those routes.
