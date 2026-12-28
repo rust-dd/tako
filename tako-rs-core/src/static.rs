@@ -3,6 +3,7 @@
 
 mod cache;
 mod dir;
+mod entry;
 mod file;
 mod serve;
 
