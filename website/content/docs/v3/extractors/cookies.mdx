@@ -90,9 +90,9 @@ use tako::types::Request;
 
 fn app(key: Key) -> Router {
   let mut router = Router::new();
-  router.middleware(move |mut request: Request, next: Next| {
+  router.middleware(async move |mut request: Request, next: Next| {
     request.extensions_mut().insert(key.clone());
-    async move { next.run(request).await }
+    next.run(request).await
   });
   router.get("/", greet);
   router

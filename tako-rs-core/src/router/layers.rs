@@ -4,8 +4,8 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
-use super::IntoBoxFuture;
 use super::Mode;
+use super::ModeCall;
 use super::Router;
 use crate::budget::Budget;
 use crate::budget::MemoryBudget;
@@ -72,11 +72,10 @@ impl<M: Mode> Router<M> {
   }
 
   /// Adds middleware with a mutable receiver for chaining builder methods.
-  pub fn layer<F, Fut, R>(&mut self, f: F) -> &mut Self
+  pub fn layer<F, R>(&mut self, f: F) -> &mut Self
   where
-    F: Fn(Request, Next<M>) -> Fut + Clone + Send + Sync + 'static,
-    Fut: std::future::Future<Output = R> + IntoBoxFuture<M>,
-    R: Responder + 'static,
+    F: AsyncFn(Request, Next<M>) -> R + ModeCall<M, (Request, Next<M>)> + Send + Sync + 'static,
+    R: Responder,
   {
     self.middleware(f);
     self
@@ -88,13 +87,12 @@ impl<M: Mode> Router<M> {
   /// # Examples
   ///
   /// ```rust
-  /// use tako::{router::Router, middleware::Next, types::Request};
-  /// use tako::responder::Responder;
+  /// use tako::{StatusCode, responder::Responder, router::Router};
   ///
   /// let mut router = Router::new();
   ///
   /// // Logging middleware
-  /// router.middleware(|req, next| async move {
+  /// router.middleware(async |req, next| {
   ///     println!("Request: {} {}", req.method(), req.uri());
   ///     let response = next.run(req).await;
   ///     println!("Response: {}", response.status());
@@ -102,19 +100,18 @@ impl<M: Mode> Router<M> {
   /// });
   ///
   /// // Authentication middleware
-  /// router.middleware(|req, next| async move {
+  /// router.middleware(async |req, next| {
   ///     if req.headers().contains_key("authorization") {
   ///         next.run(req).await
   ///     } else {
-  ///         "Unauthorized".into_response()
+  ///         (StatusCode::UNAUTHORIZED, "Unauthorized").into_response()
   ///     }
   /// });
   /// ```
-  pub fn middleware<F, Fut, R>(&self, f: F) -> &Self
+  pub fn middleware<F, R>(&self, f: F) -> &Self
   where
-    F: Fn(Request, Next<M>) -> Fut + Clone + Send + Sync + 'static,
-    Fut: std::future::Future<Output = R> + IntoBoxFuture<M>,
-    R: Responder + 'static,
+    F: AsyncFn(Request, Next<M>) -> R + ModeCall<M, (Request, Next<M>)> + Send + Sync + 'static,
+    R: Responder,
   {
     self.push_middleware(Step::closure(f))
   }
@@ -156,12 +153,10 @@ impl<M: Mode> Router<M> {
   /// router.route(Method::GET, "/", || async { "Hello" });
   /// router.fallback(not_found);
   /// ```
-  pub fn fallback<F, Fut, R>(&mut self, handler: F) -> &mut Self
+  pub fn fallback<F, R>(&mut self, handler: F) -> &mut Self
   where
-    F: Fn(Request) -> Fut + Clone + Send + Sync + 'static,
-    Fut: std::future::Future<Output = R> + 'static,
-    R: Responder + 'static,
-    F: RouteHandler<(Request,), M>,
+    F: AsyncFn(Request) -> R + RouteHandler<(Request,), M>,
+    R: Responder,
   {
     self.fallback = Some(BoxHandler::from_handler::<F, (Request,)>(handler));
     self
@@ -225,12 +220,10 @@ impl<M: Mode> Router<M> {
   /// router.timeout(Duration::from_secs(30));
   /// router.timeout_fallback(timeout_handler);
   /// ```
-  pub fn timeout_fallback<F, Fut, R>(&mut self, handler: F) -> &mut Self
+  pub fn timeout_fallback<F, R>(&mut self, handler: F) -> &mut Self
   where
-    F: Fn(Request) -> Fut + Clone + Send + Sync + 'static,
-    Fut: std::future::Future<Output = R> + 'static,
-    R: Responder + 'static,
-    F: RouteHandler<(Request,), M>,
+    F: AsyncFn(Request) -> R + RouteHandler<(Request,), M>,
+    R: Responder,
   {
     self.timeout_fallback = Some(BoxHandler::from_handler::<F, (Request,)>(handler));
     self

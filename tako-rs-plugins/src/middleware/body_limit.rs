@@ -22,9 +22,6 @@
 //! });
 //! ```
 
-use std::future::Future;
-use std::pin::Pin;
-
 use http::StatusCode;
 use http::header::CONTENT_LENGTH;
 use http_body_util::Limited;
@@ -32,11 +29,8 @@ use tako_rs_core::body::TakoBody;
 use tako_rs_core::extractors::Entries;
 use tako_rs_core::middleware::After;
 use tako_rs_core::middleware::Hook;
-use tako_rs_core::middleware::IntoMiddleware;
-use tako_rs_core::middleware::Next;
 use tako_rs_core::middleware::Step;
 use tako_rs_core::middleware::Storable;
-use tako_rs_core::middleware::from_hook;
 use tako_rs_core::responder::Responder;
 use tako_rs_core::router::Mode;
 use tako_rs_core::types::Request;
@@ -143,20 +137,5 @@ where
       Limit::Static(_) => Step::hook(Layer::<F, false>(self.limit)),
       Limit::Dynamic(_) => Step::hook(Layer::<F, true>(self.limit)),
     }
-  }
-}
-
-impl<F> IntoMiddleware for BodyLimit<F>
-where
-  F: Fn(&Request) -> usize + Send + Sync + 'static,
-{
-  fn into_middleware(
-    self,
-  ) -> impl Fn(Request, Next) -> Pin<Box<dyn Future<Output = Response> + Send + 'static>>
-  + Clone
-  + Send
-  + Sync
-  + 'static {
-    from_hook(Layer::<F, true>(self.limit))
   }
 }

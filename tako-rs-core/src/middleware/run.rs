@@ -53,7 +53,7 @@ impl<M: Mode> Started<M> {
   }
 
   /// As one future of the mode's kind; a hook in a row after the first is boxed.
-  fn erased(self) -> HandlerFuture<M::Kind> {
+  pub(crate) fn erased(self) -> HandlerFuture<M::Kind> {
     match self {
       Self::Handler { future } => future,
       // SAFETY: a mode's boxed futures, and so its runs, are `Send` exactly when its kind is.

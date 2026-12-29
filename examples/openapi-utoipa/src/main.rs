@@ -265,9 +265,8 @@ fn main() -> Result<()> {
 
   // Hidden routes are left out of `tako::openapi::utoipa::differences`.
   router
-    .route(Method::GET, "/openapi.json", move |_: Request| {
-      let spec = spec.clone();
-      async move { OpenApiJson(spec) }
+    .route(Method::GET, "/openapi.json", async move |_: Request| {
+      OpenApiJson(spec.clone())
     })
     .hidden();
 

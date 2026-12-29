@@ -69,7 +69,7 @@ async fn plain_handler_keeps_http2_peer_and_tls_metadata_across_yield() {
 async fn full_pipeline_keeps_metadata_for_head_and_fallback() {
   let mut router = Router::new();
   router.get("/", || async { "hello" });
-  router.middleware(|req, next| async move {
+  router.middleware(async |req, next| {
     let info = req.extensions().get::<ConnInfo>().unwrap();
     assert_eq!(info.transport, Transport::Http2);
     assert_eq!(info.peer.as_socket(), Some(&peer()));
@@ -110,7 +110,7 @@ async fn full_pipeline_keeps_metadata_for_head_and_fallback() {
 #[test]
 fn pending_streams_do_not_retain_endpoint_router_references() {
   let mut router = Router::new();
-  router.middleware(|req, next| async move { next.run(req).await });
+  router.middleware(async |req, next| next.run(req).await);
   router.get("/", || async { "ok" });
   let router = Arc::new(router);
   let connection = connection_router(&router);
@@ -289,7 +289,7 @@ async fn error_formatter_never_observes_a_previous_requests_route_entries() {
   let mut previous = Router::new();
   previous.get("/users/{id}", || async { "ok" });
   previous.body_limit(64);
-  previous.middleware(|req, next| async move { next.run(req).await });
+  previous.middleware(async |req, next| next.run(req).await);
   let mut router = Router::new();
   router.get("/error", || async { StatusCode::BAD_REQUEST });
   router.error_handler_with_parts(|parts, response| {
@@ -318,7 +318,7 @@ fn full_request_body_limits_survive_moving_to_another_worker() {
 
   let mut router = Router::new();
   router.post("/", |_: Bytes| async { StatusCode::OK });
-  router.middleware(|req, next| async move { next.run(req).await });
+  router.middleware(async |req, next| next.run(req).await);
   let router = Arc::new(router);
   for (stale_limit, size, expected) in [
     (None, 2 * 1024 * 1024 + 1, StatusCode::PAYLOAD_TOO_LARGE),

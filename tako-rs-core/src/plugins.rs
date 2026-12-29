@@ -65,7 +65,7 @@ use crate::router::Shared;
 ///
 ///     fn setup(&self, router: &Router) -> Result<()> {
 ///         // Add middleware to the router
-///         router.middleware(|req, next| async move {
+///         router.middleware(async |req, next| {
 ///             // Cache logic here
 ///             next.run(req).await
 ///         });

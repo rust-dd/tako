@@ -5,14 +5,14 @@ async fn middleware_chain_order() {
   let mut router = Router::new();
   router.route(Method::GET, "/", |_req: Request| async { "handler" });
 
-  router.middleware(|req: Request, next: tako::middleware::Next| async move {
+  router.middleware(async |req: Request, next: tako::middleware::Next| {
     let mut resp = next.run(req).await;
     resp
       .headers_mut()
       .insert("x-order", "first".parse().unwrap());
     resp
   });
-  router.middleware(|req: Request, next: tako::middleware::Next| async move {
+  router.middleware(async |req: Request, next: tako::middleware::Next| {
     let mut resp = next.run(req).await;
     resp
       .headers_mut()
@@ -36,7 +36,7 @@ async fn timeout_returns_503_when_exceeded() {
     tokio::time::sleep(Duration::from_millis(50)).await;
     "done"
   });
-  router.middleware(Timeout::new(Duration::from_millis(5)).into_middleware());
+  router.wrap(Timeout::new(Duration::from_millis(5)));
 
   let resp = router.dispatch(make_req(Method::GET, "/slow")).await;
   assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
@@ -51,7 +51,7 @@ async fn timeout_passes_when_within_deadline() {
 
   let mut router = Router::new();
   router.route(Method::GET, "/fast", |_req: Request| async { "done" });
-  router.middleware(Timeout::new(Duration::from_secs(1)).into_middleware());
+  router.wrap(Timeout::new(Duration::from_secs(1)));
 
   let resp = router.dispatch(make_req(Method::GET, "/fast")).await;
   assert_eq!(resp.status(), StatusCode::OK);
@@ -65,7 +65,7 @@ async fn traceparent_generates_when_missing() {
 
   let mut router = Router::new();
   router.route(Method::GET, "/", |_req: Request| async { "ok" });
-  router.middleware(Traceparent::new().into_middleware());
+  router.wrap(Traceparent::new());
 
   let resp = router.dispatch(make_req(Method::GET, "/")).await;
   let header = resp.headers().get(TRACEPARENT).unwrap().to_str().unwrap();
@@ -88,7 +88,7 @@ async fn traceparent_propagates_inbound() {
     let ctx = req.extensions().get::<TraceContext>().cloned();
     ctx.map(|c| c.trace_id.to_string()).unwrap_or_default()
   });
-  router.middleware(Traceparent::new().into_middleware());
+  router.wrap(Traceparent::new());
 
   let mut req = make_req(Method::GET, "/");
   req.headers_mut().insert(
@@ -111,7 +111,7 @@ async fn problem_json_rewrites_text_404() {
   router.route(Method::GET, "/x", |_req: Request| async {
     (StatusCode::NOT_FOUND, "missing")
   });
-  router.middleware(ProblemJson::new().into_middleware());
+  router.wrap(ProblemJson::new());
 
   let resp = router.dispatch(make_req(Method::GET, "/x")).await;
   assert_eq!(resp.status(), StatusCode::NOT_FOUND);
@@ -139,7 +139,7 @@ async fn etag_if_modified_since_rfc850() {
     );
     resp
   });
-  router.middleware(ETag::new().into_middleware());
+  router.wrap(ETag::new());
 
   let mut req = make_req(Method::GET, "/");
   req.headers_mut().insert(
@@ -166,9 +166,9 @@ async fn tenant_extracted_from_header() {
       .get::<Tenant>()
       .map_or_else(|| "no-tenant".into(), |t| t.0.clone())
   });
-  router.middleware(
-    TenantMiddleware::from_header(http::HeaderName::from_static("x-tenant-id")).into_middleware(),
-  );
+  router.wrap(TenantMiddleware::from_header(
+    http::HeaderName::from_static("x-tenant-id"),
+  ));
 
   let mut req = make_req(Method::GET, "/");
   req

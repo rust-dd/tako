@@ -62,7 +62,7 @@ fn h3_preserves_metadata_for_extractors_middleware_and_fallback() {
   });
   router
     .get("/middleware", || async { "ok" })
-    .middleware(|req, next| async move {
+    .middleware(async |req, next| {
       assert_request(&req);
       next.run(req).await
     });

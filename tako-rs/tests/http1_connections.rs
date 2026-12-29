@@ -77,7 +77,7 @@ fn router() -> Router {
   );
   router
     .get("/", describe)
-    .middleware(|mut req: Request, next| async move {
+    .middleware(async |mut req: Request, next| {
       if req.headers().contains_key("x-mark") {
         req.extensions_mut().insert(Marker);
       }

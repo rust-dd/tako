@@ -78,7 +78,7 @@ async fn explicit_head_takes_precedence_and_its_final_body_is_removed() {
       .body(TakoBody::from("head"))
       .unwrap()
   });
-  router.middleware(|req, next| async move {
+  router.middleware(async |req, next| {
     let mut response = next.run(req).await;
     *response.body_mut() = TakoBody::from("middleware body");
     response

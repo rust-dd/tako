@@ -251,9 +251,8 @@ fn main() -> Result<()> {
   let spec = generate_openapi_from_routes(&router, info);
 
   // Serve OpenAPI JSON at /openapi.json
-  router.route(Method::GET, "/openapi.json", move |_: Request| {
-    let spec = spec.clone();
-    async move { VesperaOpenApiJson(spec) }
+  router.route(Method::GET, "/openapi.json", async move |_: Request| {
+    VesperaOpenApiJson(spec.clone())
   });
 
   // Serve Swagger UI at /docs

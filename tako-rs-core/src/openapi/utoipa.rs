@@ -28,7 +28,7 @@ use crate::types::Response;
 pub fn __route<P, H, T>(router: &mut Router, api: &mut openapi::OpenApi, handler: H)
 where
   P: utoipa::Path + utoipa::__dev::SchemaReferences + for<'t> utoipa::__dev::Tags<'t>,
-  H: RouteHandler<T, Shared>,
+  H: RouteHandler<T, Shared> + Clone,
 {
   let path = P::path();
   let methods = P::methods();

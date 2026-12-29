@@ -1,7 +1,6 @@
 //! Structured access log emitted once a response has ended, independent of the metrics pipeline.
 //! `request_id` is set only when [`RequestId`](super::request_id::RequestId) runs first.
 
-use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
 use std::time::Instant;

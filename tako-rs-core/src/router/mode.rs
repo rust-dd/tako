@@ -9,6 +9,8 @@ use std::task::Poll;
 
 use super::Router;
 use crate::handler::BoxHandler;
+use crate::handler::SendCall;
+use crate::handler::Sendable;
 use crate::middleware::Next;
 use crate::responder::Responder;
 use crate::types::BoxMiddleware;
@@ -42,6 +44,16 @@ pub trait Mode: sealed::Sealed + Sized + Send + Sync + 'static {
   fn box_send<F>(future: F) -> Self::BoxFuture
   where
     F: Future<Output = Response> + Send + 'static;
+
+  /// Boxes the future of a closure.
+  ///
+  /// # Safety
+  ///
+  /// The closure must have [`ModeCall`] for this mode.
+  #[doc(hidden)]
+  unsafe fn box_called<F>(future: F) -> Self::BoxFuture
+  where
+    F: Future<Output = Response> + 'static;
 
   /// Runs a nested router's middleware ahead of the rest of the chain.
   #[doc(hidden)]
@@ -82,30 +94,19 @@ pub trait MaybeSend {}
 #[cfg(local_router)]
 impl<T> MaybeSend for T {}
 
-/// A future a router of mode `M` can box: a `Send` one when shared, any one when local.
-pub trait IntoBoxFuture<M: Mode>: Future + Sized {
-  #[doc(hidden)]
-  fn into_box(self) -> M::BoxFuture;
-}
+/// Holds for a closure whose future a router of mode `M` can run: a `Send` one when shared, any
+/// one when local.
+#[doc(hidden)]
+#[diagnostic::on_unimplemented(
+  message = "the future of `{Self}` is not `Send`",
+  note = "only a local router takes a future that is not `Send`"
+)]
+pub trait ModeCall<M: Mode, Args> {}
 
-impl<F> IntoBoxFuture<Shared> for F
-where
-  F: Future<Output: Responder> + Send + 'static,
-{
-  fn into_box(self) -> Pin<Box<dyn Future<Output = Response> + Send>> {
-    Box::pin(Responding { future: self })
-  }
-}
+impl<F: SendCall<Args>, Args> ModeCall<Shared, Args> for F {}
 
 #[cfg(local_router)]
-impl<F> IntoBoxFuture<Local> for F
-where
-  F: Future<Output: Responder> + 'static,
-{
-  fn into_box(self) -> Pin<Box<dyn Future<Output = Response>>> {
-    Box::pin(Responding { future: self })
-  }
-}
+impl<F, Args> ModeCall<Local, Args> for F {}
 
 pin_project_lite::pin_project! {
   /// A future whose output is turned into a response.
@@ -144,14 +145,19 @@ macro_rules! impl_mode {
         Box::pin(future)
       }
 
+      unsafe fn box_called<F>(future: F) -> Self::BoxFuture
+      where
+        F: Future<Output = Response> + 'static,
+      {
+        // SAFETY: by the caller the future is `Send`, or the router is local.
+        Box::pin(unsafe { Sendable::new(future) })
+      }
+
       fn nest(scope: Arc<Router<Self>>) -> BoxMiddleware<Self> {
         Arc::new(move |req, next: Next<Self>| -> $boxed {
           let scope = Arc::clone(&scope);
           Box::pin(async move {
-            let endpoint = BoxHandler::<Self>::from_handler::<_, (Request,)>(move |req| {
-              let next = next.clone();
-              async move { next.run(req).await }
-            });
+            let endpoint = BoxHandler::answering(move |req| next.clone().start(req).erased());
             scope.start_behind_middleware(req, endpoint).await
           })
         })

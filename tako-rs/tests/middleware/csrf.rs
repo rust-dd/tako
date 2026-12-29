@@ -6,7 +6,7 @@ async fn csrf_safe_method_sets_cookie() {
 
   let mut router = Router::new();
   router.route(Method::GET, "/", |_req: Request| async { "ok" });
-  router.middleware(Csrf::new().into_middleware());
+  router.wrap(Csrf::new());
 
   let resp = router.dispatch(make_req(Method::GET, "/")).await;
   assert_eq!(resp.status(), StatusCode::OK);
@@ -27,7 +27,7 @@ async fn csrf_post_without_token_rejected() {
 
   let mut router = Router::new();
   router.route(Method::POST, "/submit", |_req: Request| async { "ok" });
-  router.middleware(Csrf::new().bind_to_session(false).into_middleware());
+  router.wrap(Csrf::new().bind_to_session(false));
 
   let resp = router.dispatch(make_req(Method::POST, "/submit")).await;
   assert_eq!(resp.status(), StatusCode::FORBIDDEN);
@@ -40,7 +40,7 @@ async fn csrf_post_with_matching_token() {
 
   let mut router = Router::new();
   router.route(Method::POST, "/submit", |_req: Request| async { "ok" });
-  router.middleware(Csrf::new().bind_to_session(false).into_middleware());
+  router.wrap(Csrf::new().bind_to_session(false));
 
   let token = "test-csrf-token-12345";
   let mut req = make_req(Method::POST, "/submit");
@@ -61,7 +61,7 @@ async fn csrf_post_mismatched_tokens() {
 
   let mut router = Router::new();
   router.route(Method::POST, "/submit", |_req: Request| async { "ok" });
-  router.middleware(Csrf::new().bind_to_session(false).into_middleware());
+  router.wrap(Csrf::new().bind_to_session(false));
 
   let mut req = make_req(Method::POST, "/submit");
   req
@@ -81,7 +81,7 @@ async fn csrf_bind_to_session_without_session_rejects_post() {
 
   let mut router = Router::new();
   router.route(Method::POST, "/submit", |_req: Request| async { "ok" });
-  router.middleware(Csrf::new().into_middleware());
+  router.wrap(Csrf::new());
 
   let token = "test-csrf-token-12345";
   let mut req = make_req(Method::POST, "/submit");
@@ -106,7 +106,7 @@ async fn csrf_exempt_path() {
 
   let mut router = Router::new();
   router.route(Method::POST, "/api/webhook", |_req: Request| async { "ok" });
-  router.middleware(Csrf::new().exempt("/api/webhook").into_middleware());
+  router.wrap(Csrf::new().exempt("/api/webhook"));
 
   let resp = router
     .dispatch(make_req(Method::POST, "/api/webhook"))

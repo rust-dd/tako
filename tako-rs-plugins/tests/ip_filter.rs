@@ -5,14 +5,13 @@ use std::net::SocketAddr;
 use http::StatusCode;
 use tako_rs_core::body::TakoBody;
 use tako_rs_core::conn_info::ConnInfo;
-use tako_rs_core::middleware::IntoMiddleware;
 use tako_rs_core::router::Router;
 use tako_rs_core::types::Request;
 use tako_rs_plugins::middleware::ip_filter::IpFilter;
 
 fn router(filter: IpFilter) -> Router {
   let mut router = Router::new();
-  router.middleware(filter.into_middleware());
+  router.wrap(filter);
   router.get("/", || async { StatusCode::NO_CONTENT });
   router
 }

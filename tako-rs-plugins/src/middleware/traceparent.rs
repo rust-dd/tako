@@ -6,7 +6,6 @@
 //! ```
 
 use std::fmt;
-use std::future::Future;
 
 use http::HeaderMap;
 use http::HeaderName;

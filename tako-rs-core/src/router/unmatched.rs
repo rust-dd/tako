@@ -15,6 +15,7 @@ use super::Mode;
 use super::Router;
 use super::dispatch::empty_status_response;
 use crate::handler::BoxHandler;
+use crate::handler::HandlerFuture;
 use crate::middleware::Started;
 use crate::types::Request;
 use crate::types::Response;
@@ -69,8 +70,8 @@ impl<M: Mode> Router<M> {
         future: handler.call(req),
       },
       None if has_middleware => {
-        let endpoint = move |_: Request| std::future::ready(miss.response());
-        self.start_behind_middleware(req, BoxHandler::from_send::<_, (Request,)>(endpoint))
+        let endpoint = move |_| HandlerFuture::sendable(std::future::ready(miss.response()));
+        self.start_behind_middleware(req, BoxHandler::answering(endpoint))
       }
       None => Started::ready(miss.response()),
     }

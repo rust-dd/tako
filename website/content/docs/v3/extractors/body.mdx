@@ -419,12 +419,8 @@ Given an async-graphql schema and router, execute a request with:
 ```rust
 use tako::graphql::{GraphQLRequest, GraphQLResponse};
 
-router.post("/graphql", {
-  let schema = schema.clone();
-  move |GraphQLRequest(request): GraphQLRequest| {
-    let schema = schema.clone();
-    async move { GraphQLResponse(schema.execute(request).await) }
-  }
+router.post("/graphql", async move |GraphQLRequest(request): GraphQLRequest| {
+  GraphQLResponse(schema.execute(request).await)
 });
 ```
 

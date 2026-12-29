@@ -6,7 +6,7 @@ async fn api_key_valid() {
 
   let mut router = Router::new();
   router.route(Method::GET, "/api", |_req: Request| async { "ok" });
-  router.middleware(ApiKeyAuth::new("secret-key").into_middleware());
+  router.wrap(ApiKeyAuth::new("secret-key"));
 
   let mut req = make_req(Method::GET, "/api");
   req
@@ -24,7 +24,7 @@ async fn api_key_missing() {
 
   let mut router = Router::new();
   router.route(Method::GET, "/api", |_req: Request| async { "ok" });
-  router.middleware(ApiKeyAuth::new("secret-key").into_middleware());
+  router.wrap(ApiKeyAuth::new("secret-key"));
 
   let resp = router.dispatch(make_req(Method::GET, "/api")).await;
   assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
@@ -38,7 +38,7 @@ async fn api_key_invalid() {
 
   let mut router = Router::new();
   router.route(Method::GET, "/api", |_req: Request| async { "ok" });
-  router.middleware(ApiKeyAuth::new("secret-key").into_middleware());
+  router.wrap(ApiKeyAuth::new("secret-key"));
 
   let mut req = make_req(Method::GET, "/api");
   req
@@ -57,11 +57,7 @@ async fn api_key_from_query() {
 
   let mut router = Router::new();
   router.route(Method::GET, "/api", |_req: Request| async { "ok" });
-  router.middleware(
-    ApiKeyAuth::new("qkey")
-      .location(ApiKeyLocation::Query("api_key"))
-      .into_middleware(),
-  );
+  router.wrap(ApiKeyAuth::new("qkey").location(ApiKeyLocation::Query("api_key")));
 
   let resp = router
     .dispatch(make_req(Method::GET, "/api?api_key=qkey"))
@@ -75,7 +71,7 @@ async fn api_key_with_verify() {
 
   let mut router = Router::new();
   router.route(Method::GET, "/api", |_req: Request| async { "ok" });
-  router.middleware(ApiKeyAuth::with_verify(|key| key.starts_with("valid_")).into_middleware());
+  router.wrap(ApiKeyAuth::with_verify(|key| key.starts_with("valid_")));
 
   let mut req = make_req(Method::GET, "/api");
   req
@@ -98,7 +94,7 @@ async fn basic_auth_missing() {
 
   let mut router = Router::new();
   router.route(Method::GET, "/secure", |_req: Request| async { "ok" });
-  router.middleware(BasicAuth::single("admin", "password").into_middleware());
+  router.wrap(BasicAuth::single("admin", "password"));
 
   let resp = router.dispatch(make_req(Method::GET, "/secure")).await;
   assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
@@ -120,7 +116,7 @@ async fn basic_auth_wrong_password() {
 
   let mut router = Router::new();
   router.route(Method::GET, "/secure", |_req: Request| async { "ok" });
-  router.middleware(BasicAuth::single("admin", "password").into_middleware());
+  router.wrap(BasicAuth::single("admin", "password"));
 
   let encoded = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, "admin:wrong");
   let mut req = make_req(Method::GET, "/secure");
@@ -138,11 +134,7 @@ async fn basic_auth_custom_realm() {
 
   let mut router = Router::new();
   router.route(Method::GET, "/admin", |_req: Request| async { "ok" });
-  router.middleware(
-    BasicAuth::single("admin", "pass")
-      .realm("Admin Area")
-      .into_middleware(),
-  );
+  router.wrap(BasicAuth::single("admin", "pass").realm("Admin Area"));
 
   let resp = router.dispatch(make_req(Method::GET, "/admin")).await;
   assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
@@ -162,7 +154,7 @@ async fn bearer_auth_missing() {
 
   let mut router = Router::new();
   router.route(Method::GET, "/api", |_req: Request| async { "ok" });
-  router.middleware(BearerAuth::static_token("my-token").into_middleware());
+  router.wrap(BearerAuth::static_token("my-token"));
 
   let resp = router.dispatch(make_req(Method::GET, "/api")).await;
   assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
@@ -175,7 +167,7 @@ async fn bearer_auth_wrong_token() {
 
   let mut router = Router::new();
   router.route(Method::GET, "/api", |_req: Request| async { "ok" });
-  router.middleware(BearerAuth::static_token("my-token").into_middleware());
+  router.wrap(BearerAuth::static_token("my-token"));
 
   let mut req = make_req(Method::GET, "/api");
   req
@@ -192,7 +184,7 @@ async fn bearer_auth_wrong_scheme() {
 
   let mut router = Router::new();
   router.route(Method::GET, "/api", |_req: Request| async { "ok" });
-  router.middleware(BearerAuth::static_token("my-token").into_middleware());
+  router.wrap(BearerAuth::static_token("my-token"));
 
   let mut req = make_req(Method::GET, "/api");
   req
@@ -209,7 +201,7 @@ async fn bearer_auth_scheme_is_case_insensitive() {
 
   let mut router = Router::new();
   router.route(Method::GET, "/api", |_req: Request| async { "ok" });
-  router.middleware(BearerAuth::static_token("my-token").into_middleware());
+  router.wrap(BearerAuth::static_token("my-token"));
 
   for variant in &[
     "Bearer my-token",
@@ -236,7 +228,7 @@ async fn basic_auth_scheme_is_case_insensitive() {
 
   let mut router = Router::new();
   router.route(Method::GET, "/api", |_req: Request| async { "ok" });
-  router.middleware(BasicAuth::single("user", "pass").into_middleware());
+  router.wrap(BasicAuth::single("user", "pass"));
 
   for variant in &[
     "Basic dXNlcjpwYXNz",

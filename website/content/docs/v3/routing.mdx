@@ -146,11 +146,11 @@ the constants of its struct:
 
 ## When a handler does not compile
 
-A handler is an `async fn`, or a closure that returns a future, with at most 12
-arguments. The arguments are [extractors](/docs/v3/extractors), and the result
-implements `Responder`. When one of these does not hold, `router.get(..)` can only say that the function is not a
-handler. Put `#[tako::handler]` on it, and the compiler points at the part that is
-wrong:
+A handler is an `async fn`, an `async` closure, or a closure that returns a future, with
+at most 12 arguments. The arguments are [extractors](/docs/v3/extractors), and the result
+implements `Responder`. When one of these does not hold, `router.get(..)` can only say
+that the function is not a handler. Put `#[tako::handler]` on it, and the compiler points
+at the part that is wrong:
 
 ```text
 error[E0277]: `Json<User>` does not extract from the head of a request
@@ -164,7 +164,12 @@ error[E0277]: `Json<User>` does not extract from the head of a request
   = note: a value of the path, such as an id, comes from `Path`
 ```
 
-For a future that is not `Send`, it names the value that is held across an `.await`.
+A closure that uses a variable from outside is an `async move` closure, such as
+`async move |Path(id): Path<u64>| { .. }`. The router lends it to each request, so it can
+use the variable but not give it away. If it does, the compiler says that it "only
+implements `AsyncFnOnce`": pass on a `clone()`.
+
+For a future that is not `Send`, `#[tako::handler]` names the value that is held across an `.await`.
 On a [local router](/docs/v3/local-router), where that is allowed, write
 `#[tako::handler(local)]`.
 
@@ -245,7 +250,7 @@ use tako::extractors::json::Json;
 use tako::responder::{FrameworkGenerated, Responder};
 use tako::types::Request;
 
-router.fallback(|_req: Request| async {
+router.fallback(async |_req: Request| {
   (StatusCode::NOT_FOUND, "not found")
 });
 
@@ -368,13 +373,10 @@ pub fn app() -> Router {
   let api = routes!(&mut router, user);
 
   router
-    .get("/openapi.json", move || {
-      let api = api.clone();
-      async move { OpenApiJson(api) }
-    })
+    .get("/openapi.json", async move || OpenApiJson(api.clone()))
     .hidden();
   router
-    .get("/docs", || async { Scalar::new("/openapi.json") })
+    .get("/docs", async || Scalar::new("/openapi.json"))
     .hidden();
   router
 }

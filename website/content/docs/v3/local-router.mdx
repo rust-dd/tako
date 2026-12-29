@@ -81,8 +81,8 @@ it a local one does not compile.
 Only the futures may be `!Send`. The router is built once and shared by every worker,
 so what it holds must be `Send`:
 
-- A handler or middleware closure must be `Clone + Send + Sync`, and cannot
-  capture an `Rc`. Create the `Rc` inside the future, or keep per-worker state
+- A handler or middleware closure must be `Send + Sync`, and cannot capture
+  an `Rc`. Create the `Rc` inside the future, or keep per-worker state
   in a `thread_local!`.
 - `with_state` values stay `Clone + Send + Sync`.
 - An extractor's value may be `!Send`, and the handler may hold it across an
@@ -118,7 +118,7 @@ use std::rc::Rc;
 use tako::router::Router;
 
 let router = Router::local();
-router.middleware(|req, next| async move {
+router.middleware(async |req, next| {
     let path = Rc::new(req.uri().path().to_owned());
     let mut response = next.run(req).await;
     if let Ok(value) = path.parse() {

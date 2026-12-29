@@ -82,7 +82,7 @@ async fn tsr_root_panics() {
 async fn global_middleware_runs() {
   let mut router = Router::new();
   router.route(Method::GET, "/hello", |_req: Request| async { "Hello" });
-  router.middleware(|req: Request, next: tako::middleware::Next| async move {
+  router.middleware(async |req: Request, next: tako::middleware::Next| {
     let mut resp = next.run(req).await;
     resp
       .headers_mut()
@@ -206,7 +206,7 @@ async fn multiple_routes_different_methods() {
 async fn route_level_middleware_runs() {
   let mut router = Router::new();
   let route = router.route(Method::GET, "/hello", |_req: Request| async { "Hello" });
-  route.middleware(|req: Request, next: tako::middleware::Next| async move {
+  route.middleware(async |req: Request, next: tako::middleware::Next| {
     let mut resp = next.run(req).await;
     resp
       .headers_mut()

@@ -17,8 +17,8 @@ Tako 3.0 serves HTTP/1.1, HTTP/2 and HTTP/3 on its own protocol engines, and
 starts every server from one builder. Routers, handlers, extractors,
 middleware, plugins, and responders keep their API; routers gain a mode, and
 middleware a trait that works for both modes. Code needs changes where it
-starts a server, and where it names hyper types or the removed server
-internals: custom upgrades, request body errors, `TakoBody::incoming`,
+starts a server, where it registers [closures](#closures) as middleware, and
+where it names hyper types or the removed server internals: custom upgrades, request body errors, `TakoBody::incoming`,
 `ServerConfig::h2_max_pending_accept_reset_streams`, and
 `tako_rs_core::server_support`. From a release older than 2.8, apply the earlier
 guides first, up to [2.6](/docs/v2/reference/migration-2-6), then the
@@ -56,7 +56,9 @@ guides first, up to [2.6](/docs/v2/reference/migration-2-6), then the
 | Timers on either runtime | none | `tako::time` |
 | `!Send` handler futures | not possible | `Router::local()` on nightly, with the `local-router` feature |
 | Raw handler futures (`Tcp`, `Udp`, `RawUnix`, `Quic`) | `Send` on Tokio | `Send` on `multi_threaded` only; thread-per-core, on Tokio and Compio, need not be |
-| Named middleware | `IntoMiddleware` | `Middleware<M>` and `router.wrap(..)`; `IntoMiddleware` keeps working |
+| Handler and middleware closures | cloned for every request | lent to every request; some have to be rewritten as `async` closures, see [Closures](#closures) |
+| `tako_rs_core::handler::Handler::call`, for a handler type of your own | takes `self` | takes `&self`, and the future may borrow it |
+| Named middleware | `IntoMiddleware` and `into_middleware()` | `Middleware<M>` and `router.wrap(..)`; `IntoMiddleware` is gone |
 | Middleware without a boxed future | none | `Hook<M>` and `router.hook(..)` |
 | CORS headers on responses other than preflights | methods, headers and max age included | only the origin and credentials |
 | `RequestIdValue`'s field | `String` | `Arc<str>` |
@@ -290,6 +292,31 @@ the shared router only, with a cargo warning.
 
 See [Local routers](/docs/v3/local-router).
 
+## Closures
+
+The router lends a handler or middleware closure to each request and no longer clones it.
+The closure needs no `Clone`, and an `async move` closure can use what it captures. Three
+forms change:
+
+| 2.8 | 3.0 |
+|---|---|
+| `middleware(\|req, next\| async move { .. })` | `middleware(async \|req, next\| { .. })` |
+| `get(move \|..\| async move { db .. })` | `get(async move \|..\| { db .. })` |
+| `middleware(x.into_middleware())` | `wrap(x)` |
+
+- For the first one the compiler only says "type annotations needed". It applies to
+  `layer` and to the middleware of a route too. With written types,
+  `|req: Request, next: Next| async move { .. }` compiles as before.
+- For the second one it says that the closure "only implements `AsyncFnOnce`". The same
+  error means that an `async` closure gives a captured value away, as in
+  `async move || Json(config)`. Write `Json(config.clone())`.
+- Handlers without variables from outside, such as `|| async { .. }`, compile as before,
+  and so do closures that clone the variable ahead of the block, as in
+  `move || { let db = db.clone(); async move { .. } }`.
+- What a function returns as `impl Fn(Request, Next) -> ..` cannot be registered itself.
+  Call it in a closure: `router.middleware(async move |req, next| check(req, next).await)`.
+- `fallback` and `timeout_fallback` take the same closures as `middleware` does.
+
 ## Named middleware
 
 The `Middleware<M>` trait is new. A named middleware implements it once for both
@@ -319,12 +346,11 @@ router.wrap(Tag("v1"));
 ```
 
 The future must not borrow `self`; clone what it needs before the `async`
-block. `router.wrap(..)` takes every middleware in `tako::middleware`. Nothing
-breaks:
+block. `router.wrap(..)` takes every middleware in `tako::middleware`:
 
-- A blanket impl gives every `Middleware` an `IntoMiddleware` impl, so
-  `router.middleware(AccessLog::new().into_middleware())` compiles as before.
-- Custom `IntoMiddleware` impls and closure middleware keep working.
+- `router.middleware(AccessLog::new().into_middleware())` becomes
+  `router.wrap(AccessLog::new())`. The `IntoMiddleware` trait and `into_middleware()` are
+  gone. A type of your own that implemented the trait implements `Middleware<M>`.
 - `Csrf`, `JwtAuth`, `SessionMiddleware` and `IdempotencyPlugin` stay
   configuration types; registering one builds the layer that runs.
 - The CORS, compression, rate-limiter and idempotency plugins implement
@@ -348,8 +374,7 @@ in-memory rate limiter. Only those a request may have to wait for stay
 `Middleware`: `Timeout`, `HmacSignature`, `JsonSchema`, idempotency, `Csrf` with a
 token store, sessions with a store other than `MemorySessionStore`, `JwtAuth` with
 a key provider or an introspection, and `Healthcheck` with probes. All are
-registered as before, with `.wrap(..)`, `.middleware(x.into_middleware())` or
-`.plugin(..)`.
+registered with `.wrap(..)` or `.plugin(..)`.
 Middleware that only works on the request before the handler and on the
 response after it can move to `Hook`. See
 [Hooks](/docs/v3/middleware#hooks).

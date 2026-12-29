@@ -1,27 +1,11 @@
 //! One middleware per module, built on the traits in `tako_rs_core::middleware`.
 
-/// Lets `wrap` and `middleware` take a [`Hook`](tako_rs_core::middleware::Hook) as it is.
+/// Lets `wrap` take a [`Hook`](tako_rs_core::middleware::Hook) as it is.
 macro_rules! install_hook {
   ($hook:ty) => {
     impl<M: tako_rs_core::router::Mode> tako_rs_core::middleware::Storable<M> for $hook {
       fn into_step(self) -> tako_rs_core::middleware::Step<M> {
         tako_rs_core::middleware::Step::hook(self)
-      }
-    }
-
-    impl tako_rs_core::middleware::IntoMiddleware for $hook {
-      fn into_middleware(
-        self,
-      ) -> impl Fn(
-        tako_rs_core::types::Request,
-        tako_rs_core::middleware::Next,
-      ) -> std::pin::Pin<
-        Box<dyn Future<Output = tako_rs_core::types::Response> + Send + 'static>,
-      > + Clone
-      + Send
-      + Sync
-      + 'static {
-        tako_rs_core::middleware::from_hook(self)
       }
     }
   };

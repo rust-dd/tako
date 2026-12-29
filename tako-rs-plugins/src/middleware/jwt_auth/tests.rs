@@ -3,7 +3,6 @@ use std::sync::Arc;
 
 use jwt_simple::prelude::*;
 use tako_rs_core::body::TakoBody;
-use tako_rs_core::middleware::IntoMiddleware;
 use tako_rs_core::router::Router;
 use tako_rs_core::types::BuildHasher;
 
@@ -37,7 +36,7 @@ fn verifier() -> MultiKeyVerifier<NoCustomClaims> {
 fn router(provider: StaticJwksProvider) -> Router {
   let mut router = Router::new();
   let auth = JwtAuth::new(verifier()).store(provider);
-  router.middleware(auth.into_middleware());
+  router.wrap(auth);
   router.get("/", || async { "ok" });
   router
 }
@@ -111,15 +110,11 @@ fn middleware_time_tolerance_reaches_the_verifier() {
       (30, http::StatusCode::OK),
     ] {
       let mut router = Router::new();
-      router.middleware(
-        JwtAuth::new(verifier())
-          .constraints(VerifyConstraints {
-            issuer: Some("expected".into()),
-            leeway_secs: leeway,
-            ..Default::default()
-          })
-          .into_middleware(),
-      );
+      router.wrap(JwtAuth::new(verifier()).constraints(VerifyConstraints {
+        issuer: Some("expected".into()),
+        leeway_secs: leeway,
+        ..Default::default()
+      }));
       router.get("/", || async { "ok" });
       assert_eq!(status(&router, &token).await, expected);
     }
@@ -153,8 +148,7 @@ fn elliptic_curve_tokens_require_the_configured_signing_key() {
       let mut keys = HashMap::with_hasher(BuildHasher::default());
       keys.insert(key.alg_id(), key);
       let mut router = Router::new();
-      router
-        .middleware(JwtAuth::new(MultiKeyVerifier::<NoCustomClaims>::new(keys)).into_middleware());
+      router.wrap(JwtAuth::new(MultiKeyVerifier::<NoCustomClaims>::new(keys)));
       router.get("/", || async { "ok" });
       assert_eq!(status(&router, &token).await, http::StatusCode::OK);
       assert_eq!(

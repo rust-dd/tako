@@ -222,7 +222,7 @@ api.get("/users/{id}", show_user);
 
 let mut app = Router::new();
 app.nest("/api", api);
-app.fallback(|_req: Request| async { (StatusCode::NOT_FOUND, "nothing here") });
+app.fallback(async |_req: Request| (StatusCode::NOT_FOUND, "nothing here"));
 ```
 
 A handler of a nested router sees the whole path in the request's URI, `/api/users/7`

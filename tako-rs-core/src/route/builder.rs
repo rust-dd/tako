@@ -13,8 +13,8 @@ use crate::middleware::Storable;
 #[cfg(feature = "plugins")]
 use crate::plugins::TakoPlugin;
 use crate::responder::Responder;
-use crate::router::IntoBoxFuture;
 use crate::router::Mode;
+use crate::router::ModeCall;
 #[cfg(feature = "signals")]
 use crate::signals::Registration;
 #[cfg(feature = "signals")]
@@ -25,11 +25,10 @@ use crate::types::Request;
 
 impl<M: Mode> Route<M> {
   /// Adds middleware that runs after the router's global middleware.
-  pub fn middleware<F, Fut, R>(&self, f: F) -> &Self
+  pub fn middleware<F, R>(&self, f: F) -> &Self
   where
-    F: Fn(Request, Next<M>) -> Fut + Clone + Send + Sync + 'static,
-    Fut: std::future::Future<Output = R> + IntoBoxFuture<M>,
-    R: Responder + 'static,
+    F: AsyncFn(Request, Next<M>) -> R + ModeCall<M, (Request, Next<M>)> + Send + Sync + 'static,
+    R: Responder,
   {
     self.push_middleware(Step::closure(f))
   }

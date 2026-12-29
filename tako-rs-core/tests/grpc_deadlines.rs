@@ -76,7 +76,7 @@ async fn middleware_and_nested_routing_preserve_the_first_deadline() {
     http::StatusCode::NO_CONTENT
   });
   let mut router = Router::new();
-  router.middleware(|mut request, next| async move {
+  router.middleware(async |mut request, next| {
     let deadline = Option::<GrpcDeadline>::from_request(&mut request)
       .await
       .unwrap()

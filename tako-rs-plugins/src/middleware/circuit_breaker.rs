@@ -4,8 +4,6 @@
 mod state;
 
 use std::borrow::Cow;
-use std::future::Future;
-use std::pin::Pin;
 use std::ptr::NonNull;
 use std::sync::Arc;
 use std::time::Duration;
@@ -19,11 +17,8 @@ use tako_rs_core::body::TakoBody;
 use tako_rs_core::extractors::Entries;
 use tako_rs_core::middleware::After;
 use tako_rs_core::middleware::Hook;
-use tako_rs_core::middleware::IntoMiddleware;
-use tako_rs_core::middleware::Next;
 use tako_rs_core::middleware::Step;
 use tako_rs_core::middleware::Storable;
-use tako_rs_core::middleware::from_hook;
 use tako_rs_core::responder::Responder;
 use tako_rs_core::router::Mode;
 use tako_rs_core::router_state::MatchedPath;
@@ -261,18 +256,5 @@ impl<M: Mode> Storable<M> for CircuitBreaker {
       Some(key) => Step::hook(self.layer(key)),
       None => Step::hook(self.layer(ByRoute)),
     }
-  }
-}
-
-impl IntoMiddleware for CircuitBreaker {
-  fn into_middleware(
-    mut self,
-  ) -> impl Fn(Request, Next) -> Pin<Box<dyn Future<Output = Response> + Send + 'static>>
-  + Clone
-  + Send
-  + Sync
-  + 'static {
-    let key = self.key_fn.take();
-    from_hook(self.layer(key.unwrap_or_else(|| Box::new(|req| ByRoute.of(req).into_owned()))))
   }
 }

@@ -4,7 +4,6 @@ use std::sync::Arc;
 use http::Method;
 use http::StatusCode;
 use tako::body::TakoBody;
-use tako::middleware::IntoMiddleware;
 use tako::middleware::csrf::Csrf;
 use tako::middleware::session::Session;
 use tako::middleware::session::SessionMiddleware;
@@ -52,14 +51,14 @@ async fn late_response_preserves_rotated_csrf(stored: bool) {
   let mut router = Router::new();
   let entered = Arc::new(Notify::new());
   let release = Arc::new(Notify::new());
-  router.middleware(SessionMiddleware::new().into_middleware());
+  router.wrap(SessionMiddleware::new());
   let csrf = Csrf::new().cookie_name("app_csrf");
   let csrf = if stored {
     csrf.store(MemoryCsrfTokenStore::new())
   } else {
     csrf
   };
-  router.middleware(csrf.into_middleware());
+  router.wrap(csrf);
   router.get("/login", |request: Request| async move {
     request
       .extensions()

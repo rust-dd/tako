@@ -3,7 +3,6 @@ use std::time::Duration;
 use http::Version;
 use http::header;
 use tako::body::TakoBody;
-use tako::middleware::IntoMiddleware;
 use tako::middleware::alt_svc::AltSvc;
 use tako::middleware::csrf::Csrf;
 use tako::middleware::session::SessionMiddleware;
@@ -36,8 +35,8 @@ fn session_and_csrf_cookies_are_secure_unless_explicitly_disabled() {
       } else {
         Csrf::new().secure(false)
       };
-      router.middleware(session.into_middleware());
-      router.middleware(csrf.into_middleware());
+      router.wrap(session);
+      router.wrap(csrf);
       router.get("/", || async { "ok" });
       let response = router.dispatch(Request::new(TakoBody::empty())).await;
       let cookies = response
@@ -62,7 +61,7 @@ fn session_and_csrf_cookies_are_secure_unless_explicitly_disabled() {
 fn alt_svc_advertises_h3_preserves_overrides_and_skips_h3_requests() {
   run(async {
     let mut router = Router::new();
-    router.middleware(AltSvc::h3(8443, Duration::from_secs(3600)).into_middleware());
+    router.wrap(AltSvc::h3(8443, Duration::from_secs(3600)));
     router.get("/", || async { "ok" });
     router.get("/clear", || async {
       http::Response::builder()

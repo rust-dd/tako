@@ -24,7 +24,7 @@ impl TakoPlugin for PausedPlugin {
     self.calls.fetch_add(1, Ordering::SeqCst);
     self.entered.send(()).unwrap();
     self.release.wait();
-    router.middleware(|req, next| async move { next.run(req).await });
+    router.middleware(async |req, next| next.run(req).await);
     Ok(())
   }
 }
@@ -81,7 +81,7 @@ fn route_setup_waits_for_middleware_publication() {
   let calls = Arc::new(AtomicUsize::new(0));
   let mut router = Router::new();
   let route = router.get("/", || async { "ok" });
-  route.middleware(|req, next| async move { next.run(req).await });
+  route.middleware(async |req, next| next.run(req).await);
   route.plugin(PausedPlugin {
     entered,
     release: release.clone(),

@@ -66,19 +66,13 @@ use tako::types::Request;
 
 fn site(router: &mut Router) {
   let icon = std::sync::Arc::new(ServeFile::builder("site/icon.png").build());
-  router.get("/favicon.ico", move |request: Request| {
-    let icon = icon.clone();
-    async move { icon.handle(request).await }
-  });
+  router.get("/favicon.ico", async move |request: Request| icon.handle(request).await);
 
   let site = ServeDir::builder("site")
     .precompressed(PrecompressedPolicy::both())
     .fallback("site/index.html")
     .build();
-  router.fallback(move |request: Request| {
-    let site = site.clone();
-    async move { site.handle(request).await }
-  });
+  router.fallback(async move |request: Request| site.handle(request).await);
 }
 ```
 

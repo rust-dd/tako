@@ -158,7 +158,7 @@ impl<M: Mode> Router<M> {
   /// // Create API router
   /// let mut api_router = Router::new();
   /// api_router.route(Method::GET, "/users", api_handler);
-  /// api_router.middleware(|req, next| async move {
+  /// api_router.middleware(async |req, next| {
   ///     println!("API middleware");
   ///     next.run(req).await
   /// });

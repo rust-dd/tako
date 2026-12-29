@@ -1,5 +1,4 @@
 use std::future::Future;
-use std::pin::Pin;
 use std::sync::Arc;
 
 use http::HeaderValue;
@@ -9,7 +8,6 @@ use http::header::WWW_AUTHENTICATE;
 use tako_rs_core::extractors::Entries;
 use tako_rs_core::middleware::After;
 use tako_rs_core::middleware::Hook;
-use tako_rs_core::middleware::IntoMiddleware;
 use tako_rs_core::middleware::Middleware;
 use tako_rs_core::middleware::Next;
 use tako_rs_core::middleware::Step;
@@ -168,18 +166,6 @@ impl<V: JwtVerifier> JwtAuth<V> {
       provider: self.provider,
       introspect: self.introspect,
     }
-  }
-}
-
-impl<V: JwtVerifier> IntoMiddleware for JwtAuth<V> {
-  fn into_middleware(
-    self,
-  ) -> impl Fn(Request, Next) -> Pin<Box<dyn Future<Output = Response> + Send + 'static>>
-  + Clone
-  + Send
-  + Sync
-  + 'static {
-    JwtLayer(Arc::new(self.prepare())).into_middleware()
   }
 }
 

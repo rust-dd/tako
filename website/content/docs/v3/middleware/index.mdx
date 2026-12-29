@@ -27,7 +27,7 @@ use tako::responder::Responder;
 use tako::router::Router;
 
 let router = Router::new();
-router.middleware(|req, next| async move {
+router.middleware(async |req, next| {
   if req.headers().contains_key("authorization") {
     next.run(req).await
   } else {
@@ -36,8 +36,23 @@ router.middleware(|req, next| async move {
 });
 ```
 
-The closure must be `Clone + Send + Sync + 'static`, and its future may return
-anything that implements `Responder`.
+The closure must be `Send + Sync + 'static`, and its future may return anything that
+implements `Responder`. A closure that returns an `async` block instead needs the types
+of its arguments: `|req: Request, next: Next| async move { .. }`.
+
+An `async move` closure can use what it captures, also across an `.await`:
+
+```rust
+let audit = AuditLog::open();
+router.middleware(async move |req, next| {
+  audit.record(req.method(), req.uri()).await;
+  next.run(req).await
+});
+```
+
+The router lends the closure to each request and does not clone it, so a captured value
+needs neither an `Arc` nor `Clone`. The closure keeps its values: where something else
+has to own one, pass on a `clone()`.
 
 ## Registering the chain
 
@@ -129,24 +144,6 @@ A setting that can never work, such as an empty API key, a cookie name with a sp
 or a CORS origin with a path, panics in the call that makes it, so the application
 does not start with it. The documentation of each method says what it refuses.
 
-### `IntoMiddleware`
-
-`into_middleware()` turns a middleware into a closure for `Router::middleware`. Every
-bundled middleware and every shared-router `Middleware` have it:
-
-```rust
-use tako::middleware::IntoMiddleware;
-use tako::middleware::request_id::RequestId;
-use tako::router::Router;
-
-let router = Router::new();
-router.middleware(RequestId::new().into_middleware());
-```
-
-The closure takes the shared `Next`, so it works on the shared `Router` only, and it
-boxes a future for each request, which a hook registered with `wrap` does not. Use
-`wrap` unless something asks for a closure.
-
 ## Reading the request body
 
 A body can be read once. `buffer_body` reads it whole and leaves it in the request, with
@@ -156,7 +153,7 @@ its trailers, for the layers and the handler that come next:
 use tako::extractors::body::buffer_body;
 use tako::responder::Responder;
 
-router.middleware(|mut req, next| async move {
+router.middleware(async |mut req, next| {
   let body = match buffer_body(&mut req, Some(64 * 1024)).await {
     Ok(body) => body,
     Err(rejection) => return rejection.into_response(),

@@ -1,7 +1,6 @@
 //! Propagates the inbound request id or generates one, exposing it as a [`RequestIdValue`]
 //! extension and echoing it in the response header.
 
-use std::future::Future;
 use std::sync::Arc;
 
 use http::HeaderName;

@@ -11,7 +11,7 @@ use super::*;
 
 fn session_router(store: MemorySessionStore) -> Router {
   let mut router = Router::new();
-  router.middleware(SessionMiddleware::new().store(store).into_middleware());
+  router.wrap(SessionMiddleware::new().store(store));
   router.get("/", |req: Request| async move {
     let session = req.extensions().get::<Session>().unwrap();
     let count = session.get::<u32>("count").unwrap_or(0) + 1;
@@ -72,8 +72,8 @@ async fn session_data_rotation_and_revocation_cross_router_boundaries() {
 
 fn csrf_router(sessions: MemorySessionStore, tokens: MemoryCsrfTokenStore) -> Router {
   let mut router = Router::new();
-  router.middleware(SessionMiddleware::new().store(sessions).into_middleware());
-  router.middleware(Csrf::new().store(tokens).single_use(true).into_middleware());
+  router.wrap(SessionMiddleware::new().store(sessions));
+  router.wrap(Csrf::new().store(tokens).single_use(true));
   router.get("/", || async { "ready" });
   router.post("/", || async { "accepted" });
   router

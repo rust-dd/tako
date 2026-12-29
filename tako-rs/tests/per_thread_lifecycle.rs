@@ -23,7 +23,7 @@ impl TakoPlugin for StartupPlugin {
   }
   fn setup(&self, router: &Router) -> anyhow::Result<()> {
     self.0.fetch_add(1, Ordering::SeqCst);
-    router.middleware(|request, next| async move {
+    router.middleware(async |request, next| {
       let mut response = next.run(request).await;
       response
         .headers_mut()

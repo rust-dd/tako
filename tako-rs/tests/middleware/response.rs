@@ -6,7 +6,7 @@ async fn body_limit_within_limit() {
 
   let mut router = Router::new();
   router.route(Method::POST, "/upload", |_req: Request| async { "ok" });
-  router.middleware(BodyLimit::new(1024).into_middleware());
+  router.wrap(BodyLimit::new(1024));
 
   let req = make_req_with_body(Method::POST, "/upload", "small body");
   let resp = router.dispatch(req).await;
@@ -19,7 +19,7 @@ async fn body_limit_content_length_reject() {
 
   let mut router = Router::new();
   router.route(Method::POST, "/upload", |_req: Request| async { "ok" });
-  router.middleware(BodyLimit::new(10).into_middleware());
+  router.wrap(BodyLimit::new(10));
 
   let mut req = make_req_with_body(Method::POST, "/upload", "this body is too large");
   req
@@ -48,7 +48,7 @@ async fn body_limit_runtime_reject() {
         .unwrap(),
     }
   });
-  router.middleware(BodyLimit::new(5).into_middleware());
+  router.wrap(BodyLimit::new(5));
 
   let req = make_req_with_body(Method::POST, "/upload", "too large");
   let resp = router.dispatch(req).await;
@@ -62,7 +62,7 @@ async fn security_headers_default() {
 
   let mut router = Router::new();
   router.route(Method::GET, "/", |_req: Request| async { "ok" });
-  router.middleware(SecurityHeaders::new().into_middleware());
+  router.wrap(SecurityHeaders::new());
 
   let resp = router.dispatch(make_req(Method::GET, "/")).await;
   assert_eq!(
@@ -84,12 +84,7 @@ async fn security_headers_with_hsts() {
 
   let mut router = Router::new();
   router.route(Method::GET, "/", |_req: Request| async { "ok" });
-  router.middleware(
-    SecurityHeaders::new()
-      .hsts(true)
-      .hsts_max_age(300)
-      .into_middleware(),
-  );
+  router.wrap(SecurityHeaders::new().hsts(true).hsts_max_age(300));
 
   let resp = router.dispatch(make_req(Method::GET, "/")).await;
   let hsts = resp
@@ -108,11 +103,7 @@ async fn security_headers_custom_frame_options() {
 
   let mut router = Router::new();
   router.route(Method::GET, "/", |_req: Request| async { "ok" });
-  router.middleware(
-    SecurityHeaders::new()
-      .frame_options("SAMEORIGIN")
-      .into_middleware(),
-  );
+  router.wrap(SecurityHeaders::new().frame_options("SAMEORIGIN"));
 
   let resp = router.dispatch(make_req(Method::GET, "/")).await;
   assert_eq!(resp.headers().get("x-frame-options").unwrap(), "SAMEORIGIN");
@@ -124,7 +115,7 @@ async fn request_id_generated() {
 
   let mut router = Router::new();
   router.route(Method::GET, "/", |_req: Request| async { "ok" });
-  router.middleware(RequestId::new().into_middleware());
+  router.wrap(RequestId::new());
 
   let resp = router.dispatch(make_req(Method::GET, "/")).await;
   assert!(resp.headers().get("x-request-id").is_some());
@@ -136,7 +127,7 @@ async fn request_id_preserved() {
 
   let mut router = Router::new();
   router.route(Method::GET, "/", |_req: Request| async { "ok" });
-  router.middleware(RequestId::new().into_middleware());
+  router.wrap(RequestId::new());
 
   let mut req = make_req(Method::GET, "/");
   req
@@ -153,11 +144,10 @@ async fn request_id_custom_header() {
 
   let mut router = Router::new();
   router.route(Method::GET, "/", |_req: Request| async { "ok" });
-  router.middleware(
+  router.wrap(
     RequestId::new()
       .header_name("X-Correlation-ID")
-      .generator(|| "corr-123".to_string())
-      .into_middleware(),
+      .generator(|| "corr-123".to_string()),
   );
 
   let resp = router.dispatch(make_req(Method::GET, "/")).await;
