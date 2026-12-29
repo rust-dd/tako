@@ -1,5 +1,23 @@
-import type { BaseLayoutProps } from 'fumadocs-ui/layouts/shared';
-import { stableDocsUrl } from '@/lib/versions';
+import type { BaseLayoutProps, LinkItemType } from 'fumadocs-ui/layouts/shared';
+import { docsVersions, stableDocsUrl } from '@/lib/versions';
+
+const externalLinks: LinkItemType[] = [
+  {
+    text: 'crates.io',
+    url: 'https://crates.io/crates/tako-rs',
+    external: true,
+  },
+  {
+    text: 'docs.rs',
+    url: 'https://docs.rs/tako-rs',
+    external: true,
+  },
+  {
+    text: 'GitHub',
+    url: 'https://github.com/rust-dd/tako',
+    external: true,
+  },
+];
 
 export const baseOptions: BaseLayoutProps = {
   nav: {
@@ -15,21 +33,24 @@ export const baseOptions: BaseLayoutProps = {
       url: stableDocsUrl,
       active: 'nested-url',
     },
-    {
-      text: 'crates.io',
-      url: 'https://crates.io/crates/tako-rs',
-      external: true,
-    },
-    {
-      text: 'docs.rs',
-      url: 'https://docs.rs/tako-rs',
-      external: true,
-    },
-    {
-      text: 'GitHub',
-      url: 'https://github.com/rust-dd/tako',
-      external: true,
-    },
+    ...externalLinks,
   ],
   githubUrl: 'https://github.com/rust-dd/tako',
+};
+
+/** The home page has no sidebar version switcher, so its header lists the versions. */
+export const homeOptions: BaseLayoutProps = {
+  ...baseOptions,
+  links: [
+    {
+      type: 'menu',
+      text: 'Documentation',
+      items: docsVersions.map(({ slug, title, label }) => ({
+        text: title,
+        description: label,
+        url: `/docs/${slug}`,
+      })),
+    },
+    ...externalLinks,
+  ],
 };
