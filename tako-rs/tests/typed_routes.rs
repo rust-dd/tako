@@ -119,7 +119,7 @@ async fn typed_route_auto_struct_name_from_fn() {
 async fn typed_route_router_route_chains_middleware() {
   let mut router = Router::new();
   let route = router.route(SinglePath::METHOD, SinglePath::PATH, one);
-  route.middleware(|req, next| async move { next.run(req).await });
+  route.middleware(async |req, next| next.run(req).await);
 
   let resp = router.dispatch(make_req(Method::GET, "/users/1")).await;
   assert_eq!(resp.status(), StatusCode::OK);

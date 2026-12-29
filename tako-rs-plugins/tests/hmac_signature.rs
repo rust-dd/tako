@@ -12,7 +12,6 @@ use http::HeaderName;
 use http::StatusCode;
 use sha2::Sha256;
 use tako_rs_core::body::TakoBody;
-use tako_rs_core::middleware::IntoMiddleware;
 use tako_rs_core::router::Router;
 use tako_rs_core::types::Request;
 use tako_rs_plugins::middleware::hmac_signature::HmacSignature;
@@ -38,7 +37,7 @@ fn verifier() -> HmacSignature {
 
 fn router(verifier: HmacSignature) -> Router {
   let mut router = Router::new();
-  router.middleware(verifier.into_middleware());
+  router.wrap(verifier);
   router.post("/hook", || async { StatusCode::ACCEPTED });
   router
 }

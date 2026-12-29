@@ -28,12 +28,11 @@ async fn nest_does_not_double_stack_middleware_on_re_nest() {
 
   let mut child = Router::new();
   child.get("/ping", |_req: Request| async { "pong" });
-  child.middleware(move |req, next| {
+  child.middleware(async move |req, next| {
     let counter = counter_mw.clone();
-    async move {
-      *counter.lock().unwrap() += 1;
-      next.run(req).await
-    }
+
+    *counter.lock().unwrap() += 1;
+    next.run(req).await
   });
 
   let mut root = Router::new();
@@ -41,12 +40,9 @@ async fn nest_does_not_double_stack_middleware_on_re_nest() {
   let mut child2 = Router::new();
   child2.get("/ping", |_req: Request| async { "pong" });
   let counter_mw2 = counter.clone();
-  child2.middleware(move |req, next| {
-    let counter = counter_mw2.clone();
-    async move {
-      *counter.lock().unwrap() += 1;
-      next.run(req).await
-    }
+  child2.middleware(async move |req, next| {
+    *counter_mw2.lock().unwrap() += 1;
+    next.run(req).await
   });
 
   root.nest("/a", child);

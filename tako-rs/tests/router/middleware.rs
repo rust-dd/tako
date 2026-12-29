@@ -81,7 +81,7 @@ async fn global_and_route_middlewares_preserve_order_and_extensions() {
 #[tokio::test]
 async fn global_middleware_wraps_fallback() {
   let mut router = Router::new();
-  router.middleware(|req: Request, next: tako::middleware::Next| async move {
+  router.middleware(async |req: Request, next: tako::middleware::Next| {
     let mut resp = next.run(req).await;
     resp
       .headers_mut()
@@ -99,7 +99,7 @@ async fn global_middleware_wraps_fallback() {
 #[tokio::test]
 async fn global_middleware_wraps_tsr_redirect() {
   let mut router = Router::new();
-  router.middleware(|req: Request, next: tako::middleware::Next| async move {
+  router.middleware(async |req: Request, next: tako::middleware::Next| {
     let mut resp = next.run(req).await;
     resp
       .headers_mut()

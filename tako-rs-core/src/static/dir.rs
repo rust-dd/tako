@@ -18,7 +18,7 @@ const DEFAULT_CACHE_CAPACITY: u64 = 64 * 1024 * 1024;
 #[doc(alias = "static")]
 #[doc(alias = "serve_dir")]
 pub struct ServeDir {
-  /// A clone on a worker counts on that worker's handle, as a handler clones it per request.
+  /// A clone on a worker counts on that worker's handle, as a handler may clone it per request.
   pub(crate) config: LocalArc<DirectoryConfig>,
 }
 

@@ -25,6 +25,7 @@
 //! ```
 
 mod future;
+mod lend;
 #[cfg(local_router)]
 mod local;
 
@@ -33,9 +34,15 @@ use std::sync::Arc;
 
 use futures_util::FutureExt;
 use http::StatusCode;
-use thread_local::ThreadLocal;
 
 pub(crate) use self::future::HandlerFuture;
+pub(crate) use self::lend::Free;
+pub(crate) use self::lend::Held;
+pub(crate) use self::lend::Lender;
+pub(crate) use self::lend::Loan;
+pub use self::lend::SendCall;
+pub(crate) use self::lend::Sendable;
+pub(crate) use self::lend::is_free;
 use crate::extractors::Entries;
 use crate::extractors::FromRequest;
 use crate::extractors::FromRequestParts;
@@ -86,6 +93,7 @@ use crate::types::Response;
   message = "`{Self}` is not a handler",
   label = "not a handler",
   note = "a handler is an `async fn`, or a closure that returns a future, with at most 12 arguments",
+  note = "a closure that uses a variable from outside is an `async move |..|` closure",
   note = "its arguments are extractors, and only the last one may read the body, as `Json` does",
   note = "its result implements `Responder`, and so does the error of a `Result`",
   note = "its future is `Send`, except on a local router",
@@ -99,26 +107,27 @@ pub trait Handler<T>: Send + Sync + 'static {
   #[doc(hidden)]
   const STATE: &'static [&'static [StateType]] = &[];
 
-  /// Returns an unboxed future; `BoxHandler` erases its type without boxing small futures.
-  #[cfg(not(local_router))]
-  fn call(self, req: Request) -> impl Future<Output = Response> + Send + 'static;
+  /// Answers one request; only a local router takes a future that is not `Send`.
+  fn call(&self, req: Request) -> impl Future<Output = Response> + MaybeSend;
 
-  /// Returns an unboxed future, which only a shared router needs to be `Send`.
-  #[cfg(local_router)]
-  fn call(self, req: Request) -> impl Future<Output = Response> + 'static;
-
-  /// The future `call` returns, erased; the extractor impls hand over the one they erased.
+  /// The future `call` returns, erased, with the loan of the handler that it borrows.
   #[doc(hidden)]
-  fn call_erased(self, req: Request, _: private::Token) -> HandlerFuture<impl Sized>
+  fn start<L: Loan<Closure = Self>>(
+    loan: L,
+    req: Request,
+    _: private::Token,
+  ) -> HandlerFuture<impl MaybeSend>
   where
     Self: Sized,
+    T: 'static,
   {
-    HandlerFuture::of(self.call(req))
+    // SAFETY: `call` can keep what it borrows for a caller's lifetime only in its future.
+    HandlerFuture::of(unsafe { Held::start(loan, |handler: &'static Self| handler.call(req)) })
   }
 }
 
 mod private {
-  /// Keeps `Handler::call_erased` out of other crates' reach.
+  /// Keeps `Handler::start` out of other crates' reach.
   pub struct Token(pub(super) ());
 }
 
@@ -127,37 +136,21 @@ mod private {
   message = "`{Self}` is not a handler",
   label = "not a handler",
   note = "a handler is an `async fn`, or a closure that returns a future, with at most 12 arguments",
+  note = "a closure that uses a variable from outside is an `async move |..|` closure",
   note = "its arguments are extractors, and only the last one may read the body, as `Json` does",
   note = "its result implements `Responder`, and so does the error of a `Result`",
   note = "its future is `Send`, except on a local router",
   note = "`#[tako::handler]` on the function shows which of these is wrong"
 )]
-pub trait RouteHandler<T, M: Mode>: Handler<T> + Clone {
+pub trait RouteHandler<T, M: Mode>: Handler<T> {
   #[doc(hidden)]
-  fn into_box_handler(self) -> BoxHandler<M>;
+  fn answer<L: Loan<Closure = Self>>(loan: L, req: Request) -> HandlerFuture<M::Kind>;
 }
 
 #[cfg(not(local_router))]
-impl<H: Handler<T> + Clone, T> RouteHandler<T, Shared> for H {
-  #[allow(
-    clippy::redundant_closure_for_method_calls,
-    reason = "the method's type names `T`, which would then have to be 'static"
-  )]
-  fn into_box_handler(self) -> BoxHandler<Shared> {
-    BoxHandler::erasing::<H, T>(self, |handler, req| handler.call_send(req))
-  }
-}
-
-/// A handler with a `Send` future, which a router of any mode can run.
-pub(crate) trait SendHandler<T>: Handler<T> + Clone {
-  fn call_send(self, req: Request) -> HandlerFuture;
-}
-
-#[cfg(not(local_router))]
-impl<H: Handler<T> + Clone, T> SendHandler<T> for H {
-  fn call_send(self, req: Request) -> HandlerFuture {
-    // SAFETY: `call`'s future is `Send` by the trait, and `call_erased` erases that future.
-    unsafe { self.call_erased(req, private::Token(())).assume() }
+impl<H: Handler<T>, T: 'static> RouteHandler<T, Shared> for H {
+  fn answer<L: Loan<Closure = Self>>(loan: L, req: Request) -> HandlerFuture {
+    H::start(loan, req, private::Token(())).retag()
   }
 }
 
@@ -186,7 +179,7 @@ impl BoxHandler {
   where
     H: RouteHandler<T, Shared>,
   {
-    h.into_box_handler()
+    Self::from_handler::<H, T>(h)
   }
 }
 
@@ -195,33 +188,28 @@ impl<M: Mode> BoxHandler<M> {
   where
     H: RouteHandler<T, M>,
   {
-    h.into_box_handler()
-  }
-
-  /// A handler whose future is `Send`, for routers of every mode.
-  pub(crate) fn from_send<H, T>(h: H) -> Self
-  where
-    H: SendHandler<T>,
-  {
-    Self::erasing::<H, T>(h, |handler, req| handler.call_send(req).retag())
-  }
-
-  /// The one type-erasure point. A handler with captures is cloned from its thread's copy, so a
-  /// capture whose clone counts per thread, as `ServeDir`'s does, stays off other threads' lines.
-  fn erasing<H: Handler<T> + Clone, T>(
-    handler: H,
-    call: impl Fn(H, Request) -> HandlerFuture<M::Kind> + Send + Sync + 'static,
-  ) -> Self {
-    let inner: Erased<M::Kind> = if size_of::<H>() == 0 {
-      Arc::new(move |req| call(handler.clone(), req))
+    let inner: Erased<M::Kind> = if const { is_free::<H>() } {
+      let loan = Free::new(h);
+      Arc::new(move |req| H::answer(loan, req))
     } else {
-      let copies = ThreadLocal::<H>::new();
-      Arc::new(move |req| call(copies.get_or(|| handler.clone()).clone(), req))
+      let lender = Lender::new(h);
+      Arc::new(move |req| H::answer(lender.lease(), req))
     };
     Self {
       inner,
       entries: H::ENTRIES,
       state: H::STATE,
+    }
+  }
+
+  /// The router's own answer to one request, which may read every entry.
+  pub(crate) fn answering(
+    answer: impl Fn(Request) -> HandlerFuture<M::Kind> + Send + Sync + 'static,
+  ) -> Self {
+    Self {
+      inner: Arc::new(answer),
+      entries: Entries::ALL,
+      state: &[],
     }
   }
 
@@ -303,44 +291,53 @@ fn now<T, E: Responder, K>(
   Err(HandlerFuture::sendable(std::future::ready(response)))
 }
 
-/// The extractor impls; `$send` is `+ Send` unless a local router may run their futures.
-macro_rules! impl_handlers {
-  ($($send:tt)*) => {
-    impl<F, Fut, R> Handler<()> for F
-    where
-      F: FnOnce() -> Fut + Clone + Send + Sync + 'static,
-      Fut: Future<Output = R> $($send)* + 'static,
-      R: Responder,
-    {
-      const ENTRIES: Entries = Entries::NONE;
+/// A closure whose future may run: a `Send` one, unless a router may be local, for which
+/// [`RouteHandler`] looks at the future itself.
+#[doc(hidden)]
+#[cfg(not(local_router))]
+pub trait Callable<Args>: SendCall<Args> {}
+#[cfg(not(local_router))]
+impl<F: SendCall<Args>, Args> Callable<Args> for F {}
 
-      fn call(self, req: Request) -> impl Future<Output = Response> $($send)* + 'static {
-        crate::recycle::recycle_parts(req.into_parts().0);
-        async move { (self)().await.into_response() }
-      }
+#[doc(hidden)]
+#[cfg(local_router)]
+pub trait Callable<Args> {}
+#[cfg(local_router)]
+impl<F, Args> Callable<Args> for F {}
+
+/// The future of a [`Callable`].
+#[cfg(not(local_router))]
+fn called<Fut>(future: Fut) -> Sendable<Fut> {
+  // SAFETY: only the impls below call this, for closures with `SendCall`.
+  unsafe { Sendable::new(future) }
+}
+
+#[cfg(local_router)]
+fn called<Fut>(future: Fut) -> Fut {
+  future
+}
+
+impl<F, R> Handler<()> for F
+where
+  F: AsyncFn() -> R + Callable<()> + Send + Sync + 'static,
+  R: Responder + 'static,
+{
+  const ENTRIES: Entries = Entries::NONE;
+
+  fn call(&self, req: Request) -> impl Future<Output = Response> + MaybeSend {
+    crate::recycle::recycle_parts(req.into_parts().0);
+    Responding {
+      future: called(self()),
     }
-
-    impl_handler!([$($send)*]; T1);
-    impl_handler!([$($send)*] T1, ; T2);
-    impl_handler!([$($send)*] T1, T2, ; T3);
-    impl_handler!([$($send)*] T1, T2, T3, ; T4);
-    impl_handler!([$($send)*] T1, T2, T3, T4, ; T5);
-    impl_handler!([$($send)*] T1, T2, T3, T4, T5, ; T6);
-    impl_handler!([$($send)*] T1, T2, T3, T4, T5, T6, ; T7);
-    impl_handler!([$($send)*] T1, T2, T3, T4, T5, T6, T7, ; T8);
-    impl_handler!([$($send)*] T1, T2, T3, T4, T5, T6, T7, T8, ; T9);
-    impl_handler!([$($send)*] T1, T2, T3, T4, T5, T6, T7, T8, T9, ; T10);
-    impl_handler!([$($send)*] T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, ; T11);
-    impl_handler!([$($send)*] T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, ; T12);
-  };
+  }
 }
 
 macro_rules! impl_handler {
-  ([$($send:tt)*] $($Part:ident,)* ; $Last:ident) => {
-    impl<Func, Fut, $($Part,)* $Last> Handler<($($Part,)* $Last,)> for Func
+  ($($Part:ident,)* ; $Last:ident) => {
+    impl<F, R, $($Part,)* $Last> Handler<($($Part,)* $Last,)> for F
     where
-      Func: FnOnce($($Part,)* $Last) -> Fut + Clone + Send + Sync + 'static,
-      Fut: Future<Output: Responder> $($send)* + 'static,
+      F: AsyncFn($($Part,)* $Last) -> R + Callable<($($Part,)* $Last,)> + Send + Sync + 'static,
+      R: Responder + 'static,
       $($Part: ExtractParts + 'static,)*
       $Last: Extract + 'static,
     {
@@ -350,31 +347,35 @@ macro_rules! impl_handler {
       const STATE: &'static [&'static [StateType]] =
         &[$(<$Part as ExtractParts>::STATE,)* <$Last as Extract>::STATE];
 
-      fn call(self, req: Request) -> impl Future<Output = Response> $($send)* + 'static {
-        self.call_erased(req, private::Token(()))
+      async fn call(&self, req: Request) -> Response {
+        #[allow(unused_mut)]
+        let (mut parts, body) = req.into_parts();
+        $(let $Part = match <$Part as ExtractParts>::extract(&mut parts).await {
+          Ok(value) => value,
+          Err(error) => return error.into_response(),
+        };)*
+        let mut req = Request::from_parts(parts, body);
+        let last = match <$Last as Extract>::extract(&mut req).await {
+          Ok(value) => value,
+          Err(error) => return error.into_response(),
+        };
+        crate::recycle::recycle_headers(std::mem::take(req.headers_mut()));
+        crate::recycle::recycle_extensions(std::mem::take(req.extensions_mut()));
+        called(self($($Part,)* last)).await.into_response()
       }
 
-      fn call_erased(self, req: Request, _: private::Token) -> HandlerFuture<impl Sized> {
+      fn start<L: Loan<Closure = Self>>(
+        loan: L,
+        req: Request,
+        _: private::Token,
+      ) -> HandlerFuture<impl MaybeSend> {
         let buffered = req.body().is_buffered();
         let ready = $(<$Part as ExtractParts>::READY.now(buffered) &&)*
           <$Last as Extract>::READY.now(buffered);
         if !ready {
-          return HandlerFuture::second(async move {
-            #[allow(unused_mut)]
-            let (mut parts, body) = req.into_parts();
-            $(let $Part = match <$Part as ExtractParts>::extract(&mut parts).await {
-              Ok(value) => value,
-              Err(error) => return error.into_response(),
-            };)*
-            let mut req = Request::from_parts(parts, body);
-            let last = match <$Last as Extract>::extract(&mut req).await {
-              Ok(value) => value,
-              Err(error) => return error.into_response(),
-            };
-            crate::recycle::recycle_headers(std::mem::take(req.headers_mut()));
-            crate::recycle::recycle_extensions(std::mem::take(req.extensions_mut()));
-            (self)($($Part,)* last).await.into_response()
-          });
+          // SAFETY: `call` borrows the closure in its future only.
+          let slow = unsafe { Held::start(loan, |handler: &'static Self| handler.call(req)) };
+          return HandlerFuture::second(slow);
         }
         #[allow(unused_mut)]
         let (mut parts, body) = req.into_parts();
@@ -388,18 +389,28 @@ macro_rules! impl_handler {
           Err(response) => return response,
         };
         crate::recycle::recycle_parts(req.into_parts().0);
-        HandlerFuture::first(Responding {
-          future: (self)($($Part,)* last),
-        })
+        let call = |handler: &'static Self| Responding {
+          future: called(handler($($Part,)* last)),
+        };
+        // SAFETY: a closure can keep its borrowed captures only in its future.
+        HandlerFuture::first(unsafe { Held::start(loan, call) })
       }
     }
   };
 }
 
-#[cfg(not(local_router))]
-impl_handlers!(+ Send);
-#[cfg(local_router)]
-impl_handlers!();
+impl_handler!(; T1);
+impl_handler!(T1, ; T2);
+impl_handler!(T1, T2, ; T3);
+impl_handler!(T1, T2, T3, ; T4);
+impl_handler!(T1, T2, T3, T4, ; T5);
+impl_handler!(T1, T2, T3, T4, T5, ; T6);
+impl_handler!(T1, T2, T3, T4, T5, T6, ; T7);
+impl_handler!(T1, T2, T3, T4, T5, T6, T7, ; T8);
+impl_handler!(T1, T2, T3, T4, T5, T6, T7, T8, ; T9);
+impl_handler!(T1, T2, T3, T4, T5, T6, T7, T8, T9, ; T10);
+impl_handler!(T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, ; T11);
+impl_handler!(T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, ; T12);
 
 #[cfg(test)]
 mod tests {

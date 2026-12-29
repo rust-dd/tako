@@ -3,10 +3,7 @@
 
 use std::future::Future;
 use std::mem::MaybeUninit;
-use std::pin::Pin;
-use std::sync::Arc;
 
-use super::Next;
 use crate::extractors::Entries;
 use crate::router::Mode;
 use crate::router::Shared;
@@ -69,50 +66,9 @@ pub trait Hook<M: Mode = Shared>: Send + Sync + 'static {
   }
 }
 
-/// Calls [`Hook::abandoned`] if it is dropped with the carry.
-struct Unanswered<'a, M: Mode, H: Hook<M>>(&'a H, Option<H::Carry>);
-
-impl<M: Mode, H: Hook<M>> Drop for Unanswered<'_, M, H> {
-  fn drop(&mut self) {
-    if let Some(carry) = self.1.take() {
-      abandon(self.0, carry);
-    }
-  }
-}
-
 fn abandon<M: Mode, H: Hook<M>>(hook: &H, carry: H::Carry) {
   // A second panic while the first one unwinds would end the process.
   let _ = guard::catch("a middleware", || hook.abandoned(carry));
-}
-
-/// `hook` as the closure its [`IntoMiddleware`](super::IntoMiddleware) impl returns.
-#[doc(hidden)]
-pub fn from_hook<H: Hook>(
-  hook: H,
-) -> impl Fn(Request, Next) -> Pin<Box<dyn Future<Output = Response> + Send + 'static>>
-+ Clone
-+ Send
-+ Sync
-+ 'static {
-  let hook = Arc::new(hook);
-  move |mut req, next| -> Pin<Box<dyn Future<Output = Response> + Send>> {
-    let hook = Arc::clone(&hook);
-    Box::pin(async move {
-      let mut waiting = match hook.before(&mut req) {
-        Ok(carry) => Unanswered(&*hook, Some(carry)),
-        Err(response) => return response,
-      };
-      let response = next.run(req).await;
-      let after = match waiting.1.take() {
-        Some(carry) => hook.after(carry, response),
-        None => After::Ready(response),
-      };
-      match after {
-        After::Ready(response) => response,
-        After::Pending(future) => future.await,
-      }
-    })
-  }
 }
 
 /// What [`Hook::after`] returns.

@@ -107,6 +107,7 @@ impl<K> HandlerFuture<K> {
   }
 
   /// The same future under kind `J`, which a `Send` future may take.
+  #[cfg(not(local_router))]
   pub(crate) fn retag<J>(self) -> HandlerFuture<J>
   where
     K: Send,

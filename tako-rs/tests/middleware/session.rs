@@ -17,7 +17,7 @@ async fn session_get_set_data() {
     let val: Option<u32> = session.get("counter");
     format!("counter={}", val.unwrap_or(0))
   });
-  router.middleware(SessionMiddleware::new().into_middleware());
+  router.wrap(SessionMiddleware::new());
 
   let resp = router.dispatch(make_req(Method::POST, "/set")).await;
   assert_eq!(resp.status(), StatusCode::OK);
@@ -61,7 +61,7 @@ async fn session_destroy_expires_cookie() {
     session.destroy();
     "bye"
   });
-  router.middleware(SessionMiddleware::new().into_middleware());
+  router.wrap(SessionMiddleware::new());
 
   let first = router
     .dispatch(make_req(Method::POST, "/login"))

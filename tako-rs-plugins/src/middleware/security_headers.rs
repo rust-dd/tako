@@ -1,8 +1,6 @@
 //! `nosniff`, `X-Frame-Options: DENY` and a strict referrer policy by default; HSTS, CSP and
 //! cross-origin policies are opt-in. `X-XSS-Protection` is omitted: browsers ignore it.
 
-use std::future::Future;
-
 use http::HeaderName;
 use http::HeaderValue;
 use http::header;

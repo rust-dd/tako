@@ -58,7 +58,7 @@ fn main() -> Result<()> {
 
   // GET /ws for subscriptions (graphql-transport-ws or graphql-ws)
   router.route(Method::GET, "/ws", async move |req: TakoRequest| {
-    GraphQLSubscription::new(req, schema)
+    GraphQLSubscription::new(req, schema.clone())
   });
 
   println!("GraphQL: POST http://127.0.0.1:8080/graphql");

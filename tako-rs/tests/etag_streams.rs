@@ -2,7 +2,6 @@ use bytes::Bytes;
 use http::StatusCode;
 use http_body_util::BodyExt;
 use tako::body::TakoBody;
-use tako::middleware::IntoMiddleware;
 use tako::middleware::etag::ETag;
 use tako::router::Router;
 use tako::types::Request;
@@ -25,7 +24,7 @@ async fn wildcard_matches_a_body_of_unknown_length() {
         .body(streamed_body())
         .unwrap()
     });
-    router.middleware(ETag::new().max_bytes(max_bytes).into_middleware());
+    router.wrap(ETag::new().max_bytes(max_bytes));
 
     let request = http::Request::builder()
       .header("if-none-match", "*")
@@ -62,7 +61,7 @@ async fn streams_pass_without_an_etag() {
     router.get("/", |_req: Request| async {
       http::Response::new(streamed_body())
     });
-    router.middleware(ETag::new().max_bytes(2).into_middleware());
+    router.wrap(ETag::new().max_bytes(2));
 
     let mut request = http::Request::builder();
     if let Some(condition) = condition {
@@ -95,7 +94,7 @@ async fn wildcard_never_reads_the_stream() {
       }
       response
     });
-    router.middleware(ETag::new().max_bytes(0).into_middleware());
+    router.wrap(ETag::new().max_bytes(0));
 
     let request = http::Request::builder()
       .header("if-none-match", "*")

@@ -1,44 +1,32 @@
 //! Registration bounds once a router may be local: only a shared router needs a handler's
 //! future to be `Send`.
 
-use super::BoxHandler;
 use super::Handler;
 use super::HandlerFuture;
+use super::Loan;
 use super::RouteHandler;
-use super::SendHandler;
 use super::private::Token;
 use crate::router::Local;
+use crate::router::Mode;
 use crate::router::Shared;
 use crate::types::Request;
 
-impl<H, T> RouteHandler<T, Shared> for H
+impl<H, T: 'static> RouteHandler<T, Shared> for H
 where
-  H: Handler<T, call(..): Send> + Clone,
+  H: Handler<T, call(..): Send>,
 {
-  #[allow(
-    clippy::redundant_closure_for_method_calls,
-    reason = "the method's type names `T`, which would then have to be 'static"
-  )]
-  fn into_box_handler(self) -> BoxHandler<Shared> {
-    BoxHandler::erasing::<H, T>(self, |handler, req| handler.call_send(req))
+  fn answer<L: Loan<Closure = Self>>(loan: L, req: Request) -> HandlerFuture {
+    // SAFETY: the bound proves `call`'s future `Send`, and `start` erases that future.
+    unsafe { H::start(loan, req, Token(())).assume() }
   }
 }
 
-impl<H: Handler<T> + Clone, T> RouteHandler<T, Local> for H {
-  fn into_box_handler(self) -> BoxHandler<Local> {
-    BoxHandler::erasing::<H, T>(self, |handler, req| {
-      // SAFETY: a local router's kind is never `Send`, so it claims nothing about the future.
-      unsafe { handler.call_erased(req, Token(())).assume() }
-    })
-  }
-}
-
-impl<H, T> SendHandler<T> for H
-where
-  H: Handler<T, call(..): Send> + Clone,
-{
-  fn call_send(self, req: Request) -> HandlerFuture {
-    // SAFETY: the bound proves `call`'s future `Send`, and `call_erased` erases that future.
-    unsafe { self.call_erased(req, Token(())).assume() }
+impl<H: Handler<T>, T: 'static> RouteHandler<T, Local> for H {
+  fn answer<L: Loan<Closure = Self>>(
+    loan: L,
+    req: Request,
+  ) -> HandlerFuture<<Local as Mode>::Kind> {
+    // SAFETY: a local router's kind is never `Send`, so it claims nothing about the future.
+    unsafe { H::start(loan, req, Token(())).assume() }
   }
 }

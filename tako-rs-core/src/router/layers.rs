@@ -4,8 +4,8 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
-use super::IntoBoxFuture;
 use super::Mode;
+use super::ModeCall;
 use super::Router;
 use crate::budget::Budget;
 use crate::budget::MemoryBudget;
@@ -72,11 +72,10 @@ impl<M: Mode> Router<M> {
   }
 
   /// Adds middleware with a mutable receiver for chaining builder methods.
-  pub fn layer<F, Fut, R>(&mut self, f: F) -> &mut Self
+  pub fn layer<F, R>(&mut self, f: F) -> &mut Self
   where
-    F: FnOnce(Request, Next<M>) -> Fut + Clone + Send + Sync + 'static,
-    Fut: std::future::Future<Output = R> + IntoBoxFuture<M>,
-    R: Responder + 'static,
+    F: AsyncFn(Request, Next<M>) -> R + ModeCall<M, (Request, Next<M>)> + Send + Sync + 'static,
+    R: Responder,
   {
     self.middleware(f);
     self
@@ -84,7 +83,6 @@ impl<M: Mode> Router<M> {
 
   /// Adds middleware that runs, in registration order, before every route's own middleware.
   /// Takes `&self` so plugins can register it during setup; [`Router::layer`] chains instead.
-  /// The closure is cloned for every request, so keep a large capture in an `Arc`.
   ///
   /// # Examples
   ///
@@ -110,11 +108,10 @@ impl<M: Mode> Router<M> {
   ///     }
   /// });
   /// ```
-  pub fn middleware<F, Fut, R>(&self, f: F) -> &Self
+  pub fn middleware<F, R>(&self, f: F) -> &Self
   where
-    F: FnOnce(Request, Next<M>) -> Fut + Clone + Send + Sync + 'static,
-    Fut: std::future::Future<Output = R> + IntoBoxFuture<M>,
-    R: Responder + 'static,
+    F: AsyncFn(Request, Next<M>) -> R + ModeCall<M, (Request, Next<M>)> + Send + Sync + 'static,
+    R: Responder,
   {
     self.push_middleware(Step::closure(f))
   }
@@ -156,12 +153,10 @@ impl<M: Mode> Router<M> {
   /// router.route(Method::GET, "/", || async { "Hello" });
   /// router.fallback(not_found);
   /// ```
-  pub fn fallback<F, Fut, R>(&mut self, handler: F) -> &mut Self
+  pub fn fallback<F, R>(&mut self, handler: F) -> &mut Self
   where
-    F: FnOnce(Request) -> Fut + Clone + Send + Sync + 'static,
-    Fut: std::future::Future<Output = R> + 'static,
-    R: Responder + 'static,
-    F: RouteHandler<(Request,), M>,
+    F: AsyncFn(Request) -> R + RouteHandler<(Request,), M>,
+    R: Responder,
   {
     self.fallback = Some(BoxHandler::from_handler::<F, (Request,)>(handler));
     self
@@ -225,12 +220,10 @@ impl<M: Mode> Router<M> {
   /// router.timeout(Duration::from_secs(30));
   /// router.timeout_fallback(timeout_handler);
   /// ```
-  pub fn timeout_fallback<F, Fut, R>(&mut self, handler: F) -> &mut Self
+  pub fn timeout_fallback<F, R>(&mut self, handler: F) -> &mut Self
   where
-    F: FnOnce(Request) -> Fut + Clone + Send + Sync + 'static,
-    Fut: std::future::Future<Output = R> + 'static,
-    R: Responder + 'static,
-    F: RouteHandler<(Request,), M>,
+    F: AsyncFn(Request) -> R + RouteHandler<(Request,), M>,
+    R: Responder,
   {
     self.timeout_fallback = Some(BoxHandler::from_handler::<F, (Request,)>(handler));
     self

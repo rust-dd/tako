@@ -93,7 +93,7 @@ async fn nested_router_and_middleware_can_override_the_shared_cap() {
   }
   let mut router = Router::new();
   router.body_limit(1);
-  router.middleware(|mut req, next| async move {
+  router.middleware(async |mut req, next| {
     req.extensions_mut().insert(BodyLimit(None));
     next.run(req).await
   });

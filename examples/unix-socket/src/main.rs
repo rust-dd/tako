@@ -2,7 +2,6 @@ use anyhow::Result;
 use tako::Backend;
 use tako::Method;
 use tako::Server;
-use tako::middleware::IntoMiddleware;
 use tako::middleware::request_id::RequestId;
 use tako::responder::Responder;
 use tako::router::Router;
@@ -30,15 +29,11 @@ fn main() -> Result<()> {
 
   let socket_path = "/tmp/tako-example.sock";
 
-  let request_id = RequestId::new().into_middleware();
-
   let mut router = Router::new();
-  router
-    .route(Method::GET, "/", hello)
-    .middleware(request_id.clone());
+  router.route(Method::GET, "/", hello).wrap(RequestId::new());
   router
     .route(Method::GET, "/health", health)
-    .middleware(request_id);
+    .wrap(RequestId::new());
 
   println!("Starting HTTP server on Unix socket: {socket_path}");
   println!("Test with: curl --unix-socket {socket_path} http://localhost/");

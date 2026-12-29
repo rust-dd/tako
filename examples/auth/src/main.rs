@@ -2,7 +2,6 @@ use anyhow::Result;
 use tako::Backend;
 use tako::Method;
 use tako::Server;
-use tako::middleware::IntoMiddleware;
 use tako::middleware::basic_auth;
 use tako::middleware::bearer_auth;
 use tako::responder::Responder;
@@ -28,31 +27,27 @@ async fn bearer_auth_with_verify(_: Request) -> impl Responder {
 fn main() -> Result<()> {
   let mut router = tako::router::Router::new();
 
-  let basic = basic_auth::BasicAuth::single("admin", "pw")
-    .realm("Admin Area")
-    .into_middleware();
-  let bearer = bearer_auth::BearerAuth::static_token("my-secret-token").into_middleware();
+  let basic = basic_auth::BasicAuth::single("admin", "pw").realm("Admin Area");
+  let bearer = bearer_auth::BearerAuth::static_token("my-secret-token");
 
   router
     .route_with_tsr(Method::GET, "/basic", basic_auth_route)
-    .middleware(basic);
+    .wrap(basic);
   router
     .route_with_tsr(Method::POST, "/bearer", bearer_auth_route)
-    .middleware(bearer);
+    .wrap(bearer);
 
   let basic_with_verify =
     basic_auth::BasicAuth::with_verify(|user, password| user == "admin" && password == "pw")
-      .realm("Admin Area")
-      .into_middleware();
-  let bearer_with_verify =
-    bearer_auth::BearerAuth::with_verify(|token| token == "my-secret-token").into_middleware();
+      .realm("Admin Area");
+  let bearer_with_verify = bearer_auth::BearerAuth::with_verify(|token| token == "my-secret-token");
 
   router
     .route_with_tsr(Method::GET, "/basic_with_verify", basic_auth_with_verify)
-    .middleware(basic_with_verify);
+    .wrap(basic_with_verify);
   router
     .route_with_tsr(Method::POST, "/bearer_with_verify", bearer_auth_with_verify)
-    .middleware(bearer_with_verify);
+    .wrap(bearer_with_verify);
 
   Server::builder()
     .thread_per_core(Backend::Tokio)

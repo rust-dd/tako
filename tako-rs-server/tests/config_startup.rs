@@ -23,7 +23,7 @@ impl TakoPlugin for StartupPlugin {
 
   fn setup(&self, router: &Router) -> anyhow::Result<()> {
     self.0.store(true, Ordering::SeqCst);
-    router.middleware(|request, next| async move { next.run(request).await });
+    router.middleware(async |request, next| next.run(request).await);
     Ok(())
   }
 }

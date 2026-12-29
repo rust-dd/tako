@@ -2,7 +2,6 @@ use http::Method;
 use http::StatusCode;
 use http_body_util::BodyExt;
 use tako::body::TakoBody;
-use tako::middleware::IntoMiddleware;
 use tako::router::Router;
 use tako::types::Request;
 use tako::types::Response;

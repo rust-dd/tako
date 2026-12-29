@@ -19,7 +19,7 @@ impl TakoPlugin for HeaderPlugin {
   }
   fn setup(&self, router: &Router) -> anyhow::Result<()> {
     self.0.fetch_add(1, Ordering::SeqCst);
-    router.middleware(|req, next| async move {
+    router.middleware(async |req, next| {
       let mut response = next.run(req).await;
       response
         .headers_mut()

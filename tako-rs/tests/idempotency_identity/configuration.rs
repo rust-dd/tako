@@ -19,7 +19,7 @@ fn public_router(builder: IdempotencyBuilder, calls: Arc<AtomicUsize>) -> Router
 async fn configured_extractor_scopes_existing_application_identity() {
   let calls = Arc::new(AtomicUsize::new(0));
   let mut router = Router::new();
-  router.middleware(|request, next| async move {
+  router.middleware(async |request, next| {
     let mut request = request;
     let user = match request.headers()["authorization"].to_str().unwrap() {
       "alice" => "alice",
@@ -161,16 +161,14 @@ async fn revoked_authorization_is_checked_before_replaying_a_cached_response() {
   let handler_calls = calls.clone();
   let allow_request = authorized.clone();
   let mut router = Router::new();
-  router.middleware(move |request, next| {
+  router.middleware(async move |request, next| {
     let allowed = allow_request.load(Ordering::SeqCst);
-    async move {
-      if allowed {
-        authenticate(request, next).await
-      } else {
-        let mut response = Response::new(TakoBody::empty());
-        *response.status_mut() = StatusCode::FORBIDDEN;
-        response
-      }
+    if allowed {
+      authenticate(request, next).await
+    } else {
+      let mut response = Response::new(TakoBody::empty());
+      *response.status_mut() = StatusCode::FORBIDDEN;
+      response
     }
   });
   router.plugin(IdempotencyBuilder::new().build());

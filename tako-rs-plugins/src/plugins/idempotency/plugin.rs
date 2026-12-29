@@ -1,5 +1,4 @@
 use std::future::Future;
-use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
@@ -11,7 +10,6 @@ use http::header;
 use sha2::Digest;
 use sha2::Sha256;
 use tako_rs_core::extractors::body::buffer_body;
-use tako_rs_core::middleware::IntoMiddleware;
 use tako_rs_core::middleware::Middleware;
 use tako_rs_core::middleware::Next;
 use tako_rs_core::middleware::Step;
@@ -41,7 +39,7 @@ use crate::stores::runtime;
 
 /// Identity-scoped retries; run authentication and authorization before this layer.
 ///
-/// Use `IntoMiddleware` for explicit per-route ordering. Unknown-length, oversized and
+/// `wrap` it for an explicit place in a route's chain. Unknown-length, oversized and
 /// trailer-bearing responses pass through uncached. Keep lease TTL above the handler duration.
 #[derive(Clone)]
 #[doc(alias = "idempotency")]
@@ -101,18 +99,6 @@ where
   fn setup(&self, router: &Router<M>) -> Result<()> {
     router.wrap(self.clone().prepare());
     Ok(())
-  }
-}
-
-impl IntoMiddleware for IdempotencyPlugin {
-  fn into_middleware(
-    self,
-  ) -> impl Fn(Request, Next) -> Pin<Box<dyn Future<Output = Response> + Send + 'static>>
-  + Clone
-  + Send
-  + Sync
-  + 'static {
-    self.prepare().into_middleware()
   }
 }
 

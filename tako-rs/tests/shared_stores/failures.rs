@@ -95,18 +95,18 @@ async fn unavailable(router: Router, request: Request) {
 #[cfg_attr(not(feature = "compio"), tokio::test)]
 async fn middleware_backend_failures_are_503_and_do_not_leak_details() {
   let mut session = Router::new();
-  session.middleware(SessionMiddleware::new().store(Offline).into_middleware());
+  session.wrap(SessionMiddleware::new().store(Offline));
   session.get("/", must_not_run);
   unavailable(session, request(Method::GET, "/", "tako_session=existing")).await;
 
   let mut csrf = Router::new();
-  csrf.middleware(SessionMiddleware::new().into_middleware());
-  csrf.middleware(Csrf::new().store(Offline).into_middleware());
+  csrf.wrap(SessionMiddleware::new());
+  csrf.wrap(Csrf::new().store(Offline));
   csrf.get("/", || async { "ok" });
   unavailable(csrf, request(Method::GET, "/", "")).await;
 
   let mut jwt = Router::new();
-  jwt.middleware(JwtAuth::new(Offline).store(Offline).into_middleware());
+  jwt.wrap(JwtAuth::new(Offline).store(Offline));
   jwt.get("/", must_not_run);
   let token = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(br#"{"kid":"rotated"}"#);
   let mut req = request(Method::GET, "/", "");

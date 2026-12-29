@@ -2,7 +2,6 @@ use anyhow::Result;
 use tako::Backend;
 use tako::Method;
 use tako::Server;
-use tako::middleware::IntoMiddleware;
 use tako::middleware::upload_progress::ProgressTracker;
 use tako::middleware::upload_progress::UploadProgress;
 use tako::responder::Responder;
@@ -44,12 +43,10 @@ fn main() -> Result<()> {
     })
     .min_notify_interval_bytes(1024); // Notify at most every 1KB
 
-  let mw = progress.into_middleware();
-
   let mut router = Router::new();
   router
     .route(Method::POST, "/upload", upload_handler)
-    .middleware(mw);
+    .wrap(progress);
 
   println!("Upload progress server on http://127.0.0.1:8080");
   println!("Test with: curl -X POST -d @somefile http://127.0.0.1:8080/upload");

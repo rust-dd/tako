@@ -2,7 +2,6 @@ use http::Method;
 use http::StatusCode;
 use http::header;
 use tako_rs_core::body::TakoBody;
-use tako_rs_core::middleware::IntoMiddleware;
 use tako_rs_core::router::Router;
 use tako_rs_core::types::Request;
 use tako_rs_core::types::Response;
@@ -61,8 +60,8 @@ fn seeded_response() -> Response {
 
 fn seed_router(stored: bool) -> Router {
   let mut router = Router::new();
-  router.middleware(SessionMiddleware::new().into_middleware());
-  router.middleware(csrf(stored).into_middleware());
+  router.wrap(SessionMiddleware::new());
+  router.wrap(csrf(stored));
   router.get("/", || async { "ready" });
   for method in [Method::GET, Method::POST] {
     router.route(method.clone(), "/seed", || async { seeded_response() });
@@ -137,8 +136,8 @@ async fn safe_request_consumes_seed_and_preserves_unrelated_cookies() {
 async fn assert_exempt_boundaries(stored: bool) {
   for exemption in ["/webhook", "/webhook/"] {
     let mut router = Router::new();
-    router.middleware(SessionMiddleware::new().into_middleware());
-    router.middleware(csrf(stored).exempt(exemption).into_middleware());
+    router.wrap(SessionMiddleware::new());
+    router.wrap(csrf(stored).exempt(exemption));
     for path in [
       "/webhook",
       "/webhook/events",

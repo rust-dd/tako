@@ -1,6 +1,5 @@
 use std::any::Any;
 use std::future::Future;
-use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
@@ -12,7 +11,6 @@ use http::header::SET_COOKIE;
 use tako_rs_core::extractors::Entries;
 use tako_rs_core::middleware::After;
 use tako_rs_core::middleware::Hook;
-use tako_rs_core::middleware::IntoMiddleware;
 use tako_rs_core::middleware::Middleware;
 use tako_rs_core::middleware::Next;
 use tako_rs_core::middleware::Step;
@@ -160,18 +158,6 @@ impl<S: SessionStore> SessionMiddleware<S> {
       store: self.store,
       started: AtomicBool::new(false),
     }
-  }
-}
-
-impl<S: SessionStore> IntoMiddleware for SessionMiddleware<S> {
-  fn into_middleware(
-    self,
-  ) -> impl Fn(Request, Next) -> Pin<Box<dyn Future<Output = Response> + Send + 'static>>
-  + Clone
-  + Send
-  + Sync
-  + 'static {
-    SessionLayer(Arc::new(self.prepare())).into_middleware()
   }
 }
 

@@ -1,5 +1,5 @@
-//! [`Next`], the rest of a middleware chain, the [`Middleware`] and [`Hook`] traits for named
-//! middleware, and the [`IntoMiddleware`] conversion.
+//! [`Next`], the rest of a middleware chain, and the [`Middleware`] and [`Hook`] traits for named
+//! middleware.
 //!
 //! # Examples
 //!
@@ -19,6 +19,7 @@ mod local;
 mod run;
 
 use std::future::Future;
+#[cfg(not(local_router))]
 use std::pin::Pin;
 use std::sync::Arc;
 
@@ -27,57 +28,27 @@ use http::StatusCode;
 pub use self::hook::After;
 pub(crate) use self::hook::ErasedHook;
 pub use self::hook::Hook;
-pub use self::hook::from_hook;
 use self::run::Entered;
 use self::run::Run;
 pub(crate) use self::run::Started;
 use crate::extractors::Entries;
 use crate::handler::BoxHandler;
+use crate::handler::Free;
 use crate::handler::HandlerFuture;
+use crate::handler::Held;
+use crate::handler::Lender;
+use crate::handler::Loan;
+use crate::handler::is_free;
+use crate::responder::Responder;
 use crate::router::Chain;
-use crate::router::IntoBoxFuture;
 use crate::router::Mode;
+use crate::router::ModeCall;
+use crate::router::Responding;
 use crate::router::Shared;
 use crate::router::empty_status_response;
 use crate::types::BoxMiddleware;
 use crate::types::Request;
 use crate::types::Response;
-
-/// Converts a configured value into a middleware closure for `Router::middleware`.
-///
-/// # Examples
-///
-/// ```rust
-/// use tako::middleware::{IntoMiddleware, Next};
-/// use tako::types::{Request, Response};
-/// use std::{pin::Pin, future::Future};
-///
-/// struct LoggingMiddleware;
-///
-/// impl IntoMiddleware for LoggingMiddleware {
-///     fn into_middleware(
-///         self,
-///     ) -> impl Fn(Request, Next) -> Pin<Box<dyn Future<Output = Response> + Send + 'static>>
-///     + Clone + Send + Sync + 'static {
-///         |req, next| {
-///             Box::pin(async move {
-///                 println!("Request: {}", req.uri());
-///                 next.run(req).await
-///             })
-///         }
-///     }
-/// }
-/// ```
-#[doc(alias = "middleware")]
-pub trait IntoMiddleware {
-  fn into_middleware(
-    self,
-  ) -> impl Fn(Request, Next) -> Pin<Box<dyn Future<Output = Response> + Send + 'static>>
-  + Clone
-  + Send
-  + Sync
-  + 'static;
-}
 
 /// Middleware written once for routers of every mode; register it with `Router::wrap`.
 ///
@@ -167,12 +138,30 @@ impl<M: Mode> Step<M> {
   }
 
   /// A closure registered with `Router::middleware` or `Route::middleware`.
-  pub(crate) fn closure<F, Fut>(f: F) -> Self
+  pub(crate) fn closure<F, R>(f: F) -> Self
   where
-    F: FnOnce(Request, Next<M>) -> Fut + Clone + Send + Sync + 'static,
-    Fut: IntoBoxFuture<M>,
+    F: AsyncFn(Request, Next<M>) -> R + ModeCall<M, (Request, Next<M>)> + Send + Sync + 'static,
+    R: Responder,
   {
-    Self::middleware(Arc::new(move |req, next| f.clone()(req, next).into_box()))
+    Self::middleware(if const { is_free::<F>() } {
+      let loan = Free::new(f);
+      Arc::new(move |req, next| Self::run_closure(loan, req, next))
+    } else {
+      let lender = Lender::new(f);
+      Arc::new(move |req, next| Self::run_closure(lender.lease(), req, next))
+    })
+  }
+
+  fn run_closure<L, R>(loan: L, req: Request, next: Next<M>) -> M::BoxFuture
+  where
+    L: Loan<Closure: AsyncFn(Request, Next<M>) -> R + ModeCall<M, (Request, Next<M>)>>,
+    R: Responder,
+  {
+    let call = |f: &'static L::Closure| Responding {
+      future: f(req, next),
+    };
+    // SAFETY: a closure can keep its borrowed captures only in its future, and it has `ModeCall`.
+    unsafe { M::box_called(Held::start(loan, call)) }
   }
 
   /// The request entries the step reads: every one for a middleware, which may run any
@@ -188,22 +177,6 @@ impl<M: Mode> Step<M> {
     match &self.0 {
       StepKind::Hook(hook) => Some(hook.as_ref()),
       StepKind::Middleware(..) => None,
-    }
-  }
-}
-
-#[cfg(not(local_router))]
-impl<W: Middleware<Shared>> IntoMiddleware for W {
-  fn into_middleware(
-    self,
-  ) -> impl Fn(Request, Next) -> Pin<Box<dyn Future<Output = Response> + Send + 'static>>
-  + Clone
-  + Send
-  + Sync
-  + 'static {
-    let middleware = Arc::new(self);
-    move |req, next| -> Pin<Box<dyn Future<Output = Response> + Send>> {
-      Box::pin(middleware.call(req, next))
     }
   }
 }

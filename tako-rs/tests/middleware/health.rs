@@ -12,9 +12,9 @@ async fn tenant_invalid_ids_rejected() {
       .get::<Tenant>()
       .map_or_else(|| "no-tenant".into(), |t| t.0.clone())
   });
-  router.middleware(
-    TenantMiddleware::from_header(http::HeaderName::from_static("x-tenant-id")).into_middleware(),
-  );
+  router.wrap(TenantMiddleware::from_header(
+    http::HeaderName::from_static("x-tenant-id"),
+  ));
 
   for malicious in &["..", "../etc/passwd", "a/b", "with space", ""] {
     let mut req = make_req(Method::GET, "/");
@@ -40,7 +40,7 @@ async fn healthcheck_live_endpoint() {
   router.route(Method::GET, "/api/anything", |_req: Request| async {
     "user route"
   });
-  router.middleware(Healthcheck::new().into_middleware());
+  router.wrap(Healthcheck::new());
 
   let resp = router.dispatch(make_req(Method::GET, "/live")).await;
   assert_eq!(resp.status(), StatusCode::OK);
@@ -56,7 +56,7 @@ async fn healthcheck_drain_blocks_ready() {
 
   let mut router = Router::new();
   router.route(Method::GET, "/api", |_req: Request| async { "ok" });
-  router.middleware(mw.into_middleware());
+  router.wrap(mw);
 
   let resp = router.dispatch(make_req(Method::GET, "/ready")).await;
   assert_eq!(resp.status(), StatusCode::OK);
@@ -73,7 +73,7 @@ async fn healthcheck_drain_post_requires_token() {
 
   let mut router = Router::new();
   router.route(Method::GET, "/api", |_req: Request| async { "ok" });
-  router.middleware(Healthcheck::new().into_middleware());
+  router.wrap(Healthcheck::new());
 
   let resp = router.dispatch(make_req(Method::POST, "/__drain")).await;
   assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
@@ -88,7 +88,7 @@ async fn healthcheck_drain_token_required_for_state_change() {
 
   let mut router = Router::new();
   router.route(Method::GET, "/api", |_req: Request| async { "ok" });
-  router.middleware(Healthcheck::new().drain_token("s3cret").into_middleware());
+  router.wrap(Healthcheck::new().drain_token("s3cret"));
 
   let resp = router.dispatch(make_req(Method::POST, "/__drain")).await;
   assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
@@ -123,7 +123,7 @@ async fn problem_json_passes_through_json() {
       .insert("content-type", "application/json".parse().unwrap());
     resp
   });
-  router.middleware(ProblemJson::new().into_middleware());
+  router.wrap(ProblemJson::new());
 
   let resp = router.dispatch(make_req(Method::GET, "/x")).await;
   assert_eq!(resp.status(), StatusCode::BAD_REQUEST);

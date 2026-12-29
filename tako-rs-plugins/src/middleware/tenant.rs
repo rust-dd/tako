@@ -1,9 +1,6 @@
 //! Extracts a validated tenant id into the [`Tenant`] extension; with `require(true)`, requests
 //! without one get 400.
 
-use std::future::Future;
-use std::pin::Pin;
-
 use futures_util::FutureExt;
 use http::HeaderName;
 use http::StatusCode;
@@ -12,11 +9,8 @@ use tako_rs_core::extractors::Entries;
 use tako_rs_core::extractors::FromRequest;
 use tako_rs_core::middleware::After;
 use tako_rs_core::middleware::Hook;
-use tako_rs_core::middleware::IntoMiddleware;
-use tako_rs_core::middleware::Next;
 use tako_rs_core::middleware::Step;
 use tako_rs_core::middleware::Storable;
-use tako_rs_core::middleware::from_hook;
 use tako_rs_core::responder::Responder;
 use tako_rs_core::router::Mode;
 use tako_rs_core::types::Request;
@@ -177,17 +171,5 @@ impl<M: Mode> Storable<M> for TenantMiddleware {
       TenantStrategy::Header(_) | TenantStrategy::PathPrefix(_) => Step::hook(Layer::<false>(self)),
       TenantStrategy::Subdomain | TenantStrategy::Custom(_) => Step::hook(Layer::<true>(self)),
     }
-  }
-}
-
-impl IntoMiddleware for TenantMiddleware {
-  fn into_middleware(
-    self,
-  ) -> impl Fn(Request, Next) -> Pin<Box<dyn Future<Output = Response> + Send + 'static>>
-  + Clone
-  + Send
-  + Sync
-  + 'static {
-    from_hook(Layer::<true>(self))
   }
 }

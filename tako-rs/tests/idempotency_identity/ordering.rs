@@ -1,7 +1,5 @@
 use std::sync::atomic::AtomicBool;
 
-use tako::middleware::IntoMiddleware;
-
 use super::*;
 
 #[cfg_attr(feature = "compio", compio::test)]
@@ -19,20 +17,18 @@ async fn explicit_route_order_checks_current_authorization_on_every_replay() {
       calls.fetch_add(1, Ordering::SeqCst);
       async { "private receipt" }
     })
-    .middleware(move |request, next| {
+    .middleware(async move |request, next| {
       authenticate_calls.fetch_add(1, Ordering::SeqCst);
       let allowed = allow_request.load(Ordering::SeqCst);
-      async move {
-        if allowed {
-          authenticate(request, next).await
-        } else {
-          let mut response = Response::new(TakoBody::empty());
-          *response.status_mut() = StatusCode::FORBIDDEN;
-          response
-        }
+      if allowed {
+        authenticate(request, next).await
+      } else {
+        let mut response = Response::new(TakoBody::empty());
+        *response.status_mut() = StatusCode::FORBIDDEN;
+        response
       }
     })
-    .middleware(IdempotencyBuilder::new().build().into_middleware());
+    .wrap(IdempotencyBuilder::new().build());
 
   assert_eq!(
     body(router.dispatch(post("alice")).await).await,
@@ -84,18 +80,16 @@ async fn nested_route_middleware_checks_child_authorization_before_replaying() {
   let authorize_calls = authorization_calls.clone();
   let calls = handler_calls.clone();
   let mut child = Router::new();
-  child.middleware(move |request: Request, next: Next| {
+  child.middleware(async move |request: Request, next: Next| {
     assert!(request.extensions().get::<IdempotencyIdentity>().is_some());
     authorize_calls.fetch_add(1, Ordering::SeqCst);
     let allowed = allow_request.load(Ordering::SeqCst);
-    async move {
-      if allowed {
-        next.run(request).await
-      } else {
-        let mut response = Response::new(TakoBody::empty());
-        *response.status_mut() = StatusCode::FORBIDDEN;
-        response
-      }
+    if allowed {
+      next.run(request).await
+    } else {
+      let mut response = Response::new(TakoBody::empty());
+      *response.status_mut() = StatusCode::FORBIDDEN;
+      response
     }
   });
   child
@@ -103,7 +97,7 @@ async fn nested_route_middleware_checks_child_authorization_before_replaying() {
       calls.fetch_add(1, Ordering::SeqCst);
       async { "private receipt" }
     })
-    .middleware(IdempotencyBuilder::new().build().into_middleware());
+    .wrap(IdempotencyBuilder::new().build());
 
   let mut root = Router::new();
   root.middleware(authenticate);

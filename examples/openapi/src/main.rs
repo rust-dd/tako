@@ -252,7 +252,7 @@ fn main() -> Result<()> {
 
   // Serve OpenAPI JSON at /openapi.json
   router.route(Method::GET, "/openapi.json", async move |_: Request| {
-    VesperaOpenApiJson(spec)
+    VesperaOpenApiJson(spec.clone())
   });
 
   // Serve Swagger UI at /docs

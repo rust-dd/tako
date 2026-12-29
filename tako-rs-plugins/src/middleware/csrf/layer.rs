@@ -1,17 +1,14 @@
 use std::future::Future;
-use std::pin::Pin;
 use std::sync::Arc;
 
 use http::StatusCode;
 use tako_rs_core::extractors::Entries;
 use tako_rs_core::middleware::After;
 use tako_rs_core::middleware::Hook;
-use tako_rs_core::middleware::IntoMiddleware;
 use tako_rs_core::middleware::Middleware;
 use tako_rs_core::middleware::Next;
 use tako_rs_core::middleware::Step;
 use tako_rs_core::middleware::Storable;
-use tako_rs_core::middleware::from_hook;
 use tako_rs_core::responder::Responder;
 use tako_rs_core::router::Mode;
 use tako_rs_core::types::Request;
@@ -137,24 +134,6 @@ where
     match StoredCsrf::from_config(&self) {
       Some(stored) => CsrfLayer(Arc::new(stored)).into_step(),
       None => Step::hook(self.cookie_scheme()),
-    }
-  }
-}
-
-impl IntoMiddleware for Csrf {
-  fn into_middleware(
-    self,
-  ) -> impl Fn(Request, Next) -> Pin<Box<dyn Future<Output = Response> + Send + 'static>>
-  + Clone
-  + Send
-  + Sync
-  + 'static {
-    let stored = StoredCsrf::from_config(&self);
-    let stored = stored.map(|stored| CsrfLayer(Arc::new(stored)).into_middleware());
-    let cookie = from_hook(self.cookie_scheme());
-    move |req, next| match &stored {
-      Some(stored) => stored(req, next),
-      None => cookie(req, next),
     }
   }
 }

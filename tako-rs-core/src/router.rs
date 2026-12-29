@@ -18,7 +18,7 @@
 //! router.route(Method::GET, "/users/{id}", user_handler);
 //!
 //! // Add global middleware
-//! router.middleware(|req, next| async move {
+//! router.middleware(async |req, next| {
 //!     println!("Processing request to: {}", req.uri());
 //!     next.run(req).await
 //! });
@@ -62,11 +62,11 @@ pub use layers::ErrorHandlerWithParts;
 pub use locality::Locality;
 #[doc(hidden)]
 pub use mode::AnyRouter;
-pub use mode::IntoBoxFuture;
 pub use mode::Local;
 #[doc(hidden)]
 pub use mode::MaybeSend;
 pub use mode::Mode;
+pub use mode::ModeCall;
 pub(crate) use mode::Responding;
 pub use mode::Shared;
 pub use mounting::TAKO_ROUTES;

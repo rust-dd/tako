@@ -38,7 +38,6 @@ fn progress_state_percent_unknown_total() {
 #[tokio::test]
 async fn upload_progress_callback_fires() {
   use tako::Method;
-  use tako::middleware::IntoMiddleware;
   use tako::middleware::upload_progress::UploadProgress;
   use tako::responder::Responder;
   use tako::router::Router;
@@ -57,12 +56,11 @@ async fn upload_progress_callback_fires() {
   let progress = UploadProgress::new().on_progress(move |state| {
     cb.store(state.bytes_read, Ordering::Relaxed);
   });
-  let mw = progress.into_middleware();
 
   let mut router = Router::new();
   router
     .route(Method::POST, "/upload", handler)
-    .middleware(mw);
+    .wrap(progress);
 
   let payload = b"hello world upload test data";
   let req = http::Request::builder()
@@ -82,7 +80,6 @@ async fn upload_progress_callback_fires() {
 async fn upload_progress_tracker_in_extensions() {
   use http_body_util::BodyExt;
   use tako::Method;
-  use tako::middleware::IntoMiddleware;
   use tako::middleware::upload_progress::ProgressTracker;
   use tako::middleware::upload_progress::UploadProgress;
   use tako::responder::Responder;
@@ -99,12 +96,11 @@ async fn upload_progress_tracker_in_extensions() {
   }
 
   let progress = UploadProgress::new();
-  let mw = progress.into_middleware();
 
   let mut router = Router::new();
   router
     .route(Method::POST, "/upload", handler)
-    .middleware(mw);
+    .wrap(progress);
 
   let payload = b"test payload data 12345";
   let req = http::Request::builder()
@@ -126,7 +122,6 @@ async fn upload_progress_tracker_in_extensions() {
 async fn upload_progress_percent_via_tracker() {
   use http_body_util::BodyExt;
   use tako::Method;
-  use tako::middleware::IntoMiddleware;
   use tako::middleware::upload_progress::ProgressTracker;
   use tako::middleware::upload_progress::UploadProgress;
   use tako::responder::Responder;
@@ -143,12 +138,11 @@ async fn upload_progress_percent_via_tracker() {
   }
 
   let progress = UploadProgress::new();
-  let mw = progress.into_middleware();
 
   let mut router = Router::new();
   router
     .route(Method::POST, "/upload", handler)
-    .middleware(mw);
+    .wrap(progress);
 
   let payload = b"some bytes";
   let req = http::Request::builder()

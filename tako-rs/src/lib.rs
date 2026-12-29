@@ -242,7 +242,6 @@ pub use tako_rs_extractors::zero_copy_extractors;
 pub mod middleware {
   pub use tako_rs_core::middleware::After;
   pub use tako_rs_core::middleware::Hook;
-  pub use tako_rs_core::middleware::IntoMiddleware;
   pub use tako_rs_core::middleware::Middleware;
   pub use tako_rs_core::middleware::Next;
   pub use tako_rs_core::middleware::Storable;
@@ -313,7 +312,6 @@ pub mod prelude {
   pub use tako_rs_core::extractors::Ready;
   pub use tako_rs_core::extractors::json::Json;
   pub use tako_rs_core::extractors::params::Params;
-  pub use tako_rs_core::middleware::IntoMiddleware;
   pub use tako_rs_core::middleware::Next;
   pub use tako_rs_core::responder::Responder;
   pub use tako_rs_core::router::Router;

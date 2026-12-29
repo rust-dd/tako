@@ -2,7 +2,6 @@ use http::Method;
 use http::StatusCode;
 use http_body_util::BodyExt;
 use tako::body::TakoBody;
-use tako::middleware::IntoMiddleware;
 use tako::middleware::etag::ETag;
 use tako::router::Router;
 use tako::types::Request;
@@ -27,7 +26,7 @@ async fn not_modified_preserves_every_header_value() {
       }
       response
     });
-    router.middleware(ETag::new().into_middleware());
+    router.wrap(ETag::new());
 
     let request = http::Request::builder()
       .header("if-none-match", "*")
@@ -76,7 +75,7 @@ async fn last_modified_alone_can_answer_a_conditional_request() {
         .body(TakoBody::from("hello"))
         .unwrap()
     });
-    router.middleware(ETag::new().max_bytes(0).into_middleware());
+    router.wrap(ETag::new().max_bytes(0));
 
     for (date, expected) in [
       ("Sun, 06 Nov 1994 08:49:37 GMT", StatusCode::NOT_MODIFIED),
@@ -115,7 +114,7 @@ async fn if_none_match_takes_precedence_over_if_modified_since() {
       }
       response
     });
-    router.middleware(ETag::new().into_middleware());
+    router.wrap(ETag::new());
 
     let request = http::Request::builder()
       .header("if-none-match", "\"different\"")
@@ -141,7 +140,7 @@ async fn malformed_modification_dates_do_not_validate_cached_content() {
       .body(TakoBody::from("hello"))
       .unwrap()
   });
-  router.middleware(ETag::new().into_middleware());
+  router.wrap(ETag::new());
 
   let request = http::Request::builder()
     .header("if-modified-since", "invalid-date")
@@ -160,7 +159,7 @@ async fn repeated_modification_dates_do_not_validate_cached_content() {
       .body(TakoBody::from("hello"))
       .unwrap()
   });
-  router.middleware(ETag::new().max_bytes(0).into_middleware());
+  router.wrap(ETag::new().max_bytes(0));
   let request = http::Request::builder()
     .header("if-modified-since", "Sun, 06 Nov 1994 08:49:37 GMT")
     .header("if-modified-since", "Sun, 06 Nov 1994 08:49:36 GMT")
@@ -190,7 +189,7 @@ async fn repeated_if_none_match_fields_are_all_compared() {
       }
       response
     });
-    router.middleware(ETag::new().into_middleware());
+    router.wrap(ETag::new());
 
     let request = http::Request::builder()
       .header("if-none-match", "\"different\"")
@@ -213,7 +212,7 @@ async fn if_none_match_keeps_commas_inside_opaque_tags() {
       .body(TakoBody::from("hello"))
       .unwrap()
   });
-  router.middleware(ETag::new().into_middleware());
+  router.wrap(ETag::new());
 
   for (condition, expected) in [
     ("\"hello,world\"", StatusCode::NOT_MODIFIED),
@@ -242,7 +241,7 @@ async fn wildcard_if_none_match_does_not_require_hashing_oversized_body() {
         .body(TakoBody::from("hello"))
         .unwrap()
     });
-    router.middleware(ETag::new().max_bytes(0).into_middleware());
+    router.wrap(ETag::new().max_bytes(0));
 
     let request = http::Request::builder()
       .method(method.clone())
@@ -278,7 +277,7 @@ async fn wildcard_if_none_match_does_not_require_hashing_oversized_body() {
 async fn oversized_body_without_a_matching_condition_passes_through() {
   let mut router = Router::new();
   router.get("/", |_req: Request| async { "hello" });
-  router.middleware(ETag::new().max_bytes(0).into_middleware());
+  router.wrap(ETag::new().max_bytes(0));
 
   let request = http::Request::builder()
     .header("if-none-match", "\"hello\"")
@@ -310,7 +309,7 @@ async fn wildcard_if_none_match_keeps_other_methods_and_statuses() {
         .body(TakoBody::from("hello"))
         .unwrap()
     });
-    router.middleware(ETag::new().max_bytes(0).into_middleware());
+    router.wrap(ETag::new().max_bytes(0));
 
     let request = http::Request::builder()
       .method(method.clone())

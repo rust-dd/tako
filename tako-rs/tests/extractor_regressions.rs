@@ -149,7 +149,7 @@ async fn original_uri_survives_nested_middleware_rewrites() {
   child.get("/users", |original: OriginalUri, req: Request| async move {
     format!("{}|{}", original.0, req.uri())
   });
-  child.middleware(|mut req, next| async move {
+  child.middleware(async |mut req, next| {
     *req.uri_mut() = "/users?inside=1".parse().unwrap();
     next.run(req).await
   });

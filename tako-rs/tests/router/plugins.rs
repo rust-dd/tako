@@ -14,17 +14,14 @@ impl TakoPlugin for TestPlugin {
 
   fn setup(&self, router: &TakoPluginRouter) -> anyhow::Result<()> {
     let events = Arc::clone(&self.events);
-    router.middleware(move |req: Request, next: tako::middleware::Next| {
-      let events = Arc::clone(&events);
-      async move {
-        events.lock().unwrap().push("plugin-before");
-        let mut resp = next.run(req).await;
-        events.lock().unwrap().push("plugin-after");
-        resp
-          .headers_mut()
-          .insert("x-plugin", "applied".parse().unwrap());
-        resp
-      }
+    router.middleware(async move |req: Request, next: tako::middleware::Next| {
+      events.lock().unwrap().push("plugin-before");
+      let mut resp = next.run(req).await;
+      events.lock().unwrap().push("plugin-after");
+      resp
+        .headers_mut()
+        .insert("x-plugin", "applied".parse().unwrap());
+      resp
     });
     Ok(())
   }

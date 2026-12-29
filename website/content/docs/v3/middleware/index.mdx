@@ -36,24 +36,23 @@ router.middleware(async |req, next| {
 });
 ```
 
-The closure must be `Clone + Send + Sync + 'static`, and its future may return
-anything that implements `Responder`. A closure that returns an `async` block, as in
-`|req, next| async move { .. }`, works too.
+The closure must be `Send + Sync + 'static`, and its future may return anything that
+implements `Responder`. A closure that returns an `async` block instead needs the types
+of its arguments: `|req: Request, next: Next| async move { .. }`.
 
-An `async move` closure can use its captures across an `.await`:
+An `async move` closure can use what it captures, also across an `.await`:
 
 ```rust
-use std::sync::Arc;
-
-let audit = Arc::new(AuditLog::open());
+let audit = AuditLog::open();
 router.middleware(async move |req, next| {
   audit.record(req.method(), req.uri()).await;
   next.run(req).await
 });
 ```
 
-The router clones the closure for every request. Keep a large value in an `Arc`, or write
-a type that implements [`Middleware`](#named-middleware), which the router does not clone.
+The router lends the closure to each request and does not clone it, so a captured value
+needs neither an `Arc` nor `Clone`. The closure keeps its values: where something else
+has to own one, pass on a `clone()`.
 
 ## Registering the chain
 
@@ -144,24 +143,6 @@ a key provider or an introspection, and `Healthcheck` with probes.
 A setting that can never work, such as an empty API key, a cookie name with a space
 or a CORS origin with a path, panics in the call that makes it, so the application
 does not start with it. The documentation of each method says what it refuses.
-
-### `IntoMiddleware`
-
-`into_middleware()` turns a middleware into a closure for `Router::middleware`. Every
-bundled middleware and every shared-router `Middleware` have it:
-
-```rust
-use tako::middleware::IntoMiddleware;
-use tako::middleware::request_id::RequestId;
-use tako::router::Router;
-
-let router = Router::new();
-router.middleware(RequestId::new().into_middleware());
-```
-
-The closure takes the shared `Next`, so it works on the shared `Router` only, and it
-boxes a future for each request, which a hook registered with `wrap` does not. Use
-`wrap` unless something asks for a closure.
 
 ## Reading the request body
 

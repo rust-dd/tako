@@ -143,7 +143,7 @@ fn routes_with_middleware_or_timeouts_start_no_bare_handler() {
   let mut router = Router::new();
   router
     .get("/mw", || async { "ok" })
-    .middleware(|req, next| async move { next.run(req).await });
+    .middleware(async |req, next| next.run(req).await);
   router
     .get("/slow", || async { "ok" })
     .timeout(Duration::from_secs(1));
@@ -208,7 +208,7 @@ async fn the_full_pipeline_gets_every_entry() {
   let mut router = Router::new();
   router
     .get("/", |req: Request| async move { describe(&req) })
-    .middleware(|req, next| async move { next.run(req).await });
+    .middleware(async |req, next| next.run(req).await);
   pool_stale_map();
   assert_eq!(
     run(&router, request(Method::GET, "/"), Some(peer(4000))).await,

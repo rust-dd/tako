@@ -6,7 +6,6 @@ use tako::conn_info::ConnInfo;
 use tako::extractors::FromRequest;
 use tako::extractors::uri_parts::Host;
 use tako::extractors::uri_parts::UriPartsConfig;
-use tako::middleware::IntoMiddleware;
 use tako::middleware::tenant::Tenant;
 use tako::middleware::tenant::TenantMiddleware;
 use tako::router::Router;
@@ -14,11 +13,7 @@ use tako::types::Request;
 
 fn router() -> Router {
   let mut router = Router::new();
-  router.middleware(
-    TenantMiddleware::from_subdomain()
-      .require(true)
-      .into_middleware(),
-  );
+  router.wrap(TenantMiddleware::from_subdomain().require(true));
   router.get("/", |request: Request| async move {
     request.extensions().get::<Tenant>().unwrap().0.clone()
   });

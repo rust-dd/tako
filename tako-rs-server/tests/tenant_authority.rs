@@ -1,6 +1,5 @@
 #![cfg(any(feature = "http2", feature = "http3"))]
 
-use tako::middleware::IntoMiddleware;
 use tako::middleware::tenant::Tenant;
 use tako::middleware::tenant::TenantMiddleware;
 use tako_rs_core::router::Router;
@@ -8,11 +7,7 @@ use tako_rs_core::types::Request;
 
 fn router() -> Router {
   let mut router = Router::new();
-  router.middleware(
-    TenantMiddleware::from_subdomain()
-      .require(true)
-      .into_middleware(),
-  );
+  router.wrap(TenantMiddleware::from_subdomain().require(true));
   router.get("/", |request: Request| async move {
     assert!(!request.headers().contains_key("host"));
     request.extensions().get::<Tenant>().unwrap().0.clone()

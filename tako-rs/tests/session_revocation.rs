@@ -4,7 +4,6 @@ use http::Method;
 use http::StatusCode;
 use http_body_util::BodyExt;
 use tako::body::TakoBody;
-use tako::middleware::IntoMiddleware;
 use tako::middleware::session::Session;
 use tako::middleware::session::SessionMiddleware;
 use tako::middleware::session::SessionStoreHandle;
@@ -24,7 +23,7 @@ fn router(store: MemorySessionStore, pause: Pause) -> (Router, SessionStoreHandl
   let sessions = SessionMiddleware::new().store(store);
   let handle = sessions.handle();
   let mut router = Router::new();
-  router.middleware(sessions.into_middleware());
+  router.wrap(sessions);
   router.post("/login", |request: Request| async move {
     request
       .extensions()

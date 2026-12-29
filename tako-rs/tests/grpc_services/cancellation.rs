@@ -19,21 +19,18 @@ impl Drop for DropCounter {
 
 pub fn monitor(router: &Router, dropped: &Arc<AtomicUsize>) {
   let dropped = dropped.clone();
-  router.middleware(move |request: Request, next: Next| {
+  router.middleware(async move |request: Request, next: Next| {
     let watch = request.uri().path() == "/grpc.health.v1.Health/Watch";
-    let dropped = dropped.clone();
-    async move {
       let mut response = next.run(request).await;
       if watch {
         let body = std::mem::take(response.body_mut());
-        let stream = futures_util::stream::unfold((body, DropCounter(dropped)), |(mut body, counter)| async move {
+        let stream = futures_util::stream::unfold((body, DropCounter(dropped.clone())), |(mut body, counter)| async move {
           body.frame().await.map(|frame| (frame, (body, counter)))
         });
         *response.body_mut() = TakoBody::from_try_stream(stream);
       }
       response
-    }
-  });
+    });
 }
 
 pub async fn wait(dropped: &AtomicUsize, previous: usize) {
