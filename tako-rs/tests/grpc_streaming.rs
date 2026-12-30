@@ -247,7 +247,7 @@ async fn tonic_client_calls_every_rpc_shape_on_tokio() {
   tokio::time::timeout(Duration::from_secs(20), exercise(address, dropped))
     .await
     .expect("gRPC calls timed out");
-  handle.shutdown(Duration::from_secs(1)).await;
+  handle.shutdown(Duration::from_secs(10)).await.unwrap();
 }
 
 #[cfg(feature = "compio")]
@@ -280,6 +280,6 @@ fn tonic_client_calls_every_rpc_shape_on_compio() {
     if let Err(panic) = client.join() {
       std::panic::resume_unwind(panic);
     }
-    handle.shutdown(Duration::from_secs(1)).await;
+    handle.shutdown(Duration::from_secs(10)).await.unwrap();
   });
 }

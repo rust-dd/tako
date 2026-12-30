@@ -117,7 +117,7 @@ where
       let configured = config.total_size_limit.unwrap_or(u64::MAX);
       config.total_size_limit = Some(configured.min(limit as u64));
     }
-    let limit = config.field_chunk_timeout;
+    let limit = config.field_timeout;
     let intake = Intake::new(Terms::of(req.extensions()));
     let mut fields = fields(req, config, Some(intake))?;
     let mut form = Object::default();

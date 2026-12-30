@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use crate::ServerConfig;
 use crate::server::handler::UdpHandler;
+use crate::server::supervisor::Drain;
 
 /// Runs a task per datagram; a thread-per-core worker's stay on its `LocalSet`.
 pub(crate) async fn run_socket<S>(
@@ -12,7 +13,7 @@ pub(crate) async fn run_socket<S>(
   handler: UdpHandler<crate::Tokio>,
   signal: S,
   config: ServerConfig,
-) -> std::io::Result<()>
+) -> std::io::Result<Drain>
 where
   S: Future<Output = ()> + Send + 'static,
 {
@@ -71,12 +72,14 @@ where
     }
   }
 
+  let mut drain = Drain::Done;
   if tokio::time::timeout(config.drain_timeout, async {
     while tasks.join_next().await.is_some() {}
   })
   .await
   .is_err()
   {
+    drain = Drain::Cut;
     tracing::warn!(
       "{local}: drain timeout ({:?}) exceeded, dropping {} datagram handlers",
       config.drain_timeout,
@@ -92,7 +95,7 @@ where
     false,
   )
   .await;
-  Ok(())
+  Ok(drain)
 }
 
 #[cfg(feature = "compio")]
@@ -101,7 +104,7 @@ pub(crate) async fn run_socket_compio<S>(
   handler: UdpHandler<crate::Compio>,
   signal: S,
   config: ServerConfig,
-) -> std::io::Result<()>
+) -> std::io::Result<Drain>
 where
   S: Future<Output = ()> + 'static,
 {
@@ -176,12 +179,14 @@ where
     }
   }
 
+  let mut drain = Drain::Done;
   if compio::time::timeout(config.drain_timeout, async {
     while tasks.next().await.is_some() {}
   })
   .await
   .is_err()
   {
+    drain = Drain::Cut;
     tracing::warn!(
       "{local}: drain timeout ({:?}) exceeded, dropping {} datagram handlers",
       config.drain_timeout,
@@ -199,5 +204,5 @@ where
     false,
   )
   .await;
-  Ok(())
+  Ok(drain)
 }

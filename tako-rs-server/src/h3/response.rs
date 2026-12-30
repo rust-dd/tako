@@ -13,6 +13,7 @@ use http_body::Frame;
 use quinn_proto::StreamId;
 use quinn_proto::WriteError;
 use tako_rs_core::body::TakoBody;
+use tako_rs_core::server_support::STALLED;
 use tako_rs_core::server_support::guard;
 use tako_rs_core::server_support::http_date;
 use tako_rs_core::types::BoxError;
@@ -41,6 +42,8 @@ pub(super) struct Out {
   chunks: [Bytes; 2],
   queued: usize,
   body: Option<TakoBody>,
+  /// Half send timeouts since the stream last took bytes.
+  quiet: u8,
   /// The stream stays open after the head, as a WebTransport session's CONNECT stream does.
   #[cfg(feature = "webtransport")]
   open: bool,
@@ -94,6 +97,7 @@ impl Out {
       chunks: [Bytes::new(), Bytes::new()],
       queued: 0,
       body: None,
+      quiet: 0,
       #[cfg(feature = "webtransport")]
       open: false,
     };
@@ -117,9 +121,21 @@ impl Out {
       chunks: [Bytes::new(), Bytes::new()],
       queued: 0,
       body: None,
+      quiet: 0,
       #[cfg(feature = "webtransport")]
       open: false,
     }
+  }
+
+  /// Whether the stream has yet to take bytes it was given.
+  pub(super) fn is_held(&self) -> bool {
+    self.queued > 0
+  }
+
+  /// Counts half a send timeout; `true` once the client took nothing for too long.
+  pub(super) fn count_stall(&mut self) -> bool {
+    self.quiet += 1;
+    self.quiet >= STALLED
   }
 
   /// A head whose stream stays open once it is out.
@@ -203,7 +219,10 @@ impl Out {
       // Writes until QUIC says Blocked: only that registers the stream for Writable.
       while self.queued > 0 {
         match quic.write(id, &mut self.chunks[..self.queued]) {
-          Ok(written) if written.bytes > 0 => self.consume(written.chunks),
+          Ok(written) if written.bytes > 0 => {
+            self.quiet = 0;
+            self.consume(written.chunks);
+          }
           Ok(_) | Err(WriteError::Blocked) => return Progress::Waiting,
           Err(_) => return Progress::Failed,
         }

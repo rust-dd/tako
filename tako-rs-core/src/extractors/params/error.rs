@@ -9,6 +9,7 @@ use crate::responder::Responder;
 
 /// Why [`Params`](crate::extractors::params::Params) extraction failed.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum ParamsError {
   /// Path parameters not found in request extensions (internal routing error).
   MissingPathParams,

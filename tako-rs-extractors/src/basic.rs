@@ -45,6 +45,7 @@ pub struct Basic {
 
 /// Rejection of [`Basic`]; every variant responds 401.
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum BasicAuthError {
   MissingAuthHeader,
   /// The header value is not visible ASCII.

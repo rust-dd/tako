@@ -2,6 +2,7 @@ use std::sync::Arc;
 
 /// Multipart limits, read from a request extension, else from `Router::with_state`.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct MultipartConfig {
   /// Whole-request body cap in bytes. Typed extraction also applies `BodyLimit`, using
   /// the smaller cap; `None` leaves only that shared cap for typed extraction.
@@ -16,9 +17,9 @@ pub struct MultipartConfig {
   /// Size above which `BufferedUploadedFile` spills to disk; `None` keeps uploads in memory.
   /// The typed extractor passes its resolved config to the file reader.
   pub disk_spill_threshold: Option<u64>,
-  /// Wall-clock limit for reading each whole field, not each chunk despite the name.
+  /// Time limit for reading each whole field.
   /// Only `TakoTypedMultipart` enforces it.
-  pub field_chunk_timeout: Option<std::time::Duration>,
+  pub field_timeout: Option<std::time::Duration>,
 }
 
 impl Default for MultipartConfig {
@@ -30,7 +31,7 @@ impl Default for MultipartConfig {
       max_parts: None,
       allowed_content_types: None,
       disk_spill_threshold: None,
-      field_chunk_timeout: None,
+      field_timeout: None,
     }
   }
 }
@@ -59,9 +60,9 @@ impl MultipartConfig {
     self
   }
 
-  /// Set the time limit for reading each whole field.
-  pub fn field_chunk_timeout(mut self, d: std::time::Duration) -> Self {
-    self.field_chunk_timeout = Some(d);
+  /// Limit the time to read each whole field.
+  pub fn field_timeout(mut self, d: std::time::Duration) -> Self {
+    self.field_timeout = Some(d);
     self
   }
 

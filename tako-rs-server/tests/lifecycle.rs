@@ -57,7 +57,8 @@ async fn idle_http1_shutdown_finishes_promptly_and_releases_router_state() {
     handle.shutdown(Duration::from_secs(5)),
   )
   .await
-  .expect("idle connections must not consume the drain budget");
+  .expect("idle connections must not consume the drain budget")
+  .unwrap();
   connection.await.unwrap().unwrap();
   assert_eq!(Arc::strong_count(&state), 1);
 }
@@ -134,7 +135,8 @@ async fn explicit_shutdown_budget_cancels_a_hung_handler() {
     handle.shutdown(Duration::from_millis(20)),
   )
   .await
-  .expect("shutdown must honor its shorter argument");
+  .expect("shutdown must honor its shorter argument")
+  .unwrap_err();
   let mut body = Vec::new();
   tokio::time::timeout(Duration::from_secs(1), stream.read_to_end(&mut body))
     .await
@@ -146,10 +148,7 @@ async fn explicit_shutdown_budget_cancels_a_hung_handler() {
 #[tokio::test]
 async fn incomplete_headers_observe_the_configured_deadline() {
   let handle = server::builder()
-    .config(ServerConfig {
-      header_read_timeout: Some(Duration::from_millis(25)),
-      ..ServerConfig::default()
-    })
+    .config(ServerConfig::default().header_read_timeout(Some(Duration::from_millis(25))))
     .listen(Http1, "127.0.0.1:0")
     .start(Router::new())
     .unwrap();
@@ -161,7 +160,7 @@ async fn incomplete_headers_observe_the_configured_deadline() {
     .await
     .unwrap()
     .unwrap();
-  handle.shutdown(Duration::from_secs(1)).await;
+  handle.shutdown(Duration::from_secs(10)).await.unwrap();
 }
 
 #[cfg(feature = "http2")]
@@ -199,6 +198,7 @@ async fn idle_h2_shutdown_sends_goaway_without_waiting_for_the_drain_deadline() 
     handle.shutdown(Duration::from_secs(5)),
   )
   .await
+  .unwrap()
   .unwrap();
   tokio::time::timeout(Duration::from_secs(1), connection)
     .await

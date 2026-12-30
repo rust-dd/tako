@@ -61,6 +61,7 @@ tako_rs_core::validate_inner!(Query<T>, 0);
 
 /// Rejection of [`Query`]; every variant responds 400.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum QueryError {
   /// No query string, and `T` cannot be built from an empty one.
   MissingQueryString,

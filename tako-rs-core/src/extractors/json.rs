@@ -71,6 +71,7 @@ pub(crate) mod write;
 ///     .simd_json(SimdJsonMode::Threshold(4096));
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum SimdJsonMode {
   /// Always use the SIMD JSON parser, regardless of payload size.
   Always,
@@ -94,6 +95,7 @@ crate::validate_inner!(Json<T>, 0);
 
 /// Why [`Json`] extraction failed; answered with 400, or 413 for an oversized body.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum JsonError {
   /// Content-Type header is not application/json or compatible JSON type.
   InvalidContentType,

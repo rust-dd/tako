@@ -15,16 +15,15 @@ use super::origin::OriginMatcher;
 /// use tako::plugins::cors::Config;
 /// use http::{Method, HeaderName};
 ///
-/// let config = Config {
-///     origins: vec!["https://app.example.com".to_string()],
-///     methods: vec![Method::GET, Method::POST],
-///     headers: vec![HeaderName::from_static("x-api-key")],
-///     allow_credentials: true,
-///     max_age_secs: Some(3600),
-///     ..Default::default()
-/// };
+/// let mut config = Config::default();
+/// config.origins = vec!["https://app.example.com".to_string()];
+/// config.methods = vec![Method::GET, Method::POST];
+/// config.headers = vec![HeaderName::from_static("x-api-key")];
+/// config.allow_credentials = true;
+/// assert!(config.validate().is_ok());
 /// ```
 #[derive(Clone)]
+#[non_exhaustive]
 pub struct Config {
   /// Such as `https://app.example.com`; `null` is the origin of sandboxed documents.
   pub origins: Vec<String>,

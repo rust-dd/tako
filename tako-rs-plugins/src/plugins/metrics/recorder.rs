@@ -6,7 +6,6 @@ use anyhow::Result;
 use http::Method;
 use http::StatusCode;
 use parking_lot::Mutex;
-use tako_rs_core::body::BodyOutcome;
 use tako_rs_core::plugins::TakoPlugin;
 use tako_rs_core::router::Completed;
 use tako_rs_core::router::EndedStream;
@@ -173,13 +172,5 @@ pub(super) fn method_label<'a>(method: &'a Method, route: Option<&str>) -> &'a s
     method.as_str()
   } else {
     "_OTHER"
-  }
-}
-
-pub(super) fn outcome_label(outcome: BodyOutcome) -> &'static str {
-  match outcome {
-    BodyOutcome::Complete => "complete",
-    BodyOutcome::Failed => "failed",
-    BodyOutcome::Dropped => "dropped",
   }
 }

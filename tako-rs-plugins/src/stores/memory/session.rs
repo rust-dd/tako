@@ -124,10 +124,7 @@ impl MemorySessionStore {
   fn fresh(&self, data: Vec<u8>, ttl: Duration) -> SessionEntry {
     let version = self.inner.versions.fetch_add(1, Ordering::Relaxed);
     SessionEntry {
-      session: StoredSession {
-        data,
-        version: version.to_string(),
-      },
+      session: StoredSession::new(data, version.to_string()),
       expires_at: later(Instant::now(), ttl),
     }
   }

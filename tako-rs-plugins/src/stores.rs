@@ -20,10 +20,21 @@ pub type StoreResult<T> = Result<T, tako_rs_core::types::BoxError>;
 
 /// An opaque session blob and the version a write must name to replace it.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct StoredSession {
   pub data: Vec<u8>,
   /// Issued by the backend, and never again for the same id.
   pub version: String,
+}
+
+impl StoredSession {
+  #[must_use]
+  pub fn new(data: Vec<u8>, version: impl Into<String>) -> Self {
+    Self {
+      data,
+      version: version.into(),
+    }
+  }
 }
 
 /// Session backends. Each write compares the version and applies in one atomic step; it returns
@@ -74,6 +85,7 @@ pub trait RateLimitStore: Send + Sync + 'static {
 
 /// Response metadata returned by a rate-limit backend.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct RateLimitSnapshot {
   pub limit: u32,
   pub remaining: u32,
@@ -81,8 +93,34 @@ pub struct RateLimitSnapshot {
   pub retry_after_secs: u64,
 }
 
+impl RateLimitSnapshot {
+  /// With both times at zero.
+  #[must_use]
+  pub fn new(limit: u32, remaining: u32) -> Self {
+    Self {
+      limit,
+      remaining,
+      reset_secs: 0,
+      retry_after_secs: 0,
+    }
+  }
+
+  #[must_use]
+  pub fn reset_secs(mut self, seconds: u64) -> Self {
+    self.reset_secs = seconds;
+    self
+  }
+
+  #[must_use]
+  pub fn retry_after_secs(mut self, seconds: u64) -> Self {
+    self.retry_after_secs = seconds;
+    self
+  }
+}
+
 /// The result of atomically acquiring an idempotency key.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub enum IdempotencyBegin {
   /// An opaque lease token owned by this request.
   Acquired(String),
@@ -134,12 +172,44 @@ pub trait IdempotencyStore: Send + Sync + 'static {
 
 /// An idempotency record with serializable response bytes.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct IdempotencyEntry {
   pub status: u16,
   pub headers: Vec<(String, Vec<u8>)>,
   pub body: bytes::Bytes,
   pub payload_sig: [u8; 32],
   pub completed: bool,
+}
+
+impl IdempotencyEntry {
+  /// The entry of a request whose handler still runs.
+  #[must_use]
+  pub fn pending(payload_sig: [u8; 32]) -> Self {
+    Self {
+      status: 0,
+      headers: Vec::new(),
+      body: bytes::Bytes::new(),
+      payload_sig,
+      completed: false,
+    }
+  }
+
+  /// The entry of a request that was answered.
+  #[must_use]
+  pub fn completed(
+    payload_sig: [u8; 32],
+    status: u16,
+    headers: Vec<(String, Vec<u8>)>,
+    body: impl Into<bytes::Bytes>,
+  ) -> Self {
+    Self {
+      status,
+      headers,
+      body: body.into(),
+      payload_sig,
+      completed: true,
+    }
+  }
 }
 
 /// A verification key bound to one JWT algorithm, preventing cross-algorithm reuse. Clones share

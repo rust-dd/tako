@@ -11,6 +11,7 @@ use tako_rs_core::types::Request;
 
 /// One `Accept-Language` entry.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub struct LanguagePreference {
   /// The language tag as the client sent it, such as `en-US`.
   pub language: String,
@@ -27,6 +28,7 @@ pub struct AcceptLanguage {
 
 /// Rejection of [`AcceptLanguage`].
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum AcceptLanguageError {
   MissingHeader,
   /// The header value is not visible ASCII.

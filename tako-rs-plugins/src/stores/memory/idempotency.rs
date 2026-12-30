@@ -57,13 +57,7 @@ impl IdempotencyStore for MemoryIdempotencyStore {
       lease: lease.clone(),
       notify: Arc::new(tokio::sync::Notify::new()),
       expires: later(Instant::now(), self.inflight_ttl),
-      entry: IdempotencyEntry {
-        status: 0,
-        headers: Vec::new(),
-        body: bytes::Bytes::new(),
-        payload_sig,
-        completed: false,
-      },
+      entry: IdempotencyEntry::pending(payload_sig),
     };
     match self.inner.entry_async(key.to_owned()).await {
       Entry::Vacant(slot) => {

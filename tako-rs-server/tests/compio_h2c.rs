@@ -63,10 +63,7 @@ fn compio_h2c_serves_prior_knowledge_requests() {
     let handle = Server::builder()
       .thread_per_core(Backend::Compio)
       .workers(1)
-      .config(ServerConfig {
-        h2_keep_alive_interval: Some(Duration::from_millis(10)),
-        ..ServerConfig::default()
-      })
+      .config(ServerConfig::default().h2_keep_alive_interval(Some(Duration::from_millis(10))))
       .listen(H2c, listener)
       .start(router)
       .unwrap();
@@ -98,11 +95,12 @@ fn compio_h2c_serves_prior_knowledge_requests() {
     );
 
     compio::time::timeout(
-      Duration::from_secs(2),
-      handle.shutdown(Duration::from_secs(1)),
+      Duration::from_secs(20),
+      handle.shutdown(Duration::from_secs(10)),
     )
     .await
-    .expect("h2c server did not shut down");
+    .expect("h2c server did not shut down")
+    .unwrap();
     assert_eq!(Arc::strong_count(&state), 1);
   });
 }

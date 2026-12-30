@@ -101,35 +101,33 @@ A named middleware implements `Middleware<M>`, once for every
 
 ```rust
 pub trait Middleware<M: Mode = Shared>: Send + Sync + 'static {
-  fn call(&self, req: Request, next: Next<M>) -> impl Future<Output = Response> + 'static;
+  fn call(&self, req: Request, next: Next<M>) -> impl Future<Output = Response> + Send;
 }
 ```
 
-The returned future must not borrow `self`: clone what it needs first. On the
-shared `Router` the future must also be `Send`; on a
-[local router](/docs/v3/local-router) it need not be.
+Write it as an `async fn`. The router lends the middleware to each request, so the
+future can use `self` without a clone of it. With the
+[`local-router`](/docs/v3/local-router) feature the future need not be `Send` here, but
+the shared `Router` only takes middleware whose future is.
 
 ```rust
-use std::future::Future;
+use http::HeaderValue;
 use tako::middleware::{Middleware, Next};
 use tako::router::{Mode, Router};
 use tako::types::{Request, Response};
 
-struct Tag(&'static str);
+struct Tag(HeaderValue);
 
 impl<M: Mode> Middleware<M> for Tag {
-  fn call(&self, req: Request, next: Next<M>) -> impl Future<Output = Response> + 'static {
-    let tag = self.0;
-    async move {
-      let mut response = next.run(req).await;
-      response.headers_mut().insert("x-tag", tag.parse().unwrap());
-      response
-    }
+  async fn call(&self, req: Request, next: Next<M>) -> Response {
+    let mut response = next.run(req).await;
+    response.headers_mut().insert("x-tag", self.0.clone());
+    response
   }
 }
 
 let router = Router::new();
-router.wrap(Tag("v1"));
+router.wrap(Tag(HeaderValue::from_static("v1")));
 ```
 
 `wrap` takes any `Storable<M>`: every `Middleware<M>` is one, and so is every bundled

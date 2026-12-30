@@ -24,10 +24,7 @@ fn main() -> Result<(), ServerError> {
   println!("notes on http://{address}");
   Server::builder()
     .thread_per_core(Backend::Tokio)
-    .config(ServerConfig {
-      drain_timeout: Duration::from_secs(20),
-      ..ServerConfig::default()
-    })
+    .config(ServerConfig::default().drain_timeout(Duration::from_secs(20)))
     .on_shutdown(move || readiness.drain())
     .listen(Http1, address)
     .serve(router)

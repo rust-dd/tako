@@ -112,17 +112,14 @@ use tako::router::Router;
 fn uploads() -> Router {
   let mut router = Router::new();
   router.memory_budget(Arc::new(MemoryPool::new(64 << 20)));
-  router.body_pace(BodyPace {
-    grace: Duration::from_secs(10),
-    bytes_per_second: 10_000,
-  });
+  router.body_pace(BodyPace::new(Duration::from_secs(10), 10_000));
   router
 }
 ```
 
 `BodyPace` is the slowest a body may arrive: `grace` first, then
 `bytes_per_second` on average. The default is 30 seconds and 500 bytes per
-second. `bytes_per_second: 0` makes `grace` a hard time limit, and
+second. A rate of 0 makes `grace` a hard time limit, and
 `BodyPace::UNLIMITED` waits forever. A nested router's budget and pace take
 precedence over its parent's.
 
@@ -381,7 +378,7 @@ router's state. `Field::config()` returns the one in force.
 | `max_parts` | none | The most parts. Past it, `413` |
 | `allowed_content_types` | any | The types that a part may have, without wildcards. Other parts, and parts without a `Content-Type`, are a `415`. Browsers send none for text fields |
 | `disk_spill_threshold` | none | Where `BufferedUploadedFile` goes to disk |
-| `field_chunk_timeout` | none | The longest that one whole field may take, not one chunk of it. `TakoTypedMultipart` only |
+| `field_timeout` | none | The longest that one whole field may take, not one chunk of it. `TakoTypedMultipart` only |
 
 ```rust
 use tako::extractors::multipart::MultipartConfig;

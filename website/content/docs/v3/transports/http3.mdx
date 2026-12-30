@@ -149,12 +149,12 @@ fn main() -> Result<(), ServerError> {
 
   Server::builder()
     .thread_per_core(Backend::Tokio)
-    .config(ServerConfig {
-      h3_congestion: H3Congestion::Bbr,
-      h3_use_retry: true,
-      h3_max_idle_timeout: Some(Duration::from_secs(60)),
-      ..ServerConfig::default()
-    })
+    .config(
+      ServerConfig::default()
+        .h3_congestion(H3Congestion::Bbr)
+        .h3_use_retry(true)
+        .h3_max_idle_timeout(Duration::from_secs(60)),
+    )
     .listen(H3(TlsCert::pem_paths("cert.pem", "key.pem")), "[::]:4433")
     .serve(router)
 }

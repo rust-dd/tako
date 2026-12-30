@@ -1,7 +1,6 @@
 //! Validates JSON request or response bodies against a schema compiled once; violations become
 //! `application/problem+json`. Bodies are buffered, so mount it only where needed.
 
-use std::future::Future;
 use std::sync::Arc;
 
 use http::HeaderValue;
@@ -122,57 +121,52 @@ fn problem(status: StatusCode, errors: &[String]) -> Response {
 }
 
 impl<M: Mode> Middleware<M> for JsonSchema {
-  fn call(&self, mut req: Request, next: Next<M>) -> impl Future<Output = Response> + 'static {
-    let validator = self.validator.clone();
-    let target = self.target;
-    let max_bytes = self.max_bytes;
-    async move {
-      match target {
-        ValidateTarget::Request => {
-          if !is_json(req.headers().get(CONTENT_TYPE)) {
-            return next.run(req).await;
-          }
-          let collected = match buffer_body(&mut req, Some(max_bytes)).await {
-            Ok(body) => body,
-            Err(error) => return error.into_response(),
-          };
-          match serde_json::from_slice::<Value>(&collected) {
-            Ok(value) => {
-              let errors = violations(&validator, &value, collected.len());
-              if !errors.is_empty() {
-                return problem(StatusCode::BAD_REQUEST, &errors);
-              }
-              drop(collected);
-              next.run(req).await
-            }
-            Err(e) => problem(StatusCode::BAD_REQUEST, &[e.to_string()]),
-          }
+  async fn call(&self, mut req: Request, next: Next<M>) -> Response {
+    match self.target {
+      ValidateTarget::Request => {
+        if !is_json(req.headers().get(CONTENT_TYPE)) {
+          return next.run(req).await;
         }
-        ValidateTarget::Response => {
-          let resp = next.run(req).await;
-          if !is_json(resp.headers().get(CONTENT_TYPE)) {
-            return resp;
-          }
-          let (parts, body) = resp.into_parts();
-          let limited = http_body_util::Limited::new(body, max_bytes);
-          let Ok(collected) = limited.collect().await else {
-            // Partially consumed, so the original body cannot be replayed.
-            return StatusCode::INTERNAL_SERVER_ERROR.into_response();
-          };
-          let trailers = collected.trailers().cloned();
-          let bytes = collected.to_bytes();
-          if let Ok(value) = serde_json::from_slice::<Value>(&bytes) {
-            let errors = violations(&validator, &value, bytes.len());
+        let collected = match buffer_body(&mut req, Some(self.max_bytes)).await {
+          Ok(body) => body,
+          Err(error) => return error.into_response(),
+        };
+        match serde_json::from_slice::<Value>(&collected) {
+          Ok(value) => {
+            let errors = violations(&self.validator, &value, collected.len());
             if !errors.is_empty() {
-              return problem(StatusCode::INTERNAL_SERVER_ERROR, &errors);
+              return problem(StatusCode::BAD_REQUEST, &errors);
             }
+            drop(collected);
+            next.run(req).await
           }
-          let body = match trailers {
-            Some(trailers) => TakoBody::with_trailers(bytes, trailers),
-            None => TakoBody::from(bytes),
-          };
-          http::Response::from_parts(parts, body)
+          Err(e) => problem(StatusCode::BAD_REQUEST, &[e.to_string()]),
         }
+      }
+      ValidateTarget::Response => {
+        let resp = next.run(req).await;
+        if !is_json(resp.headers().get(CONTENT_TYPE)) {
+          return resp;
+        }
+        let (parts, body) = resp.into_parts();
+        let limited = http_body_util::Limited::new(body, self.max_bytes);
+        let Ok(collected) = limited.collect().await else {
+          // Partially consumed, so the original body cannot be replayed.
+          return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+        };
+        let trailers = collected.trailers().cloned();
+        let bytes = collected.to_bytes();
+        if let Ok(value) = serde_json::from_slice::<Value>(&bytes) {
+          let errors = violations(&self.validator, &value, bytes.len());
+          if !errors.is_empty() {
+            return problem(StatusCode::INTERNAL_SERVER_ERROR, &errors);
+          }
+        }
+        let body = match trailers {
+          Some(trailers) => TakoBody::with_trailers(bytes, trailers),
+          None => TakoBody::from(bytes),
+        };
+        http::Response::from_parts(parts, body)
       }
     }
   }

@@ -1,5 +1,6 @@
 /// Why a typed RPC call returned no response.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum RpcError {
   /// No handler registered for the requested RPC method.
   NoHandler,
@@ -22,6 +23,7 @@ pub type RpcResult<T> = Result<T, RpcError>;
 
 /// Error of [`SignalArbiter::call_rpc_timeout`](super::SignalArbiter::call_rpc_timeout).
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum RpcTimeoutError {
   Timeout,
   Rpc(RpcError),

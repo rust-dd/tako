@@ -21,11 +21,9 @@ fn main() -> Result<(), ServerError> {
   router.get("/", || async { "hello" });
   router.wrap(health);
 
-  let config = ServerConfig {
-    shutdown_delay: Duration::from_secs(5),
-    drain_timeout: Duration::from_secs(20),
-    ..ServerConfig::default()
-  };
+  let config = ServerConfig::default()
+    .shutdown_delay(Duration::from_secs(5))
+    .drain_timeout(Duration::from_secs(20));
   Server::builder()
     .thread_per_core(Backend::Tokio)
     .config(config)

@@ -165,17 +165,18 @@ impl QueueBackend for PostgresJobs {
     lease: Duration,
   ) -> Result<Option<ReservedJob>, BackendError> {
     let row = self.row(RESERVE, &[&queues, &lease.as_secs_f64()]).await?;
-    Ok(row.map(|row| ReservedJob {
-      lease: Lease {
+    Ok(row.map(|row| {
+      let lease = Lease {
         id: JobId::new(row.get::<_, i64>("id") as u128),
         generation: row.get::<_, i64>("generation") as u64,
-      },
-      queue: row.get("queue"),
-      payload: Bytes::copy_from_slice(row.get("payload")),
-      headers: headers(&row).into(),
-      attempt: row.get::<_, i32>("attempt") as u32,
-      lost: row.get::<_, i32>("lost") as u32,
-      waited: Duration::try_from_secs_f64(row.get("waited")).ok(),
+      };
+      let payload = Bytes::copy_from_slice(row.get("payload"));
+      let mut job = ReservedJob::new(lease, row.get::<_, String>("queue"), payload);
+      job.headers = headers(&row).into();
+      job.attempt = row.get::<_, i32>("attempt") as u32;
+      job.lost = row.get::<_, i32>("lost") as u32;
+      job.waited = Duration::try_from_secs_f64(row.get("waited")).ok();
+      job
     }))
   }
 

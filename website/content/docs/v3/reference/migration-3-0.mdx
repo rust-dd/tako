@@ -39,6 +39,10 @@ guides first, up to [2.6](/docs/v2/reference/migration-2-6), then the
 | HTTP/1.1 request without a `Host` header | served | `400` |
 | `h2_max_pending_accept_reset_streams` | `ServerConfig` field | removed |
 | `header_read_timeout` | HTTP/1 header deadline | idle deadline for HTTP/1.1 and HTTP/2 |
+| Settings and error types that can grow | struct literals and complete `match`es | setters or constructors, and a `_` arm; see [Types that can grow](#types-that-can-grow) |
+| Client that takes nothing of its response | the response waits without a limit | the response is cut off after `send_timeout`, 60 s |
+| `ServerHandle::shutdown` | returns nothing | returns a `Result`, an error if work was dropped |
+| `MultipartConfig::field_chunk_timeout` | the limit of a whole field, despite its name | `field_timeout` |
 | HTTP/1.1 client that closes its side before the response | request dropped at once | answered for up to `half_close_timeout`, 30 s |
 | PROXY v2 CRC32C mismatch | logged; `crc32c_verified` is `Some(false)` | header rejected; `crc32c_verified` is a `bool` |
 | PROXY v2 TLV past the end of the header | skipped | header rejected |
@@ -323,30 +327,27 @@ The `Middleware<M>` trait is new. A named middleware implements it once for both
 router modes and is registered with `router.wrap(..)` or `route.wrap(..)`:
 
 ```rust
-use std::future::Future;
+use http::HeaderValue;
 use tako::middleware::{Middleware, Next};
 use tako::router::{Mode, Router};
 use tako::types::{Request, Response};
 
-struct Tag(&'static str);
+struct Tag(HeaderValue);
 
 impl<M: Mode> Middleware<M> for Tag {
-    fn call(&self, req: Request, next: Next<M>) -> impl Future<Output = Response> + 'static {
-        let tag = self.0;
-        async move {
-            let mut response = next.run(req).await;
-            response.headers_mut().insert("x-tag", tag.parse().unwrap());
-            response
-        }
+    async fn call(&self, req: Request, next: Next<M>) -> Response {
+        let mut response = next.run(req).await;
+        response.headers_mut().insert("x-tag", self.0.clone());
+        response
     }
 }
 
 let mut router = Router::new();
-router.wrap(Tag("v1"));
+router.wrap(Tag(HeaderValue::from_static("v1")));
 ```
 
-The future must not borrow `self`; clone what it needs before the `async`
-block. `router.wrap(..)` takes every middleware in `tako::middleware`:
+The router lends the middleware to each request, so `call` can use `self` in its
+future. `router.wrap(..)` takes every middleware in `tako::middleware`:
 
 - `router.middleware(AccessLog::new().into_middleware())` becomes
   `router.wrap(AccessLog::new())`. The `IntoMiddleware` trait and `into_middleware()` are
@@ -654,11 +655,47 @@ async fn pass_on(answer: Backend) -> Response {
 
 `on_end` is new and optional: it tells how the body ended.
 
+## Types that can grow
+
+Enums and structs that later releases may extend are `#[non_exhaustive]`, so that a new
+error or setting does not break your build. That needs two changes:
+
+- A `match` on an error enum such as `JsonError`, `JwtError`, `QueueError` or
+  `ws::Error`, or on `Transport`, `PeerAddr` or `Encoding`, needs a `_` arm.
+- Code outside tako cannot build these structs with a literal, also not with
+  `..Default::default()`. Use the constructor or the setters, or change the fields of a
+  default value:
+
+| Type | In 3.0 |
+| --- | --- |
+| `ServerConfig` | a method per field, see [ServerConfig](#serverconfig) |
+| `VerifyConstraints` | `VerifyConstraints::default().issuer(..).audience(..).leeway_secs(..)` |
+| `SessionTtl` | `SessionTtl::new(idle_secs, absolute_secs)` |
+| `GraphQLOptions` | `GraphQLOptions::default().multipart(..)` |
+| `OpenApiParameter`, `OpenApiRequestBody`, `RequestBodyProperty` | `new(..)`, then `description(..)`, `required(..)` and `property(..)` |
+| `Config` of the CORS, compression, idempotency and rate-limiter plugins | the plugin's builder, or `let mut config = Config::default();` and its fields |
+| `StoredSession`, `RateLimitSnapshot`, `IdempotencyEntry`, in a store of your own | `StoredSession::new(..)`, `RateLimitSnapshot::new(..)`, and `IdempotencyEntry::pending(..)` or `completed(..)` |
+| `ConnInfo`, `TlsInfo`, in a test | `ConnInfo::new(peer, transport)`, `TlsInfo::default()` and their fields |
+
 ## ServerConfig
 
 - `h2_max_pending_accept_reset_streams` is removed. It tuned hyper's accept
   queue; tako's HTTP/2 engine applies its own
-  [rapid-reset budget](#http2). Delete the field from struct literals.
+  [rapid-reset budget](#http2).
+- `ServerConfig` has no struct literal outside its crate anymore. Every field has a method
+  of the same name; one that can be `None` takes the value itself or an `Option`:
+
+  ```rust
+  let config = ServerConfig::default()
+      .drain_timeout(Duration::from_secs(10))
+      .max_connections(10_000);
+  ```
+
+- `send_timeout` is new, 60 s by default: a client that takes no byte of a response for
+  that long loses it. HTTP/1.1 closes the connection, HTTP/2 and HTTP/3 reset the stream.
+  Raise it, or set `None`, if your clients pause downloads or videos longer and cannot
+  ask for the rest with a range request. See
+  [Peers that stop reading](/docs/v3/transports/http#peers-that-stop-reading).
 - `ServerConfig::header_read_timeout` is the idle
   deadline of every HTTP/1.1 and HTTP/2 connection. A connection without a
   request in flight closes after 1 to 1.5 times the timeout, counted from the last

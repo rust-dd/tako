@@ -81,7 +81,7 @@ async fn shutdown_sends_going_away_and_closes_the_session() {
   let (thread, ready, done) = client(server.local_addr().unwrap());
   ready.await.unwrap();
 
-  server.shutdown(Duration::from_secs(1)).await;
+  server.shutdown(Duration::from_secs(10)).await.unwrap();
   let frames = done.await.unwrap();
   thread.join().unwrap();
   assert_eq!(frames.unwrap(), [0x88, 2, 0x03, 0xE9]);
@@ -113,7 +113,7 @@ async fn forced_shutdown_closes_a_socket_retained_by_another_task() {
   ready.await.unwrap();
   started_rx.recv().await.unwrap();
 
-  server.shutdown(Duration::ZERO).await;
+  server.shutdown(Duration::ZERO).await.unwrap_err();
   let frames = done.await.unwrap();
   thread.join().unwrap();
   let frames = frames.expect("a retained WebSocket handle must not retain a stopped socket");
@@ -152,7 +152,7 @@ async fn shutdown_returns_only_after_the_session_handler_is_dropped() {
   upgraded.await.unwrap();
   ready.recv().await.unwrap();
 
-  server.shutdown(Duration::ZERO).await;
+  server.shutdown(Duration::ZERO).await.unwrap_err();
   assert!(dropped.load(Ordering::SeqCst));
   done.await.unwrap().unwrap();
   thread.join().unwrap();
@@ -182,5 +182,5 @@ async fn a_handler_constructor_panic_closes_a_retained_socket() {
   thread.join().unwrap();
 
   assert_eq!(frames, [0x88, 2, 0x03, 0xF3]);
-  server.shutdown(Duration::from_secs(1)).await;
+  server.shutdown(Duration::from_secs(10)).await.unwrap();
 }

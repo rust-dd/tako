@@ -50,6 +50,7 @@ pub(crate) struct Found {
 
 /// Precompressed sidecars to negotiate through `Accept-Encoding`.
 #[derive(Debug, Clone, Copy, Default)]
+#[non_exhaustive]
 pub struct PrecompressedPolicy {
   /// Enable `<file>.br`.
   pub brotli: bool,

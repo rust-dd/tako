@@ -288,17 +288,14 @@ impl<M: Mode> Hook<M> for Unprobed {
 }
 
 /// A [`Healthcheck`] whose probes a request may wait for.
-pub struct HealthcheckLayer(Arc<Healthcheck>);
+pub struct HealthcheckLayer(Healthcheck);
 
 impl<M: Mode> Middleware<M> for HealthcheckLayer {
-  fn call(&self, req: Request, next: Next<M>) -> impl Future<Output = Response> + 'static {
-    let health = Arc::clone(&self.0);
-    async move {
-      match health.reply(&req) {
-        None => next.run(req).await,
-        Some(Reply::Now(response)) => response,
-        Some(Reply::Probe) => health.probe_all().await,
-      }
+  async fn call(&self, req: Request, next: Next<M>) -> Response {
+    match self.0.reply(&req) {
+      None => next.run(req).await,
+      Some(Reply::Now(response)) => response,
+      Some(Reply::Probe) => self.0.probe_all().await,
     }
   }
 }
@@ -311,7 +308,7 @@ where
     if self.probes.is_empty() {
       Step::hook(Unprobed(self))
     } else {
-      HealthcheckLayer(Arc::new(self)).into_step()
+      HealthcheckLayer(self).into_step()
     }
   }
 }

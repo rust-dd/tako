@@ -39,14 +39,12 @@ async fn exercise(tls: bool) {
   let identity = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
   let certificate = identity.cert.der().clone();
   let key = rustls::pki_types::PrivatePkcs8KeyDer::from(identity.signing_key.serialize_der());
-  let config = ServerConfig {
-    h2_max_concurrent_streams: 7,
-    h2_max_header_list_size: 12_345,
-    h2_max_send_buf_size: 16_384,
-    h2_keep_alive_interval: Some(Duration::from_millis(20)),
-    drain_timeout: Duration::from_millis(100),
-    ..ServerConfig::default()
-  };
+  let config = ServerConfig::default()
+    .h2_max_concurrent_streams(7)
+    .h2_max_header_list_size(12_345)
+    .h2_max_send_buf_size(16_384)
+    .h2_keep_alive_interval(Some(Duration::from_millis(20)))
+    .drain_timeout(Duration::from_millis(100));
   let server = server::builder().config(config);
   let server = if tls {
     let cert = TlsCert::der(vec![certificate.clone()], key.into());
@@ -66,7 +64,7 @@ async fn exercise(tls: bool) {
     let _ = done.send(());
   });
   let result = tokio::time::timeout(Duration::from_secs(3), finished).await;
-  handle.shutdown(Duration::from_secs(1)).await;
+  handle.shutdown(Duration::from_secs(10)).await.unwrap();
   client.join().unwrap();
   result.unwrap().unwrap();
 }

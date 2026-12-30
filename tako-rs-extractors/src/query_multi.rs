@@ -81,6 +81,7 @@ impl QueryMultiOptions {
 
 /// Rejection of [`QueryMulti`]; responds 400.
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum QueryMultiError {
   DeserializationError(String),
 }

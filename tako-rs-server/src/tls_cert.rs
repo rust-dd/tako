@@ -7,6 +7,7 @@ use std::sync::Arc;
 /// mTLS policy: client certificates are verified against the [`rustls::RootCertStore`].
 #[cfg(feature = "tls")]
 #[derive(Clone)]
+#[non_exhaustive]
 pub enum ClientAuth {
   /// Verify the client cert if presented; allow connections without one.
   Optional(Arc<rustls::RootCertStore>),
@@ -27,6 +28,7 @@ impl std::fmt::Debug for ClientAuth {
 /// Certificate source of a `Tls` or `H3` listener; every variant but `PemPaths` needs the `tls`
 /// feature.
 #[derive(Clone)]
+#[non_exhaustive]
 pub enum TlsCert {
   /// Filesystem paths for cert + key PEM files.
   PemPaths {

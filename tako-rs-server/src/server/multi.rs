@@ -244,7 +244,7 @@ async fn run(
     tokio::select! {
       joined = tasks.join_next() => match joined {
         None => break,
-        Some(Ok(Ok(()))) => {}
+        Some(Ok(Ok(drain))) => supervisor.drained(drain),
         Some(Ok(Err(error))) => {
           failure.get_or_insert_with(|| WorkerError::new(0, WorkerErrorKind::Io, io::Error::other(error)));
           supervisor.stop_all();

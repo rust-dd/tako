@@ -293,7 +293,7 @@ It logs the `ServerConfig` it runs with at the `DEBUG` level. The log goes throu
 | `wait()` | blocking | Blocks until the server stopped; returns the first worker failure |
 | `join()` | async | Waits until every worker stopped, without starting a shutdown |
 | `result()` | async | Like `join`, and returns the first worker failure |
-| `shutdown(timeout)` | async | `trigger`, then waits at most `timeout` or `drain_timeout`, whichever is shorter, before dropping what still runs. See [Blocking code at shutdown](#blocking-code-at-shutdown) |
+| `shutdown(timeout)` | async | `trigger`, then waits at most `timeout` or `drain_timeout`, whichever is shorter, before dropping what still runs. Returns the first worker failure, or an error of kind `TimedOut` if a request, session or connection took too long and was dropped, on HTTP/3 also after `h3_goaway_grace`. See [Blocking code at shutdown](#blocking-code-at-shutdown) |
 | `shutdown_on_signal()` | async | Waits for Ctrl+C, SIGTERM or a worker failure, after a signal also for `shutdown_delay`, then drains; returns the first worker failure |
 | `listeners()` | sync | Each listener in `listen` order, with its `protocol()` and `local_addr()`; one prints as it does in the log |
 | `local_addr()`, `local_addrs()` | sync | The bound TCP and UDP addresses, in `listen` order; Unix and vsock listeners have none |
@@ -435,7 +435,7 @@ or `shutdown(timeout).await`, to stop it from async code.
 
 ## Configuration
 
-`.config(ServerConfig { .. })` sets limits and timeouts for every listener.
+`.config(..)` takes a `ServerConfig` with the limits and timeouts of every listener.
 Limits such as `max_connections` hold per listener and, thread-per-core, per
 worker. The threads of a `multi_threaded` server share one limit.
 
@@ -446,11 +446,9 @@ use tako::server::Http;
 use tako::{Backend, Server, ServerConfig, ServerError};
 
 fn main() -> Result<(), ServerError> {
-    let config = ServerConfig {
-        drain_timeout: Duration::from_secs(10),
-        max_connections: Some(10_000),
-        ..ServerConfig::default()
-    };
+    let config = ServerConfig::default()
+        .drain_timeout(Duration::from_secs(10))
+        .max_connections(10_000);
 
     Server::builder()
         .thread_per_core(Backend::Tokio)
@@ -460,12 +458,17 @@ fn main() -> Result<(), ServerError> {
 }
 ```
 
+Each setting is a public field and a method of the same name. A setting that `None` turns off
+takes the value itself, a `Some` or `None`. New settings can come in a minor release, so
+`ServerConfig` has no struct literal outside its crate.
+
 | Field | Default | Meaning |
 | --- | --- | --- |
 | `drain_timeout` | 30 s | How long shutdown waits for open connections before dropping them |
 | `shutdown_delay` | 0 | How long `serve` and `shutdown_on_signal` still accept connections after Ctrl+C or SIGTERM. A second signal ends the wait. See [Leaving a load balancer](/docs/v3/deployment#leaving-a-load-balancer) |
 | `header_read_timeout` | 30 s | Idle deadline of HTTP/1.1 and HTTP/2 connections without a request in flight, partial request heads included. It starts over while the client takes what is left of a response, and the connection closes after 1 to 1.5 times the value. `None` or zero turns it off |
 | `half_close_timeout` | 30 s | How long an HTTP/1.1 request goes on without a response byte once its client closed its side; `None` waits forever, zero drops the request at once. See [Clients that leave](/docs/v3/transports/http#clients-that-leave) |
+| `send_timeout` | 60 s | How long a client may take no byte of a response that waits for it. The response is cut off after 1 to 1.5 times the value; `None` or zero turns it off. See [Peers that stop reading](/docs/v3/transports/http#peers-that-stop-reading) |
 | `keep_alive` | `true` | HTTP/1.1 keep-alive |
 | `h2_max_concurrent_streams` | 100 | HTTP/2 `SETTINGS_MAX_CONCURRENT_STREAMS` |
 | `h2_max_header_list_size` | 16 KiB | HTTP/2 `SETTINGS_MAX_HEADER_LIST_SIZE` |
@@ -492,7 +495,7 @@ A setting for a protocol that no listener of the server speaks has no effect, su
 `h3_use_retry` without an `H3` or `Quic` listener. `start` logs one warning that names
 the settings you changed in vain.
 
-An invalid value, such as `max_connections: Some(0)`, makes `start` fail with a
+An invalid value, such as `max_connections(0)`, makes `start` fail with a
 `ServerError` that holds a `ServerConfigError`, whose `field()` and `reason()`
 name the problem. `ServerConfig::validate()` runs the same check without starting a
 server. It also covers the `TAKO_MEMORY_BUDGET` variable, which sizes the

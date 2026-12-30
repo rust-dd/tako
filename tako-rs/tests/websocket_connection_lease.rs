@@ -100,15 +100,12 @@ async fn websockets_count_against_max_connections() {
   let handle = Server::builder()
     .multi_threaded(Backend::Tokio)
     .on_current_runtime()
-    .config(ServerConfig {
-      max_connections: Some(1),
-      ..ServerConfig::default()
-    })
+    .config(ServerConfig::default().max_connections(Some(1)))
     .listen(Http1, "127.0.0.1:0")
     .start(router())
     .unwrap();
   assert_websocket_holds_the_only_slot(handle.local_addr().unwrap()).await;
-  handle.shutdown(Duration::from_secs(1)).await;
+  handle.shutdown(Duration::from_secs(10)).await.unwrap();
 }
 
 #[cfg(unix)]
@@ -130,10 +127,7 @@ mod per_thread {
       .thread_per_core(Backend::Tokio)
       .workers(workers)
       .pin_to_core(false)
-      .config(ServerConfig {
-        max_connections,
-        ..ServerConfig::default()
-      })
+      .config(ServerConfig::default().max_connections(max_connections))
       .listen(Http1, "127.0.0.1:0")
       .start(router())
       .unwrap()

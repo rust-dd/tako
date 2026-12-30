@@ -24,6 +24,7 @@ pub struct Scalar {
 
 /// Theme options for Scalar UI.
 #[derive(Clone, Copy, Default)]
+#[non_exhaustive]
 pub enum ScalarTheme {
   #[default]
   Default,

@@ -30,6 +30,7 @@ use tako_rs_core::types::Request;
 
 /// The purpose a derived key is bound to.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum KeyContext {
   Signing,
   Encryption,
@@ -54,6 +55,7 @@ impl KeyContext {
 
 /// HKDF inputs: the master key is the input keying material and `app_info` the salt.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct KeyExpansionConfig {
   pub master_key: Key,
   pub app_info: Vec<u8>,
@@ -76,6 +78,7 @@ pub struct CookieKeyExpansion {
 
 /// Key derivation failure; as a rejection every variant responds 500.
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum CookieKeyExpansionError {
   /// No `KeyExpansionConfig` in the request extensions.
   MissingConfig,

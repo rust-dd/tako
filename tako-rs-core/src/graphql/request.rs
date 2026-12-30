@@ -33,6 +33,7 @@ pub const MAX_GRAPHQL_BODY_SIZE: usize = 4 * 1024 * 1024;
 
 /// Rejection of a `GraphQL` HTTP request, answered with a 400, 408, 413, 415 or 503.
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum GraphQLError {
   BodyRead(String),
   /// The declared or streamed body exceeds [`BodyLimit`] or [`MAX_GRAPHQL_BODY_SIZE`].
@@ -45,8 +46,17 @@ pub enum GraphQLError {
 
 /// Per-request options for the `GraphQL` extractors, set with [`attach_graphql_options`].
 #[derive(Clone, Default)]
+#[non_exhaustive]
 pub struct GraphQLOptions {
   pub multipart: MultipartOptions,
+}
+
+impl GraphQLOptions {
+  #[must_use]
+  pub fn multipart(mut self, options: MultipartOptions) -> Self {
+    self.multipart = options;
+    self
+  }
 }
 
 impl std::fmt::Display for GraphQLError {

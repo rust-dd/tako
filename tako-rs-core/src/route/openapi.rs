@@ -110,12 +110,10 @@ impl<M: crate::router::Mode> Route<M> {
   /// use tako::openapi::{OpenApiParameter, ParameterLocation};
   ///
   /// router.route(Method::GET, "/users", list_users)
-  ///     .parameter(OpenApiParameter {
-  ///         name: "limit".to_string(),
-  ///         location: ParameterLocation::Query,
-  ///         description: Some("Maximum number of results".to_string()),
-  ///         required: false,
-  ///     });
+  ///     .parameter(
+  ///         OpenApiParameter::new("limit", ParameterLocation::Query)
+  ///             .description("Maximum number of results"),
+  ///     );
   /// ```
   #[cfg_attr(docsrs, doc(cfg(any(feature = "utoipa", feature = "vespera"))))]
   pub fn parameter(&self, param: crate::openapi::OpenApiParameter) -> &Self {
@@ -133,12 +131,11 @@ impl<M: crate::router::Mode> Route<M> {
   /// use tako::openapi::OpenApiRequestBody;
   ///
   /// router.route(Method::POST, "/users", create_user)
-  ///     .request_body(OpenApiRequestBody {
-  ///         description: Some("User data to create".to_string()),
-  ///         required: true,
-  ///         content_type: "application/json".to_string(),
-  ///         schema_properties: Vec::new(),
-  ///     });
+  ///     .request_body(
+  ///         OpenApiRequestBody::new("application/json")
+  ///             .description("User data to create")
+  ///             .required(true),
+  ///     );
   /// ```
   #[cfg_attr(docsrs, doc(cfg(any(feature = "utoipa", feature = "vespera"))))]
   pub fn request_body(&self, body: crate::openapi::OpenApiRequestBody) -> &Self {

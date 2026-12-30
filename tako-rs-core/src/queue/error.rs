@@ -1,5 +1,6 @@
 /// Error from enqueueing a job or from running its handler.
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum QueueError {
   SerializeError(String),
   /// A capacity limit was reached, a handler failed, or a payload did not deserialize.

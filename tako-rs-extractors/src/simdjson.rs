@@ -86,6 +86,7 @@ tako_rs_core::validate_inner!(SimdJson<T>, 0);
 
 /// Rejection of the SIMD JSON extractors; a body read error keeps its own status, else 400.
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum SimdJsonError {
   /// Also returned when the `Content-Type` header is missing.
   InvalidContentType,

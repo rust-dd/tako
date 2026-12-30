@@ -13,11 +13,9 @@ use tokio::net::TcpStream;
 mod server;
 
 fn limits() -> ServerConfig {
-  ServerConfig {
-    max_connections: Some(1),
-    drain_timeout: Duration::from_millis(20),
-    ..ServerConfig::default()
-  }
+  ServerConfig::default()
+    .max_connections(Some(1))
+    .drain_timeout(Duration::from_millis(20))
 }
 
 #[tokio::test]

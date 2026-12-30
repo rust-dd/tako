@@ -13,9 +13,7 @@ use tako_rs_core::state::get_or_init_state;
 use tako_rs_core::types::Request;
 
 fn limited(max_file_size: usize) -> GraphQLOptions {
-  GraphQLOptions {
-    multipart: MultipartOptions::default().max_file_size(max_file_size),
-  }
+  GraphQLOptions::default().multipart(MultipartOptions::default().max_file_size(max_file_size))
 }
 
 /// A GraphQL multipart upload carrying a 100-byte file.

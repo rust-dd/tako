@@ -35,6 +35,7 @@ const DEFAULT_PERCENT: u8 = 25;
 
 /// Why a [`Budget`] refused memory.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Refusal {
   /// Too much is held right now: a body gets a 503 with `Retry-After`, a WebSocket closes with
   /// 1013.

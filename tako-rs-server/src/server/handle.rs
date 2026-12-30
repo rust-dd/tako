@@ -176,7 +176,12 @@ impl ServerHandle {
   /// Triggers shutdown and waits at most the smaller of `timeout` and the drain timeout before
   /// dropping what is still running. A handler that blocks its thread cannot be dropped: five
   /// seconds later this returns without it, as `join` and `wait` do.
-  pub async fn shutdown(self, timeout: Duration) {
+  ///
+  /// # Errors
+  ///
+  /// The first worker failure, or an [`io::Error`](std::io::Error) of the kind
+  /// [`TimedOut`](std::io::ErrorKind::TimedOut) when work took too long and was dropped.
+  pub async fn shutdown(self, timeout: Duration) -> Result<(), ServerError> {
     let timeout = timeout.min(self.drain_timeout);
     self.supervisor.stop_within(timeout);
     let deadline = std::pin::pin!(tako_rs_core::rt::sleep(timeout));
@@ -187,6 +192,7 @@ impl ServerHandle {
       self.supervisor.abort();
       self.supervisor.done().await;
     }
+    self.supervisor.complete()
   }
 
   /// Waits for Ctrl+C, SIGTERM or a worker failure, then drains the server for up to

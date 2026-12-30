@@ -8,6 +8,7 @@ use super::plugin::IdempotencyPlugin;
 
 /// Request attributes added to the authenticated identity's idempotency scope.
 #[derive(Clone, Copy)]
+#[non_exhaustive]
 pub enum Scope {
   /// The header value identifies the operation within the identity scope.
   KeyOnly,
@@ -16,6 +17,7 @@ pub enum Scope {
 }
 
 #[derive(Clone)]
+#[non_exhaustive]
 pub struct Config {
   /// Default: `Idempotency-Key`.
   pub header: HeaderName,

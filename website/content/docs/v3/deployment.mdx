@@ -24,11 +24,11 @@ fn main() -> Result<(), ServerError> {
 
   Server::builder()
     .thread_per_core(Backend::Tokio)
-    .config(ServerConfig {
-      drain_timeout: Duration::from_secs(30),
-      max_connections: Some(50_000),
-      ..ServerConfig::default()
-    })
+    .config(
+      ServerConfig::default()
+        .drain_timeout(Duration::from_secs(30))
+        .max_connections(50_000),
+    )
     .listen(Http, "0.0.0.0:8080")
     .serve(router)
 }

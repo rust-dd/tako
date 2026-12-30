@@ -18,6 +18,7 @@ use async_graphql::SchemaBuilder;
 
 /// Execution-cost caps for a schema; `None` leaves a cap off.
 #[derive(Debug, Clone, Copy, Default)]
+#[non_exhaustive]
 pub struct Limits {
   pub max_depth: Option<usize>,
   pub max_complexity: Option<usize>,

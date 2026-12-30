@@ -65,7 +65,7 @@ async fn server_builder_handles_http_request() {
     "status line was {status_line:?}"
   );
 
-  handle.shutdown(Duration::from_secs(2)).await;
+  handle.shutdown(Duration::from_secs(10)).await.unwrap();
 }
 
 #[tokio::test]
@@ -85,7 +85,7 @@ async fn server_builder_handles_raw_tcp_echo() {
   let n = s.read(&mut out).await.unwrap();
   assert_eq!(&out[..n], b"hi");
 
-  handle.shutdown(Duration::from_secs(2)).await;
+  handle.shutdown(Duration::from_secs(10)).await.unwrap();
 }
 
 #[cfg(feature = "udp")]
@@ -142,5 +142,5 @@ async fn server_builder_propagates_405_with_allow() {
     "wanted Allow header, got: {txt:?}"
   );
 
-  handle.shutdown(Duration::from_secs(2)).await;
+  handle.shutdown(Duration::from_secs(10)).await.unwrap();
 }

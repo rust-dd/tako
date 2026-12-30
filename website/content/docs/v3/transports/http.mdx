@@ -148,9 +148,10 @@ at once.
 
 ## Limits and shutdown
 
-`.config(ServerConfig { .. })` sets the limits of every listener: the idle deadline
+`.config(..)` takes a `ServerConfig` with the limits of every listener: the idle deadline
 (`header_read_timeout`), the time a request outlives a client that closed its side
-(`half_close_timeout`), keep-alive, the HTTP/2 limits, `max_connections`, the TLS
+(`half_close_timeout`), the time a client may leave a response unread (`send_timeout`),
+keep-alive, the HTTP/2 limits, `max_connections`, the TLS
 handshake deadline and the drain timeout. `start` returns a `ServerHandle` for shutting
 down from code:
 
@@ -166,11 +167,11 @@ fn main() -> Result<(), ServerError> {
 
   let handle = Server::builder()
     .thread_per_core(Backend::Tokio)
-    .config(ServerConfig {
-      drain_timeout: Duration::from_secs(30),
-      max_connections: Some(10_000),
-      ..ServerConfig::default()
-    })
+    .config(
+      ServerConfig::default()
+        .drain_timeout(Duration::from_secs(30))
+        .max_connections(10_000),
+    )
     .listen(Http, "127.0.0.1:8080")
     .start(router)?;
 
@@ -256,6 +257,21 @@ The `tls` feature works without `http2`. The `Tls(cert)` listener then offers on
 A streamed response body is produced only as fast as the client takes it: on
 HTTP/1.1 and HTTP/2, a body is not polled while 256 KiB of the connection's
 responses wait for its socket.
+
+A client that takes nothing at all loses the response. When bytes of it have waited for
+1 to 1.5 times `ServerConfig::send_timeout`, 60 s by default, and the client took none,
+the server drops the response body and then:
+
+- HTTP/1.1 closes the connection.
+- HTTP/2 resets the stream with `CANCEL` if a flow-control window holds the bytes back,
+  and closes the connection if the socket does.
+- HTTP/3 resets the stream with `H3_REQUEST_CANCELLED`.
+
+Each byte that goes out starts the time again, so a slow client keeps its download. A
+response that has nothing to send, such as a quiet event stream, does not count, and
+neither does a WebSocket. A player that pauses a video for longer than that has to ask for
+the rest with a range request. Raise the timeout if your clients cannot, or turn it off
+with `None`.
 
 An HTTP/2 response also waits for the client's flow-control windows. Without a limit,
 the server would run every handler and hold every response of a client that opens

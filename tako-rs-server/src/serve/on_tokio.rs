@@ -20,6 +20,7 @@ use crate::server::backend::Tokio;
 use crate::server::handler::TcpHandler;
 #[cfg(unix)]
 use crate::server::handler::UnixHandler;
+use crate::server::supervisor::Drain;
 
 mod http;
 mod socket;
@@ -242,7 +243,7 @@ pub(crate) async fn accept_loop<Loc, L, H>(
   serving: H,
   config: &ServerConfig,
   stop: impl Future<Output = ()>,
-) -> Result<(), BoxError>
+) -> Result<Drain, BoxError>
 where
   Loc: Locality,
   L: Listener,
@@ -301,11 +302,13 @@ where
 
   tracing::debug!("{label}: shutting down, draining connections");
   serving.stop();
-  let drain = tokio::time::timeout(config.drain_timeout, async {
+  let drained = tokio::time::timeout(config.drain_timeout, async {
     while connections.join_next().await.is_some() {}
     serving.drained().await;
   });
-  if drain.await.is_err() {
+  let mut drain = Drain::Done;
+  if drained.await.is_err() {
+    drain = Drain::Cut;
     tracing::warn!(
       "{label}: drain timeout ({:?}) exceeded, dropping {} connections",
       config.drain_timeout,
@@ -319,5 +322,5 @@ where
   listener.finish();
   #[cfg(feature = "signals")]
   signal_tx::emit_server_stopped(&label, listener.kind(), serving.is_tls()).await;
-  Ok(())
+  Ok(drain)
 }

@@ -32,6 +32,7 @@ use super::wire::Linger;
 use super::wire::POLL_BUDGET;
 use super::wire::PollDate;
 use super::wire::RESPONSE_BUFFER;
+use super::wire::Stall;
 use crate::body::TakoBody;
 use crate::rt;
 use crate::types::Request;
@@ -131,6 +132,7 @@ struct Driver<S, M, F> {
   close: Close,
   plain_tcp: bool,
   half_close: HalfClose,
+  stall: Stall,
   first: First,
   linger: Linger,
   date: PollDate,
@@ -161,6 +163,7 @@ where
       close: Close::Plain,
       plain_tcp: options.plain_tcp,
       half_close: HalfClose::new(options.half_close_timeout),
+      stall: Stall::new(options.send_timeout),
       first: First::Exchange,
       linger: Linger::default(),
       date: PollDate::default(),
@@ -493,6 +496,16 @@ where
     }
   }
 
+  /// Whether the client has left the response that waits for it untouched for too long.
+  fn is_stalled(&mut self, cx: &Context<'_>) -> bool {
+    let sends_file = |exchange: &Exchange| matches!(exchange.phase, Phase::File(..));
+    if self.output.is_idle() && !self.exchange.as_ref().is_some_and(sends_file) {
+      self.stall.rest(cx);
+      return false;
+    }
+    self.stall.ticked(cx) && self.stall.is_over()
+  }
+
   fn upgrade_ready(&self) -> bool {
     self
       .exchange
@@ -527,6 +540,7 @@ where
       };
       if this.poll_file(cx) || wrote {
         this.half_close.restart();
+        this.stall.moved();
         // A client still taking a response is not idle.
         if let Some(idle) = &mut this.idle {
           idle.touch();
@@ -566,6 +580,13 @@ where
         }
         if this.input == Input::Closed && this.half_close.expired(cx) {
           return Poll::Ready(Err(io::ErrorKind::TimedOut.into()));
+        }
+        if this.is_stalled(cx) {
+          this.close = Close::CutsBody;
+          return Poll::Ready(Err(io::Error::new(
+            io::ErrorKind::TimedOut,
+            "the client left a response unread",
+          )));
         }
         this.release_buffers();
         return Poll::Pending;

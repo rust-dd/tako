@@ -122,7 +122,9 @@ async fn check_shutdown<C, S>(
   });
   within(started.recv()).await.unwrap();
 
-  within(server.shutdown(Duration::from_secs(1))).await;
+  within(server.shutdown(Duration::from_secs(1)))
+    .await
+    .unwrap();
   assert!(
     dropped.load(Ordering::Acquire),
     "shutdown returned before the WebSocket handler was dropped"

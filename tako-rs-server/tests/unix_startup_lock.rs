@@ -163,7 +163,7 @@ fn lock_contention_preserves_stale_socket() {
     let retained_inode = inode(&socket);
     let error = match result {
       Ok(server) => {
-        server.shutdown(Duration::from_secs(1)).await;
+        server.shutdown(Duration::from_secs(10)).await.unwrap();
         None
       }
       Err(error) => Some(error_kind(&error)),
@@ -178,7 +178,7 @@ fn lock_contention_preserves_stale_socket() {
   run(async {
     let server = start(&socket, Router::new())
       .expect("the startup lock must be released when its process exits");
-    server.shutdown(Duration::from_secs(1)).await;
+    server.shutdown(Duration::from_secs(10)).await.unwrap();
   });
   assert!(!socket.exists());
   assert_eq!(inode(&directory.0.join("socket.lock")), lock_inode);
@@ -202,7 +202,7 @@ fn concurrent_starts_preserve_winning_listener() {
           std::fs::write(&pending, format!("ok:{}", inode(&socket))).unwrap();
           std::fs::rename(pending, directory.join(format!("{name}.result"))).unwrap();
           wait_for_shutdown(&directory.join("stop")).await;
-          server.shutdown(Duration::from_secs(1)).await;
+          server.shutdown(Duration::from_secs(10)).await.unwrap();
         }
         Err(error) => {
           assert_eq!(error_kind(&error), std::io::ErrorKind::AddrInUse);

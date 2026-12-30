@@ -149,7 +149,7 @@ struct Waiting<V: JwtVerifier> {
   introspect: Option<Introspection>,
 }
 
-pub struct JwtLayer<V: JwtVerifier>(Arc<Waiting<V>>);
+pub struct JwtLayer<V: JwtVerifier>(Waiting<V>);
 
 impl<V: JwtVerifier> JwtAuth<V> {
   fn prepare(self) -> Waiting<V> {
@@ -178,35 +178,33 @@ where
     if layer.provider.is_none() && layer.introspect.is_none() {
       Step::hook(layer.checks)
     } else {
-      JwtLayer(Arc::new(layer)).into_step()
+      JwtLayer(layer).into_step()
     }
   }
 }
 
 impl<V: JwtVerifier, M: Mode> Middleware<M> for JwtLayer<V> {
-  fn call(&self, mut req: Request, next: Next<M>) -> impl Future<Output = Response> + 'static {
-    let layer = Arc::clone(&self.0);
-    async move {
-      let header = req.headers().get(AUTHORIZATION).cloned();
-      let Some(token) = header.as_ref().and_then(bearer) else {
-        return missing();
-      };
-      let provider = layer.provider.as_deref();
-      let claims = match super::rotation::verify(&layer.checks.verifier, token, provider).await {
-        Ok(claims) => claims,
-        Err(error) => return unavailable(error),
-      };
-      if let Err(answer) = layer.checks.admit(claims, &mut req) {
-        return answer;
-      }
-      if let Some(introspect) = &layer.introspect {
-        match introspect(token).await {
-          Ok(true) => {}
-          Ok(false) => return unauthorized("token introspection failed"),
-          Err(error) => return unavailable(error),
-        }
-      }
-      next.run(req).await
+  async fn call(&self, mut req: Request, next: Next<M>) -> Response {
+    let layer = &self.0;
+    let header = req.headers().get(AUTHORIZATION).cloned();
+    let Some(token) = header.as_ref().and_then(bearer) else {
+      return missing();
+    };
+    let provider = layer.provider.as_deref();
+    let claims = match super::rotation::verify(&layer.checks.verifier, token, provider).await {
+      Ok(claims) => claims,
+      Err(error) => return unavailable(error),
+    };
+    if let Err(answer) = layer.checks.admit(claims, &mut req) {
+      return answer;
     }
+    if let Some(introspect) = &layer.introspect {
+      match introspect(token).await {
+        Ok(true) => {}
+        Ok(false) => return unauthorized("token introspection failed"),
+        Err(error) => return unavailable(error),
+      }
+    }
+    next.run(req).await
   }
 }

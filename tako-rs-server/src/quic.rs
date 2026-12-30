@@ -56,6 +56,7 @@ pub(crate) use udp::TokioSocket;
 pub(crate) use wake::Ready;
 
 use crate::ServerConfig;
+use crate::server::supervisor::Drain;
 
 /// A boxed task that may move between threads.
 pub(crate) type SendTask = Pin<Box<dyn Future<Output = ()> + Send>>;
@@ -135,7 +136,7 @@ pub(crate) async fn serve<A: App, S: Socket, L: Locality>(
   app: A,
   config: &ServerConfig,
   stop: impl Future<Output = ()>,
-) -> Result<(), BoxError> {
+) -> Result<Drain, BoxError> {
   let addr = socket.local_addr()?.to_string();
   #[cfg(feature = "signals")]
   signal_tx::emit_server_started(&addr, "quic", true).await;
@@ -149,7 +150,7 @@ pub(crate) async fn serve<A: App, S: Socket, L: Locality>(
   let mut driver =
     driver::Driver::<_, _, _, L>::new(socket, seat, Arc::clone(&listener), settings, app, stop)?;
   let served = std::future::poll_fn(|cx| driver.poll(cx)).await;
-  let deadline = driver.drain_deadline();
+  let (deadline, drain) = (driver.drain_deadline(), driver.drained());
   drop(driver);
   #[cfg(feature = "http3-qlog")]
   if let Some(deadline) = deadline {
@@ -161,7 +162,8 @@ pub(crate) async fn serve<A: App, S: Socket, L: Locality>(
   tracing::debug!("{} server shut down gracefully", A::NAME);
   #[cfg(feature = "signals")]
   signal_tx::emit_server_stopped(&addr, "quic", true).await;
-  Ok(served?)
+  served?;
+  Ok(drain)
 }
 
 /// Emits a connection's opened or closed signal as a driver task, once `opened` changes `state`.

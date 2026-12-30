@@ -195,5 +195,5 @@ async fn wtransport_client_uses_streams_and_datagrams() {
   )
   .await
   .expect("WebTransport client timed out");
-  handle.shutdown(Duration::from_secs(1)).await;
+  handle.shutdown(Duration::from_secs(10)).await.unwrap();
 }

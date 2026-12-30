@@ -1,6 +1,7 @@
 use super::encoding::Encoding;
 
 #[derive(Clone, Default)]
+#[non_exhaustive]
 pub enum ContentTypePolicy {
   /// Default heuristic: text/*, anything containing `json`, `javascript`, `xml`.
   #[default]
@@ -39,6 +40,7 @@ fn holds(mime: &str, needle: &[u8]) -> bool {
 }
 
 #[derive(Clone)]
+#[non_exhaustive]
 pub struct Config {
   /// Order is ignored: on equal q-values negotiation prefers gzip, then Brotli, DEFLATE and
   /// Zstandard.

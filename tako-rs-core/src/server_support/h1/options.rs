@@ -16,6 +16,9 @@ pub struct H1Options {
   /// How long a request goes on without a response byte once its client closed its side;
   /// `None` for as long as it takes.
   pub half_close_timeout: Option<Duration>,
+  /// The connection closes when its client takes no byte of a response that waits for it for 1 to
+  /// 1.5 times this long.
+  pub send_timeout: Option<Duration>,
   /// Where upgraded connections register for graceful shutdown.
   pub upgrades: Option<UpgradeRegistry>,
   /// The connection is a TCP socket without TLS, which closing ends as a client expects.
@@ -29,6 +32,7 @@ impl Default for H1Options {
       keep_alive: true,
       idle_timeout: None,
       half_close_timeout: Some(Duration::from_secs(30)),
+      send_timeout: None,
       upgrades: None,
       plain_tcp: false,
     }

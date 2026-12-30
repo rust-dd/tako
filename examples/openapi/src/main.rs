@@ -150,18 +150,14 @@ fn setup_routes(router: &mut Router) {
     .summary("List all users")
     .description("Retrieves a paginated list of all users in the system")
     .tag("users")
-    .parameter(OpenApiParameter {
-      name: "limit".to_string(),
-      location: ParameterLocation::Query,
-      description: Some("Maximum number of users to return (default: 10)".to_string()),
-      required: false,
-    })
-    .parameter(OpenApiParameter {
-      name: "offset".to_string(),
-      location: ParameterLocation::Query,
-      description: Some("Number of users to skip (default: 0)".to_string()),
-      required: false,
-    })
+    .parameter(
+      OpenApiParameter::new("limit", ParameterLocation::Query)
+        .description("Maximum number of users to return (default: 10)"),
+    )
+    .parameter(
+      OpenApiParameter::new("offset", ParameterLocation::Query)
+        .description("Number of users to skip (default: 0)"),
+    )
     .response(200, "List of users");
 
   // Get user by ID
@@ -171,12 +167,9 @@ fn setup_routes(router: &mut Router) {
     .summary("Get user by ID")
     .description("Retrieves a specific user by their unique identifier")
     .tag("users")
-    .parameter(OpenApiParameter {
-      name: "id".to_string(),
-      location: ParameterLocation::Path,
-      description: Some("Unique user identifier".to_string()),
-      required: true,
-    })
+    .parameter(
+      OpenApiParameter::new("id", ParameterLocation::Path).description("Unique user identifier"),
+    )
     .response(200, "User found")
     .response(404, "User not found");
 
@@ -187,28 +180,14 @@ fn setup_routes(router: &mut Router) {
     .summary("Create a new user")
     .description("Creates a new user with the provided data")
     .tag("users")
-    .request_body(OpenApiRequestBody {
-      description: Some("User data".to_string()),
-      required: true,
-      content_type: "application/json".to_string(),
-      schema_properties: vec![
-        RequestBodyProperty {
-          name: "id".to_string(),
-          property_type: "integer".to_string(),
-          description: Some("Unique user identifier".to_string()),
-        },
-        RequestBodyProperty {
-          name: "name".to_string(),
-          property_type: "string".to_string(),
-          description: Some("User's full name".to_string()),
-        },
-        RequestBodyProperty {
-          name: "email".to_string(),
-          property_type: "string".to_string(),
-          description: Some("User's email address".to_string()),
-        },
-      ],
-    })
+    .request_body(
+      OpenApiRequestBody::new("application/json")
+        .description("User data")
+        .required(true)
+        .property(RequestBodyProperty::new("id", "integer").description("Unique user identifier"))
+        .property(RequestBodyProperty::new("name", "string").description("User's full name"))
+        .property(RequestBodyProperty::new("email", "string").description("User's email address")),
+    )
     .response(201, "User created successfully")
     .response(400, "Invalid request body");
 
@@ -219,12 +198,9 @@ fn setup_routes(router: &mut Router) {
     .summary("Delete a user")
     .description("Permanently removes a user from the system")
     .tag("users")
-    .parameter(OpenApiParameter {
-      name: "id".to_string(),
-      location: ParameterLocation::Path,
-      description: Some("User ID to delete".to_string()),
-      required: true,
-    })
+    .parameter(
+      OpenApiParameter::new("id", ParameterLocation::Path).description("User ID to delete"),
+    )
     .response(204, "User deleted successfully")
     .response(404, "User not found")
     .security("bearerAuth");

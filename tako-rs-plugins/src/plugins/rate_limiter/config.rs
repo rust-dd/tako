@@ -4,6 +4,7 @@ use http::StatusCode;
 use tako_rs_core::types::Request;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Algorithm {
   /// Refills continuously at `refill_rate` per `refill_interval_ms`, up to `max_requests`.
   TokenBucket,
@@ -14,6 +15,7 @@ pub enum Algorithm {
 /// Behavior when a request cannot be keyed (unknown peer, custom key fn
 /// returned `None`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum UnkeyedBehavior {
   /// Allow the request through without rate-limit accounting.
   Allow,
@@ -22,6 +24,7 @@ pub enum UnkeyedBehavior {
 }
 
 #[derive(Clone)]
+#[non_exhaustive]
 pub struct Config {
   /// Burst capacity.
   pub max_requests: u32,

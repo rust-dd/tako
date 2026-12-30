@@ -1,6 +1,3 @@
-use std::future::Future;
-use std::sync::Arc;
-
 use http::StatusCode;
 use tako_rs_core::extractors::Entries;
 use tako_rs_core::middleware::After;
@@ -114,15 +111,12 @@ impl<M: Mode> Hook<M> for CookieCsrf {
 }
 
 /// The scheme with tokens in a store, which a request waits for.
-pub struct CsrfLayer(Arc<StoredCsrf>);
+pub struct CsrfLayer(StoredCsrf);
 
 impl<M: Mode> Middleware<M> for CsrfLayer {
-  fn call(&self, req: Request, next: Next<M>) -> impl Future<Output = Response> + 'static {
-    let stored = Arc::clone(&self.0);
-    async move {
-      let response = stored.handle(req, next).await;
-      response.unwrap_or_else(crate::stores::runtime::unavailable)
-    }
+  async fn call(&self, req: Request, next: Next<M>) -> Response {
+    let response = self.0.handle(req, next).await;
+    response.unwrap_or_else(crate::stores::runtime::unavailable)
   }
 }
 
@@ -132,7 +126,7 @@ where
 {
   fn into_step(self) -> Step<M> {
     match StoredCsrf::from_config(&self) {
-      Some(stored) => CsrfLayer(Arc::new(stored)).into_step(),
+      Some(stored) => CsrfLayer(stored).into_step(),
       None => Step::hook(self.cookie_scheme()),
     }
   }

@@ -19,6 +19,7 @@ use crate::server::per_core::WorkerListener;
 use crate::server::run::Context;
 use crate::server::socket::for_http;
 use crate::server::socket::without_nagle;
+use crate::server::supervisor::Drain;
 use crate::server::supervisor::Supervisor;
 use crate::server::supervisor::WorkerRuntime;
 
@@ -83,7 +84,7 @@ impl super::WorkStealing for Tokio {}
 /// once the shutdown deadline passed.
 async fn drive(
   id: usize,
-  tasks: &mut tokio::task::JoinSet<Result<(), BoxError>>,
+  tasks: &mut tokio::task::JoinSet<Result<Drain, BoxError>>,
   supervisor: &Arc<Supervisor>,
 ) -> Result<(), WorkerError> {
   // A worker left without a socket, as by an inherited QUIC socket, idles until shutdown.
@@ -96,7 +97,7 @@ async fn drive(
     tokio::select! {
       joined = tasks.join_next() => match joined {
         None => break,
-        Some(Ok(Ok(()))) => {}
+        Some(Ok(Ok(drain))) => supervisor.drained(drain),
         Some(Ok(Err(error))) => {
           failure.get_or_insert_with(|| WorkerError::new(id, WorkerErrorKind::Io, io::Error::other(error)));
           supervisor.stop_all();
@@ -122,7 +123,7 @@ pub(crate) async fn serve_socket<M: ServeMode, L: Locality>(
   ctx: Context<M>,
   stop: impl Future<Output = ()> + Send + 'static,
   balance: Option<WorkerBalance>,
-) -> Result<(), BoxError> {
+) -> Result<Drain, BoxError> {
   use crate::serve::on_tokio::HttpServing;
   use crate::serve::on_tokio::RawTcp;
   #[cfg(unix)]
@@ -197,8 +198,7 @@ pub(crate) async fn serve_socket<M: ServeMode, L: Locality>(
     #[cfg(feature = "udp")]
     (Serve::Udp(handler), Socket::Udp(socket)) => {
       let socket = tokio::net::UdpSocket::from_std(socket)?;
-      crate::server_udp::run_socket(socket, handler, stop, (**config).clone()).await?;
-      Ok(())
+      Ok(crate::server_udp::run_socket(socket, handler, stop, (**config).clone()).await?)
     }
     #[allow(
       unreachable_patterns,

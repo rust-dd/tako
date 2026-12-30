@@ -4,6 +4,7 @@ use std::io;
 use super::CloseCode;
 
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum Error {
   Io(io::Error),
   /// Invalid incoming frames queue a close reply while the connection is open, except at EOF.

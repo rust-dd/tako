@@ -1,7 +1,6 @@
 use std::time::Duration;
 use std::time::Instant;
 
-use bytes::Bytes;
 use futures_util::future::join;
 use futures_util::future::join_all;
 
@@ -36,17 +35,12 @@ const SOON: Duration = Duration::from_secs(5);
 
 fn answer(body: &'static [u8]) -> IdempotencyEntry {
   let header = |name: &str, value: &[u8]| (name.to_owned(), value.to_vec());
-  IdempotencyEntry {
-    status: 201,
-    headers: vec![
-      header("set-cookie", b"a=1"),
-      header("x-bytes", b"\xFF\x80"),
-      header("set-cookie", b"b=2"),
-    ],
-    body: Bytes::from_static(body),
-    payload_sig: SIGNATURE,
-    completed: true,
-  }
+  let headers = vec![
+    header("set-cookie", b"a=1"),
+    header("x-bytes", b"\xFF\x80"),
+    header("set-cookie", b"b=2"),
+  ];
+  IdempotencyEntry::completed(SIGNATURE, 201, headers, body)
 }
 
 async fn acquired(store: &(impl IdempotencyStore + ?Sized), key: &str, why: &str) -> String {

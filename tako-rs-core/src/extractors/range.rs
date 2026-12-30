@@ -72,6 +72,7 @@ impl Range {
 
 /// Why the `Range` header was rejected; both cases answer 416.
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum RangeError {
   /// Range header format is invalid (not `bytes=...` or contains a
   /// malformed range component).

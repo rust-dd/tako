@@ -6,10 +6,7 @@ use std::sync::atomic::Ordering;
 fn progress_state_percent_normal() {
   use tako::middleware::upload_progress::ProgressState;
 
-  let state = ProgressState {
-    bytes_read: 50,
-    total_bytes: Some(100),
-  };
+  let state = ProgressState::new(50, Some(100));
   assert_eq!(state.percent(), Some(50));
 }
 
@@ -17,10 +14,7 @@ fn progress_state_percent_normal() {
 fn progress_state_percent_zero_total() {
   use tako::middleware::upload_progress::ProgressState;
 
-  let state = ProgressState {
-    bytes_read: 0,
-    total_bytes: Some(0),
-  };
+  let state = ProgressState::new(0, Some(0));
   assert_eq!(state.percent(), Some(100));
 }
 
@@ -28,10 +22,7 @@ fn progress_state_percent_zero_total() {
 fn progress_state_percent_unknown_total() {
   use tako::middleware::upload_progress::ProgressState;
 
-  let state = ProgressState {
-    bytes_read: 42,
-    total_bytes: None,
-  };
+  let state = ProgressState::new(42, None);
   assert_eq!(state.percent(), None);
 }
 

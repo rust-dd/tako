@@ -13,6 +13,7 @@ pub struct FormBorrowed<'a, T>(pub T, std::marker::PhantomData<&'a ()>);
 
 /// Rejection of [`FormBorrowed`].
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum FormBorrowedError {
   InvalidContentType,
   BodyReadError(tako_rs_core::extractors::body::BodyReadError),

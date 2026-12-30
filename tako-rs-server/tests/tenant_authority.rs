@@ -102,5 +102,5 @@ async fn h2_authority_without_host_resolves_the_tenant() {
   )
   .await
   .unwrap();
-  server.shutdown(Duration::from_secs(1)).await;
+  server.shutdown(Duration::from_secs(10)).await.unwrap();
 }

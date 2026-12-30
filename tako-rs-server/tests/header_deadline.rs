@@ -41,10 +41,7 @@ async fn exercise_backpressure(streamed: bool) {
       .unwrap()
   });
   let server = server::builder()
-    .config(ServerConfig {
-      header_read_timeout: Some(Duration::from_millis(20)),
-      ..ServerConfig::default()
-    })
+    .config(ServerConfig::default().header_read_timeout(Some(Duration::from_millis(20))))
     .listen(Http1, "127.0.0.1:0")
     .start(router)
     .unwrap();
@@ -67,7 +64,7 @@ async fn exercise_backpressure(streamed: bool) {
   let result = tokio::time::timeout(Duration::from_secs(3), client.read_to_end(&mut body))
     .await
     .unwrap();
-  server.shutdown(Duration::from_secs(1)).await;
+  server.shutdown(Duration::from_secs(10)).await.unwrap();
   assert_eq!(
     body.len(),
     SIZE,

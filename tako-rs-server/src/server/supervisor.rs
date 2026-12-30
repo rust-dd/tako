@@ -38,6 +38,15 @@ pub(crate) struct Supervisor {
   drain_timeout: Duration,
 }
 
+/// How a listener ended.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Drain {
+  /// All its work was done.
+  Done,
+  /// It dropped what took too long.
+  Cut,
+}
+
 /// Whom to tell about a shutdown.
 #[derive(Default)]
 pub(crate) struct Notices {
@@ -53,6 +62,8 @@ struct State {
   result: Option<Result<(), ServerError>>,
   /// When the shutdown that has begun must be over.
   deadline: Option<Instant>,
+  /// Work was dropped because it took too long.
+  cut: bool,
   /// Blocking code still held a worker long after the deadline.
   given_up: bool,
 }
@@ -71,6 +82,7 @@ impl Supervisor {
         remaining: workers,
         result: None,
         deadline: None,
+        cut: false,
         given_up: false,
       }),
       ended: std::sync::Condvar::new(),
@@ -205,6 +217,7 @@ impl Supervisor {
         state.result.get_or_insert(Err(error.into()));
       }
       state.remaining -= 1;
+      state.cut |= state.deadline.is_some_and(|at| at <= Instant::now());
       state.remaining == 0
     };
     if self.state().result.is_some() {
@@ -232,6 +245,20 @@ impl Supervisor {
   /// The first failure, once the server stopped.
   pub(super) fn result(&self) -> Result<(), ServerError> {
     self.state().result.clone().unwrap_or(Ok(()))
+  }
+
+  /// A listener ended without a failure.
+  pub(crate) fn drained(&self, drain: Drain) {
+    self.state().cut |= drain == Drain::Cut;
+  }
+
+  /// [`Self::result`], or an error if work was dropped.
+  pub(super) fn complete(&self) -> Result<(), ServerError> {
+    self.result()?;
+    if self.state().cut {
+      return Err(late());
+    }
+    Ok(())
   }
 
   /// Blocks until [`Self::done`]; `false` if some workers still run.

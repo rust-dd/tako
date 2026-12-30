@@ -56,6 +56,7 @@ tako_rs_core::validate_inner!(Form<T>, 0);
 
 /// Rejection of [`Form`]; a body read error keeps its own status, everything else is 400.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum FormError {
   /// The `Content-Type` does not start with `application/x-www-form-urlencoded`.
   InvalidContentType,

@@ -38,7 +38,7 @@ mod multi;
 mod per_core;
 mod run;
 mod socket;
-mod supervisor;
+pub(crate) mod supervisor;
 
 pub use backend::Backend;
 #[cfg(feature = "compio")]

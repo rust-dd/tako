@@ -1,7 +1,6 @@
 //! HMAC-SHA256 request signatures, a bare hex or base64 digest compared in constant time.
 //! Without `timestamp_header`, a captured request stays replayable indefinitely.
 
-use std::future::Future;
 use std::sync::Arc;
 
 use hmac::Hmac;
@@ -166,32 +165,27 @@ impl HmacSignature {
 }
 
 impl<M: Mode> Middleware<M> for HmacSignature {
-  fn call(&self, mut req: Request, next: Next<M>) -> impl Future<Output = Response> + 'static {
-    let begun = self.begin(&req);
-    let canonical = self.canonical.clone();
-    let max_body_bytes = self.max_body_bytes;
-    async move {
-      let (provided, mut mac) = match begun {
-        Ok(begun) => begun,
-        Err(refusal) => return refusal.into_response(),
-      };
-      let body = match buffer_body(&mut req, Some(max_body_bytes)).await {
-        Ok(body) => body,
-        Err(error) => return error.into_response(),
-      };
-      if let Some(canonical) = canonical {
-        let (parts, rest) = req.into_parts();
-        mac.update(&canonical(&parts, &body));
-        req = Request::from_parts(parts, rest);
-      } else {
-        mac.update(&body);
-      }
-      // Compares in constant time.
-      if mac.verify_slice(&provided).is_err() {
-        return (StatusCode::UNAUTHORIZED, "signature mismatch").into_response();
-      }
-      drop(body);
-      next.run(req).await
+  async fn call(&self, mut req: Request, next: Next<M>) -> Response {
+    let (provided, mut mac) = match self.begin(&req) {
+      Ok(begun) => begun,
+      Err(refusal) => return refusal.into_response(),
+    };
+    let body = match buffer_body(&mut req, Some(self.max_body_bytes)).await {
+      Ok(body) => body,
+      Err(error) => return error.into_response(),
+    };
+    if let Some(canonical) = &self.canonical {
+      let (parts, rest) = req.into_parts();
+      mac.update(&canonical(&parts, &body));
+      req = Request::from_parts(parts, rest);
+    } else {
+      mac.update(&body);
     }
+    // Compares in constant time.
+    if mac.verify_slice(&provided).is_err() {
+      return (StatusCode::UNAUTHORIZED, "signature mismatch").into_response();
+    }
+    drop(body);
+    next.run(req).await
   }
 }

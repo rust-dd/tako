@@ -11,7 +11,6 @@
 //! router.wrap(Timeout::new(Duration::from_secs(30)));
 //! ```
 
-use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -59,28 +58,23 @@ impl Timeout {
 }
 
 impl<M: Mode> Middleware<M> for Timeout {
-  fn call(&self, req: Request, next: Next<M>) -> impl Future<Output = Response> + 'static {
-    let default_duration = self.duration;
-    let status = self.status;
-    let dynamic = self.dynamic.clone();
-    async move {
-      // A dynamic fn's `None` disables the timeout rather than falling back to the default.
-      let deadline = match dynamic.as_ref() {
-        Some(f) => f(&req),
-        None => Some(default_duration),
-      };
+  async fn call(&self, req: Request, next: Next<M>) -> Response {
+    // A dynamic fn's `None` disables the timeout rather than falling back to the default.
+    let deadline = match &self.dynamic {
+      Some(f) => f(&req),
+      None => Some(self.duration),
+    };
 
-      let fut = next.run(req);
-      match deadline {
-        Some(d) => match tako_rs_core::rt::timeout(d, fut).await {
-          Ok(resp) => resp,
-          Err(_) => http::Response::builder()
-            .status(status)
-            .body(TakoBody::empty())
-            .expect("valid timeout response"),
-        },
-        None => fut.await,
-      }
+    let fut = next.run(req);
+    match deadline {
+      Some(d) => match tako_rs_core::rt::timeout(d, fut).await {
+        Ok(resp) => resp,
+        Err(_) => http::Response::builder()
+          .status(self.status)
+          .body(TakoBody::empty())
+          .expect("valid timeout response"),
+      },
+      None => fut.await,
     }
   }
 }
