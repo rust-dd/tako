@@ -49,6 +49,8 @@ pub struct Router<M: Mode = Shared> {
   pub(crate) inner: MethodMap<matchit::Router<Arc<Route<M>>>>,
   /// Routes in registration order for introspection; each one is also held by `inner`.
   pub(crate) routes: MethodMap<Vec<Weak<Route<M>>>>,
+  /// Whether a route has a percent escape; only then is a path's spelling worth a look.
+  pub(crate) has_escapes: bool,
   /// Prefix that [`Router::scope`] and [`Router::mount_all_into`] add while they run.
   pub(crate) pending_prefix: Option<String>,
   pub(crate) nested_routers: Vec<Arc<Router<M>>>,
@@ -122,6 +124,7 @@ impl<M: Mode> Router<M> {
     Self {
       inner: MethodMap::new(),
       routes: MethodMap::new(),
+      has_escapes: false,
       pending_prefix: None,
       nested_routers: Vec::new(),
       middlewares: ArcSwap::new(Arc::default()),

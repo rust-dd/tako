@@ -1,5 +1,6 @@
 //! Request dispatch: route matching and the middleware/timeout pipeline.
 
+use std::borrow::Cow;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
@@ -12,6 +13,7 @@ use super::Dispatch;
 use super::Guarded;
 use super::Mode;
 use super::Router;
+use super::escapes::canonical_path;
 use super::fast_path::clear_route_entries;
 use super::fast_path::set_matched_path;
 use super::fast_path::set_params;
@@ -68,6 +70,15 @@ pub(crate) fn drop_forbidden(response: &mut Response, head: bool) {
 }
 
 impl<M: Mode> Router<M> {
+  /// `path` as [`Self::route_at`] takes it.
+  pub(super) fn lookup_path<'p>(&self, path: &'p str) -> Cow<'p, str> {
+    if self.has_escapes {
+      canonical_path(path)
+    } else {
+      Cow::Borrowed(path)
+    }
+  }
+
   /// The route for a request; a GET route also answers HEAD.
   #[inline]
   pub(super) fn route_at<'r, 'p>(
@@ -170,14 +181,15 @@ impl<M: Mode> Router<M> {
       req.extensions_mut().insert(original);
     }
     let (mut parts, body) = req.into_parts();
-    let route = if let Some(matched) = self.route_at(&parts.method, parts.uri.path()) {
-      set_params(&mut parts.extensions, matched.value, &matched.params);
-      set_matched_path(&mut parts.extensions, matched.value);
-      Some(matched.value.as_ref())
-    } else {
-      clear_route_entries(&mut parts.extensions);
-      None
-    };
+    let route =
+      if let Some(matched) = self.route_at(&parts.method, &self.lookup_path(parts.uri.path())) {
+        set_params(&mut parts.extensions, matched.value, &matched.params);
+        set_matched_path(&mut parts.extensions, matched.value);
+        Some(matched.value.as_ref())
+      } else {
+        clear_route_entries(&mut parts.extensions);
+        None
+      };
     self.set_route_entries(&mut parts.extensions, route);
     let req = Request::from_parts(parts, body);
     let request_parts = self.error_handler_with_parts.as_ref().map(|_| {

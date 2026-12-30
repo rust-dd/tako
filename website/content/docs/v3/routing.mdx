@@ -66,6 +66,13 @@ A fixed segment wins over a parameter, and a parameter over a catch-all, in
 whatever order they are registered: `/users/me`, `/users/{id}` and `/{*rest}` go
 together.
 
+### Paths with other characters
+
+Clients percent-encode the characters that a URL cannot hold, so the fixed parts of a
+route have to be written that way too: `/caf%C3%A9`, not `/café`. The case of the hex
+digits does not matter: `/caf%c3%a9` is the same route. `MatchedPath` and
+`router.routes()` have them in upper case.
+
 ## Dynamic path parameters
 
 ```rust

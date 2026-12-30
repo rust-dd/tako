@@ -7,6 +7,7 @@ use matchit::InsertError;
 use parking_lot::Mutex;
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
+use tako_rs_core::router::canonical_path;
 
 /// The paths of each method, matched as tako's router matches them.
 #[pyclass(frozen, module = "tako._native")]
@@ -33,6 +34,7 @@ impl RouteTable {
         "the path {path:?} has {found:?}, which requests only have percent-encoded"
       ));
     }
+    let path = &*canonical_path(path);
     let mut methods = self.0.lock();
     let table = methods.entry(method.to_owned()).or_default();
     match table.insert(path, ()) {

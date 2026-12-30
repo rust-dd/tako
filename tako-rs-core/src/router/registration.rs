@@ -7,6 +7,7 @@ use matchit::InsertError;
 
 use super::Mode;
 use super::Router;
+use super::escapes::canonical_path;
 use super::mounting::joined;
 use crate::handler::BoxHandler;
 use crate::handler::RouteHandler;
@@ -59,6 +60,7 @@ impl<M: Mode> Router<M> {
   pub(super) fn add(&mut self, route: Arc<Route<M>>) {
     let listed = Arc::downgrade(&route);
     let (method, path) = (route.method.clone(), route.path.clone());
+    self.has_escapes |= path.contains('%');
     let table = self.inner.get_or_default_mut(&method);
     match table.insert(&*path, route) {
       Ok(()) => self.routes.get_or_default_mut(&method).push(listed),
@@ -72,17 +74,13 @@ impl<M: Mode> Router<M> {
     }
   }
 
-  /// `path` under the prefix of the scopes that are open.
+  /// `path` under the prefix of the scopes that are open, in the form that routes are filed under.
   pub(super) fn prefixed(&self, path: &str) -> String {
-    let Some(prefix) = &self.pending_prefix else {
-      return joined("", path);
-    };
-    let path = joined(prefix, path);
-    if path.starts_with('/') {
-      path
-    } else {
-      format!("/{path}")
+    let mut path = joined(self.pending_prefix.as_deref().unwrap_or_default(), path);
+    if self.pending_prefix.is_some() && !path.starts_with('/') {
+      path.insert(0, '/');
     }
+    canonical_path(&path).into_owned()
   }
 
   /// Registers a `GET` route. Shorthand for [`Router::route`] with [`Method::GET`].
