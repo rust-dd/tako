@@ -4,7 +4,8 @@ The tako router and server for Python: handlers are Python functions, and everyt
 runs in Rust.
 
 > **This is an experimental project.** Its API can change without notice, and it is not on PyPI. It
-> has only been run on macOS so far; for Linux it is only compiled. Do not use it in production yet.
+> has been run on macOS and ARM64 Linux; for x86-64 Linux it is only compiled so far. Do not use it
+> in production yet.
 
 ```python
 import logging
