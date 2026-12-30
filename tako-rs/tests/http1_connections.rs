@@ -114,7 +114,7 @@ where
     .start(router())
     .unwrap();
   test(handle.local_addr().unwrap()).await;
-  handle.shutdown(Duration::from_secs(1)).await;
+  handle.shutdown(Duration::from_secs(10)).await.unwrap();
 
   #[cfg(unix)]
   {
@@ -136,10 +136,7 @@ where
 }
 
 fn config() -> ServerConfig {
-  ServerConfig {
-    header_read_timeout: Some(HEADER_DEADLINE),
-    ..ServerConfig::default()
-  }
+  ServerConfig::default().header_read_timeout(Some(HEADER_DEADLINE))
 }
 
 async fn get(stream: &mut TcpStream, path: &str, headers: &str) -> String {

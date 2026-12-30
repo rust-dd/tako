@@ -60,11 +60,11 @@ async fn exercise(peer_close: bool) {
     }
   });
   let server = server::builder()
-    .config(ServerConfig {
-      drain_timeout: Duration::from_millis(300),
-      h3_goaway_grace: Duration::from_millis(30),
-      ..ServerConfig::default()
-    })
+    .config(
+      ServerConfig::default()
+        .drain_timeout(Duration::from_millis(300))
+        .h3_goaway_grace(Duration::from_millis(30)),
+    )
     .listen(
       H3(TlsCert::der(vec![certificate.clone()], key.into())),
       "127.0.0.1:0",
@@ -101,7 +101,8 @@ async fn exercise(peer_close: bool) {
     )
     .await;
   }
-  server.shutdown(Duration::from_millis(300)).await;
+  // It drops the request, unless the client closes first on the GOAWAY.
+  let _ = server.shutdown(Duration::from_millis(300)).await;
   close_client.cancel();
   timeout(
     async {
@@ -155,7 +156,8 @@ async fn send_request(
 }
 
 async fn timeout(future: impl std::future::Future<Output = ()>, message: &str) {
-  tokio::time::timeout(Duration::from_secs(2), future)
+  // The client's `wait_idle` alone takes over 2 s on a slow machine.
+  tokio::time::timeout(Duration::from_secs(10), future)
     .await
     .expect(message);
 }

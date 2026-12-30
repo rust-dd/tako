@@ -10,6 +10,7 @@ use serde::de::DeserializeOwned;
 use tako_rs_core::types::BuildHasher;
 
 #[derive(Clone)]
+#[non_exhaustive]
 pub enum AnyVerifyKey {
   HS256(Arc<HS256Key>),
   HS384(Arc<HS384Key>),

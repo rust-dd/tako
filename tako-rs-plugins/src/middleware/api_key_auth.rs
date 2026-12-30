@@ -65,6 +65,7 @@ pub(super) fn unauthorized(challenge: HeaderValue, body: impl Into<TakoBody>) ->
 
 /// Defaults to the `X-API-Key` header.
 #[derive(Clone)]
+#[non_exhaustive]
 pub enum ApiKeyLocation {
   Header(&'static str),
   Query(&'static str),

@@ -14,6 +14,7 @@ use crate::types::BoxError;
 
 /// How a body ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum BodyOutcome {
   /// All of it was taken.
   Complete,
@@ -21,6 +22,18 @@ pub enum BodyOutcome {
   Failed,
   /// It was dropped before its end, as when the client leaves.
   Dropped,
+}
+
+impl BodyOutcome {
+  /// `complete`, `failed` or `dropped`, as logs and metrics name it.
+  #[must_use]
+  pub fn as_str(self) -> &'static str {
+    match self {
+      Self::Complete => "complete",
+      Self::Failed => "failed",
+      Self::Dropped => "dropped",
+    }
+  }
 }
 
 /// The end of a body, as [`TakoBody::on_end`] reports it.

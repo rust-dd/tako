@@ -78,6 +78,7 @@ fn parse_byte(pair: [u8; 2]) -> Option<u8> {
 
 /// `parent_id` is set only when a valid `traceparent` arrived.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct TraceContext {
   pub trace_id: TraceId,
   /// Fresh for this hop.

@@ -72,7 +72,7 @@ use tako::middleware::session::{SameSite, SessionMiddleware, SessionTtl};
 
 let sessions = SessionMiddleware::new()
   .cookie_name("tako_session")        // default
-  .ttl(SessionTtl { idle_secs: 3_600, absolute_secs: Some(86_400) }) // default
+  .ttl(SessionTtl::new(3_600, 86_400)) // default: idle and absolute seconds
   .secure(true)                       // default
   .http_only(true)                    // default
   .same_site(SameSite::Lax);          // default
@@ -163,7 +163,7 @@ cannot overwrite a rotated session's token.
 
 ### Custom session stores
 
-`SessionStore::load` returns `StoredSession { data, version }`. Every create,
+`SessionStore::load` returns a `StoredSession::new(data, version)`. Every create,
 update and rotation gives the session a new `version`, one the id never had
 before, for example a UUID or a counter in the shared database. Writes name the
 version they were based on, so of two requests that loaded the same one only the

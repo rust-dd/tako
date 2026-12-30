@@ -1,5 +1,4 @@
 use std::any::Any;
-use std::future::Future;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
@@ -98,10 +97,7 @@ impl<S: SessionStore> SessionMiddleware<S> {
   #[track_caller]
   pub fn ttl_secs(self, seconds: u64) -> Self {
     let absolute_secs = self.config.ttl.absolute_secs;
-    self.ttl(SessionTtl {
-      idle_secs: seconds,
-      absolute_secs,
-    })
+    self.ttl(SessionTtl::new(seconds, absolute_secs))
   }
   /// Panics when either lifetime is zero, which would end every session at once.
   #[track_caller]
@@ -141,7 +137,7 @@ impl<S: SessionStore> SessionMiddleware<S> {
 }
 
 /// A [`SessionMiddleware`] that sweeps its store from its first request on.
-pub struct SessionLayer<S>(Arc<Sessions<S>>);
+pub struct SessionLayer<S>(Sessions<S>);
 
 struct Sessions<S> {
   ttl: SessionTtl,
@@ -170,23 +166,20 @@ where
     if (&*sessions.store as &dyn Any).is::<MemorySessionStore>() {
       Step::hook(InMemory(sessions))
     } else {
-      SessionLayer(Arc::new(sessions)).into_step()
+      SessionLayer(sessions).into_step()
     }
   }
 }
 
 impl<S: SessionStore, M: Mode> Middleware<M> for SessionLayer<S> {
-  fn call(&self, mut request: Request, next: Next<M>) -> impl Future<Output = Response> + 'static {
-    let sessions = Arc::clone(&self.0);
-    async move {
-      let opened = match sessions.open(&mut request).await {
-        Ok(opened) => opened,
-        Err(error) => return runtime::unavailable(error),
-      };
-      let response = next.run(request).await;
-      let finished = sessions.finish(opened, response).await;
-      finished.unwrap_or_else(runtime::unavailable)
-    }
+  async fn call(&self, mut request: Request, next: Next<M>) -> Response {
+    let opened = match self.0.open(&mut request).await {
+      Ok(opened) => opened,
+      Err(error) => return runtime::unavailable(error),
+    };
+    let response = next.run(request).await;
+    let finished = self.0.finish(opened, response).await;
+    finished.unwrap_or_else(runtime::unavailable)
   }
 }
 

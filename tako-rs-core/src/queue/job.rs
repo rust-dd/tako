@@ -32,6 +32,7 @@ impl Job {
 
 /// A job that exhausted its retries, had no handler, or never ran before shutdown.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct DeadJob {
   pub id: JobId,
   pub name: String,

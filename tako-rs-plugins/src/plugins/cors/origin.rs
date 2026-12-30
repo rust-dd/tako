@@ -6,6 +6,7 @@ use super::config::CorsConfigError;
 use crate::origin;
 
 #[derive(Clone)]
+#[non_exhaustive]
 pub enum OriginMatcher {
   /// What a plain string converts into.
   Exact(String),

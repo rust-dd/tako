@@ -51,10 +51,7 @@ fn router() -> Router {
 }
 
 fn one_connection() -> ServerConfig {
-  ServerConfig {
-    max_connections: Some(1),
-    ..ServerConfig::default()
-  }
+  ServerConfig::default().max_connections(Some(1))
 }
 
 async fn upgrade<S: AsyncRead + AsyncWrite + Unpin>(mut stream: S) -> S {
@@ -118,7 +115,7 @@ async fn unix_upgrade_holds_its_connection_slot() {
     async move { tokio::net::UnixStream::connect(socket).await.unwrap() }
   })
   .await;
-  handle.shutdown(Duration::from_secs(1)).await;
+  handle.shutdown(Duration::from_secs(10)).await.unwrap();
   let _ = std::fs::remove_file(&path);
 }
 
@@ -140,7 +137,7 @@ async fn proxy_protocol_upgrade_holds_its_connection_slot() {
     stream
   })
   .await;
-  handle.shutdown(Duration::from_secs(1)).await;
+  handle.shutdown(Duration::from_secs(10)).await.unwrap();
 }
 
 #[cfg(feature = "tls")]
@@ -180,5 +177,5 @@ async fn tls_upgrade_holds_its_connection_slot() {
     }
   })
   .await;
-  handle.shutdown(Duration::from_secs(1)).await;
+  handle.shutdown(Duration::from_secs(10)).await.unwrap();
 }

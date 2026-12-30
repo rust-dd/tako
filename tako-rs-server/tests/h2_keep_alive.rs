@@ -21,11 +21,9 @@ async fn h2c_keep_alive_has_a_timer_and_serves_requests() {
   tokio::time::timeout(Duration::from_secs(3), async {
     let mut router = Router::new();
     router.get("/ping", || async { "ok" });
-    let config = ServerConfig {
-      h2_keep_alive_interval: Some(Duration::from_millis(100)),
-      drain_timeout: Duration::from_millis(100),
-      ..ServerConfig::default()
-    };
+    let config = ServerConfig::default()
+      .h2_keep_alive_interval(Some(Duration::from_millis(100)))
+      .drain_timeout(Duration::from_millis(100));
     let server = server::builder()
       .config(config)
       .listen(H2c, "127.0.0.1:0")
@@ -55,7 +53,7 @@ async fn h2c_keep_alive_has_a_timer_and_serves_requests() {
     }
     drop(client);
     connection.await.unwrap().unwrap();
-    server.shutdown(Duration::from_secs(1)).await;
+    server.shutdown(Duration::from_secs(10)).await.unwrap();
   })
   .await
   .expect("HTTP/2 keep-alive test timed out");

@@ -57,6 +57,7 @@ pub struct IpAddr(pub StdIpAddr);
 /// Trusted proxies, read from a request extension, else from `Router::with_state`.
 /// The default trusts nothing.
 #[derive(Debug, Clone, Default)]
+#[non_exhaustive]
 pub struct IpAddrConfig {
   pub trusted_proxies: Vec<StdIpAddr>,
   pub trusted_networks: Vec<ipnet::IpNet>,
@@ -106,6 +107,7 @@ pub fn within(network: &ipnet::IpNet, ip: StdIpAddr) -> bool {
 
 /// Rejection of [`IpAddr`]; every variant responds 400.
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum IpAddrError {
   /// The transport has no IP peer, as on a Unix socket.
   NoIpFound,

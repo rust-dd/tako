@@ -35,6 +35,8 @@ pub(crate) struct Http3<M: Mode> {
   engine: Config,
   /// How long requests may finish after GOAWAY, and a WebTransport session after its end.
   goaway_grace: Duration,
+  /// Half of `ServerConfig::send_timeout`.
+  half_send: Option<Duration>,
 }
 
 impl<M: Mode> Http3<M> {
@@ -55,6 +57,10 @@ impl<M: Mode> Http3<M> {
       scratch: conn::Scratch::default(),
       engine,
       goaway_grace: config.h3_goaway_grace.min(config.drain_timeout),
+      half_send: config
+        .send_timeout
+        .filter(|timeout| !timeout.is_zero())
+        .map(|timeout| timeout / 2),
     }
   }
 }

@@ -101,6 +101,7 @@ impl ServerConfig {
       ("shutdown_delay", Some(self.shutdown_delay)),
       ("header_read_timeout", self.header_read_timeout),
       ("half_close_timeout", self.half_close_timeout),
+      ("send_timeout", self.send_timeout),
       ("h2_keep_alive_interval", self.h2_keep_alive_interval),
       ("h3_max_idle_timeout", self.h3_max_idle_timeout),
       ("h3_goaway_grace", Some(self.h3_goaway_grace)),

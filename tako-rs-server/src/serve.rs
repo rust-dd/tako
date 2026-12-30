@@ -239,25 +239,18 @@ impl Peer {
       #[cfg(feature = "http2")]
       Wire::H2 => Transport::Http2,
     };
-    match self {
-      Self::Tcp(addr) => ConnInfo {
-        peer: PeerAddr::Ip(*addr),
-        transport,
-        tls,
-      },
+    let mut info = match self {
+      Self::Tcp(addr) => ConnInfo::new(PeerAddr::Ip(*addr), transport),
       #[cfg(unix)]
-      Self::Unix(peer) => ConnInfo {
-        tls,
-        ..ConnInfo::unix(peer.path.clone())
-      },
+      Self::Unix(peer) => ConnInfo::unix(peer.path.clone()),
       #[cfg(feature = "proxy-protocol")]
-      Self::Proxy { header, proxy } => ConnInfo::tcp(header.source.unwrap_or(*proxy)),
-      Self::Other(label) => ConnInfo {
-        peer: PeerAddr::Other(label.clone()),
-        transport,
-        tls,
-      },
-    }
+      Self::Proxy { header, proxy } => {
+        return ConnInfo::tcp(header.source.unwrap_or(*proxy));
+      }
+      Self::Other(label) => ConnInfo::new(PeerAddr::Other(label.clone()), transport),
+    };
+    info.tls = tls;
+    info
   }
 
   /// What the transport adds to each request beyond [`ConnInfo`], if anything.
@@ -347,11 +340,13 @@ impl Settings {
     let idle_timeout = config
       .header_read_timeout
       .filter(|timeout| !timeout.is_zero());
+    let send_timeout = config.send_timeout.filter(|timeout| !timeout.is_zero());
     Self {
       h1: H1Options {
         keep_alive: config.keep_alive,
         idle_timeout,
         half_close_timeout: config.half_close_timeout,
+        send_timeout,
         upgrades: Some(upgrades.worker_handle()),
         ..H1Options::default()
       },
@@ -363,6 +358,7 @@ impl Settings {
             .h2_keep_alive_interval
             .filter(|interval| !interval.is_zero()),
           idle_timeout,
+          send_timeout,
           max_stalled_bytes: config.h2_max_stalled_bytes,
           ..H2Options::default()
         };
@@ -384,11 +380,11 @@ impl Settings {
 /// What [`ConnInfo`] reports about a TLS session, the same on every runtime.
 #[cfg(feature = "tls")]
 pub(crate) fn tls_info(session: &rustls::ServerConnection) -> TlsInfo {
-  TlsInfo {
-    alpn: session.alpn_protocol().map(bytes::Bytes::copy_from_slice),
-    sni: session.server_name().map(Arc::<str>::from),
-    version: session.protocol_version().map(tls_version),
-  }
+  let mut info = TlsInfo::default();
+  info.alpn = session.alpn_protocol().map(bytes::Bytes::copy_from_slice);
+  info.sni = session.server_name().map(Arc::<str>::from);
+  info.version = session.protocol_version().map(tls_version);
+  info
 }
 
 #[cfg(feature = "tls")]

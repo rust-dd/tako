@@ -18,11 +18,11 @@ async fn header_timeout_waits_for_the_complete_response_and_then_closes_idle_con
   let server = Server::builder()
     .thread_per_core(Backend::Tokio)
     .workers(1)
-    .config(ServerConfig {
-      header_read_timeout: Some(Duration::from_millis(20)),
-      drain_timeout: Duration::from_millis(100),
-      ..ServerConfig::default()
-    })
+    .config(
+      ServerConfig::default()
+        .header_read_timeout(Some(Duration::from_millis(20)))
+        .drain_timeout(Duration::from_millis(100)),
+    )
     .listen(Http1, "127.0.0.1:0")
     .start(router)
     .unwrap();

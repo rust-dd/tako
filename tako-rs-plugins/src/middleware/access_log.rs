@@ -100,11 +100,7 @@ fn trace(record: &AccessRecord<'_>) {
     duration_us = record.duration_us,
     total_us = record.total_us,
     bytes = record.bytes,
-    body = match record.body {
-      BodyOutcome::Complete => "complete",
-      BodyOutcome::Failed => "failed",
-      BodyOutcome::Dropped => "dropped",
-    },
+    body = record.body.as_str(),
     request_id = record.request_id,
     peer = peer.as_deref(),
     "access",

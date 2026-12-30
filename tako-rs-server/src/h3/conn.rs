@@ -2,7 +2,6 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::sync::atomic::AtomicUsize;
 use std::task::Context;
-#[cfg(feature = "webtransport")]
 use std::time::Duration;
 use std::time::Instant;
 
@@ -47,11 +46,23 @@ pub(super) struct Core<M: Mode> {
   pub(super) info: ConnInfo,
   /// When to look for answered requests that their clients did not end.
   pub(super) ending: Option<Instant>,
+  pub(super) half_send: Option<Duration>,
+  /// When to look for responses that their clients take nothing of, while some wait.
+  sending: Option<Instant>,
   /// Request body bytes that handlers have not read yet.
   pub(super) uploads: Option<Arc<AtomicUsize>>,
   /// A WebTransport session was offered to the router or runs.
   #[cfg(feature = "webtransport")]
   pub(super) offered: bool,
+}
+
+impl<M: Mode> Core<M> {
+  /// Response bytes wait for the client.
+  pub(super) fn watch_sending(&mut self, now: Instant) {
+    if self.sending.is_none() {
+      self.sending = self.half_send.and_then(|half| now.checked_add(half));
+    }
+  }
 }
 
 /// Driver and application state a connection borrows while it handles its events.
@@ -147,6 +158,8 @@ impl<M: Mode> Conn<M> {
         router: connection_router(&app.router),
         info: info(peer, None),
         ending: None,
+        half_send: app.half_send,
+        sending: None,
         uploads: None,
         #[cfg(feature = "webtransport")]
         offered: false,
@@ -312,16 +325,6 @@ impl<M: Mode> Conn<M> {
     }
   }
 
-  /// A handler or a response is still in progress, or response bytes are not acknowledged
-  /// yet: closing drops what QUIC has not delivered.
-  fn is_busy(&mut self) -> bool {
-    self.streams.values().any(|stream| match stream {
-      Stream::Request(exchange) => exchange.is_busy(),
-      #[cfg(feature = "webtransport")]
-      Stream::Wt(_) => true,
-    }) || !self.core.quic.is_delivered()
-  }
-
   /// Closes the connection with `code` and drops every stream.
   pub(super) fn close(&mut self, code: Code, now: Instant) {
     if !self.closed {
@@ -356,6 +359,22 @@ impl<M: Mode> Conn<M> {
     });
   }
 
+  /// Resets the responses that their clients left untouched for too long.
+  fn cut_stalled(&mut self, now: Instant) {
+    let core = &mut self.core;
+    core.sending = None;
+    self.streams.retain(|&id, stream| {
+      let Some(exchange) = stream.request() else {
+        return true;
+      };
+      if exchange.is_held() {
+        exchange.count_stall(core, id);
+        core.watch_sending(now);
+      }
+      !exchange.is_done()
+    });
+  }
+
   #[cfg(feature = "signals")]
   fn signal(&mut self, opened: bool, tasks: &mut dyn Tasks) {
     let peer = self.core.quic.peer();
@@ -377,6 +396,9 @@ impl<M: Mode> crate::quic::Conn<Http3<M>> for Conn<M> {
     }
     if self.core.ending.is_some_and(|at| at <= ctx.now) {
       self.stop_unended(ctx.now);
+    }
+    if self.core.sending.is_some_and(|at| at <= ctx.now) {
+      self.cut_stalled(ctx.now);
     }
     #[cfg(feature = "webtransport")]
     self.drive_session(&mut ctx);
@@ -410,7 +432,8 @@ impl<M: Mode> crate::quic::Conn<Http3<M>> for Conn<M> {
     });
   }
 
-  /// That of a session's end, of a request's or of the wait before a shutdown.
+  /// That of a session's end, of a request's, of a response nobody takes or of the wait before a
+  /// shutdown.
   fn deadline(&mut self) -> Option<Instant> {
     #[cfg(feature = "webtransport")]
     let session = self.session.as_ref().and_then(super::wt::Session::deadline);
@@ -419,6 +442,7 @@ impl<M: Mode> crate::quic::Conn<Http3<M>> for Conn<M> {
     session
       .into_iter()
       .chain(self.core.ending)
+      .chain(self.core.sending)
       .chain(self.leaving)
       .min()
   }
@@ -428,6 +452,14 @@ impl<M: Mode> crate::quic::Conn<Http3<M>> for Conn<M> {
     return self.session.is_some();
     #[cfg(not(feature = "webtransport"))]
     false
+  }
+
+  fn is_busy(&mut self) -> bool {
+    self.streams.values().any(|stream| match stream {
+      Stream::Request(exchange) => exchange.is_busy(),
+      #[cfg(feature = "webtransport")]
+      Stream::Wt(_) => true,
+    }) || !self.core.quic.is_delivered()
   }
 
   fn go_away(&mut self, now: Instant) {
@@ -458,12 +490,9 @@ impl<M: Mode> crate::quic::Conn<Http3<M>> for Conn<M> {
 }
 
 fn info(peer: SocketAddr, sni: Option<String>) -> ConnInfo {
-  ConnInfo::h3(
-    peer,
-    TlsInfo {
-      alpn: Some(Bytes::from_static(b"h3")),
-      sni: sni.map(Arc::from),
-      version: Some("TLSv1.3"),
-    },
-  )
+  let mut tls = TlsInfo::default();
+  tls.alpn = Some(Bytes::from_static(b"h3"));
+  tls.sni = sni.map(Arc::from);
+  tls.version = Some("TLSv1.3");
+  ConnInfo::h3(peer, tls)
 }

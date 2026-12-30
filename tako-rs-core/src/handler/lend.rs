@@ -55,11 +55,11 @@ unsafe impl<F: Send + Sync + 'static> Loan for Free<F> {
   }
 }
 
-/// A closure with captures and each thread's handle to it, so requests on different threads
-/// count in different places.
+/// A closure and, if it has captures, each thread's handle to it, so requests on different
+/// threads count in different places.
 pub(crate) struct Lender<F: Send + Sync> {
   closure: Arc<F>,
-  handles: ThreadLocal<Lease<F>>,
+  handles: ThreadLocal<Arc<Handle<F>>>,
 }
 
 impl<F: Send + Sync> Lender<F> {
@@ -71,8 +71,15 @@ impl<F: Send + Sync> Lender<F> {
   }
 
   pub(crate) fn lease(&self) -> Lease<F> {
-    let handle = (self.handles).get_or(|| Lease(Arc::new(Handle(Arc::clone(&self.closure)))));
-    Lease(Arc::clone(&handle.0))
+    if const { is_free::<F>() } {
+      return Lease(None);
+    }
+    let handle = Arc::clone(
+      self
+        .handles
+        .get_or(|| Arc::new(Handle(Arc::clone(&self.closure)))),
+    );
+    Lease(Some(handle))
   }
 }
 
@@ -80,15 +87,19 @@ impl<F: Send + Sync> Lender<F> {
 #[repr(align(128))]
 struct Handle<F>(Arc<F>);
 
-/// A loan from a [`Lender`].
-pub(crate) struct Lease<F>(Arc<Handle<F>>);
+/// A loan from a [`Lender`]; `None` for a closure without captures.
+pub(crate) struct Lease<F>(Option<Arc<Handle<F>>>);
 
-// SAFETY: the lease shares ownership of the closure's allocation.
+// SAFETY: the lease shares ownership of the closure's allocation, or it has none as in `Free`.
 unsafe impl<F: Send + Sync + 'static> Loan for Lease<F> {
   type Closure = F;
 
   fn closure(&self) -> &F {
-    &self.0.0
+    match &self.0 {
+      Some(handle) => &handle.0,
+      // SAFETY: only a lender of a closure without size or drop leases this.
+      None => unsafe { NonNull::<F>::dangling().as_ref() },
+    }
   }
 }
 

@@ -16,7 +16,6 @@ use super::super::counts::Counts;
 use super::super::counts::Thread;
 use super::super::jobs::DEFAULT_JOB_BUCKETS_SEC;
 use super::super::recorder::method_label;
-use super::super::recorder::outcome_label;
 use super::super::recorder::route_label;
 use super::super::recorder::status_label;
 
@@ -130,7 +129,7 @@ impl Requests {
     let labels = [
       method_label(stream.method, stream.route),
       route_label(stream.route),
-      outcome_label(stream.end.outcome),
+      stream.end.outcome.as_str(),
     ];
     (self.0.streams.with_label_values(&labels)).observe(stream.elapsed.as_secs_f64());
   }

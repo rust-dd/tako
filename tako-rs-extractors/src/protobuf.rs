@@ -47,6 +47,7 @@ tako_rs_core::validate_inner!(Protobuf<T>, 0);
 
 /// Rejection of [`Protobuf`]; a body read error keeps its own status, everything else is 400.
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum ProtobufError {
   /// Also returned when the `Content-Type` header is missing.
   InvalidContentType,

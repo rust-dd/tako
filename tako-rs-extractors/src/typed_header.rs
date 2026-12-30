@@ -24,6 +24,7 @@ pub struct TypedHeader<H>(pub H);
 
 /// Rejection of [`TypedHeader`], carrying the header name.
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum TypedHeaderRejection {
   Missing(&'static str),
   Invalid { name: &'static str, error: String },

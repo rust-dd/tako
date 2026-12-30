@@ -149,6 +149,8 @@ pub struct Connection {
   held: usize,
   /// Bumped, wrapping, each time window credit from the peer let held bytes out.
   credited: u32,
+  /// `credited` at the last call of [`Self::stalled`].
+  seen_credit: u32,
   block: Option<Block>,
   calm: Calm,
   leaving: Leaving,
@@ -181,6 +183,7 @@ impl Connection {
       send_window: 65_535,
       held: 0,
       credited: 0,
+      seen_credit: 0,
       block: None,
       calm: Calm::default(),
       leaving: Leaving::No,

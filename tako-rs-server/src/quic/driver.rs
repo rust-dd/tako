@@ -32,6 +32,11 @@ use super::udp::Socket;
 use super::udp::Udp;
 use super::wake::Key;
 use super::wake::Ready;
+use crate::server::supervisor::Drain;
+
+mod shutdown;
+
+use shutdown::Shutdown;
 
 /// Loop turns per poll before yielding, so one busy driver cannot starve its thread.
 const POLL_BUDGET: usize = 16;
@@ -101,12 +106,7 @@ pub(super) struct Driver<A: App, S, St, L: Locality> {
   response: Vec<u8>,
   stop: Pin<Box<St>>,
   shutdown: Option<Shutdown>,
-}
-
-struct Shutdown {
-  /// Connections may finish their work until then.
-  grace: Option<Instant>,
-  drain: Instant,
+  drained: Drain,
 }
 
 impl<A: App, S: Socket, St: Future<Output = ()>, L: Locality> Driver<A, S, St, L> {
@@ -148,6 +148,7 @@ impl<A: App, S: Socket, St: Future<Output = ()>, L: Locality> Driver<A, S, St, L
       response: Vec::new(),
       stop: Box::pin(stop),
       shutdown: None,
+      drained: Drain::Done,
     })
   }
 
@@ -518,39 +519,6 @@ impl<A: App, S: Socket, St: Future<Output = ()>, L: Locality> Driver<A, S, St, L
     busy
   }
 
-  fn begin_shutdown(&mut self, now: Instant) {
-    tracing::debug!("Shutdown signal received, stopping {}...", A::NAME);
-    self.shutdown = Some(Shutdown {
-      grace: Some(now + self.settings.grace),
-      drain: now + self.settings.drain_timeout,
-    });
-    for (key, slot) in self.conns.iter_mut().enumerate() {
-      if let Some(slot) = slot {
-        slot.conn.go_away(now);
-        mark(&mut self.dirty, key, slot);
-      }
-    }
-  }
-
-  /// While shutting down, closes connections whose work finished, and all of them once the grace
-  /// period ends.
-  fn drain_step(&mut self, now: Instant) {
-    let Some(shutdown) = &mut self.shutdown else {
-      return;
-    };
-    let expired = shutdown.grace.is_some_and(|grace| now >= grace);
-    if expired {
-      shutdown.grace = None;
-    }
-    for (key, slot) in self.conns.iter_mut().enumerate() {
-      if let Some(slot) = slot
-        && slot.conn.drain(expired, now)
-      {
-        mark(&mut self.dirty, key, slot);
-      }
-    }
-  }
-
   /// Arms the timer for the next deadline; `true` when one is already due.
   fn arm_timer(&mut self, now: Instant, cx: &mut Context<'_>) -> bool {
     let shutdown = self
@@ -579,11 +547,6 @@ impl<A: App, S: Socket, St: Future<Output = ()>, L: Locality> Driver<A, S, St, L
       return true;
     }
     false
-  }
-
-  /// When shutdown must be done by, for work that follows the driver.
-  pub(super) fn drain_deadline(&self) -> Option<Instant> {
-    self.shutdown.as_ref().map(|s| s.drain)
   }
 }
 

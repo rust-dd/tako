@@ -1,4 +1,3 @@
-use std::future::Future;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
@@ -127,7 +126,7 @@ pub struct RateLimiterLayer {
 }
 
 impl<M: Mode> Middleware<M> for RateLimiterLayer {
-  fn call(&self, req: Request, next: Next<M>) -> impl Future<Output = Response> + 'static {
+  async fn call(&self, req: Request, next: Next<M>) -> Response {
     if !self.started.load(Ordering::Relaxed) && !self.started.swap(true, Ordering::Relaxed) {
       runtime::sweep(&self.backend, Duration::from_secs(150), |backend| {
         Box::pin(async move { backend.sweep().await })
@@ -137,30 +136,26 @@ impl<M: Mode> Middleware<M> for RateLimiterLayer {
       Some(key_fn) => key_fn.of(&req, &self.cfg),
       None => Peer.of(&req, &self.cfg),
     };
-    let backend = Arc::clone(&self.backend);
     let status = self.cfg.status_on_limit;
-    let on_unkeyed = self.cfg.on_unkeyed;
-    async move {
-      let Some(key) = key else {
-        return match on_unkeyed {
-          UnkeyedBehavior::Allow => next.run(req).await,
-          UnkeyedBehavior::Reject => status.into_response(),
-        };
+    let Some(key) = key else {
+      return match self.cfg.on_unkeyed {
+        UnkeyedBehavior::Allow => next.run(req).await,
+        UnkeyedBehavior::Reject => status.into_response(),
       };
-      let quota = match backend.consume(&key.storage_key(), 1).await {
-        Ok(Ok(quota)) => quota,
-        Ok(Err(quota)) => return over_limit(status, &quota),
-        Err(error) => return runtime::unavailable(error),
-      };
-      let mut resp = next.run(req).await;
-      let headers = resp.headers_mut();
-      write_headers(
-        headers,
-        quota.limit.into(),
-        quota.remaining,
-        quota.reset_secs,
-      );
-      resp
-    }
+    };
+    let quota = match self.backend.consume(&key.storage_key(), 1).await {
+      Ok(Ok(quota)) => quota,
+      Ok(Err(quota)) => return over_limit(status, &quota),
+      Err(error) => return runtime::unavailable(error),
+    };
+    let mut resp = next.run(req).await;
+    let headers = resp.headers_mut();
+    write_headers(
+      headers,
+      quota.limit.into(),
+      quota.remaining,
+      quota.reset_secs,
+    );
+    resp
   }
 }

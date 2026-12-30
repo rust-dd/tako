@@ -78,24 +78,15 @@ fn invalid_configuration_fails_before_workers_are_spawned() {
   let invalid = [
     (
       "max_connections",
-      ServerConfig {
-        max_connections: Some(tokio::sync::Semaphore::MAX_PERMITS + 1),
-        ..ServerConfig::default()
-      },
+      ServerConfig::default().max_connections(Some(tokio::sync::Semaphore::MAX_PERMITS + 1)),
     ),
     (
       "drain_timeout",
-      ServerConfig {
-        drain_timeout: Duration::MAX,
-        ..ServerConfig::default()
-      },
+      ServerConfig::default().drain_timeout(Duration::MAX),
     ),
     (
       "header_read_timeout",
-      ServerConfig {
-        header_read_timeout: Some(Duration::MAX),
-        ..ServerConfig::default()
-      },
+      ServerConfig::default().header_read_timeout(Some(Duration::MAX)),
     ),
   ];
 

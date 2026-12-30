@@ -91,7 +91,7 @@ async fn completed_field_with_timeout() {
   );
   request
     .extensions_mut()
-    .insert(MultipartConfig::new().field_chunk_timeout(Duration::from_secs(1)));
+    .insert(MultipartConfig::new().field_timeout(Duration::from_secs(1)));
   let data = TakoTypedMultipart::<Fields, InMemoryFile>::from_request(&mut request)
     .await
     .unwrap()
@@ -110,7 +110,7 @@ async fn stalled_fields_time_out() {
     let mut request = request(TakoBody::from_stream(stream));
     request
       .extensions_mut()
-      .insert(MultipartConfig::new().field_chunk_timeout(Duration::from_millis(10)));
+      .insert(MultipartConfig::new().field_timeout(Duration::from_millis(10)));
     let error = TakoTypedMultipart::<serde_json::Value, InMemoryFile>::from_request(&mut request)
       .await
       .err()

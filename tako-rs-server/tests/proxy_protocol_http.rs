@@ -38,10 +38,7 @@ fn router() -> Router {
 }
 
 fn config() -> ServerConfig {
-  ServerConfig {
-    proxy_read_timeout: Duration::from_millis(100),
-    ..ServerConfig::default()
-  }
+  ServerConfig::default().proxy_read_timeout(Duration::from_millis(100))
 }
 
 fn v1_preamble() -> Vec<u8> {
@@ -114,9 +111,10 @@ async fn proxy_protocol_names_the_real_client() {
   .unwrap();
   check_responses(&responses);
   tokio::time::timeout(
-    Duration::from_secs(2),
-    handle.shutdown(Duration::from_secs(1)),
+    Duration::from_secs(20),
+    handle.shutdown(Duration::from_secs(10)),
   )
   .await
-  .expect("PROXY server did not shut down");
+  .expect("PROXY server did not shut down")
+  .unwrap();
 }

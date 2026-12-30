@@ -90,11 +90,12 @@ async fn serves_http_and_cleans_up_the_socket() {
   assert!(response.starts_with("HTTP/1.1 200"), "{response}");
   assert!(response.ends_with("Unix peer=true"), "{response}");
   tokio::time::timeout(
-    Duration::from_secs(2),
-    handle.shutdown(Duration::from_secs(1)),
+    Duration::from_secs(20),
+    handle.shutdown(Duration::from_secs(10)),
   )
   .await
-  .expect("unix server did not shut down");
+  .expect("unix server did not shut down")
+  .unwrap();
   assert!(!path.exists());
 }
 

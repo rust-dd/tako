@@ -33,12 +33,9 @@ use self::run::Run;
 pub(crate) use self::run::Started;
 use crate::extractors::Entries;
 use crate::handler::BoxHandler;
-use crate::handler::Free;
 use crate::handler::HandlerFuture;
 use crate::handler::Held;
 use crate::handler::Lender;
-use crate::handler::Loan;
-use crate::handler::is_free;
 use crate::responder::Responder;
 use crate::router::Chain;
 use crate::router::Mode;
@@ -52,39 +49,34 @@ use crate::types::Response;
 
 /// Middleware written once for routers of every mode; register it with `Router::wrap`.
 ///
-/// The future must not borrow `self`: clone what it needs first.
-///
 /// # Examples
 ///
 /// ```rust
-/// use std::future::Future;
+/// use http::HeaderValue;
 /// use tako::middleware::{Middleware, Next};
 /// use tako::router::{Mode, Router};
 /// use tako::types::{Request, Response};
 ///
-/// struct Tag(&'static str);
+/// struct Tag(HeaderValue);
 ///
 /// impl<M: Mode> Middleware<M> for Tag {
-///     fn call(&self, req: Request, next: Next<M>) -> impl Future<Output = Response> + 'static {
-///         let tag = self.0;
-///         async move {
-///             let mut response = next.run(req).await;
-///             response.headers_mut().insert("x-tag", tag.parse().unwrap());
-///             response
-///         }
+///     async fn call(&self, req: Request, next: Next<M>) -> Response {
+///         let mut response = next.run(req).await;
+///         response.headers_mut().insert("x-tag", self.0.clone());
+///         response
 ///     }
 /// }
 ///
 /// let router = Router::new();
-/// router.wrap(Tag("v1"));
+/// router.wrap(Tag(HeaderValue::from_static("v1")));
 /// ```
 pub trait Middleware<M: Mode = Shared>: Send + Sync + 'static {
   #[cfg(not(local_router))]
-  fn call(&self, req: Request, next: Next<M>) -> impl Future<Output = Response> + Send + 'static;
+  fn call(&self, req: Request, next: Next<M>) -> impl Future<Output = Response> + Send;
 
   /// Only a shared router needs the future to be `Send`.
   #[cfg(local_router)]
-  fn call(&self, req: Request, next: Next<M>) -> impl Future<Output = Response> + 'static;
+  fn call(&self, req: Request, next: Next<M>) -> impl Future<Output = Response>;
 }
 
 /// What `Router::wrap` takes: a [`Middleware`], whose futures must be `Send` on a shared
@@ -102,9 +94,12 @@ pub trait Storable<M: Mode> {
 #[cfg(not(local_router))]
 impl<W: Middleware<Shared>> Storable<Shared> for W {
   fn into_step(self) -> Step<Shared> {
+    let lender = Lender::new(self);
     Step::middleware(Arc::new(
       move |req, next| -> Pin<Box<dyn Future<Output = Response> + Send>> {
-        Box::pin(self.call(req, next))
+        let call = |middleware: &'static W| middleware.call(req, next);
+        // SAFETY: `call` can keep what it borrows for a caller's lifetime only in its future.
+        Box::pin(unsafe { Held::start(lender.lease(), call) })
       },
     ))
   }
@@ -143,25 +138,15 @@ impl<M: Mode> Step<M> {
     F: AsyncFn(Request, Next<M>) -> R + ModeCall<M, (Request, Next<M>)> + Send + Sync + 'static,
     R: Responder,
   {
-    Self::middleware(if const { is_free::<F>() } {
-      let loan = Free::new(f);
-      Arc::new(move |req, next| Self::run_closure(loan, req, next))
-    } else {
-      let lender = Lender::new(f);
-      Arc::new(move |req, next| Self::run_closure(lender.lease(), req, next))
-    })
-  }
-
-  fn run_closure<L, R>(loan: L, req: Request, next: Next<M>) -> M::BoxFuture
-  where
-    L: Loan<Closure: AsyncFn(Request, Next<M>) -> R + ModeCall<M, (Request, Next<M>)>>,
-    R: Responder,
-  {
-    let call = |f: &'static L::Closure| Responding {
-      future: f(req, next),
-    };
-    // SAFETY: a closure can keep its borrowed captures only in its future, and it has `ModeCall`.
-    unsafe { M::box_called(Held::start(loan, call)) }
+    let lender = Lender::new(f);
+    Self::middleware(Arc::new(move |req, next| {
+      let call = |f: &'static F| Responding {
+        future: f(req, next),
+      };
+      // SAFETY: a closure can keep its borrowed captures only in its future, and it has
+      // `ModeCall`.
+      unsafe { M::box_called(Held::start(lender.lease(), call)) }
+    }))
   }
 
   /// The request entries the step reads: every one for a middleware, which may run any

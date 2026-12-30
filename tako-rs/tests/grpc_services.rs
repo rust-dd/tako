@@ -63,7 +63,7 @@ async fn standard_grpc_services_on_tokio() {
   tokio::time::timeout(Duration::from_secs(15), exercise(address, health, dropped))
     .await
     .expect("standard gRPC services timed out");
-  handle.shutdown(Duration::from_secs(1)).await;
+  handle.shutdown(Duration::from_secs(10)).await.unwrap();
 }
 
 #[cfg(feature = "compio")]
@@ -95,6 +95,6 @@ fn standard_grpc_services_on_compio() {
     if let Err(panic) = client.join() {
       std::panic::resume_unwind(panic);
     }
-    handle.shutdown(Duration::from_secs(1)).await;
+    handle.shutdown(Duration::from_secs(10)).await.unwrap();
   });
 }

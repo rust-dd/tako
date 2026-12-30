@@ -93,7 +93,7 @@ async fn timed_out_reader_cleans_upload() {
   let mut request = request(format!("{}--probe--\r\n", body_prefix()));
   request
     .extensions_mut()
-    .insert(MultipartConfig::new().field_chunk_timeout(Duration::from_millis(100)));
+    .insert(MultipartConfig::new().field_timeout(Duration::from_millis(100)));
   let result = TakoTypedMultipart::<serde_json::Value, SlowFile>::from_request(&mut request).await;
   assert!(
     matches!(result, Err(TypedMultipartError::FieldError(message)) if message.contains("timeout"))

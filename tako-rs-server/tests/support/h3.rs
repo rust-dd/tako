@@ -86,6 +86,6 @@ where
     tokio::time::timeout(Duration::from_secs(5), test(client))
       .await
       .unwrap();
-    server.shutdown(Duration::from_secs(1)).await;
+    server.shutdown(Duration::from_secs(10)).await.unwrap();
   });
 }

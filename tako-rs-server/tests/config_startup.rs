@@ -34,10 +34,7 @@ async fn invalid_configuration_does_not_initialize_plugins() {
   let mut router = Router::new();
   router.plugin(StartupPlugin(initialized.clone()));
   let error = server::builder()
-    .config(ServerConfig {
-      max_connections: Some(0),
-      ..ServerConfig::default()
-    })
+    .config(ServerConfig::default().max_connections(Some(0)))
     .listen(Http1, "127.0.0.1:0")
     .start(router)
     .unwrap_err();

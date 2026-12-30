@@ -18,6 +18,7 @@ use crate::server::per_core::WorkerListener;
 use crate::server::run::Context;
 use crate::server::socket::for_http;
 use crate::server::socket::without_nagle;
+use crate::server::supervisor::Drain;
 use crate::server::supervisor::Supervisor;
 
 /// Compio: a completion-based runtime per core, on `io_uring`, IOCP or kqueue.
@@ -77,7 +78,7 @@ impl super::sealed::Sealed for Compio {
       loop {
         match futures_util::future::select(tasks.next(), aborted.as_mut()).await {
           Either::Left((None, _)) => break,
-          Either::Left((Some(Ok(Ok(()))), _)) => {}
+          Either::Left((Some(Ok(Ok(drain))), _)) => supervisor.drained(drain),
           Either::Left((Some(Ok(Err(error))), _)) => {
             failure.get_or_insert_with(|| {
               WorkerError::new(id, WorkerErrorKind::Io, io::Error::other(error))
@@ -132,7 +133,7 @@ async fn serve_socket<M: ServeMode>(
   ctx: Context<M>,
   stop: impl Future<Output = ()> + 'static,
   balance: Option<WorkerBalance>,
-) -> Result<(), BoxError> {
+) -> Result<Drain, BoxError> {
   use crate::serve::on_compio::HttpServing;
   use crate::serve::on_compio::RawTcp;
   #[cfg(unix)]
@@ -202,8 +203,7 @@ async fn serve_socket<M: ServeMode>(
     #[cfg(feature = "udp")]
     (Serve::Udp(handler), Socket::Udp(socket)) => {
       let socket = compio::net::UdpSocket::from_std(socket)?;
-      crate::server_udp::run_socket_compio(socket, handler, stop, (**config).clone()).await?;
-      Ok(())
+      Ok(crate::server_udp::run_socket_compio(socket, handler, stop, (**config).clone()).await?)
     }
     #[allow(
       unreachable_patterns,

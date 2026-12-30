@@ -123,13 +123,7 @@ async fn expired_owners_cannot_complete_or_remove_new_leases() {
   let IdempotencyBegin::Acquired(new) = store.begin("key", [2; 32]).await.unwrap() else {
     panic!("new owner");
   };
-  let entry = IdempotencyEntry {
-    status: 200,
-    headers: vec![],
-    body: bytes::Bytes::from_static(b"new"),
-    payload_sig: [2; 32],
-    completed: true,
-  };
+  let entry = IdempotencyEntry::completed([2; 32], 200, vec![], &b"new"[..]);
   assert!(!store.remove("key", &old).await.unwrap());
   assert!(
     !store

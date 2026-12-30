@@ -117,5 +117,6 @@ async fn subscriptions_run_over_the_websocket() {
   assert!(second.contains(r#""ticks":2"#), "{second}");
   assert!(read_text(&mut stream).await.contains("complete"));
 
-  handle.shutdown(Duration::from_secs(1)).await;
+  drop(stream);
+  handle.shutdown(Duration::from_secs(10)).await.unwrap();
 }

@@ -31,11 +31,11 @@ async fn raw_unix_waits_for_capacity_and_shutdown_cancels_the_active_handler() {
   let server = Server::builder()
     .multi_threaded(Backend::Tokio)
     .on_current_runtime()
-    .config(ServerConfig {
-      max_connections: Some(1),
-      drain_timeout: Duration::from_millis(20),
-      ..ServerConfig::default()
-    })
+    .config(
+      ServerConfig::default()
+        .max_connections(Some(1))
+        .drain_timeout(Duration::from_millis(20)),
+    )
     .listen(RawUnix(handler), Unix(path.clone()))
     .start(Router::new())
     .unwrap();

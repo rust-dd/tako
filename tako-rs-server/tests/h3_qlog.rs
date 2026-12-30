@@ -142,7 +142,7 @@ fn start_with_qlog_dir(path: &Path) -> Result<(), ServerError> {
       .h3_qlog_dir(path)
       .listen(H3(tls), "127.0.0.1:0")
       .start(Router::new())?;
-    server.shutdown(Duration::from_secs(1)).await;
+    server.shutdown(Duration::from_secs(10)).await.unwrap();
     Ok(())
   })
 }
@@ -180,10 +180,8 @@ where
   Fut: Future<Output = ()> + Send + 'static,
 {
   let (certificate, tls) = identity();
-  let mut builder = server::builder().config(tako_rs_server::ServerConfig {
-    h3_use_retry: true,
-    ..tako_rs_server::ServerConfig::default()
-  });
+  let mut builder =
+    server::builder().config(tako_rs_server::ServerConfig::default().h3_use_retry(true));
   if let Some(directory) = directory {
     builder = builder.h3_qlog_dir(directory);
   }

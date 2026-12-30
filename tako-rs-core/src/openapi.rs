@@ -35,6 +35,7 @@ use std::collections::BTreeMap;
 
 /// `OpenAPI` operation metadata of one route.
 #[derive(Clone, Debug, Default)]
+#[non_exhaustive]
 pub struct RouteOpenApi {
   pub operation_id: Option<String>,
   pub summary: Option<String>,
@@ -52,6 +53,7 @@ pub struct RouteOpenApi {
 }
 
 #[derive(Clone, Debug, Default)]
+#[non_exhaustive]
 pub struct OpenApiParameter {
   pub name: String,
   pub location: ParameterLocation,
@@ -59,7 +61,33 @@ pub struct OpenApiParameter {
   pub required: bool,
 }
 
+impl OpenApiParameter {
+  /// Required only if it is a path parameter, which must be.
+  #[must_use]
+  pub fn new(name: impl Into<String>, location: ParameterLocation) -> Self {
+    Self {
+      name: name.into(),
+      required: matches!(location, ParameterLocation::Path),
+      location,
+      description: None,
+    }
+  }
+
+  #[must_use]
+  pub fn description(mut self, text: impl Into<String>) -> Self {
+    self.description = Some(text.into());
+    self
+  }
+
+  #[must_use]
+  pub fn required(mut self, required: bool) -> Self {
+    self.required = required;
+    self
+  }
+}
+
 #[derive(Clone, Debug, Default)]
+#[non_exhaustive]
 pub enum ParameterLocation {
   #[default]
   Query,
@@ -69,6 +97,7 @@ pub enum ParameterLocation {
 }
 
 #[derive(Clone, Debug, Default)]
+#[non_exhaustive]
 pub struct OpenApiRequestBody {
   pub description: Option<String>,
   pub required: bool,
@@ -78,12 +107,59 @@ pub struct OpenApiRequestBody {
   pub schema_properties: Vec<RequestBodyProperty>,
 }
 
+impl OpenApiRequestBody {
+  /// An optional body, until [`required`](Self::required) says otherwise.
+  #[must_use]
+  pub fn new(content_type: impl Into<String>) -> Self {
+    Self {
+      content_type: content_type.into(),
+      ..Self::default()
+    }
+  }
+
+  #[must_use]
+  pub fn description(mut self, text: impl Into<String>) -> Self {
+    self.description = Some(text.into());
+    self
+  }
+
+  #[must_use]
+  pub fn required(mut self, required: bool) -> Self {
+    self.required = required;
+    self
+  }
+
+  #[must_use]
+  pub fn property(mut self, property: RequestBodyProperty) -> Self {
+    self.schema_properties.push(property);
+    self
+  }
+}
+
 #[derive(Clone, Debug, Default)]
+#[non_exhaustive]
 pub struct RequestBodyProperty {
   pub name: String,
   /// JSON Schema type such as `string`, `integer` or `boolean`.
   pub property_type: String,
   pub description: Option<String>,
+}
+
+impl RequestBodyProperty {
+  #[must_use]
+  pub fn new(name: impl Into<String>, property_type: impl Into<String>) -> Self {
+    Self {
+      name: name.into(),
+      property_type: property_type.into(),
+      description: None,
+    }
+  }
+
+  #[must_use]
+  pub fn description(mut self, text: impl Into<String>) -> Self {
+    self.description = Some(text.into());
+    self
+  }
 }
 
 /// The path of a route as a document writes it, without the `*` of a catch-all.

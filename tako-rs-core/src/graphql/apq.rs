@@ -72,6 +72,7 @@ impl PersistedQueryStore for MemoryPersistedQueryStore {
 
 /// Errors emitted by [`process`].
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub enum ApqError {
   /// The hash is not cached; the client should retry with the full query.
   PersistedQueryNotFound,

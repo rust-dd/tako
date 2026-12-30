@@ -29,6 +29,8 @@ use super::wire::Idle;
 use super::wire::Linger;
 use super::wire::POLL_BUDGET;
 use super::wire::PollDate;
+use super::wire::STALLED;
+use super::wire::Stall;
 use super::wire::WRITE_HIGH_WATER;
 use crate::body::InMemory;
 use crate::body::TakoBody;
@@ -68,6 +70,9 @@ pub struct H2Options {
   /// A connection without a stream for 1 to 1.5 times this long gets a GOAWAY and closes;
   /// that includes one that never sends its preface.
   pub idle_timeout: Option<Duration>,
+  /// A stream is reset when its client opens no window for the response bytes that wait for it for
+  /// 1 to 1.5 times this long, and the connection closes when they wait for the socket.
+  pub send_timeout: Option<Duration>,
   /// Response bytes waiting for a window or for a socket, process-wide, past which a connection
   /// whose peer let none of its own out for a second gets `REFUSED_STREAM` for new streams.
   pub max_stalled_bytes: Option<usize>,
@@ -80,6 +85,7 @@ impl Default for H2Options {
       stream_buffer: 64 << 10,
       keep_alive: None,
       idle_timeout: None,
+      send_timeout: None,
       max_stalled_bytes: Some(64 << 20),
     }
   }
@@ -88,6 +94,7 @@ impl Default for H2Options {
 /// Serves one HTTP/2 connection on tako's engine with `start` answering each request.
 pub(super) fn serve<S, M, F>(
   io: S,
+  reset_on_drop: Option<fn(&S)>,
   options: H2Options,
   stopping: Arc<ShutdownSignal>,
   start: M,
@@ -97,7 +104,8 @@ where
   M: FnMut(Request) -> F + Unpin,
   F: Future<Output = Response>,
 {
-  let driver = Driver::new(io, options, start);
+  let mut driver = Driver::new(io, options, start);
+  driver.reset_on_drop = reset_on_drop;
   Graceful::new(driver, Driver::graceful_shutdown, stopping)
 }
 
@@ -106,6 +114,8 @@ const INPUT: usize = 16 << 10;
 
 struct Driver<S, M, F> {
   socket: Socket<S>,
+  /// Lets the drop of the socket reset the connection, so the kernel frees what it has unsent.
+  reset_on_drop: Option<fn(&S)>,
   engine: Connection,
   start: M,
   wakes: Wakes,
@@ -123,6 +133,7 @@ struct Driver<S, M, F> {
   stream_buffer: usize,
   keep_alive: Option<KeepAlive>,
   idle: Option<Idle>,
+  stall: Stall,
   budget: Budget,
 }
 
@@ -135,6 +146,7 @@ where
   fn new(io: S, options: H2Options, start: M) -> Self {
     Self {
       socket: Socket::new(io),
+      reset_on_drop: None,
       engine: Connection::new(options.engine),
       start,
       wakes: Wakes::default(),
@@ -149,6 +161,7 @@ where
       stream_buffer: options.stream_buffer,
       keep_alive: options.keep_alive.map(KeepAlive::new),
       idle: options.idle_timeout.map(Idle::new),
+      stall: Stall::new(options.send_timeout),
       budget: Budget::new(options.max_stalled_bytes),
     }
   }
@@ -254,14 +267,7 @@ where
             sender.finish(Some(fields));
           }
         }
-        Event::Reset { stream_id, .. } => {
-          self.handlers.cancel(stream_id);
-          // The connection window still holds what the body got; nothing reports it after this.
-          if let Some(sender) = self.uploads.remove(stream_id) {
-            self.engine.release(stream_id, sender.take_outstanding());
-          }
-          self.bodies.cancel(stream_id);
-        }
+        Event::Reset { stream_id, .. } => self.forget(stream_id),
         Event::GoAway { .. } => {}
       }
     }
@@ -270,6 +276,16 @@ where
       self.engine.shrink_to_fit();
     }
     self.respond_done();
+  }
+
+  /// Drops what a stream that was reset leaves behind.
+  fn forget(&mut self, stream_id: u32) {
+    self.handlers.cancel(stream_id);
+    // The connection window still holds what the body got; nothing reports it after this.
+    if let Some(sender) = self.uploads.remove(stream_id) {
+      self.engine.release(stream_id, sender.take_outstanding());
+    }
+    self.bodies.cancel(stream_id);
   }
 
   /// Turns a stream away before its handler runs; its header map is dropped, not kept for reuse.
@@ -380,6 +396,30 @@ where
     }
   }
 
+  /// Cuts off the responses that the client left untouched for too long; `false` when that is the
+  /// whole connection.
+  fn cut_stalled(&mut self, cx: &Context<'_>) -> bool {
+    let socket_full = self.engine.backlog() > 0;
+    if !socket_full && self.engine.held() == 0 {
+      self.stall.rest(cx);
+      return true;
+    }
+    if !self.stall.ticked(cx) {
+      return true;
+    }
+    if socket_full {
+      return !self.stall.is_over();
+    }
+    self.stall.moved();
+    for id in self.engine.stalled(STALLED) {
+      self.engine.reset(id, Reason::CANCEL);
+      self.forget(id);
+      // Only the next poll writes the reset.
+      cx.waker().wake_by_ref();
+    }
+    true
+  }
+
   /// Drops all a finished connection holds but its socket, which may linger for a while.
   fn shed(&mut self) {
     buffers::give_back(self.engine.input());
@@ -459,6 +499,7 @@ where
       let spent = self.is_waiting() && rt::is_spent();
       if self.socket.write(self.engine.output(), spent, cx)? {
         self.budget.wrote();
+        self.stall.moved();
         // The socket was full, so it has room only because the client took bytes.
         if std::mem::take(&mut held_back) {
           self.heard();
@@ -490,6 +531,15 @@ where
       // Nothing else brings back bodies or reads that waited for the socket.
       again |= self.bodies.has_due() && backlog < buffer || full && backlog < WRITE_HIGH_WATER;
       if !again && self.wakes.rest() {
+        if !self.cut_stalled(cx) {
+          if let Some(reset) = self.reset_on_drop {
+            reset(&self.socket.io);
+          }
+          return Poll::Ready(Err(io::Error::new(
+            io::ErrorKind::TimedOut,
+            "the client left a response unread",
+          )));
+        }
         self.rest();
         return Poll::Pending;
       }

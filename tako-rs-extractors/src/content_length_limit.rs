@@ -16,6 +16,7 @@ pub struct ContentLengthLimit<T, const N: u64>(pub T);
 
 /// Rejection of [`ContentLengthLimit`].
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum ContentLengthLimitError<E> {
   TooLarge {
     declared: u64,

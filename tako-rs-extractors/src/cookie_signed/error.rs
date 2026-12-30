@@ -3,6 +3,7 @@ use tako_rs_core::responder::Responder;
 
 /// Rejection of [`CookieSigned`](crate::cookie_signed::CookieSigned).
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum CookieSignedError {
   /// Neither a `KeyRing` nor a `Key` is in the request extensions; responds 500.
   MissingKey,

@@ -18,6 +18,7 @@ use tako_rs_core::types::Request;
 /// Proxies whose forwarding headers `Host` and `Scheme` honor; read from a request extension,
 /// else from `Router::with_state`.
 #[derive(Debug, Clone, Default)]
+#[non_exhaustive]
 pub struct UriPartsConfig {
   /// Direct-peer IPs; empty trusts no forwarding headers.
   pub trusted_proxies: Vec<IpAddr>,

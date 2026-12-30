@@ -47,6 +47,7 @@ pub struct Bearer {
 
 /// Rejection of [`Bearer`]; every variant responds 401.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum BearerAuthError {
   MissingAuthHeader,
   /// The header value is not visible ASCII.

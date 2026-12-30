@@ -116,6 +116,7 @@ pub struct Lease {
 
 /// A job from [`QueueBackend::reserve`].
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct ReservedJob {
   pub lease: Lease,
   pub queue: String,
@@ -128,6 +129,22 @@ pub struct ReservedJob {
   pub lost: u32,
   /// How long the job could have run already, if the store knows; for metrics.
   pub waited: Option<Duration>,
+}
+
+impl ReservedJob {
+  /// The first run of a job without headers; set the other fields to what the store knows.
+  #[must_use]
+  pub fn new(lease: Lease, queue: impl Into<String>, payload: impl Into<Bytes>) -> Self {
+    Self {
+      lease,
+      queue: queue.into(),
+      payload: payload.into(),
+      headers: JobHeaders::default(),
+      attempt: 0,
+      lost: 0,
+      waited: None,
+    }
+  }
 }
 
 /// Stores the jobs of any number of queues, one for each job name. In a test,

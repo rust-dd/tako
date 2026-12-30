@@ -32,7 +32,7 @@ async fn lifecycle_events_bracket_the_listener_and_release_router_state() {
   let event = started.recv().await.unwrap();
   assert_eq!(event.metadata["addr"], address.to_string());
   assert!(stopped.try_recv().is_err());
-  handle.shutdown(Duration::from_secs(1)).await;
+  handle.shutdown(Duration::from_secs(10)).await.unwrap();
   let event = stopped.try_recv().unwrap();
   assert_eq!(event.metadata["addr"], address.to_string());
   assert_eq!(event.metadata["transport"], "tcp");

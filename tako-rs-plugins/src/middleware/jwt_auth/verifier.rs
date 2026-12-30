@@ -60,6 +60,7 @@ impl fmt::Display for ConstraintsNotSupported {
 
 /// Optional global verification constraints applied on top of the verifier.
 #[derive(Default, Clone)]
+#[non_exhaustive]
 pub struct VerifyConstraints {
   /// Required issuer (`iss` claim).
   pub issuer: Option<String>,
@@ -67,4 +68,24 @@ pub struct VerifyConstraints {
   pub audience: Option<String>,
   /// Allowed clock skew in seconds.
   pub leeway_secs: u64,
+}
+
+impl VerifyConstraints {
+  #[must_use]
+  pub fn issuer(mut self, issuer: impl Into<String>) -> Self {
+    self.issuer = Some(issuer.into());
+    self
+  }
+
+  #[must_use]
+  pub fn audience(mut self, audience: impl Into<String>) -> Self {
+    self.audience = Some(audience.into());
+    self
+  }
+
+  #[must_use]
+  pub fn leeway_secs(mut self, seconds: u64) -> Self {
+    self.leeway_secs = seconds;
+    self
+  }
 }

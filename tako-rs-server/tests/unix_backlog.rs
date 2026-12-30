@@ -92,7 +92,7 @@ async fn overloaded_listener_is_preserved() {
     .start(Router::new());
   let replaced = replacement.is_ok();
   if let Ok(server) = replacement {
-    server.shutdown(Duration::from_secs(1)).await;
+    server.shutdown(Duration::from_secs(10)).await.unwrap();
   }
   assert!(
     !replaced,

@@ -39,6 +39,7 @@ pub struct QueryBorrowed<'a, T>(pub T, std::marker::PhantomData<&'a ()>);
 
 /// Rejection of [`QueryBorrowed`]; responds 400.
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum QueryBorrowedError {
   DeserializationError(String),
 }

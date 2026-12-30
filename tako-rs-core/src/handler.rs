@@ -36,13 +36,13 @@ use futures_util::FutureExt;
 use http::StatusCode;
 
 pub(crate) use self::future::HandlerFuture;
-pub(crate) use self::lend::Free;
+use self::lend::Free;
 pub(crate) use self::lend::Held;
 pub(crate) use self::lend::Lender;
 pub(crate) use self::lend::Loan;
 pub use self::lend::SendCall;
 pub(crate) use self::lend::Sendable;
-pub(crate) use self::lend::is_free;
+use self::lend::is_free;
 use crate::extractors::Entries;
 use crate::extractors::FromRequest;
 use crate::extractors::FromRequestParts;

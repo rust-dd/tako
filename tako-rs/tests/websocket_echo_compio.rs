@@ -162,6 +162,6 @@ fn echoes_on_the_compio_server() {
       compio::time::sleep(Duration::from_millis(10)).await;
     }
     client.join().unwrap();
-    handle.shutdown(Duration::from_secs(1)).await;
+    handle.shutdown(Duration::from_secs(10)).await.unwrap();
   });
 }

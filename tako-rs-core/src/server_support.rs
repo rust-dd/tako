@@ -41,6 +41,7 @@ pub(crate) use upgrades::UpgradeSession;
 pub use upgrades::UpgradeSupervisor;
 #[cfg(feature = "ws")]
 pub(crate) use wire::Linger;
+pub use wire::STALLED;
 #[cfg(feature = "ws")]
 pub(crate) use wire::Writer;
 
@@ -106,7 +107,10 @@ where
   match http {
     Http::Http1(options) => Either::Left(h1::serve(io, calls, options, stopping, start)),
     // Boxed, or every HTTP/1.1 connection's task would be the size of HTTP/2's state.
-    Http::Http2(options) => Either::Right(Box::pin(h2::serve(io, options, stopping, start))),
+    Http::Http2(options) => Either::Right({
+      let reset = calls.reset_on_drop;
+      Box::pin(h2::serve(io, reset, options, stopping, start))
+    }),
   }
   #[cfg(not(feature = "http2"))]
   {

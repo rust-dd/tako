@@ -52,12 +52,12 @@ async fn per_thread_initializes_plugins_once_and_drains_idle_connections() {
     .thread_per_core(backend)
     .workers(2)
     .pin_to_core(false)
-    .config(ServerConfig {
-      drain_timeout: Duration::from_secs(5),
-      max_connections: Some(2),
-      header_read_timeout: Some(Duration::from_millis(100)),
-      ..ServerConfig::default()
-    })
+    .config(
+      ServerConfig::default()
+        .drain_timeout(Duration::from_secs(5))
+        .max_connections(Some(2))
+        .header_read_timeout(Some(Duration::from_millis(100))),
+    )
     .listen(Http1, "127.0.0.1:0")
     .start(router)
     .unwrap();

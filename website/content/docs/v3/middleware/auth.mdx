@@ -142,11 +142,11 @@ async fn me(JwtClaimsVerified(claims): JwtClaimsVerified<JWTClaims<Role>>) -> St
 fn app(secret: &[u8]) -> Router {
   let mut keys = HashMap::default();
   keys.insert("HS256", AnyVerifyKey::HS256(Arc::new(HS256Key::from_bytes(secret))));
-  let jwt = JwtAuth::new(MultiKeyVerifier::<Role>::new(keys)).constraints(VerifyConstraints {
-    issuer: Some("https://issuer.example".into()),
-    audience: Some("my-api".into()),
-    leeway_secs: 30,
-  });
+  let constraints = VerifyConstraints::default()
+    .issuer("https://issuer.example")
+    .audience("my-api")
+    .leeway_secs(30);
+  let jwt = JwtAuth::new(MultiKeyVerifier::<Role>::new(keys)).constraints(constraints);
 
   let mut router = Router::new();
   router.get("/me", me).wrap(jwt);
@@ -225,11 +225,12 @@ let verifier = MultiKeyVerifier::<NoCustomClaims>::new(HashMap::default())
   .allowed_algorithms(["RS256"]);
 let jwt = JwtAuth::new(verifier)
   .store(keys)
-  .constraints(VerifyConstraints {
-    issuer: Some("https://issuer.example".into()),
-    audience: Some("my-api".into()),
-    leeway_secs: 30,
-  });
+  .constraints(
+    VerifyConstraints::default()
+      .issuer("https://issuer.example")
+      .audience("my-api")
+      .leeway_secs(30),
+  );
 ```
 
 | Setting | Default | |

@@ -50,6 +50,10 @@ pub(crate) trait Conn<A: App> {
   /// Work that outlives QUIC still runs, such as a session handler.
   fn is_running(&self) -> bool;
 
+  /// Whether closing the connection now would cut off a handler, or a response that QUIC has
+  /// not delivered yet.
+  fn is_busy(&mut self) -> bool;
+
   /// Shutdown started.
   fn go_away(&mut self, now: Instant);
 

@@ -28,6 +28,7 @@ const PREFIX_LEN: usize = 5;
 
 /// Rejection of a gRPC request, answered with a trailers-only response.
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum GrpcError {
   /// Content-Type is neither native protobuf `application/grpc` nor `application/grpc+proto`.
   InvalidContentType,

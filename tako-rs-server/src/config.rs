@@ -2,6 +2,7 @@
 
 use std::time::Duration;
 
+mod setters;
 mod unused;
 mod validation;
 pub(crate) use unused::Spoken;
@@ -9,6 +10,7 @@ pub use validation::ServerConfigError;
 
 /// QUIC congestion controller of HTTP/3 and raw QUIC connections.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
 pub enum H3Congestion {
   /// CUBIC — the default and the most widely deployed.
   #[default]
@@ -20,7 +22,17 @@ pub enum H3Congestion {
 }
 
 /// Limits and timeouts shared by every transport; pass it to the server builder's `config`.
+///
+/// ```
+/// use std::time::Duration;
+/// use tako_rs_server::ServerConfig;
+///
+/// let config = ServerConfig::default()
+///   .drain_timeout(Duration::from_secs(10))
+///   .max_connections(10_000);
+/// ```
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct ServerConfig {
   /// How long shutdown waits for in-flight connections before aborting them, 30 s by default.
   pub drain_timeout: Duration,
@@ -33,6 +45,10 @@ pub struct ServerConfig {
   /// How long an HTTP/1.1 request goes on without a response byte once its client closed its
   /// side, 30 s by default; `None` waits forever, zero drops the request at once.
   pub half_close_timeout: Option<Duration>,
+  /// How long a client may take no byte of a response that waits for it. The response is cut off
+  /// after 1 to 1.5 times this (60 s; `None` or zero disables it): HTTP/1.1 closes the
+  /// connection, HTTP/2 and HTTP/3 reset the stream.
+  pub send_timeout: Option<Duration>,
   /// HTTP/1 keep-alive (default `true`).
   pub keep_alive: bool,
 
@@ -102,6 +118,7 @@ impl Default for ServerConfig {
       shutdown_delay: Duration::ZERO,
       header_read_timeout: Some(Duration::from_secs(30)),
       half_close_timeout: Some(Duration::from_secs(30)),
+      send_timeout: Some(Duration::from_secs(60)),
       keep_alive: true,
       h2_max_concurrent_streams: 100,
       h2_max_header_list_size: 16 * 1024,

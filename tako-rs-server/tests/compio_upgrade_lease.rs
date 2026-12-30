@@ -105,10 +105,7 @@ fn one_connection() -> ServerBuilder<ThreadPerCore<Compio>> {
   Server::builder()
     .thread_per_core(Backend::Compio)
     .workers(1)
-    .config(ServerConfig {
-      max_connections: Some(1),
-      ..ServerConfig::default()
-    })
+    .config(ServerConfig::default().max_connections(Some(1)))
 }
 
 #[test]
@@ -125,7 +122,7 @@ fn upgraded_http_connection_holds_its_slot_until_io_is_dropped() {
       release,
     )
     .await;
-    server.shutdown(Duration::from_secs(1)).await;
+    server.shutdown(Duration::from_secs(10)).await.unwrap();
   });
 }
 
@@ -178,6 +175,6 @@ fn upgraded_tls_connection_holds_its_slot_until_io_is_dropped() {
       release,
     )
     .await;
-    server.shutdown(Duration::from_secs(1)).await;
+    server.shutdown(Duration::from_secs(10)).await.unwrap();
   });
 }

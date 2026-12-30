@@ -2,6 +2,7 @@ use std::time::Duration;
 
 /// Retry policy for failed jobs; a panicking handler is never retried.
 #[derive(Debug, Clone, Default)]
+#[non_exhaustive]
 pub enum RetryPolicy {
   /// Failed jobs go straight to the dead letter queue.
   #[default]

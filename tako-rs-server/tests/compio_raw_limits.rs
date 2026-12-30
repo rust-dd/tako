@@ -176,11 +176,9 @@ fn compio_raw_udp_drops_excess_datagrams_and_resumes_after_capacity_returns() {
 }
 
 fn limits() -> ServerConfig {
-  ServerConfig {
-    max_connections: Some(1),
-    drain_timeout: Duration::from_millis(20),
-    ..ServerConfig::default()
-  }
+  ServerConfig::default()
+    .max_connections(Some(1))
+    .drain_timeout(Duration::from_millis(20))
 }
 
 fn limited_server() -> ServerBuilder<ThreadPerCore<tako_rs_server::Compio>> {

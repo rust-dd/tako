@@ -7,6 +7,7 @@ use std::path::PathBuf;
 
 /// Network identity of a peer or local endpoint.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub enum PeerAddr {
   Ip(SocketAddr),
   /// Unix domain socket path (None for unnamed client sockets).
@@ -62,6 +63,7 @@ pub fn canonical(address: SocketAddr) -> SocketAddr {
 
 /// The protocol a request arrived over; TLS is reported separately in [`ConnInfo::tls`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Transport {
   /// HTTP/1.x over TCP, with or without TLS.
   Http1,
@@ -76,6 +78,7 @@ pub enum Transport {
 /// TLS-specific connection metadata. Populated when the connection terminated
 /// TLS at the server (TLS over TCP or a Unix socket, or HTTP/3); `None` for cleartext transports.
 #[derive(Debug, Clone, Default)]
+#[non_exhaustive]
 pub struct TlsInfo {
   /// Negotiated ALPN protocol (e.g. `b"h2"`, `b"http/1.1"`, `b"h3"`).
   pub alpn: Option<bytes::Bytes>,
@@ -88,6 +91,7 @@ pub struct TlsInfo {
 /// Unified per-connection metadata, inserted into request extensions by every
 /// transport before the router sees the request.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct ConnInfo {
   /// Remote (client) endpoint.
   pub peer: PeerAddr,
@@ -97,6 +101,16 @@ pub struct ConnInfo {
 }
 
 impl ConnInfo {
+  /// Without TLS; set [`tls`](Self::tls) for a connection that has it.
+  #[inline]
+  pub fn new(peer: impl Into<PeerAddr>, transport: Transport) -> Self {
+    Self {
+      peer: peer.into(),
+      transport,
+      tls: None,
+    }
+  }
+
   /// Helper for plain TCP HTTP/1 servers.
   #[inline]
   pub fn tcp(peer: SocketAddr) -> Self {

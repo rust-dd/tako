@@ -27,10 +27,7 @@ async fn worker_shutdown_sends_websocket_going_away_before_closing() {
   let handle = Server::builder()
     .thread_per_core(backend)
     .workers(1)
-    .config(ServerConfig {
-      drain_timeout: Duration::from_millis(100),
-      ..ServerConfig::default()
-    })
+    .config(ServerConfig::default().drain_timeout(Duration::from_millis(100)))
     .listen(Http1, "127.0.0.1:0")
     .start(router)
     .unwrap();

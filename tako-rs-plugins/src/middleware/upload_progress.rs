@@ -42,6 +42,7 @@ use tako_rs_core::types::Request;
 use tako_rs_core::types::Response;
 
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct ProgressState {
   pub bytes_read: u64,
   /// From `Content-Length`, when present.
@@ -49,6 +50,14 @@ pub struct ProgressState {
 }
 
 impl ProgressState {
+  #[must_use]
+  pub fn new(bytes_read: u64, total_bytes: Option<u64>) -> Self {
+    Self {
+      bytes_read,
+      total_bytes,
+    }
+  }
+
   /// Capped at 100; `None` without `Content-Length`.
   pub fn percent(&self) -> Option<u8> {
     self.total_bytes.map(|total| {

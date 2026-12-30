@@ -27,6 +27,7 @@ impl ServerConfig {
     let fields = changed! {
       spoken.http1 => keep_alive half_close_timeout,
       (spoken.http1 || spoken.http2) => header_read_timeout,
+      (spoken.http1 || spoken.http2 || spoken.http3) => send_timeout,
       spoken.http2 => h2_max_concurrent_streams h2_max_header_list_size h2_max_send_buf_size
         h2_keep_alive_interval h2_max_stalled_bytes,
       (spoken.http3 || spoken.raw_quic) => h3_max_concurrent_bidi_streams

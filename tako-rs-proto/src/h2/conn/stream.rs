@@ -36,6 +36,8 @@ pub(crate) struct Stream {
   /// DATA bytes queued and not yet written.
   pub(crate) queued: usize,
   pub(crate) ready: bool,
+  /// Calls of [`stalled`](super::Connection::stalled) since a window last let queued bytes out.
+  pub(crate) quiet: u8,
 }
 
 impl Stream {
@@ -51,6 +53,7 @@ impl Stream {
       pending: VecDeque::new(),
       queued: 0,
       ready: false,
+      quiet: 0,
     }
   }
 

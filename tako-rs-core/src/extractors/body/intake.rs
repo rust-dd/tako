@@ -14,6 +14,7 @@ use crate::rt;
 /// cannot keep the [memory budget](crate::budget) to themselves. A slower body gets a 408, and
 /// a slower WebSocket message closes its connection.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct BodyPace {
   /// How long a body may take however little arrives, 30 s by default.
   pub grace: Duration,
@@ -37,6 +38,14 @@ impl BodyPace {
     grace: Duration::MAX,
     bytes_per_second: 0,
   };
+
+  #[must_use]
+  pub const fn new(grace: Duration, bytes_per_second: u32) -> Self {
+    Self {
+      grace,
+      bytes_per_second,
+    }
+  }
 
   /// When a body that began at `started` and has `received` bytes is too slow.
   fn deadline(self, started: Instant, received: u64) -> Option<Instant> {

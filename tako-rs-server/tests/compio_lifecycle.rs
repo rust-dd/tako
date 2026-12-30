@@ -24,10 +24,7 @@ fn compio_idle_shutdown_and_header_timer_work() {
       let handle = Server::builder()
         .thread_per_core(Backend::Compio)
         .workers(1)
-        .config(ServerConfig {
-          header_read_timeout: Some(Duration::from_millis(30)),
-          ..ServerConfig::default()
-        })
+        .config(ServerConfig::default().header_read_timeout(Some(Duration::from_millis(30))))
         .listen(Http1, listener)
         .start(router)
         .unwrap();
@@ -64,6 +61,7 @@ fn compio_idle_shutdown_and_header_timer_work() {
         handle.shutdown(Duration::from_secs(5)),
       )
       .await
+      .unwrap()
       .unwrap();
       client.join().unwrap();
       assert_eq!(Arc::strong_count(&state), 1);

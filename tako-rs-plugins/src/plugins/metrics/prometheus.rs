@@ -142,6 +142,7 @@ pub mod prometheus_backend {
 }
 
 #[derive(Clone)]
+#[non_exhaustive]
 pub struct PrometheusMetricsConfig {
   /// Default: `/metrics`.
   pub endpoint_path: String,
@@ -160,6 +161,11 @@ impl Default for PrometheusMetricsConfig {
 }
 
 impl PrometheusMetricsConfig {
+  pub fn with_endpoint_path(mut self, path: impl Into<String>) -> Self {
+    self.endpoint_path = path.into();
+    self
+  }
+
   pub fn with_buckets(mut self, buckets: Vec<f64>) -> Self {
     self.buckets = buckets;
     self

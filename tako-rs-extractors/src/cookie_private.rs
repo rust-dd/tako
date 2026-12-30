@@ -71,6 +71,7 @@ pub struct CookiePrivate {
 
 /// Rejection of [`CookiePrivate`].
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum CookiePrivateError {
   /// Neither a `KeyRing` nor a `Key` is in the request extensions; responds 500.
   MissingKey,

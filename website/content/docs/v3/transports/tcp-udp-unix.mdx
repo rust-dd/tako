@@ -342,11 +342,11 @@ async fn echo(mut stream: TcpStream, _peer: SocketAddr) -> io::Result<()> {
 fn main() -> Result<(), ServerError> {
   let handle = Server::builder()
     .thread_per_core(Backend::Tokio)
-    .config(ServerConfig {
-      max_connections: Some(100),
-      drain_timeout: Duration::from_secs(10),
-      ..ServerConfig::default()
-    })
+    .config(
+      ServerConfig::default()
+        .max_connections(100)
+        .drain_timeout(Duration::from_secs(10)),
+    )
     .listen(Tcp(echo), "127.0.0.1:9001")
     .start(Router::new())?;
 
@@ -356,7 +356,7 @@ fn main() -> Result<(), ServerError> {
 }
 ```
 
-An invalid setting, such as `max_connections: Some(0)`, makes `start` fail with a
+An invalid setting, such as `max_connections(0)`, makes `start` fail with a
 `ServerError` that holds a `ServerConfigError`. Get it with
 `error.downcast_ref::<ServerConfigError>()`; its `field()` names the setting. See
 [Configuration](/docs/v3/server#configuration) and

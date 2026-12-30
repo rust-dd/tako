@@ -109,7 +109,7 @@ async fn echoes_on_the_multi_thread_server() {
     .start(router())
     .unwrap();
   exercise(handle.local_addr().unwrap()).await;
-  handle.shutdown(Duration::from_secs(1)).await;
+  handle.shutdown(Duration::from_secs(10)).await.unwrap();
 }
 
 #[cfg(unix)]

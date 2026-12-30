@@ -12,17 +12,11 @@ async fn unrepresentable_timeouts_are_rejected_before_http_startup() {
   let cases = [
     (
       "h3_max_idle_timeout",
-      ServerConfig {
-        h3_max_idle_timeout: Some(std::time::Duration::MAX),
-        ..ServerConfig::default()
-      },
+      ServerConfig::default().h3_max_idle_timeout(Some(std::time::Duration::MAX)),
     ),
     (
       "drain_timeout",
-      ServerConfig {
-        drain_timeout: std::time::Duration::MAX,
-        ..ServerConfig::default()
-      },
+      ServerConfig::default().drain_timeout(std::time::Duration::MAX),
     ),
   ];
 
@@ -40,10 +34,7 @@ async fn unrepresentable_timeouts_are_rejected_before_http_startup() {
 async fn invalid_connection_limit_is_rejected_before_http_startup() {
   for limit in [0, tokio::sync::Semaphore::MAX_PERMITS + 1] {
     let result = server::builder()
-      .config(ServerConfig {
-        max_connections: Some(limit),
-        ..ServerConfig::default()
-      })
+      .config(ServerConfig::default().max_connections(Some(limit)))
       .listen(Http1, "127.0.0.1:0")
       .start(Router::new());
 

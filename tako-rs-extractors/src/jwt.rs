@@ -59,6 +59,7 @@ pub struct JwtClaimsUnverified<T>(pub T);
 
 /// Rejection of [`Jwt`] and [`JwtClaimsUnverified`]; every variant responds 401.
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum JwtError {
   MissingAuthHeader,
   /// The header value is not visible ASCII.

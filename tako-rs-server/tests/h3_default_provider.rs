@@ -23,5 +23,5 @@ async fn h3_starts_without_a_preinstalled_crypto_provider() {
     .listen(tako_rs_server::H3(tls()), "127.0.0.1:0")
     .start(Router::new())
     .unwrap();
-  handle.shutdown(Duration::from_millis(100)).await;
+  handle.shutdown(Duration::from_secs(10)).await.unwrap();
 }

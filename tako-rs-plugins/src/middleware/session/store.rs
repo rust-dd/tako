@@ -3,11 +3,22 @@ use std::sync::Arc;
 use crate::stores::memory::MemorySessionStore;
 
 #[derive(Clone, Copy)]
+#[non_exhaustive]
 pub struct SessionTtl {
   /// Maximum inactivity in seconds.
   pub idle_secs: u64,
   /// Maximum lifetime irrespective of activity. `None` disables the absolute cap.
   pub absolute_secs: Option<u64>,
+}
+
+impl SessionTtl {
+  #[must_use]
+  pub fn new(idle_secs: u64, absolute_secs: impl Into<Option<u64>>) -> Self {
+    Self {
+      idle_secs,
+      absolute_secs: absolute_secs.into(),
+    }
+  }
 }
 
 impl Default for SessionTtl {

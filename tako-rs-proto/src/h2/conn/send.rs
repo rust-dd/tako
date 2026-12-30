@@ -185,6 +185,23 @@ impl Connection {
     self.credited
   }
 
+  /// Streams whose queued bytes no window let out for `calls` calls of this in a row, for the
+  /// caller to reset. One that waits for its turn at the connection's window does not count.
+  pub fn stalled(&mut self, calls: u8) -> Vec<u32> {
+    let still = std::mem::replace(&mut self.seen_credit, self.credited) == self.credited;
+    let mut stalled = Vec::<u32>::new();
+    for (&id, stream) in &mut self.streams {
+      if stream.queued == 0 || !still && stream.send_window > 0 {
+        continue;
+      }
+      stream.quiet = stream.quiet.saturating_add(1);
+      if stream.quiet >= calls {
+        stalled.push(id);
+      }
+    }
+    stalled
+  }
+
   /// Cancels a stream from this side, for example when its handler fails.
   pub fn reset(&mut self, stream_id: u32, reason: Reason) {
     if self.remove_stream(stream_id).is_some() {
@@ -263,6 +280,7 @@ impl Connection {
           self.send_window -= chunk.len() as i64;
           stream.send_window -= chunk.len() as i64;
           stream.queued -= chunk.len();
+          stream.quiet = 0;
           self.held -= chunk.len();
           self.output.push(chunk);
           if last {

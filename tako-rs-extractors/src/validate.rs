@@ -155,6 +155,7 @@ where
 
 /// Rejection of [`Validated`] and `Garded`.
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum ValidatedError<E> {
   Inner(E),
   /// Responds 422 with these as the `errors` of the problem.

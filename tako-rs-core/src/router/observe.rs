@@ -21,6 +21,7 @@ use crate::types::Response;
 
 /// How a request ended for its router.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Outcome {
   /// Its answer is ready.
   Answered(StatusCode),

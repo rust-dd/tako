@@ -61,5 +61,5 @@ async fn h2_suppresses_connection_fields_in_headers_and_trailers() {
   tokio::time::timeout(Duration::from_secs(5), client(server.local_addr().unwrap()))
     .await
     .unwrap();
-  server.shutdown(Duration::from_secs(1)).await;
+  server.shutdown(Duration::from_secs(10)).await.unwrap();
 }

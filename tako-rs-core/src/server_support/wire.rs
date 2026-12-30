@@ -250,6 +250,58 @@ impl Idle {
   }
 }
 
+/// Half send timeouts in a row without a byte that cut a response off: 1 to 1.5 timeouts.
+pub const STALLED: u8 = 3;
+
+/// How long a client has taken nothing of the bytes that wait for it.
+pub(crate) struct Stall {
+  half: Option<Duration>,
+  /// Runs while bytes wait, and to its next end after that: a download waits again and again.
+  tick: Option<Box<Tick>>,
+  quiet: u8,
+}
+
+impl Stall {
+  pub(crate) fn new(timeout: Option<Duration>) -> Self {
+    Self {
+      half: timeout.map(|timeout| timeout / 2),
+      tick: None,
+      quiet: 0,
+    }
+  }
+
+  /// The client took some bytes.
+  pub(crate) fn moved(&mut self) {
+    self.quiet = 0;
+  }
+
+  /// No byte waits for the client.
+  pub(crate) fn rest(&mut self, cx: &Context<'_>) {
+    self.quiet = 0;
+    if self.tick.as_mut().is_some_and(|tick| tick.fired(cx)) {
+      self.tick = None;
+    }
+  }
+
+  /// While bytes wait: whether half a timeout ended since the last call.
+  pub(crate) fn ticked(&mut self, cx: &Context<'_>) -> bool {
+    let Some(half) = self.half else {
+      return false;
+    };
+    let mut ticked = false;
+    let tick = self.tick.get_or_insert_with(|| Box::new(Tick::new(half)));
+    while tick.fired(cx) {
+      ticked = true;
+      self.quiet = self.quiet.saturating_add(1);
+    }
+    ticked
+  }
+
+  pub(crate) fn is_over(&self) -> bool {
+    self.quiet >= STALLED
+  }
+}
+
 /// One `Date` value per poll: reading the clock can be a syscall on virtual machines.
 #[derive(Debug, Default)]
 pub(crate) struct PollDate(Option<[u8; 29]>);

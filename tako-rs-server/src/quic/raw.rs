@@ -261,6 +261,10 @@ impl Conn<Raw> for RawConn {
     self.started && !self.shared.quic.is_handler_done()
   }
 
+  fn is_busy(&mut self) -> bool {
+    self.is_running()
+  }
+
   fn go_away(&mut self, _: Instant) {}
 
   fn drain(&mut self, expired: bool, now: Instant) -> bool {

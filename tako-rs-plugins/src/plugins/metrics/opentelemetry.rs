@@ -26,7 +26,6 @@ pub mod opentelemetry_backend {
   use super::super::counts::Series;
   use super::super::jobs::DEFAULT_JOB_BUCKETS_SEC;
   use super::super::recorder::method_label;
-  use super::super::recorder::outcome_label;
   use super::super::recorder::route_label;
   use super::super::recorder::status_label;
   use super::super::recorder::transport_label;
@@ -191,7 +190,7 @@ pub mod opentelemetry_backend {
           method_label(stream.method, stream.route).to_owned(),
         ),
         KeyValue::new("route", route_label(stream.route).to_owned()),
-        KeyValue::new("outcome", outcome_label(stream.end.outcome)),
+        KeyValue::new("outcome", stream.end.outcome.as_str()),
       ];
       self.streams.record(stream.elapsed.as_secs_f64(), &labels);
     }
@@ -211,6 +210,7 @@ pub mod opentelemetry_backend {
 }
 
 #[derive(Clone)]
+#[non_exhaustive]
 pub struct OtelMetricsConfig {
   /// Default: `tako`.
   pub meter_name: &'static str,
