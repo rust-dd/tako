@@ -19,6 +19,7 @@ use quinn_proto::VarInt;
 use tako_rs_core::router::Mode;
 use tako_rs_core::router::Router;
 use tako_rs_core::server_support::Answer;
+use tako_rs_core::server_support::UpgradeRegistry;
 use tako_rs_core::types::Response;
 use tako_rs_proto::h3::Code;
 use tako_rs_proto::h3::conn::Config;
@@ -37,10 +38,17 @@ pub(crate) struct Http3<M: Mode> {
   goaway_grace: Duration,
   /// Half of `ServerConfig::send_timeout`.
   half_send: Option<Duration>,
+  /// Where a WebSocket registers; `None` offers clients none.
+  websockets: Option<UpgradeRegistry>,
 }
 
 impl<M: Mode> Http3<M> {
-  pub(crate) fn new(router: Arc<Router<M>>, config: &ServerConfig) -> Self {
+  pub(crate) fn new(
+    router: Arc<Router<M>>,
+    config: &ServerConfig,
+    upgrades: &UpgradeRegistry,
+  ) -> Self {
+    let websockets = config.websockets(upgrades.worker_handle());
     // Browsers require extended CONNECT, datagrams and the session limit before a session.
     #[cfg(feature = "webtransport")]
     let engine = Config {
@@ -50,7 +58,10 @@ impl<M: Mode> Http3<M> {
       ..Config::default()
     };
     #[cfg(not(feature = "webtransport"))]
-    let engine = Config::default();
+    let engine = Config {
+      enable_connect_protocol: websockets.is_some(),
+      ..Config::default()
+    };
     Self {
       router,
       handlers: handlers::Handlers::new(),
@@ -61,6 +72,7 @@ impl<M: Mode> Http3<M> {
         .send_timeout
         .filter(|timeout| !timeout.is_zero())
         .map(|timeout| timeout / 2),
+      websockets,
     }
   }
 }
@@ -81,6 +93,12 @@ impl<M: Mode> crate::quic::App for Http3<M> {
 
   fn begin(&mut self) {
     self.scratch.date.expire();
+  }
+
+  fn stop(&mut self) {
+    if let Some(websockets) = &self.websockets {
+      websockets.trigger();
+    }
   }
 
   fn poll_done(&mut self, cx: &mut Context<'_>) -> Poll<Option<(usize, Self::Done)>> {

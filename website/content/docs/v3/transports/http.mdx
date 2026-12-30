@@ -269,7 +269,9 @@ the server drops the response body and then:
 
 Each byte that goes out starts the time again, so a slow client keeps its download. A
 response that has nothing to send, such as a quiet event stream, does not count, and
-neither does a WebSocket. A player that pauses a video for longer than that has to ask for
+neither does a WebSocket with a connection of its own. One that is
+[a stream](/docs/v3/transports/websocket#over-http2-and-http3) is a response like others.
+A player that pauses a video for longer than that has to ask for
 the rest with a range request. Raise the timeout if your clients cannot, or turn it off
 with `None`.
 

@@ -79,8 +79,8 @@ and every `ServerConfig` field.
 - [HTTP](/docs/v3/transports/http): HTTP/1.1, HTTP/2 cleartext (h2c), and HTTP/2
   over TLS via ALPN.
 - [HTTP/3](/docs/v3/transports/http3): HTTP/3 over QUIC, its limits, and qlog traces.
-- [WebSocket](/docs/v3/transports/websocket): the RFC 6455 upgrade inside an HTTP
-  handler, and GraphQL subscriptions.
+- [WebSocket](/docs/v3/transports/websocket): WebSockets from an HTTP handler, over
+  HTTP/1.1, HTTP/2 and HTTP/3, and GraphQL subscriptions.
 - [WebTransport](/docs/v3/transports/webtransport): W3C WebTransport sessions on the
   HTTP/3 server, and raw QUIC listeners.
 - [SSE](/docs/v3/transports/sse): Server-Sent Events from any HTTP handler.
@@ -92,11 +92,10 @@ and every `ServerConfig` field.
 
 ## WebSocket, SSE, and the HTTP handler
 
-`WebSocketUpgrade::new(req, handler)` performs an HTTP/1.1 Upgrade. It works on
-`Http`, `Http1`, `Proxy(Http1)` and on `Tls` connections that negotiated HTTP/1.1.
-WebSocket over HTTP/2 or HTTP/3 (extended CONNECT) is not implemented.
-`tako::sse::Sse` wraps a stream in a `text/event-stream` response and works on
-any HTTP listener.
+`WebSocketUpgrade::new(req, handler)` opens a WebSocket, and `tako::sse::Sse` wraps a
+stream in a `text/event-stream` response. Both work on any HTTP listener. A WebSocket takes
+over its HTTP/1.1 connection, or
+[one stream](/docs/v3/transports/websocket#over-http2-and-http3) of an HTTP/2 or HTTP/3 one.
 
 ## Raw transports
 

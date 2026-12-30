@@ -26,6 +26,7 @@ setters! {
   half_close_timeout: impl Into<Option<Duration>>,
   send_timeout: impl Into<Option<Duration>>,
   keep_alive: bool,
+  websocket_streams: bool,
   h2_max_concurrent_streams: u32,
   h2_max_header_list_size: u32,
   h2_max_send_buf_size: usize,

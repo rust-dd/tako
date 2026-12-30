@@ -24,7 +24,7 @@ Versions compared: Tako 3.0, Axum 0.8.9 and Actix Web 4.22.
 | HTTP/3 (QUIC) | Yes (`http3`) | No | No |
 | WebTransport | W3C sessions over HTTP/3 (`webtransport`) | No | No |
 | TLS | Built in: rustls, mTLS, SNI, certificate reload | Via `axum-server` or a rustls acceptor | Built in: rustls or OpenSSL |
-| WebSocket | Built in (`ws`), over HTTP/1.1 | Built in (`ws` feature), over HTTP/1.1 and HTTP/2 | `actix-ws` crate |
+| WebSocket | Built in (`ws`), over HTTP/1.1, HTTP/2 and HTTP/3 | Built in (`ws` feature), over HTTP/1.1 and HTTP/2 | `actix-ws` crate |
 | Server-Sent Events | Built in (`sse`) | Built in | `actix-web-lab` crate |
 | gRPC | Unary, server, client and bidirectional streaming (`grpc`) | Through `tonic`, which shares hyper and Tower | No |
 | HTTP/1.1 and HTTP/2 engine | Tako's own, in `tako-rs-proto` | hyper | actix-http, with the h2 crate |

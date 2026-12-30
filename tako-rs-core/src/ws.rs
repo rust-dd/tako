@@ -21,9 +21,11 @@ mod wake;
 pub use error::Error;
 pub use error::ProtocolError;
 #[cfg(feature = "async-graphql")]
-pub(crate) use handshake::accept;
+pub(crate) use handshake::open;
 #[cfg(feature = "async-graphql")]
 pub(crate) use handshake::rejection;
+#[cfg(feature = "async-graphql")]
+pub(crate) use handshake::switching;
 pub use message::CloseCode;
 pub use message::CloseFrame;
 pub use message::Message;

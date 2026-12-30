@@ -28,6 +28,9 @@ pub(crate) trait App: Sized {
   /// Called once per driver poll, before any connection's work.
   fn begin(&mut self) {}
 
+  /// Shutdown started; called before the connections hear of it.
+  fn stop(&mut self) {}
+
   /// The next handler that finished, by connection.
   fn poll_done(&mut self, cx: &mut Context<'_>) -> Poll<Option<(usize, Self::Done)>>;
 }

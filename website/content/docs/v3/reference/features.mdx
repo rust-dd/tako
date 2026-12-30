@@ -23,7 +23,7 @@ application does not depend on those.
 | `tls` | TLS listeners with `rustls` |
 | `http3` | HTTP/3 and raw QUIC listeners. Turns on `tls` and `certificate-compression`. |
 | `webtransport` | WebTransport sessions on an HTTP/3 listener. Turns on `http3`. |
-| `ws` | WebSocket over HTTP/1.1 |
+| `ws` | WebSocket, over each HTTP version that the build has |
 | `sse` | Server-Sent Events |
 | `udp` | Raw UDP listeners |
 | `proxy-protocol` | Listeners behind a proxy that sends the PROXY protocol, v1 or v2 |

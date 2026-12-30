@@ -3,9 +3,7 @@ use std::marker::PhantomData;
 use std::time::Duration;
 
 use futures_util::future::Either;
-use http::HeaderValue;
 use http::StatusCode;
-use http::header;
 
 use super::WebSocket;
 use super::driver::Driver;
@@ -30,10 +28,8 @@ use crate::upgrade::Upgraded;
 #[cfg(test)]
 mod tests;
 
-/// Answers an HTTP/1.1 upgrade request and runs `handler` on the WebSocket connection, on any
-/// thread for a [`Shared`] session or on the accepting worker for a [`Local`] one.
-/// Invalid buffer sizes, limits that exceed addressable allocation sizes and a `keep_alive` of
-/// zero return HTTP 500.
+/// Opens the WebSocket a request asks for, over any HTTP version, and runs `handler` on it. An
+/// option that cannot work, such as a `keep_alive` of zero, answers `500`.
 pub struct WebSocketUpgrade<H, Fut, L = Shared> {
   request: Request,
   handler: H,
@@ -175,7 +171,7 @@ impl<H, Fut, L> WebSocketUpgrade<H, Fut, L> {
         None,
       );
     }
-    let accept = match handshake::accept(&self.request) {
+    let accept = match handshake::open(&self.request) {
       Ok(accept) => accept,
       Err(status) => return (handshake::rejection(status), None),
     };
@@ -186,22 +182,8 @@ impl<H, Fut, L> WebSocketUpgrade<H, Fut, L> {
         .expect("valid forbidden response");
       return (forbidden, None);
     }
-    let mut response = http::Response::builder()
-      .status(StatusCode::SWITCHING_PROTOCOLS)
-      .header(header::UPGRADE, "websocket")
-      .header(header::CONNECTION, "Upgrade")
-      .header(header::SEC_WEBSOCKET_ACCEPT, accept);
-    if let Some(protocol) =
-      handshake::negotiate_subprotocol(self.request.headers(), &self.protocols)
-    {
-      response = response.header(
-        header::SEC_WEBSOCKET_PROTOCOL,
-        HeaderValue::from_static(protocol),
-      );
-    }
-    let response = response
-      .body(TakoBody::empty())
-      .expect("valid upgrade response");
+    let protocol = handshake::negotiate_subprotocol(self.request.headers(), &self.protocols);
+    let response = handshake::switching(accept, protocol);
     let Self {
       mut request,
       handler,
