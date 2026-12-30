@@ -32,7 +32,7 @@ where
       this.closing = true;
     }
     this.closing |= match stage {
-      Stage::Serving => false,
+      Stage::Serving | Stage::LastRequest => false,
       // Part of the next request may be here already.
       Stage::FirstRequest => this.client == Client::Known && this.read.is_empty(),
       Stage::Closing => true,

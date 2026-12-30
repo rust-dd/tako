@@ -19,6 +19,8 @@ use super::wire::LINGER_QUIET;
 pub enum Stage {
   #[default]
   Serving,
+  /// It answers one more request, which may be on its way, and closes then.
+  LastRequest,
   /// It closes, unless its client has not sent the first request yet.
   FirstRequest,
   /// It closes.
@@ -26,12 +28,16 @@ pub enum Stage {
 }
 
 impl Stage {
-  /// The stages before [`Stage::Closing`] and how long each lasts, a second; less if the whole
-  /// shutdown must end within `left`, which includes closing.
-  pub fn graces(left: Duration) -> [(Self, Duration); 1] {
-    const FIRST: Duration = Duration::from_secs(1);
+  /// The stages before [`Stage::Closing`] and how long each lasts, a tenth of a second and most of
+  /// one; less if the whole shutdown must end within `left`, which includes closing.
+  pub fn graces(left: Duration) -> [(Self, Duration); 2] {
+    const LAST: Duration = Duration::from_millis(100);
+    const FIRST: Duration = Duration::from_millis(900);
     let left = left.saturating_sub(LINGER_QUIET) / 4;
-    [(Self::FirstRequest, FIRST.min(left))]
+    [
+      (Self::LastRequest, LAST.min(left)),
+      (Self::FirstRequest, FIRST.min(left)),
+    ]
   }
 }
 
@@ -70,7 +76,8 @@ impl ShutdownSignal {
   fn stage(&self) -> Stage {
     match self.stage.load(Ordering::Acquire) {
       0 => Stage::Serving,
-      1 => Stage::FirstRequest,
+      1 => Stage::LastRequest,
+      2 => Stage::FirstRequest,
       _ => Stage::Closing,
     }
   }
