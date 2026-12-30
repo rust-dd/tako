@@ -44,11 +44,10 @@ still behave differently, mostly in the [order of middleware](#middleware) and i
 ```toml
 [dependencies]
 serde = { version = "1", features = ["derive"] }
-tako-rs = { git = "https://github.com/rust-dd/tako", branch = "main", features = ["plugins", "ws", "sse"] }
+tako-rs = { version = "3.0", features = ["plugins", "ws", "sse"] }
 ```
 
-Tako 3.0 is not on crates.io yet, so the dependency points at the repository. The
-package is `tako-rs` and the Rust import is `tako`. The crate named `tako` on
+The package is `tako-rs` and the Rust import is `tako`. The crate named `tako` on
 crates.io is an unrelated project. Transports and integrations are Cargo
 features; the [feature reference](/docs/v3/reference/features) lists them all.
 

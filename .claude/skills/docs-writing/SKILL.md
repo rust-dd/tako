@@ -8,7 +8,7 @@ description: Conventions for writing and maintaining tako documentation pages un
 The docs site lives under `website/` (Fumadocs + Next.js + MDX, Bun,
 deployed to `tako.rust-dd.com`). Content is versioned:
 `website/content/docs/v2/` holds the 2.8.x docs and
-`website/content/docs/v3/` the unreleased 3.0 docs. Each version folder is
+`website/content/docs/v3/` the 3.0 docs. Each version folder is
 a fumadocs root folder (`"root": true` in its `meta.json`), which gives the
 sidebar its version switcher. `website/lib/versions.ts` lists the versions
 and names the stable one, which unversioned `/docs/*` URLs redirect to.

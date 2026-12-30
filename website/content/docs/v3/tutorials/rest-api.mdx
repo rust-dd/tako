@@ -32,13 +32,12 @@ If you have not served a handler before, read the
 argon2 = "0.6"
 http = "1"
 serde = { version = "1", features = ["derive"] }
-tako-rs = { git = "https://github.com/rust-dd/tako", branch = "main", features = ["plugins", "validator"] }
+tako-rs = { version = "3.0", features = ["plugins", "validator"] }
 tokio = { version = "1", features = ["rt"] }
 validator = { version = "0.21", features = ["derive"] }
 ```
 
-`tako-rs` is the package name; you import it as `tako`. Tako 3.0 is not on crates.io
-yet, so the dependency points at the repository. `plugins` adds the rate limiter and the
+`tako-rs` is the package name; you import it as `tako`. `plugins` adds the rate limiter and the
 idempotency keys, `validator` the checks of request bodies.
 
 ## 2. Who is asking

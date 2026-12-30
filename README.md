@@ -26,11 +26,8 @@ Add these dependencies to your `Cargo.toml`:
 
 ```toml
 [dependencies]
-tako-rs = { git = "https://github.com/rust-dd/tako", branch = "main" }
+tako-rs = "3.0"
 ```
-
-This is Tako 3.0, which is not on crates.io yet, so the dependency points at the
-repository. The newest release is 2.8, with [its own docs](https://tako.rust-dd.com/docs/v2).
 
 Then create `src/main.rs`. The package is `tako-rs`; the Rust import is `tako`.
 
@@ -95,7 +92,7 @@ starts a server changes. The guides for older releases are in the
 
 ## Performance
 
-CPU cycles of the server per request, the released 2.8.1 against 3.0:
+CPU cycles of the server per request, 2.8.1 against 3.0:
 
 | Request | HTTP/1.1, 2.8.1 | 3.0 | HTTP/2, 2.8.1 | 3.0 |
 | --- | ---: | ---: | ---: | ---: |

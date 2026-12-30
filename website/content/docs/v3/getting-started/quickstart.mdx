@@ -18,12 +18,11 @@ crate of the repository.
 
 ```toml
 [dependencies]
-tako-rs = { git = "https://github.com/rust-dd/tako", branch = "main" }
+tako-rs = "3.0"
 anyhow = "1"
 ```
 
-Tako 3.0 is not on crates.io yet, so the dependency points at the repository. The
-package is `tako-rs`, and code imports it as `tako`. The default features cover
+The package is `tako-rs`, and code imports it as `tako`. The default features cover
 HTTP/1.1, raw TCP and Unix sockets on Tokio. HTTP/2, HTTP/3, TLS, WebSocket (`ws`),
 SSE (`sse`), UDP (`udp`) and the PROXY protocol (`proxy-protocol`) are features to
 turn on; see [Installation](/docs/v3/getting-started/installation).
