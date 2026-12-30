@@ -13,6 +13,7 @@ use super::Chain;
 use super::Guard;
 use super::Mode;
 use super::Router;
+use super::escapes::has_lower_escape;
 use super::observe::Observed;
 use crate::conn_info::ConnInfo;
 use crate::extractors::Entries;
@@ -39,7 +40,7 @@ pub(crate) enum Dispatch<M: Mode = super::Shared> {
   Chain(Started<M>),
   /// The matched route is running, and its response goes through a [`Guarded`](super::Guarded).
   Guarded(Started<M>, Guard<M>),
-  /// The request needs a signal, a protocol guard, a fallback or the like; finish it with
+  /// The request needs a signal, a protocol guard, a respelled path or the like; finish it with
   /// [`Router::dispatch_full`].
   Full(Request),
 }
@@ -62,7 +63,7 @@ impl<M: Mode> Router<M> {
 
   /// Attaches transport metadata only when the handler or full pipeline can read it.
   pub(crate) fn begin_with_info(&self, req: Request, info: Option<&ConnInfo>) -> Dispatch<M> {
-    if !self.starts_routes() {
+    if !self.starts_routes() || (self.has_escapes && has_lower_escape(req.uri().path())) {
       return Dispatch::Full(with_info(req, info));
     }
     let (mut parts, body) = req.into_parts();

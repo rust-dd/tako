@@ -78,7 +78,7 @@ impl<M: Mode> Router<M> {
   }
 
   fn miss(&self, method: &Method, uri: &http::Uri) -> Miss {
-    let path = uri.path();
+    let path = &*self.lookup_path(uri.path());
     let other = match path.strip_suffix('/') {
       Some(_) => path.trim_end_matches('/').to_owned(),
       None => format!("{path}/"),

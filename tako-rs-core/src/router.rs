@@ -28,6 +28,7 @@ mod buffering;
 pub(crate) mod chain;
 mod definition;
 mod dispatch;
+mod escapes;
 mod fast_path;
 mod guarded;
 mod introspection;
@@ -54,6 +55,8 @@ pub(crate) use dispatch::drop_forbidden;
 pub(crate) use dispatch::empty_status_response;
 #[doc(hidden)]
 pub use dispatch::is_bodiless;
+#[doc(hidden)]
+pub use escapes::canonical_path;
 pub(crate) use fast_path::Dispatch;
 pub(crate) use guarded::Guard;
 pub(crate) use guarded::Guarded;
