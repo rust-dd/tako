@@ -1,0 +1,347 @@
+---
+title: Python (experimental)
+description: What tako-web, the experimental Python package on Tako's router and server, supports today, how to use it, and what is missing.
+category: guide
+since: 3.0.0
+status: experimental
+---
+
+# Python (experimental)
+
+`tako-web` puts Tako's router and server under Python handlers. The network, TLS,
+routing and the writing of responses run in Rust; your functions run in CPython.
+
+<Callout type="warn">
+This is an experimental project. Its API can change without notice, and it is not on PyPI,
+so you build it from the repository. It has only been run on macOS so far; for Linux it is
+only compiled. Do not use it in production yet.
+</Callout>
+
+## What it supports
+
+| Area | Works | Missing |
+| --- | --- | --- |
+| Protocols | HTTP/1.1, HTTP/2 with and without TLS, HTTP/3 | WebSocket, gRPC |
+| Routes | path parameters, catch-alls, routers with a prefix, a check for conflicts | redirects for a trailing slash |
+| Handlers | `async def` on asyncio or uvloop, `def` on threads | parameters from type annotations |
+| Requests | JSON, text and bytes, query, headers, cookies | multipart forms, a body read as a stream |
+| Responses | JSON, text, bytes, streams, server-sent events, cookies | static files, compression |
+| Errors | `HTTPError`, handlers for exception types, logged `500`s | validation of the input |
+| Middleware | `async def` around every request | middleware for one router; Tako's own, such as CORS |
+| Running | several processes, graceful shutdown, a lifespan | reload on change, an access log |
+| Tools | type hints for all of it | a test client, OpenAPI, ASGI |
+
+It needs CPython 3.12 or newer. Windows and free-threaded Python are not supported.
+
+## Install
+
+Building takes Rust 1.95 and [maturin](https://www.maturin.rs). In a virtual environment:
+
+```sh
+git clone https://github.com/rust-dd/tako
+cd tako/tako-py
+pip install maturin uvloop
+maturin develop --release
+```
+
+uvloop is optional; the server uses it when it is installed. The package is called
+`tako-web` and imported as `tako`.
+
+## A first app
+
+```python title="main.py"
+import logging
+
+from tako import App, HTTPError
+
+app = App()
+users = {"1": "Ada"}
+
+
+@app.get("/users/{id}")
+async def user(req):
+    if req.params["id"] not in users:
+        raise HTTPError(404, "no such user")
+    return {"id": req.params["id"], "name": users[req.params["id"]]}
+
+
+if __name__ == "__main__":
+    logging.basicConfig(level=logging.INFO)
+    app.run("127.0.0.1:8000")
+```
+
+```text
+$ python main.py
+INFO:tako:listening on 127.0.0.1:8000
+
+$ curl http://127.0.0.1:8000/users/1
+{"id":"1","name":"Ada"}
+$ curl http://127.0.0.1:8000/users/2
+{"detail":"no such user"}
+```
+
+The server logs to the `tako` logger. Without a `logging` setup, only its warnings and
+errors show up.
+
+## Routes
+
+```python
+from tako import App, Router
+
+app = App()
+items = Router()
+
+
+@items.get("/")
+def list_items():
+    return ["a", "b"]
+
+
+@items.route("/{id}", methods=("PUT", "PATCH"))
+def change(req):
+    return {"changed": req.params["id"]}
+
+
+@app.get("/files/{*path}")
+def file(req):
+    return req.params["path"]
+
+
+app.include(items, prefix="/items")  # /items and /items/{id}
+```
+
+- `get`, `post`, `put`, `patch`, `delete`, `head` and `options` register one method, `route`
+  several. A `GET` route also answers `HEAD`.
+- Paths [match as in Rust](/docs/v3/routing): `{name}` is one segment and `{*rest}` the rest
+  of the path. Parameters are always `str`.
+- A path that is malformed or taken raises a `ValueError` at the decorator.
+- `include` copies the routes. A route that is added to a router after that raises a
+  `RuntimeError`.
+- A path without a route gets a `404` with a JSON body, and one with routes for other
+  methods an empty `405` with the `Allow` header.
+
+## Handlers
+
+A handler takes the request or nothing.
+
+- An `async def` handler runs on the event loop, so it must not block.
+- A `def` handler runs on a thread and may block. Short ones share one thread; when a handler
+  holds it for longer than a millisecond, others join, up to `threads`.
+
+When the client resets the connection or cancels its HTTP/2 or HTTP/3 stream, an `async def`
+handler is cancelled. A `def` handler runs to its end. An HTTP/1.1 client that closes its
+connection normally may still be reading, so there it takes 30 seconds.
+
+## The request
+
+| Attribute or method | |
+| --- | --- |
+| `params` | the path parameters, percent-decoded |
+| `query`, `query_all(name)` | the query parameters, decoded; `query` has the last of repeated names |
+| `json()`, `text()` | the parsed body; what is not JSON or UTF-8 is answered with `400` |
+| `body` | the body as `bytes` |
+| `headers` | by name in any case; `get_all(name)` has every value of a repeated header |
+| `cookies` | a `dict` |
+| `method`, `path`, `url` | `url` is the path with its query string, both as they were sent |
+| `http_version` | `"1.0"`, `"1.1"`, `"2"` or `"3"` |
+| `client` | `(host, port)` of the other end of the connection, which can be a proxy |
+| `state` | a `dict` for what middleware hands to the handler |
+
+The whole body is read before the handler starts. One over `max_body` is answered with `413`,
+and neither middleware nor the handler sees it.
+
+## The response
+
+| A handler returns | The client gets |
+| --- | --- |
+| `str` | `text/plain; charset=utf-8` |
+| `bytes` | `application/octet-stream` |
+| `None` | an empty `204` |
+| a generator, async or not | a [stream](#streams) |
+| `Response(body, status, headers)` | what you set, with one of these as the body |
+| anything else | JSON, encoded by [orjson](https://github.com/ijl/orjson), which also takes dataclasses, `datetime` and `UUID` |
+
+```python
+from tako import App, Response
+
+app = App()
+
+
+@app.post("/login")
+def login(req):
+    response = Response({"ok": True}, 201, {"cache-control": "no-store"})
+    response.set_cookie("session", "abc", max_age=3600, httponly=True, secure=True)
+    response.headers.add("x-step", "1")
+    response.headers.add("x-step", "2")
+    return response
+```
+
+`headers[name] = value` replaces a header and `headers.add` repeats it. Cookies are
+`SameSite=Lax` with the path `/` unless you say otherwise.
+
+## Errors
+
+```python
+from tako import App, HTTPError, Response
+
+app = App()
+
+
+class OutOfStock(Exception):
+    pass
+
+
+@app.exception_handler(OutOfStock)
+def out_of_stock(req, error):
+    return Response({"out_of_stock": str(error)}, 409)
+
+
+@app.post("/orders")
+def order(req):
+    data = req.json()
+    if "item" not in data:
+        raise HTTPError(422, "item is missing")
+    raise OutOfStock(data["item"])
+```
+
+- `HTTPError(status, detail, headers)` becomes `{"detail": ...}`. `detail` can be anything
+  JSON can hold; without it the client gets the name of the status.
+- An exception handler also gets the subclasses of its type. It can be `def` or `async def`,
+  and one for `HTTPError` replaces the format above.
+- Every other exception is logged with its traceback, and the client gets a `500` without
+  details.
+
+## Middleware
+
+```python
+from tako import App, HTTPError
+
+app = App()
+
+
+@app.middleware
+async def authenticate(req, call_next):
+    if req.headers.get("authorization") != "Bearer secret":
+        raise HTTPError(401, headers={"www-authenticate": "Bearer"})
+    req.state["user"] = "ada"
+    response = await call_next(req)
+    response.headers["x-user"] = "ada"
+    return response
+
+
+@app.get("/me")
+def me(req):
+    return {"user": req.state["user"]}
+```
+
+Middleware is always `async def` and belongs to the app. It runs around every request, also one
+without a route, and the first that is registered is the outermost. `call_next` gives a
+`Response`, also for exceptions that have a handler; the others it raises.
+
+## Streams
+
+A generator sends each `str` or `bytes` that it yields. `event_stream` turns what a generator
+yields into server-sent events: an `Event`, or only its data.
+
+```python
+import asyncio
+
+from tako import App, Event, Response, event_stream
+
+app = App()
+
+
+@app.get("/export")
+def export():
+    def rows():
+        for number in range(3):
+            yield f"{number},{number * number}\n"
+
+    return Response(rows(), headers={"content-type": "text/csv"})
+
+
+@app.get("/ticks")
+async def ticks():
+    async def events():
+        for number in range(3):
+            yield Event({"tick": number}, event="tick", id=str(number))
+            await asyncio.sleep(0.1)
+
+    return event_stream(events())
+```
+
+- A stream has no content type of its own, so set one.
+- A generator waits while the client is slow, and is closed when the client leaves or takes
+  nothing for a minute.
+- When a generator raises, the error is logged and the response breaks off, as its status is
+  already sent.
+
+## Start and end
+
+```python
+from contextlib import asynccontextmanager
+
+from tako import App
+
+
+@asynccontextmanager
+async def lifespan(app):
+    app.greeting = "hello"  # open a connection pool here
+    yield
+    del app.greeting  # and close it here
+
+
+app = App(lifespan=lifespan)
+
+
+@app.get("/")
+async def index():
+    return app.greeting
+```
+
+The lifespan starts before the server accepts connections and ends after the last request.
+With several workers, each process has its own.
+
+## Running
+
+`app.run(address)` serves until Ctrl+C or SIGTERM. Then it stops accepting, answers the open
+requests and returns. It drops and logs those that take longer than `drain_timeout`. A second
+signal ends the process at once.
+
+| Option | Default | |
+| --- | ---: | --- |
+| `workers` | 1 | processes that share the address |
+| `io_threads` | 1 | network threads of each process |
+| `threads` | 40 | `def` handlers of a process that can wait at the same time |
+| `max_body` | 2 MiB | the largest request body in bytes, `None` for no limit |
+| `drain_timeout` | 30 | seconds for open requests at the end |
+| `tls` | | `(certificate, key)`, paths of PEM files; adds HTTP/2 through ALPN |
+| `http3` | `False` | HTTP/3 on the same port over UDP; needs `tls` and one worker |
+
+```python title="serve.py"
+from tako import App
+
+app = App()
+app.get("/")(lambda: "hi")
+
+if __name__ == "__main__":
+    app.run("127.0.0.1:8443", tls=("cert.pem", "key.pem"), http3=True)
+```
+
+Python code runs on one core per process, so more `workers` use more cores. The first process
+only watches the others:
+
+- A worker that dies is replaced, at most once a second.
+- If one cannot start, for instance because the lifespan raises, all stop and `run` raises.
+- Workers are forks. Open connections and start threads in the lifespan, not at import.
+
+With port 0 the system picks a free port, and `app.address` has the result from the start of
+the lifespan.
+
+## Speed
+
+On an M4 Max, a request for 59 bytes of JSON took 13.1 µs of CPU time over HTTP/1.1, Robyn
+36.6 µs and FastAPI on Uvicorn 53.6 µs. FastAPI also validates and documents what it serves,
+which this package does not. The
+[README](https://github.com/rust-dd/tako/tree/main/tako-py#numbers) has all the numbers and how
+to repeat them.
