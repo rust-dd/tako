@@ -1,7 +1,10 @@
 # tako-web
 
 The tako router and server for Python: handlers are Python functions, and everything around them
-runs in Rust. It is a first version for JSON APIs, and it is not on PyPI yet.
+runs in Rust.
+
+> **This is an experimental project.** Its API can change without notice, and it is not on PyPI. It
+> has only been run on macOS so far; for Linux it is only compiled. Do not use it in production yet.
 
 ```python
 import logging
@@ -60,50 +63,8 @@ if __name__ == "__main__":
     app.run("127.0.0.1:8000")
 ```
 
-## What a handler takes and returns
-
-A handler takes the request or nothing.
-
-| Request | |
-| --- | --- |
-| `params`, `query`, `query_all(name)` | path and query parameters; `query` has the last of repeated names |
-| `json()`, `text()`, `body` | the body; what is not JSON or UTF-8 is answered with 400 |
-| `method`, `path`, `url`, `http_version`, `client` | `url` is the path with its query string, `client` is `(host, port)` |
-| `headers`, `cookies`, `state` | `state` is a dict for what middleware hands to the handler |
-
-It returns `str` for text, `bytes`, `None` for an empty 204, a sync or async generator of `str` or
-`bytes` for a stream, or anything [orjson](https://github.com/ijl/orjson) encodes. `Response(body,
-status, headers)` adds the rest; its parts can be changed, `headers.add` repeats a header, and
-`set_cookie` adds a cookie.
-
-- An `HTTPError(status, detail, headers)` becomes `{"detail": ...}`. Other exceptions are logged
-  and answered with a 500 without details, unless an exception handler knows their type.
-- Middleware also sees requests without a route. It does not see a body that is over `max_body`.
-- A generator waits while the client is slow, and is closed when the client leaves or takes nothing
-  for a minute. When it raises, the response breaks off, as its status is already sent.
-- A reset connection or a cancelled HTTP/2 or HTTP/3 stream cancels an `async def` handler. An
-  HTTP/1.1 client that closes normally may still be reading, so that takes 30 seconds.
-- `Router.include` copies routes, so include a router after its last route.
-
-## Running
-
-`app.run(address, ...)` returns after Ctrl+C or SIGTERM, once open requests are answered; it drops
-and logs those that take longer than `drain_timeout`. A second signal ends the process at once.
-`app.address` is the bound address, which helps with port 0.
-
-| Option | Default | |
-| --- | ---: | --- |
-| `workers` | 1 | processes that share the address |
-| `io_threads` | 1 | network threads of each process |
-| `threads` | 40 | `def` handlers of a process that can wait at the same time |
-| `max_body` | 2 MiB | largest request body in bytes, `None` for no limit |
-| `drain_timeout` | 30 | seconds for open requests at the end |
-| `tls` | | `(certificate, key)`, paths of PEM files; adds HTTP/2 through ALPN |
-| `http3` | `False` | HTTP/3 on the same port; needs `tls` and one worker |
-
-With several workers the first process only watches the others. A worker that dies is replaced, at
-most once a second. If one cannot start, for instance because the lifespan raises, all stop and
-`run` raises. Workers are forks: open connections and start threads in the lifespan, not at import.
+The [documentation](https://tako.rust-dd.com/docs/v3/python) lists what works and what is missing,
+and explains requests, responses, errors, middleware, streams and the options of `run`.
 
 ## How it works
 
@@ -124,16 +85,6 @@ maturin develop --release
 ```
 
 uvloop is optional. The Python package is in `python/tako`, its native module in `src`.
-
-## What is missing
-
-- WebSocket, multipart forms and static files
-- parameters from type annotations, validation and OpenAPI
-- tako's own middleware, such as CORS and compression, and middleware for a single router
-- request bodies as a stream; a handler gets the whole body
-- an access log, and `Forwarded` headers of a proxy in `req.client`
-- ASGI, a test client, reload on change
-- Windows, free-threaded Python, wheels on PyPI
 
 ## Numbers
 
