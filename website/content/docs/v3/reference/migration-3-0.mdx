@@ -122,6 +122,7 @@ guides first, up to [2.6](/docs/v2/reference/migration-2-6), then the
 | `openapi::utoipa::routes!` inside a `scope` | the document has the paths without the prefix | with it |
 | `generate_openapi_from_routes` | catch-alls as `{*name}`; undescribed path parameters and responses are missing | a valid document: `{name}`, a string parameter, a `default` response |
 | Path parameters, such as `a%20b` | passed on as they were sent | [percent-decoded](#path-parameters) |
+| `/caf%c3%a9` and the route `/caf%C3%A9` | do not match | [match](/docs/v3/routing#paths-with-other-characters): the case of the hex digits does not matter |
 | `State<T>` without a `T` in the router | reads the process-global `T` | [the server does not start](/docs/v3/state#state-that-is-missing); the error names the type and the routes |
 | `State<T>`'s field | `Arc<T>` | `StateRef<T>`, which derefs to `T` |
 
@@ -746,7 +747,8 @@ A streamed response body is not polled while 256 KiB wait. The read buffer of a
 head grows with it up to the 64 KiB limit, never past it.
 
 Responses carry `Content-Length` when the handler set one or the body's length
-is known. Otherwise HTTP/1.1 sends the body chunked, which also carries
+is known. Several values that differ, or one that is no number, count as none, on any
+HTTP version. Otherwise HTTP/1.1 sends the body chunked, which also carries
 trailers, and HTTP/1.0 delimits it by closing the connection. A
 `Transfer-Encoding` the handler set is replaced by this choice. HEAD responses
 carry the `Content-Length` the body would have had, when it is known; `1xx` and
