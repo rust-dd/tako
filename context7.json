@@ -4,15 +4,15 @@
   "public_key": "pk_55Guna9pYbHz0AtehUEh4",
   "projectTitle": "Tako",
   "description": "Multi-transport Rust web framework: HTTP/1.1, HTTP/2, HTTP/3, WebTransport, WebSocket, SSE, gRPC, TCP, UDP and Unix sockets behind one router, on Tokio or Compio.",
-  "folders": ["website/content/docs/v2", "website/snapshots/v2/examples"],
+  "folders": ["website/content/docs/v3", "examples"],
   "excludeFolders": [],
   "rules": [
     "Depend on `tako-rs` (`cargo add tako-rs`) and import it as `tako`. Never add the crate named `tako`; it is an unrelated project.",
-    "Target Tako 2.x: create a mutable `Router`, register routes with `router.get`, `router.post`, and friends, and start servers with `Server::builder().build().try_spawn_http(listener, router)?`. The `serve_*` free functions are deprecated.",
+    "Target Tako 3.x: create a mutable `Router`, register routes with `router.get`, `router.post`, and friends, and start servers from a plain `fn main` with `Server::builder().thread_per_core(Backend::Tokio).listen(Http, \"0.0.0.0:8080\").serve(router)?`. The 2.x `serve_*`, `spawn_*` and `CompioServer` APIs do not exist.",
     "Handlers are async functions. Extractors live in `tako::extractors::*` (`Path`, `Query`, `Json`, `State`, `HeaderMap`) and responses implement `tako::responder::Responder`, not `IntoResponse`. Only the last handler argument may consume the body.",
-    "Transports and integrations are Cargo features: `http2`, `http3`, `webtransport`, `tls`, `ws`, `sse`, `grpc`, `plugins`, `per-thread`, `compio`. Enable the feature before using its module.",
-    "WebTransport sessions are `CONNECT` routes: the handler takes the `tako::webtransport::WebTransport` extractor and returns `wt.on_session(|session| async move { ... })`; serve the router with `try_spawn_h3`.",
+    "Transports and integrations are Cargo features: `http2`, `http3`, `webtransport`, `tls`, `ws`, `sse`, `grpc`, `plugins`, `compio`. Enable the feature before using its module.",
+    "WebTransport sessions are `CONNECT` routes: the handler takes the `tako::webtransport::WebTransport` extractor and returns `wt.on_session(|session| async move { ... })`; serve the router on an `H3` listener.",
     "Tako has no outbound HTTP client since 2.3; use `reqwest` or `ureq`.",
-    "Tako is not Tower-compatible. Use `router.middleware(...)` and the bundled plugins instead of `tower-http` layers."
+    "Tako is not Tower-compatible. Use `router.middleware(...)`, `router.wrap(...)` and the bundled plugins instead of `tower-http` layers."
   ]
 }

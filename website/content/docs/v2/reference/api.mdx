@@ -23,7 +23,7 @@ intent, recommended patterns, and how the pieces fit together.
 Application code depends only on the umbrella crate and reaches everything
 through the `tako::*` path, so the umbrella docs are the entry point:
 
-- **[`tako-rs`](https://docs.rs/tako-rs)** — the umbrella. Start here. Everything
+- **[`tako-rs`](https://docs.rs/tako-rs/2.8.1)** — the umbrella. Start here. Everything
   intended for applications is re-exported under `tako::*`.
 
 ## Per-crate rustdoc
@@ -33,14 +33,14 @@ their rustdoc is published for browsing the source-level layout:
 
 | Crate | docs.rs | Owns |
 |---|---|---|
-| `tako-rs` | [docs.rs/tako-rs](https://docs.rs/tako-rs) | Umbrella re-export (`tako::*`), cargo features, prelude |
-| `tako-rs-core` | [docs.rs/tako-rs-core](https://docs.rs/tako-rs-core) | Router, handlers, middleware/plugin traits, body/request/response, state, signals, queue |
-| `tako-rs-extractors` | [docs.rs/tako-rs-extractors](https://docs.rs/tako-rs-extractors) | Concrete request extractors |
-| `tako-rs-server` | [docs.rs/tako-rs-server](https://docs.rs/tako-rs-server) | HTTP/1.1, HTTP/2, HTTP/3, TLS, raw TCP/UDP/Unix, PROXY protocol, compio variants |
-| `tako-rs-streams` | [docs.rs/tako-rs-streams](https://docs.rs/tako-rs-streams) | WebSocket, SSE, file streaming, static files, WebTransport |
-| `tako-rs-plugins` | [docs.rs/tako-rs-plugins](https://docs.rs/tako-rs-plugins) | Bundled middleware and plugins |
-| `tako-rs-macros` | [docs.rs/tako-rs-macros](https://docs.rs/tako-rs-macros) | The `#[tako::route]` / `#[tako::get]` attribute family |
-| `tako-rs-server-pt` | [docs.rs/tako-rs-server-pt](https://docs.rs/tako-rs-server-pt) | Thread-per-core entry point |
+| `tako-rs` | [docs.rs/tako-rs](https://docs.rs/tako-rs/2.8.1) | Umbrella re-export (`tako::*`), cargo features, prelude |
+| `tako-rs-core` | [docs.rs/tako-rs-core](https://docs.rs/tako-rs-core/2.8.1) | Router, handlers, middleware/plugin traits, body/request/response, state, signals, queue |
+| `tako-rs-extractors` | [docs.rs/tako-rs-extractors](https://docs.rs/tako-rs-extractors/2.8.1) | Concrete request extractors |
+| `tako-rs-server` | [docs.rs/tako-rs-server](https://docs.rs/tako-rs-server/2.8.1) | HTTP/1.1, HTTP/2, HTTP/3, TLS, raw TCP/UDP/Unix, PROXY protocol, compio variants |
+| `tako-rs-streams` | [docs.rs/tako-rs-streams](https://docs.rs/tako-rs-streams/2.8.1) | WebSocket, SSE, file streaming, static files, WebTransport |
+| `tako-rs-plugins` | [docs.rs/tako-rs-plugins](https://docs.rs/tako-rs-plugins/2.8.1) | Bundled middleware and plugins |
+| `tako-rs-macros` | [docs.rs/tako-rs-macros](https://docs.rs/tako-rs-macros/2.8.1) | The `#[tako::route]` / `#[tako::get]` attribute family |
+| `tako-rs-server-pt` | [docs.rs/tako-rs-server-pt](https://docs.rs/tako-rs-server-pt/2.8.1) | Thread-per-core entry point |
 
 <Callout type="info">
 Import from the umbrella (`tako::router::Router`), not the sub-crate

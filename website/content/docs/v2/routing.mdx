@@ -42,7 +42,7 @@ async fn delete_user() -> &'static str { "deleted" }
 
 `Router::route` returns `Arc<Route>`. Attach per-route middleware by
 chaining `.middleware(mw)` on the returned route (the
-[`Router::middleware`](https://docs.rs/tako-rs/latest/tako/router/struct.Router.html)
+[`Router::middleware`](https://docs.rs/tako-rs/2.8.1/tako/router/struct.Router.html)
 on the router itself adds *global* middleware that runs on every
 request).
 

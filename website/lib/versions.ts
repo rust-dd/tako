@@ -13,7 +13,7 @@ const v2: DocsVersion = {
   slug: 'v2',
   release: '2.8',
   title: 'Tako 2.8',
-  label: 'current release',
+  label: 'previous release',
   released: true,
   gitRef: 'v2.8.1',
   snapshot: true,
@@ -23,15 +23,15 @@ const v3: DocsVersion = {
   slug: 'v3',
   release: '3.0',
   title: 'Tako 3.0',
-  label: 'unreleased',
-  released: false,
-  gitRef: 'main',
+  label: 'current release',
+  released: true,
+  gitRef: 'v3.0.0',
 };
 
-export const docsVersions = [v2, v3];
+export const docsVersions = [v3, v2];
 
 /** Where `/docs` and unversioned `/docs/*` URLs redirect. */
-export const stableVersion = v2;
+export const stableVersion = v3;
 
 export const stableDocsUrl = `/docs/${stableVersion.slug}`;
 

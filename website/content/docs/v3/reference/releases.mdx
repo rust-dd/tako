@@ -1,0 +1,50 @@
+---
+title: Releases and support
+description: Which Tako versions get fixes, what a minor release may change, and which Rust versions the crates build with.
+category: reference
+since: 3.0.0
+status: stable
+---
+
+# Releases and support
+
+## Supported versions
+
+| Version | State |
+| --- | --- |
+| 3.x | Gets features and fixes. A fix goes into the next release, not into older ones. |
+| 2.x | Gets no more releases, also not for security. Move to 3.x with the [migration guide](/docs/v3/reference/migration-3-0). |
+
+The [release notes](https://github.com/rust-dd/tako/releases) list what changed. All crates
+of the workspace are released together, under one version.
+
+## What a release may change
+
+Versions follow [SemVer](https://semver.org), as Cargo expects: `tako-rs = "3.0"` takes
+every 3.x release, and code that builds with one builds with the next. Some changes are
+not breaking:
+
+- **New variants and fields.** Error enums and settings are `#[non_exhaustive]`. Give a
+  `match` on one a `_` arm, and build settings with their constructor and setters.
+- **New defaults of limits and timeouts,** if they protect a server. The release notes
+  name them. Set the ones that your application depends on.
+- **Texts.** Error messages, log lines and the `Debug` output can change in any release.
+
+These parts are outside the promise and can change in a minor release:
+
+- `tako-rs-proto`, the protocol engines without I/O. It is published because the other
+  crates need it.
+- `tako_rs_core::server_support` and items hidden from the rustdoc.
+- `Router::local()`, as long as it needs a nightly compiler.
+
+Tako's API contains types of other crates. `http`, `http-body` and `bytes` move to an
+incompatible version only with a major release of Tako. The crates behind a Cargo feature,
+such as `rustls`, `prost`, `validator` or `opentelemetry`, can do so in a minor release,
+and the release notes say it.
+
+## Rust version
+
+Tako 3.0 needs Rust 1.95. A minor release may need a newer one, which is then at least six
+months old. A patch release never does. `rust-version` in `Cargo.toml` says it, so Cargo
+picks a Tako release that your compiler can build when `resolver.incompatible-rust-versions`
+is `fallback`, the default with edition 2024.
