@@ -121,7 +121,9 @@ fn main() -> Result<(), ServerError> {
 ```
 
 `trigger` stops accepting and starts the drain; `wait` blocks until every
-worker stopped and returns the first worker failure. Connections still open
+worker stopped and returns the first worker failure. Clients that are already in
+the listen queue are still served, unless taking them all lasts longer than 50 ms.
+Then the listener closes, and new clients are refused. Connections still open
 after `drain_timeout` are dropped, and handlers that
 [block their thread](/docs/v3/server#blocking-code-at-shutdown) are left behind
 five seconds later. A worker that fails stops the whole server, so a supervisor
@@ -129,9 +131,13 @@ such as systemd or Kubernetes can restart it.
 
 What an open connection does depends on its protocol:
 
-- An HTTP/1.1 connection finishes the request in flight. A request that a client sends
-  on an idle connection just as the server closes it is lost, as with any server;
-  clients repeat it on a new connection if its method allows that.
+- An HTTP/1.1 connection finishes the request in flight. One without a request
+  closes after a tenth of a second, or after a second if its client has not sent any
+  request yet. A request that arrives before that is answered, with
+  `Connection: close`. One that a client sends just as the server closes the
+  connection is lost, as with any server; clients repeat it on a new connection if
+  its method allows that. With less than four seconds to drain, it waits at most a
+  third of that time.
 - HTTP/2 and HTTP/3 connections ask the client with `GOAWAY` for no more requests.
   Those it sent before it heard are still served, and then the open streams finish,
   over HTTP/3 within `h3_goaway_grace`. An idle client, or one that is still
