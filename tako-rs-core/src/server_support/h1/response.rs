@@ -1,6 +1,5 @@
 use bytes::BytesMut;
 use http::HeaderMap;
-use http::HeaderValue;
 use http::StatusCode;
 use http::header::CONNECTION;
 use http::header::CONTENT_LENGTH;
@@ -10,6 +9,7 @@ use tako_rs_proto::h1;
 use tako_rs_proto::h1::BodyEncoder;
 use tako_rs_proto::h1::ResponseHead;
 
+use super::super::headers::Length;
 use super::super::wire::PollDate;
 
 /// What the request decided about its response.
@@ -31,21 +31,16 @@ impl Exchange {
     date: &mut PollDate,
   ) -> (BodyEncoder, bool) {
     let code = status.as_u16();
-    let bodiless = code < 200 || code == 204;
-    // Unlike the others, a 205 says that it is empty.
-    let reset = code == 205;
     let reason = status.canonical_reason().unwrap_or("");
     let mut head = ResponseHead::new(out, self.version, code, reason);
     // One pass finds the fields the framing depends on, sparing a map lookup for each.
-    let mut length = None;
+    let mut length = Length::default();
     let mut connection = None;
     let mut dated = false;
     for (name, value) in headers {
       if name == CONTENT_LENGTH {
-        length.get_or_insert(value);
-        if bodiless || reset {
-          continue;
-        }
+        length.add(value);
+        continue;
       } else if name == CONNECTION {
         connection.get_or_insert(value);
       } else if name == TRANSFER_ENCODING {
@@ -55,10 +50,16 @@ impl Exchange {
       }
       head.field(name.as_str().as_bytes(), value.as_bytes());
     }
-    let declared = length.and_then(parse_length);
-    let encoder = if bodiless || reset || code == 304 || self.head_request {
+    // A HEAD response names the length its GET would have had; a 205 says that it is empty.
+    let length = match code {
+      ..200 | 204 => None,
+      205 => Some(0),
+      304 => length.agreed(),
+      _ => length.agreed().or(exact),
+    };
+    let encoder = if matches!(code, ..200 | 204 | 205 | 304) || self.head_request {
       BodyEncoder::None
-    } else if let Some(len) = declared.or(exact) {
+    } else if let Some(len) = length {
       BodyEncoder::Length(len)
     } else if self.version == h1::Version::Http11 {
       BodyEncoder::Chunked
@@ -68,20 +69,10 @@ impl Exchange {
     let keep_alive = self.keep_alive
       && encoder != BodyEncoder::Close
       && !connection.is_some_and(|value| has_token(value.as_bytes(), b"close"));
-    if reset {
-      head.content_length(0);
-    } else if declared.is_none() && !bodiless && code != 304 {
-      match encoder {
-        BodyEncoder::Length(len) => head.content_length(len),
-        BodyEncoder::Chunked => head.field(b"transfer-encoding", b"chunked"),
-        // A HEAD response names the length its GET would have had.
-        BodyEncoder::None => {
-          if let Some(len) = exact {
-            head.content_length(len);
-          }
-        }
-        BodyEncoder::Close => {}
-      }
+    if let Some(len) = length {
+      head.content_length(len);
+    } else if encoder == BodyEncoder::Chunked {
+      head.field(b"transfer-encoding", b"chunked");
     }
     if !dated {
       head.date(date.get());
@@ -107,14 +98,6 @@ pub(super) fn rejection(out: &mut BytesMut, error: h1::Error, date: &[u8; 29]) {
   head.field(b"connection", b"close");
   head.date(date);
   head.finish();
-}
-
-fn parse_length(value: &HeaderValue) -> Option<u64> {
-  let bytes = value.as_bytes();
-  if bytes.is_empty() || !bytes.iter().all(u8::is_ascii_digit) {
-    return None;
-  }
-  std::str::from_utf8(bytes).ok()?.parse::<u64>().ok()
 }
 
 fn has_token(value: &[u8], token: &[u8]) -> bool {
