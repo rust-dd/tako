@@ -39,7 +39,7 @@ runtime. `cargo build --all-features` compiles both runtimes.
 
 ```toml
 [dependencies]
-tako-rs = { git = "https://github.com/rust-dd/tako", branch = "main", features = ["http2", "tls"] }
+tako-rs = { version = "3.0", features = ["http2", "tls"] }
 ```
 
 ```rust
@@ -63,7 +63,7 @@ fn main() -> Result<(), ServerError> {
 
 ```toml
 [dependencies]
-tako-rs = { git = "https://github.com/rust-dd/tako", branch = "main", features = ["compio", "http2", "tls"] }
+tako-rs = { version = "3.0", features = ["compio", "http2", "tls"] }
 ```
 
 ```rust

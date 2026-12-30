@@ -1,6 +1,6 @@
 ---
 title: Installation
-description: Add tako 3.0 to a Cargo project from the repository, pick Tokio or Compio, and turn on the Cargo features that you need.
+description: Add tako 3.0 to a Cargo project, pick Tokio or Compio, and turn on the Cargo features that you need.
 category: guide
 since: 2.0.0
 status: stable
@@ -14,12 +14,9 @@ crates of the workspace, so it is the only one to depend on.
 
 ## Add the dependency
 
-Tako 3.0 is not on crates.io yet. Until it is, depend on the `main` branch of the
-repository:
-
 ```toml
 [dependencies]
-tako-rs = { git = "https://github.com/rust-dd/tako", branch = "main" }
+tako-rs = "3.0"
 anyhow = "1"
 ```
 
@@ -64,7 +61,7 @@ To serve on Compio:
 
 ```toml
 [dependencies]
-tako-rs = { git = "https://github.com/rust-dd/tako", branch = "main", features = ["compio"] }
+tako-rs = { version = "3.0", features = ["compio"] }
 ```
 
 On Linux a Compio server needs io_uring, which Docker refuses by default; see
@@ -96,7 +93,7 @@ Several at once:
 
 ```toml
 [dependencies]
-tako-rs = { git = "https://github.com/rust-dd/tako", branch = "main", features = ["http2", "tls", "simd", "plugins"] }
+tako-rs = { version = "3.0", features = ["http2", "tls", "simd", "plugins"] }
 ```
 
 The [feature reference](/docs/v3/reference/features) has the full list, with metrics,

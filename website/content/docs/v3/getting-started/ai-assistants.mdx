@@ -17,13 +17,13 @@ rules below.
 
 | URL | Contents |
 | --- | --- |
-| [`/v3/llms.txt`](/v3/llms.txt) | Index of every 3.0 docs page with a one-line summary, in the [llms.txt](https://llmstxt.org) format |
-| [`/v3/llms-full.txt`](/v3/llms-full.txt) | All 3.0 pages as one Markdown file, with the runnable examples inlined |
+| [`/llms.txt`](/llms.txt) | Index of every 3.0 docs page with a one-line summary, in the [llms.txt](https://llmstxt.org) format |
+| [`/llms-full.txt`](/llms-full.txt) | All 3.0 pages as one Markdown file, with the runnable examples inlined |
 | `/docs/v3/<page>.mdx` | Any 3.0 page as Markdown, for example [`/docs/v3/routing.mdx`](https://tako.rust-dd.com/docs/v3/routing.mdx) |
 
-[`/llms.txt`](/llms.txt) and [`/llms-full.txt`](/llms-full.txt) cover 2.8, the
-current release, and so does [docs.rs](https://docs.rs/tako-rs/latest/tako/). For the
-rustdoc of 3.0, run `cargo doc --open -p tako-rs` in a project that depends on it.
+For 2.8 they are [`/v2/llms.txt`](/v2/llms.txt) and
+[`/v2/llms-full.txt`](/v2/llms-full.txt). The rustdoc is on
+[docs.rs](https://docs.rs/tako-rs/latest/tako/).
 
 Docs pages also return Markdown when a request prefers it with
 `Accept: text/markdown`. Every page has a **Copy Markdown** button, and links that
@@ -43,8 +43,7 @@ project that uses Tako:
 ## Tako (Rust web framework)
 
 - Depend on `tako-rs` and import it as `tako`. Never add the crate named
-  `tako`; it is an unrelated project. Tako 3.0 is not on crates.io yet, so use
-  `tako-rs = { git = "https://github.com/rust-dd/tako", branch = "main" }`.
+  `tako`; it is an unrelated project.
 - Target Tako 3.0. Register routes on a mutable router
   (`let mut router = Router::new(); router.get("/", handler);`) and start
   servers from a plain `fn main` with one builder:

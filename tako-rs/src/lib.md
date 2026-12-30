@@ -9,7 +9,7 @@ separate `tako` crate on crates.io is an unrelated project.
 
 ```toml
 [dependencies]
-tako-rs = { git = "https://github.com/rust-dd/tako", branch = "main" }
+tako-rs = "3.0"
 ```
 
 ```rust,no_run

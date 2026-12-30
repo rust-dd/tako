@@ -16,7 +16,7 @@ exclude = [
 resolver = "2"
 
 [workspace.package]
-version = "2.8.1"
+version = "3.0.0"
 edition = "2024"
 # Track the latest stable. We rely on let-chains, async-fn-in-trait HRTB
 # inference fixes (rustc#100013), and edition 2024. Bumping is non-breaking
@@ -107,12 +107,12 @@ subtle = "2.6.1"
 syn = { version = "3" }
 # Path-only doctest dependencies are omitted from published crates, avoiding an umbrella cycle.
 tako-rs = { path = "tako-rs" }
-tako-rs-core = { path = "tako-rs-core", version = "2.8.1" }
-tako-rs-extractors = { path = "tako-rs-extractors", version = "2.8.1" }
-tako-rs-macros = { path = "tako-rs-macros", version = "2.8.1" }
-tako-rs-plugins = { path = "tako-rs-plugins", version = "2.8.1" }
-tako-rs-proto = { path = "tako-rs-proto", version = "2.8.1" }
-tako-rs-server = { path = "tako-rs-server", version = "2.8.1" }
+tako-rs-core = { path = "tako-rs-core", version = "3.0.0" }
+tako-rs-extractors = { path = "tako-rs-extractors", version = "3.0.0" }
+tako-rs-macros = { path = "tako-rs-macros", version = "3.0.0" }
+tako-rs-plugins = { path = "tako-rs-plugins", version = "3.0.0" }
+tako-rs-proto = { path = "tako-rs-proto", version = "3.0.0" }
+tako-rs-server = { path = "tako-rs-server", version = "3.0.0" }
 thread_local = "1.1.10"
 tikv-jemallocator = "0.8.0"
 tokio = { version = "1.53.3", features = ["fs", "io-util", "macros", "net", "rt", "rt-multi-thread", "signal", "sync", "time"] }
