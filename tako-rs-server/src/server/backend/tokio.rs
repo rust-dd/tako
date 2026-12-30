@@ -4,6 +4,7 @@
 use std::future::Future;
 use std::io;
 use std::sync::Arc;
+use std::time::Instant;
 
 use tako_rs_core::router::Local;
 use tako_rs_core::router::Locality;
@@ -121,7 +122,7 @@ pub(crate) async fn serve_socket<M: ServeMode, L: Locality>(
   serve: Serve<Tokio>,
   socket: Socket,
   ctx: Context<M>,
-  stop: impl Future<Output = ()> + Send + 'static,
+  stop: impl Future<Output = Instant> + Send + 'static,
   balance: Option<WorkerBalance>,
 ) -> Result<Drain, BoxError> {
   use crate::serve::on_tokio::HttpServing;

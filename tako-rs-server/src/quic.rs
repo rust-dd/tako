@@ -135,7 +135,7 @@ pub(crate) async fn serve<A: App, S: Socket, L: Locality>(
   listener: Arc<ConnectionConfig>,
   app: A,
   config: &ServerConfig,
-  stop: impl Future<Output = ()>,
+  stop: impl Future,
 ) -> Result<Drain, BoxError> {
   let addr = socket.local_addr()?.to_string();
   #[cfg(feature = "signals")]

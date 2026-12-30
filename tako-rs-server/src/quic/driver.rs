@@ -109,7 +109,7 @@ pub(super) struct Driver<A: App, S, St, L: Locality> {
   drained: Drain,
 }
 
-impl<A: App, S: Socket, St: Future<Output = ()>, L: Locality> Driver<A, S, St, L> {
+impl<A: App, S: Socket, St: Future, L: Locality> Driver<A, S, St, L> {
   pub(super) fn new(
     socket: S,
     seat: Seat,

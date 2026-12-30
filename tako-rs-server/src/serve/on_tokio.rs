@@ -5,8 +5,10 @@ use std::io;
 #[cfg(unix)]
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Instant;
 
 use tako_rs_core::router::Locality;
+use tako_rs_core::server_support::Stage;
 #[cfg(feature = "signals")]
 use tako_rs_core::signals::transport as signal_tx;
 use tako_rs_core::types::BoxError;
@@ -15,6 +17,7 @@ use tokio::net::TcpStream;
 use tokio::task::JoinSet;
 
 use super::Peer;
+use super::stop::Stop;
 use crate::ServerConfig;
 use crate::server::backend::Tokio;
 use crate::server::handler::TcpHandler;
@@ -43,7 +46,7 @@ pub(crate) trait Listener: Send + 'static {
     &mut self,
   ) -> impl Future<Output = io::Result<(Self::Stream, Peer, Self::Guard)>> + Send;
 
-  /// Runs once after the last connection drained.
+  /// Runs once the listener stops, before it is closed.
   fn finish(&self) {}
 }
 
@@ -176,8 +179,8 @@ pub(crate) trait Serving<S>: Send + Sync + 'static {
     connection: (S, Peer, G),
   );
 
-  /// Asks every open connection to close gracefully.
-  fn stop(&self) {}
+  /// Asks every open connection to close gracefully, as far as the shutdown has come.
+  fn stop(&self, _: Stage) {}
 
   /// Waits for what outlives its connection, such as an upgraded session.
   fn drained(&self) -> impl Future<Output = ()> + Send {
@@ -236,13 +239,13 @@ impl Serving<tokio::net::UnixStream> for RawUnix {
   }
 }
 
-/// Serves `listener` until `stop` resolves, then drains for at most `config.drain_timeout`; its
-/// connections have locality `Loc`.
+/// Serves `listener` until `stop` resolves with the end of the shutdown, then drains for at most
+/// `config.drain_timeout`; its connections have locality `Loc`.
 pub(crate) async fn accept_loop<Loc, L, H>(
   mut listener: L,
   serving: H,
   config: &ServerConfig,
-  stop: impl Future<Output = ()>,
+  stop: impl Future<Output = Instant>,
 ) -> Result<Drain, BoxError>
 where
   Loc: Locality,
@@ -250,47 +253,39 @@ where
   H: Serving<L::Stream>,
 {
   let label = listener.label();
+  let kind = listener.kind();
   #[cfg(feature = "signals")]
-  signal_tx::emit_server_started(&label, listener.kind(), serving.is_tls()).await;
-  tracing::debug!(
-    "Tako {} listening on {} {label}",
-    serving.name(),
-    listener.kind()
-  );
+  signal_tx::emit_server_started(&label, kind, serving.is_tls()).await;
+  tracing::debug!("Tako {} listening on {kind} {label}", serving.name());
 
   let semaphore = config
     .max_connections
     .map(|n| Arc::new(tokio::sync::Semaphore::new(n)));
   let mut backoff = config.accept_backoff;
   let mut connections = JoinSet::new();
-  let mut stop = std::pin::pin!(stop);
+  let stop = std::pin::pin!(stop);
+  let mut stop = Stop::new(stop);
 
-  loop {
-    let (stream, peer, guard) = tokio::select! {
-      result = listener.accept() => match result {
-        Ok(accepted) => {
-          backoff.reset();
-          accepted
+  while let Some(accepted) = stop.or(listener.accept()).await {
+    let (stream, peer, guard) = match accepted {
+      Ok(accepted) => {
+        backoff.reset();
+        accepted
+      }
+      Err(err) => {
+        tracing::warn!("accept on {label} failed: {err}; backing off");
+        match stop.or(backoff.sleep_and_grow()).await {
+          Some(()) => continue,
+          None => break,
         }
-        Err(err) => {
-          tracing::warn!("accept on {label} failed: {err}; backing off");
-          tokio::select! {
-            () = &mut stop => break,
-            () = backoff.sleep_and_grow() => continue,
-          }
-        }
-      },
-      () = &mut stop => break,
+      }
     };
 
     let permit = match &semaphore {
-      Some(semaphore) => tokio::select! {
-        biased;
-        () = &mut stop => break,
-        permit = semaphore.clone().acquire_owned() => match permit {
-          Ok(permit) => Some(permit),
-          Err(_) => continue,
-        },
+      Some(semaphore) => match stop.or(semaphore.clone().acquire_owned()).await {
+        Some(Ok(permit)) => Some(permit),
+        Some(Err(_)) => continue,
+        None => break,
       },
       None => None,
     };
@@ -301,9 +296,11 @@ where
   }
 
   tracing::debug!("{label}: shutting down, draining connections");
-  serving.stop();
+  listener.finish();
+  drop(listener);
   let drained = tokio::time::timeout(config.drain_timeout, async {
-    while connections.join_next().await.is_some() {}
+    let ended = async { while connections.join_next().await.is_some() {} };
+    stop.drain(ended, |stage| serving.stop(stage)).await;
     serving.drained().await;
   });
   let mut drain = Drain::Done;
@@ -319,8 +316,7 @@ where
     serving.drained().await;
   }
 
-  listener.finish();
   #[cfg(feature = "signals")]
-  signal_tx::emit_server_stopped(&label, listener.kind(), serving.is_tls()).await;
+  signal_tx::emit_server_stopped(&label, kind, serving.is_tls()).await;
   Ok(drain)
 }

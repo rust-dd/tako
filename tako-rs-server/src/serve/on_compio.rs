@@ -5,6 +5,7 @@ use std::io;
 #[cfg(unix)]
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Instant;
 
 use compio::io::AsyncRead;
 use compio::io::AsyncWrite;
@@ -12,13 +13,14 @@ use compio::io::util::Splittable;
 use compio_driver::ToSharedFd;
 use futures_util::FutureExt;
 use futures_util::StreamExt;
-use futures_util::future::Either;
 use futures_util::stream::FuturesUnordered;
+use tako_rs_core::server_support::Stage;
 #[cfg(feature = "signals")]
 use tako_rs_core::signals::transport as signal_tx;
 use tako_rs_core::types::BoxError;
 
 use super::Peer;
+use super::stop::Stop;
 use crate::ServerConfig;
 use crate::server::backend::Compio;
 use crate::server::handler::TcpHandler;
@@ -59,7 +61,7 @@ pub(crate) trait Listener {
 
   fn accept(&mut self) -> impl Future<Output = io::Result<(Self::Stream, Peer, Self::Guard)>>;
 
-  /// Runs once after the last connection drained.
+  /// Runs once the listener stops, before it is closed.
   fn finish(&self) {}
 }
 
@@ -157,8 +159,8 @@ pub(crate) trait Serving<S>: 'static {
     lease: G,
   ) -> impl Future<Output = ()> + 'static;
 
-  /// Asks every open connection to close gracefully.
-  fn stop(&self) {}
+  /// Asks every open connection to close gracefully, as far as the shutdown has come.
+  fn stop(&self, _: Stage) {}
 
   /// Waits for what outlives its connection, such as an upgraded session.
   fn drained(&self) -> impl Future<Output = ()> {
@@ -221,60 +223,53 @@ impl Serving<compio::net::UnixStream> for RawUnix {
   }
 }
 
-/// Serves `listener` until `stop` resolves, then drains for at most `config.drain_timeout`.
+/// Serves `listener` until `stop` resolves with the end of the shutdown, then drains for at most
+/// `config.drain_timeout`.
 pub(crate) async fn accept_loop<L, H>(
   mut listener: L,
   serving: H,
   config: &ServerConfig,
-  stop: impl Future<Output = ()>,
+  stop: impl Future<Output = Instant>,
 ) -> Result<Drain, BoxError>
 where
   L: Listener,
   H: Serving<L::Stream>,
 {
   let label = listener.label();
+  let kind = listener.kind();
   #[cfg(feature = "signals")]
-  signal_tx::emit_server_started(&label, listener.kind(), serving.is_tls()).await;
-  tracing::debug!(
-    "Tako {} listening on {} {label}",
-    serving.name(),
-    listener.kind()
-  );
+  signal_tx::emit_server_started(&label, kind, serving.is_tls()).await;
+  tracing::debug!("Tako {} listening on {kind} {label}", serving.name());
 
   let semaphore = config
     .max_connections
     .map(|n| Arc::new(tokio::sync::Semaphore::new(n)));
   let mut backoff = config.accept_backoff;
   let mut connections = FuturesUnordered::new();
-  let mut stop = std::pin::pin!(stop);
+  let stop = std::pin::pin!(stop);
+  let mut stop = Stop::new(stop);
 
-  loop {
-    let accept = std::pin::pin!(listener.accept());
-    let (stream, peer, guard) = match futures_util::future::select(accept, stop.as_mut()).await {
-      Either::Left((Ok(accepted), _)) => {
+  while let Some(accepted) = stop.or(listener.accept()).await {
+    let (stream, peer, guard) = match accepted {
+      Ok(accepted) => {
         backoff.reset();
         accepted
       }
-      Either::Left((Err(err), _)) => {
+      Err(err) => {
         tracing::warn!("accept on {label} failed: {err}; backing off");
-        let sleep = std::pin::pin!(backoff.sleep_and_grow());
-        match futures_util::future::select(sleep, stop.as_mut()).await {
-          Either::Left(_) => continue,
-          Either::Right(_) => break,
+        match stop.or(backoff.sleep_and_grow()).await {
+          Some(()) => continue,
+          None => break,
         }
       }
-      Either::Right(_) => break,
     };
 
     let permit = match &semaphore {
-      Some(semaphore) => {
-        let acquire = std::pin::pin!(semaphore.clone().acquire_owned());
-        match futures_util::future::select(acquire, stop.as_mut()).await {
-          Either::Left((Ok(permit), _)) => Some(permit),
-          Either::Left((Err(_), _)) => continue,
-          Either::Right(_) => break,
-        }
-      }
+      Some(semaphore) => match stop.or(semaphore.clone().acquire_owned()).await {
+        Some(Ok(permit)) => Some(permit),
+        Some(Err(_)) => continue,
+        None => break,
+      },
       None => None,
     };
 
@@ -284,9 +279,11 @@ where
   }
 
   tracing::debug!("{label}: shutting down, draining connections");
-  serving.stop();
+  listener.finish();
+  drop(listener);
   let drained = compio::time::timeout(config.drain_timeout, async {
-    while connections.next().await.is_some() {}
+    let ended = async { while connections.next().await.is_some() {} };
+    stop.drain(ended, |stage| serving.stop(stage)).await;
     serving.drained().await;
   });
   let mut drain = Drain::Done;
@@ -304,8 +301,7 @@ where
     serving.drained().await;
   }
 
-  listener.finish();
   #[cfg(feature = "signals")]
-  signal_tx::emit_server_stopped(&label, listener.kind(), serving.is_tls()).await;
+  signal_tx::emit_server_stopped(&label, kind, serving.is_tls()).await;
   Ok(drain)
 }

@@ -47,6 +47,7 @@ mod options;
 mod output;
 mod request;
 mod response;
+mod shutdown;
 mod socket;
 mod upload;
 
@@ -55,6 +56,7 @@ use half_close::HalfClose;
 use input::Input;
 pub use options::H1Options;
 use output::Output;
+use shutdown::Client;
 use socket::Close;
 pub use socket::SocketCalls;
 use upload::Failure;
@@ -127,6 +129,7 @@ struct Driver<S, M, F> {
   exchange: Option<Exchange>,
   upload: Upload,
   input: Input,
+  client: Client,
   /// No request is started after the one in flight.
   closing: bool,
   close: Close,
@@ -159,6 +162,7 @@ where
       exchange: None,
       upload: Upload::Done,
       input: Input::Wanted,
+      client: Client::New,
       closing: false,
       close: Close::Plain,
       plain_tcp: options.plain_tcp,
@@ -168,14 +172,6 @@ where
       linger: Linger::default(),
       date: PollDate::default(),
       idle: options.idle_timeout.map(Idle::new),
-    }
-  }
-
-  fn graceful_shutdown(self: Pin<&mut Self>) {
-    let this = self.get_mut();
-    this.closing = true;
-    if let Some(exchange) = &mut this.exchange {
-      exchange.meta.keep_alive = false;
     }
   }
 
@@ -228,6 +224,7 @@ where
   }
 
   fn begin(&mut self, head: &h1::RequestHead<'_>) {
+    self.client = Client::Known;
     if let Some(idle) = &mut self.idle {
       idle.touch();
     }

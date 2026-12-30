@@ -18,7 +18,7 @@ pub(super) struct Shutdown {
   pub(super) drain: Instant,
 }
 
-impl<A: App, S: Socket, St: Future<Output = ()>, L: Locality> Driver<A, S, St, L> {
+impl<A: App, S: Socket, St: Future, L: Locality> Driver<A, S, St, L> {
   pub(super) fn begin_shutdown(&mut self, now: Instant) {
     tracing::debug!("Shutdown signal received, stopping {}...", A::NAME);
     self.shutdown = Some(Shutdown {
