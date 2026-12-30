@@ -11,6 +11,7 @@ members = [
 exclude = [
   "examples",
   "fuzz",
+  "tako-py",
 ]
 resolver = "2"
 

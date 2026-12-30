@@ -238,6 +238,32 @@ jobs:
       - run: cargo bench --no-run -p tako-rs-core --features grpc
       - run: cargo bench --no-run -p tako-rs-server --features http2,http3
 
+  python:
+    name: python package
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: tako-py
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@nightly
+        with:
+          components: rustfmt
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: python
+          workspaces: tako-py
+      - run: cargo +nightly fmt -- --check
+      - run: cargo clippy --locked -- -D warnings
+      - run: pip install "maturin>=1.9,<2"
+      - run: maturin build --release --locked
+
   autobahn:
     name: autobahn websocket suite (${{ matrix.example }})
     runs-on: ubuntu-latest

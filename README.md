@@ -80,6 +80,8 @@ and integrations through [Cargo features](https://tako.rust-dd.com/docs/v3/refer
 See the [runtime compatibility guide](https://tako.rust-dd.com/docs/v3/concepts/runtimes)
 for transport support on Tokio and Compio.
 
+[`tako-py`](./tako-py) is a first version of Tako for Python; it is not on PyPI yet.
+
 For HTTP/3 and WebTransport diagnostics, enable `http3-qlog` and configure
 `.h3_qlog_dir(...)` on the server builder. See the
 [qlog guide](https://tako.rust-dd.com/docs/v3/transports/http3#quic-diagnostics-with-qlog)
