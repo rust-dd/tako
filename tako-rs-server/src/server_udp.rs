@@ -15,7 +15,7 @@ pub(crate) async fn run_socket<S>(
   config: ServerConfig,
 ) -> std::io::Result<Drain>
 where
-  S: Future<Output = ()> + Send + 'static,
+  S: Future + Send + 'static,
 {
   config.validate()?;
 
@@ -40,7 +40,7 @@ where
   loop {
     tokio::select! {
       biased;
-      () = &mut signal => {
+      _ = &mut signal => {
         tracing::debug!("UDP server shutting down");
         break;
       }
@@ -57,7 +57,7 @@ where
             tracing::warn!("UDP receive on {local} failed: {err}; backing off");
             tokio::select! {
               biased;
-              () = &mut signal => break,
+              _ = &mut signal => break,
               () = backoff.sleep_and_grow() => continue,
             }
           }
@@ -106,7 +106,7 @@ pub(crate) async fn run_socket_compio<S>(
   config: ServerConfig,
 ) -> std::io::Result<Drain>
 where
-  S: Future<Output = ()> + 'static,
+  S: Future + 'static,
 {
   use futures_util::FutureExt;
   use futures_util::StreamExt;

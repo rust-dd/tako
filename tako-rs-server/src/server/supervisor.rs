@@ -1,5 +1,6 @@
 //! What the workers of one server share, and how its shutdown ends.
 
+use std::future::Future;
 use std::io;
 use std::panic::AssertUnwindSafe;
 use std::panic::catch_unwind;
@@ -96,9 +97,15 @@ impl Supervisor {
     self.state.lock().unwrap_or_else(PoisonError::into_inner)
   }
 
-  /// Resolves once shutdown starts, from the handle or because a worker failed.
-  pub(crate) fn stopping(&self) -> tokio_util::sync::WaitForCancellationFutureOwned {
-    self.stop.clone().cancelled_owned()
+  /// Resolves once shutdown starts, from the handle or because a worker failed, with the time by
+  /// which it must be over.
+  pub(crate) fn stopping(self: &Arc<Self>) -> impl Future<Output = Instant> + Send + use<> {
+    let supervisor = Arc::clone(self);
+    async move {
+      supervisor.stop.cancelled().await;
+      let deadline = supervisor.state().deadline;
+      deadline.unwrap_or_else(Instant::now)
+    }
   }
 
   /// Resolves when the drain deadline passed and remaining work must be dropped.

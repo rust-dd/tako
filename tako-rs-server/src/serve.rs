@@ -49,6 +49,7 @@ pub(crate) mod on_compio;
 pub(crate) mod on_tokio;
 #[cfg(feature = "http2")]
 pub(crate) mod sniff;
+mod stop;
 #[cfg(feature = "tls")]
 mod tls;
 
@@ -423,7 +424,7 @@ where
   tokio::select! {
     biased;
     sniffed = sniffed => sniffed,
-    // A stopping HTTP/1.1 connection without a request closes without waiting for one.
+    // An HTTP/1.1 connection without a request closes by now, without an answer.
     () = stop.cancelled() => Some((Wire::Http1, bytes::Bytes::new())),
   }
 }

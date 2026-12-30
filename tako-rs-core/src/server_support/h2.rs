@@ -20,6 +20,7 @@ use tokio::io::AsyncWrite;
 
 use super::Graceful;
 use super::ShutdownSignal;
+use super::Stage;
 use super::UpgradeRegistry;
 use super::buffers;
 use super::request;
@@ -166,7 +167,7 @@ where
     }
   }
 
-  fn graceful_shutdown(self: Pin<&mut Self>) {
+  fn graceful_shutdown(self: Pin<&mut Self>, _: Stage) {
     self.get_mut().engine.shutdown();
   }
 

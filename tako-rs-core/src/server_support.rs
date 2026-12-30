@@ -34,6 +34,7 @@ pub use http::respond;
 pub use lease::Leased;
 pub use request::build as build_request;
 pub use shutdown::ShutdownSignal;
+pub use shutdown::Stage;
 #[cfg(feature = "ws")]
 pub(crate) use shutdown::Watch;
 pub use upgrades::UpgradeRegistry;

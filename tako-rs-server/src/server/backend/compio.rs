@@ -3,6 +3,7 @@
 use std::future::Future;
 use std::io;
 use std::sync::Arc;
+use std::time::Instant;
 
 #[cfg(feature = "http3")]
 use tako_rs_core::router::Local;
@@ -131,7 +132,7 @@ async fn serve_socket<M: ServeMode>(
   serve: Serve<Compio>,
   socket: Socket,
   ctx: Context<M>,
-  stop: impl Future<Output = ()> + 'static,
+  stop: impl Future<Output = Instant> + 'static,
   balance: Option<WorkerBalance>,
 ) -> Result<Drain, BoxError> {
   use crate::serve::on_compio::HttpServing;

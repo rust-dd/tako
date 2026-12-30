@@ -757,7 +757,9 @@ version, whatever the handler returned. An HTTP/1.1 connection stays open unless
 the client or the handler sends `Connection: close`, or
 `ServerConfig::keep_alive` is `false`; an HTTP/1.0 connection stays open only
 with `Connection: keep-alive`.
-Graceful shutdown finishes the request in flight, then closes the connection.
+Graceful shutdown finishes the request in flight, then closes the connection. One
+without a request [waits for a moment](/docs/v3/deployment#graceful-shutdown), so
+that a request on its way is still answered.
 When a streamed response body fails, the connection closes and the client sees
 the body cut short, [over HTTP/1.0 too](/docs/v3/transports/http#handler-panics).
 
@@ -1235,7 +1237,10 @@ on the calling thread's runtime, Tokio or Compio. To answer with a router, pass
 `start` that panics, or a future it returns that panics, gets the same `500` as
 on tako's listeners.
 `Graceful`, `ShutdownSignal`, `Leased`, `UpgradeRegistry`, `UpgradeSupervisor`,
-and `dispatch_with_info` remain.
+and `dispatch_with_info` remain. The closure of `Graceful` now gets the `Stage` of
+the shutdown too. `ShutdownSignal::enter` moves on to a stage that lets an idle
+HTTP/1.1 connection answer one more request; `trigger` goes to the last one, which
+closes it at once, as before.
 
 ## Workspace
 

@@ -4,17 +4,48 @@ use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::MutexGuard;
 use std::sync::PoisonError;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::AtomicU8;
 use std::sync::atomic::Ordering;
 use std::task::Context;
 use std::task::Poll;
 use std::task::Waker;
+use std::time::Duration;
+
+use super::wire::LINGER_QUIET;
+
+/// How far a shutdown has come for an HTTP/1.1 connection without a request in flight. HTTP/2
+/// tells its clients at once.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Stage {
+  #[default]
+  Serving,
+  /// It answers one more request, which may be on its way, and closes then.
+  LastRequest,
+  /// It closes, unless its client has not sent the first request yet.
+  FirstRequest,
+  /// It closes.
+  Closing,
+}
+
+impl Stage {
+  /// The stages before [`Stage::Closing`] and how long each lasts, a tenth of a second and most of
+  /// one; less if the whole shutdown must end within `left`, which includes closing.
+  pub fn graces(left: Duration) -> [(Self, Duration); 2] {
+    const LAST: Duration = Duration::from_millis(100);
+    const FIRST: Duration = Duration::from_millis(900);
+    let left = left.saturating_sub(LINGER_QUIET) / 4;
+    [
+      (Self::LastRequest, LAST.min(left)),
+      (Self::FirstRequest, FIRST.min(left)),
+    ]
+  }
+}
 
 /// Graceful shutdown for connections; each registers its task once and then only loads a flag,
 /// so the request path takes no lock.
 #[derive(Default)]
 pub struct ShutdownSignal {
-  stopping: AtomicBool,
+  stage: AtomicU8,
   slots: Mutex<Slots>,
 }
 
@@ -25,16 +56,30 @@ struct Slots {
 }
 
 impl ShutdownSignal {
-  /// Marks the signal as triggered and wakes every registered connection.
+  /// Moves the shutdown on to its end and wakes every registered connection.
   pub fn trigger(&self) {
-    self.stopping.store(true, Ordering::Release);
+    self.enter(Stage::Closing);
+  }
+
+  /// Moves the shutdown on to `stage`, never back, and wakes every registered connection.
+  pub fn enter(&self, stage: Stage) {
+    self.stage.fetch_max(stage as u8, Ordering::Release);
     for waker in self.lock().wakers.iter().flatten() {
       waker.wake_by_ref();
     }
   }
 
   pub fn is_triggered(&self) -> bool {
-    self.stopping.load(Ordering::Acquire)
+    self.stage() == Stage::Closing
+  }
+
+  fn stage(&self) -> Stage {
+    match self.stage.load(Ordering::Acquire) {
+      0 => Stage::Serving,
+      1 => Stage::LastRequest,
+      2 => Stage::FirstRequest,
+      _ => Stage::Closing,
+    }
   }
 
   fn register(&self, waker: &Waker) -> usize {
@@ -79,10 +124,14 @@ impl Watch {
     }
   }
 
-  /// Registers before it loads the flag: a trigger in between wakes the task.
   pub(crate) fn triggered(&mut self, cx: &Context<'_>) -> bool {
+    self.stage(cx) == Stage::Closing
+  }
+
+  /// Registers before it loads the stage: a trigger in between wakes the task.
+  pub(crate) fn stage(&mut self, cx: &Context<'_>) -> Stage {
     self.observe(cx.waker());
-    self.signal.is_triggered()
+    self.signal.stage()
   }
 
   fn observe(&mut self, current: &Waker) {

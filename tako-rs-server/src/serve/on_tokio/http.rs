@@ -7,6 +7,7 @@ use std::sync::Arc;
 use tako_rs_core::router::Locality;
 use tako_rs_core::router::Mode;
 use tako_rs_core::server_support::Leased;
+use tako_rs_core::server_support::Stage;
 use tako_rs_core::server_support::UpgradeSupervisor;
 #[cfg(feature = "signals")]
 use tako_rs_core::signals::transport as signal_tx;
@@ -36,7 +37,7 @@ pub(crate) struct HttpServing<M: Mode> {
   #[cfg(feature = "tls")]
   acceptor: Option<tokio_rustls::TlsAcceptor>,
   upgrades: UpgradeSupervisor,
-  /// Ends the waits for a handshake, a PROXY header or a first request once the listener stops.
+  /// Ends the waits for a handshake, a PROXY header or a first request at [`Stage::Closing`].
   cancel: CancellationToken,
 }
 
@@ -62,9 +63,11 @@ where
     M::spawn_http::<Loc, _, _>(self, connections, connection);
   }
 
-  fn stop(&self) {
-    self.cancel.cancel();
-    self.settings.stopping.trigger();
+  fn stop(&self, stage: Stage) {
+    if stage == Stage::Closing {
+      self.cancel.cancel();
+    }
+    self.settings.stopping.enter(stage);
     self.upgrades.trigger();
   }
 

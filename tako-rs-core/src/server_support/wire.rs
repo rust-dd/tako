@@ -317,7 +317,7 @@ impl PollDate {
 }
 
 /// How long a closing connection waits for more input, and how long it lingers at most.
-const LINGER_QUIET: Duration = Duration::from_millis(200);
+pub(crate) const LINGER_QUIET: Duration = Duration::from_millis(200);
 const LINGER_MAX: Duration = Duration::from_secs(2);
 /// The same for a peer that owes an answer, which takes it a round trip.
 pub(crate) const ANSWER_QUIET: Duration = Duration::from_secs(1);

@@ -229,7 +229,7 @@ which has no file. On other Unix platforms `start` fails with an `io::Error` of 
 
 <Callout type="warn">
 Before binding, the server removes a stale socket file at the path, and refuses
-to replace a live listener, a regular file, or a symlink. After shutdown it
+to replace a live listener, a regular file, or a symlink. When it stops accepting, it
 removes the socket file it bound, for HTTP and raw Unix listeners alike. A
 `std::os::unix::net::UnixListener` passed to `listen`, such as one from
 [socket activation](/docs/v3/server#socket-activation), keeps its file.
