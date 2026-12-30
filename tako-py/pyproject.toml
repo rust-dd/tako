@@ -1,0 +1,36 @@
+[build-system]
+requires = ["maturin>=1.9,<2"]
+build-backend = "maturin"
+
+[project]
+name = "tako-web"
+description = "The tako web framework for Python"
+readme = "README.md"
+license = "MIT"
+requires-python = ">=3.12"
+dependencies = ["orjson>=3.10"]
+dynamic = ["version"]
+classifiers = [
+  "Development Status :: 3 - Alpha",
+  "Framework :: AsyncIO",
+  "Operating System :: MacOS",
+  "Operating System :: POSIX :: Linux",
+  "Programming Language :: Python :: 3 :: Only",
+  "Programming Language :: Rust",
+  "Topic :: Internet :: WWW/HTTP :: HTTP Servers",
+  "Typing :: Typed",
+]
+
+[project.optional-dependencies]
+fast = ["uvloop"]
+
+[project.urls]
+Repository = "https://github.com/rust-dd/tako"
+
+[tool.maturin]
+python-source = "python"
+module-name = "tako._native"
+features = ["pyo3/extension-module"]
+
+[tool.ruff]
+line-length = 100

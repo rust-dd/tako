@@ -1,0 +1,46 @@
+[package]
+name = "tako-py"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+license = "MIT"
+publish = false
+
+[lib]
+name = "_native"
+crate-type = ["cdylib"]
+
+[workspace]
+members = ["."]
+
+[workspace.dependencies]
+bytes = "1"
+crossbeam-queue = "0.3"
+form_urlencoded = "1"
+http = "1"
+http-body = "1"
+matchit = "0.9"
+mimalloc = { version = "0.1", default-features = false }
+parking_lot = "0.13"
+pyo3 = "0.30"
+tako-rs-core = { path = "../tako-rs-core", features = ["ahash", "http2", "http3", "tls"] }
+tako-rs-server = { path = "../tako-rs-server", features = ["http2", "http3", "tls"] }
+tokio = { version = "1", features = ["macros", "rt", "sync", "time"] }
+
+[dependencies]
+bytes = { workspace = true }
+crossbeam-queue = { workspace = true }
+form_urlencoded = { workspace = true }
+http = { workspace = true }
+http-body = { workspace = true }
+matchit = { workspace = true }
+mimalloc = { workspace = true }
+parking_lot = { workspace = true }
+pyo3 = { workspace = true }
+tako-rs-core = { workspace = true }
+tako-rs-server = { workspace = true }
+tokio = { workspace = true }
+
+[profile.release]
+lto = "fat"
+codegen-units = 1
