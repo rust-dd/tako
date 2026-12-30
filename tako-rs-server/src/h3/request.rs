@@ -365,7 +365,7 @@ impl Exchange {
   ) {
     #[cfg(feature = "webtransport")]
     let offer = Self::offer(core, &head);
-    let request = build_request(head, body, Version::HTTP_3);
+    let request = build_request(head, body, Version::HTTP_3, core.websockets.as_ref());
     #[cfg(feature = "webtransport")]
     let mut request = request;
     #[cfg(feature = "webtransport")]

@@ -2,6 +2,11 @@
 
 use std::time::Duration;
 
+#[cfg(any(feature = "http2", feature = "http3"))]
+use tako_rs_core::server_support::UpgradeRegistry;
+#[cfg(any(feature = "http2", feature = "http3"))]
+use tako_rs_core::server_support::WEBSOCKETS;
+
 mod setters;
 mod unused;
 mod validation;
@@ -33,6 +38,10 @@ pub enum H3Congestion {
 /// ```
 #[derive(Debug, Clone)]
 #[non_exhaustive]
+#[allow(
+  clippy::struct_excessive_bools,
+  reason = "each switches one thing on or off"
+)]
 pub struct ServerConfig {
   /// How long shutdown waits for in-flight connections before aborting them, 30 s by default.
   pub drain_timeout: Duration,
@@ -51,6 +60,9 @@ pub struct ServerConfig {
   pub send_timeout: Option<Duration>,
   /// HTTP/1 keep-alive (default `true`).
   pub keep_alive: bool,
+  /// Lets a WebSocket be a stream of an HTTP/2 or HTTP/3 connection (default `true`), with the
+  /// `ws` feature. Otherwise a client opens an HTTP/1.1 connection for each.
+  pub websocket_streams: bool,
 
   /// HTTP/2 `SETTINGS_MAX_CONCURRENT_STREAMS` cap.
   pub h2_max_concurrent_streams: u32,
@@ -120,6 +132,7 @@ impl Default for ServerConfig {
       half_close_timeout: Some(Duration::from_secs(30)),
       send_timeout: Some(Duration::from_secs(60)),
       keep_alive: true,
+      websocket_streams: true,
       h2_max_concurrent_streams: 100,
       h2_max_header_list_size: 16 * 1024,
       h2_max_send_buf_size: 1024 * 1024,
@@ -141,6 +154,14 @@ impl Default for ServerConfig {
       tls_handshake_timeout: Duration::from_secs(10),
       accept_backoff: AcceptBackoff::new(),
     }
+  }
+}
+
+#[cfg(any(feature = "http2", feature = "http3"))]
+impl ServerConfig {
+  /// Where a WebSocket on a stream registers, if clients are offered that.
+  pub(crate) fn websockets(&self, upgrades: UpgradeRegistry) -> Option<UpgradeRegistry> {
+    (self.websocket_streams && WEBSOCKETS).then_some(upgrades)
   }
 }
 

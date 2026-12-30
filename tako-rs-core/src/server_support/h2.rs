@@ -7,14 +7,12 @@ use std::sync::Arc;
 use std::task::Context;
 use std::task::Poll;
 use std::task::ready;
-use std::time::Duration;
 
 use bytes::Bytes;
 use http::HeaderMap;
 use http::header::DATE;
 use http_body::Body;
 use tako_rs_proto::h2::Reason;
-use tako_rs_proto::h2::conn::Config;
 use tako_rs_proto::h2::conn::Connection;
 use tako_rs_proto::h2::conn::Event;
 use tokio::io::AsyncRead;
@@ -22,6 +20,7 @@ use tokio::io::AsyncWrite;
 
 use super::Graceful;
 use super::ShutdownSignal;
+use super::UpgradeRegistry;
 use super::buffers;
 use super::request;
 use super::wire::ANSWER_QUIET;
@@ -43,6 +42,7 @@ mod bodies;
 mod budget;
 mod handlers;
 mod keep_alive;
+mod options;
 mod slots;
 mod socket;
 mod uploads;
@@ -53,43 +53,11 @@ use bodies::Bodies;
 use budget::Budget;
 use handlers::Handlers;
 use keep_alive::KeepAlive;
+pub use options::H2Options;
 use socket::Socket;
 use uploads::Uploads;
 use wakes::Key;
 use wakes::Wakes;
-
-/// HTTP/2 limits of [`super::serve_connection`].
-#[derive(Debug, Clone, Copy)]
-pub struct H2Options {
-  pub engine: Config,
-  /// Response bytes a stream may have queued before its body is polled again.
-  pub stream_buffer: usize,
-  /// PING interval. A client that neither answers nor sends anything until the next one loses
-  /// its connection; while the socket is full, it has three intervals to read some of it.
-  pub keep_alive: Option<Duration>,
-  /// A connection without a stream for 1 to 1.5 times this long gets a GOAWAY and closes;
-  /// that includes one that never sends its preface.
-  pub idle_timeout: Option<Duration>,
-  /// A stream is reset when its client opens no window for the response bytes that wait for it for
-  /// 1 to 1.5 times this long, and the connection closes when they wait for the socket.
-  pub send_timeout: Option<Duration>,
-  /// Response bytes waiting for a window or for a socket, process-wide, past which a connection
-  /// whose peer let none of its own out for a second gets `REFUSED_STREAM` for new streams.
-  pub max_stalled_bytes: Option<usize>,
-}
-
-impl Default for H2Options {
-  fn default() -> Self {
-    Self {
-      engine: Config::default(),
-      stream_buffer: 64 << 10,
-      keep_alive: None,
-      idle_timeout: None,
-      send_timeout: None,
-      max_stalled_bytes: Some(64 << 20),
-    }
-  }
-}
 
 /// Serves one HTTP/2 connection on tako's engine with `start` answering each request.
 pub(super) fn serve<S, M, F>(
@@ -131,6 +99,7 @@ struct Driver<S, M, F> {
   linger: Option<Linger>,
   date: PollDate,
   stream_buffer: usize,
+  websockets: Option<UpgradeRegistry>,
   keep_alive: Option<KeepAlive>,
   idle: Option<Idle>,
   stall: Stall,
@@ -143,7 +112,8 @@ where
   M: FnMut(Request) -> F + Unpin,
   F: Future<Output = Response>,
 {
-  fn new(io: S, options: H2Options, start: M) -> Self {
+  fn new(io: S, mut options: H2Options, start: M) -> Self {
+    options.engine.enable_connect_protocol = options.websockets.is_some();
     Self {
       socket: Socket::new(io),
       reset_on_drop: None,
@@ -159,6 +129,7 @@ where
       linger: None,
       date: PollDate::default(),
       stream_buffer: options.stream_buffer,
+      websockets: options.websockets,
       keep_alive: options.keep_alive.map(KeepAlive::new),
       idle: options.idle_timeout.map(Idle::new),
       stall: Stall::new(options.send_timeout),
@@ -318,7 +289,8 @@ where
         body
       }
     };
-    let req = request::build(head, body, http::Version::HTTP_2);
+    let websockets = self.websockets.as_ref();
+    let req = request::build(head, body, http::Version::HTTP_2, websockets);
     let start = &mut self.start;
     if let Some(response) = self
       .handlers

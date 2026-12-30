@@ -60,7 +60,7 @@ impl UpgradeSupervisor {
 
   /// Rejects new sessions and asks existing sessions to close gracefully.
   pub fn trigger(&self) {
-    self.registry.0.stopping.trigger();
+    self.registry.trigger();
   }
 
   /// Cancels sessions on their next poll; [`Self::join`] waits for socket cleanup.
@@ -99,6 +99,11 @@ impl UpgradeRegistry {
   #[must_use]
   pub fn worker_handle(&self) -> Self {
     Self(Arc::new(Handle(Arc::clone(&self.0.0))))
+  }
+
+  /// What [`UpgradeSupervisor::trigger`] does, for a listener that does not own the sessions.
+  pub fn trigger(&self) {
+    self.0.stopping.trigger();
   }
 
   /// Waits until all registered session futures have been dropped.

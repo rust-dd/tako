@@ -80,6 +80,7 @@ guides first, up to [2.6](/docs/v2/reference/migration-2-6), then the
 | Requests that panic or are dropped, in the metrics | missing | counted, with the status `500` or `aborted` |
 | Timeouts | counted from the start of the request | counted from its first wait |
 | Socket activation | `ListenFds` returns Tokio sockets | `ListenFds` returns std sockets for `listen` |
+| A WebSocket from a client that has an HTTP/2 or HTTP/3 connection | takes an HTTP/1.1 connection of its own | can be a stream of that connection; `websocket_streams(false)` turns that off |
 | Input that arrives after the server closed a WebSocket | the connection is reset | dropped until the client closes, for up to 5 seconds |
 | Pings and close frames for a WebSocket handler that is not in `recv()` | wait until it calls `recv()` | answered at once; `recv()` does not report these pings |
 | WebSocket `max_frame_size` and `max_message_size` defaults | 16 MiB and 64 MiB | 1 MiB each |
@@ -536,8 +537,9 @@ requests. The h2 crate is absent with every feature set.
 
 `tako::upgrade` replaces `hyper::upgrade`. `upgrade::on(&mut req)` takes the
 `OnUpgrade` handle out of the request. It returns `None` unless the request came
-over HTTP/1.x with both a `Connection: upgrade` token and an `Upgrade` field;
-HTTP/2 and HTTP/3 requests never carry one. The handle resolves to an
+over HTTP/1.x with both a `Connection: upgrade` token and an `Upgrade` field, or
+opens a [WebSocket over HTTP/2 or HTTP/3](#websocket-and-graphql-subscriptions).
+The handle resolves to an
 `Upgraded` connection once the `101` response head is written, or to
 `UpgradeFailed` when the response is not `101` or the connection closes first.
 `Upgraded` implements Tokio's `AsyncRead` and `AsyncWrite`, so the `TokioIo`
@@ -821,7 +823,6 @@ Idle connections and keep-alive PINGs follow `header_read_timeout` and
 `h2_keep_alive_interval`, described under [ServerConfig](#serverconfig).
 Graceful shutdown sends `GOAWAY(NO_ERROR)`, serves the requests the client sent
 before it heard, and lets open streams finish.
-WebSocket over HTTP/2 (RFC 8441) is still not supported.
 
 ## HTTP/3
 
@@ -936,6 +937,11 @@ async fn ticker(req: Request) -> impl Responder {
 
 ## WebSocket and GraphQL subscriptions
 
+- A client can open a WebSocket as
+  [a stream of its HTTP/2 or HTTP/3 connection](/docs/v3/transports/websocket#over-http2-and-http3),
+  as Chrome does over HTTP/2. Routes and handlers stay as they are, but such a request has no
+  `Sec-WebSocket-Key`, and the WebSocket does not count as a connection of its own.
+  `ServerConfig::websocket_streams(false)` keeps every WebSocket on HTTP/1.1.
 - `WebSocketUpgrade::new` needs a `Send` session handler on both runtimes. On
   Compio in 2.x the handler could be `!Send`; such a handler now takes
   `WebSocketUpgrade::new_local(request, handler)`, which runs it on the

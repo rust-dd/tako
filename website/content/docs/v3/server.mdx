@@ -470,6 +470,7 @@ takes the value itself, a `Some` or `None`. New settings can come in a minor rel
 | `half_close_timeout` | 30 s | How long an HTTP/1.1 request goes on without a response byte once its client closed its side; `None` waits forever, zero drops the request at once. See [Clients that leave](/docs/v3/transports/http#clients-that-leave) |
 | `send_timeout` | 60 s | How long a client may take no byte of a response that waits for it. The response is cut off after 1 to 1.5 times the value; `None` or zero turns it off. See [Peers that stop reading](/docs/v3/transports/http#peers-that-stop-reading) |
 | `keep_alive` | `true` | HTTP/1.1 keep-alive |
+| `websocket_streams` | `true` | With the `ws` feature, a client can open a WebSocket as a stream of its HTTP/2 or HTTP/3 connection. See [Over HTTP/2 and HTTP/3](/docs/v3/transports/websocket#over-http2-and-http3) |
 | `h2_max_concurrent_streams` | 100 | HTTP/2 `SETTINGS_MAX_CONCURRENT_STREAMS` |
 | `h2_max_header_list_size` | 16 KiB | HTTP/2 `SETTINGS_MAX_HEADER_LIST_SIZE` |
 | `h2_max_send_buf_size` | 1 MiB | HTTP/2 send buffer per stream |

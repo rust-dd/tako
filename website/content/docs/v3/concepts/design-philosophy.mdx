@@ -27,7 +27,7 @@ machine without I/O.
 
 What it costs:
 
-- Every protocol feature has to be written in Tako. WebSocket over HTTP/2 (RFC 8441) is
+- Every protocol feature has to be written in Tako. Permessage-deflate for WebSockets is
   missing, and HTTP/3 compresses headers with the static table of QPACK only.
 - Conformance is Tako's own job. The HTTP/2 engine passes the 146 tests of h2spec 2.6.0.
 

@@ -1,6 +1,7 @@
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use http::HeaderMap;
+use http::HeaderValue;
 use http::Method;
 use http::StatusCode;
 use http::Version;
@@ -11,9 +12,20 @@ use sha1::Sha1;
 use crate::body::TakoBody;
 use crate::types::Request;
 use crate::types::Response;
+use crate::upgrade::OnUpgrade;
+
+/// Validates an opening handshake. An HTTP/1.1 upgrade has a `Sec-WebSocket-Accept` value for the
+/// response; a stream of an HTTP/2 or HTTP/3 connection does without.
+pub(crate) fn open(request: &Request) -> Result<Option<String>, StatusCode> {
+  let multiplexed = matches!(request.version(), Version::HTTP_2 | Version::HTTP_3);
+  if multiplexed && request.extensions().get::<OnUpgrade>().is_some() {
+    return check_version(request.headers()).map(|()| None);
+  }
+  accept(request).map(Some)
+}
 
 /// Validates an RFC 6455 upgrade request and returns its `Sec-WebSocket-Accept` value.
-pub(crate) fn accept(request: &Request) -> Result<String, StatusCode> {
+fn accept(request: &Request) -> Result<String, StatusCode> {
   if request.method() != Method::GET {
     return Err(StatusCode::METHOD_NOT_ALLOWED);
   }
@@ -30,10 +42,7 @@ pub(crate) fn accept(request: &Request) -> Result<String, StatusCode> {
   {
     return Err(StatusCode::BAD_REQUEST);
   }
-  let version = single(headers, header::SEC_WEBSOCKET_VERSION).ok_or(StatusCode::BAD_REQUEST)?;
-  if version != "13" {
-    return Err(StatusCode::UPGRADE_REQUIRED);
-  }
+  check_version(headers)?;
   let key = single(headers, header::SEC_WEBSOCKET_KEY).ok_or(StatusCode::BAD_REQUEST)?;
   if key.len() != 24
     || !STANDARD
@@ -46,6 +55,32 @@ pub(crate) fn accept(request: &Request) -> Result<String, StatusCode> {
   hash.update(key.as_bytes());
   hash.update(b"258EAFA5-E914-47DA-95CA-C5AB0DC85B11");
   Ok(STANDARD.encode(hash.finalize()))
+}
+
+fn check_version(headers: &HeaderMap) -> Result<(), StatusCode> {
+  match single(headers, header::SEC_WEBSOCKET_VERSION) {
+    Some("13") => Ok(()),
+    Some(_) => Err(StatusCode::UPGRADE_REQUIRED),
+    None => Err(StatusCode::BAD_REQUEST),
+  }
+}
+
+/// The `101` for a request that [`open`] took; HTTP/2 and HTTP/3 send it as a `200`.
+pub(crate) fn switching(accept: Option<String>, protocol: Option<&'static str>) -> Response {
+  let mut response = Response::new(TakoBody::empty());
+  *response.status_mut() = StatusCode::SWITCHING_PROTOCOLS;
+  let headers = response.headers_mut();
+  if let Some(accept) = accept {
+    headers.insert(header::UPGRADE, HeaderValue::from_static("websocket"));
+    headers.insert(header::CONNECTION, HeaderValue::from_static("Upgrade"));
+    let accept = HeaderValue::try_from(accept).expect("base64 is a valid header value");
+    headers.insert(header::SEC_WEBSOCKET_ACCEPT, accept);
+  }
+  if let Some(protocol) = protocol {
+    let protocol = HeaderValue::from_static(protocol);
+    headers.insert(header::SEC_WEBSOCKET_PROTOCOL, protocol);
+  }
+  response
 }
 
 /// The response for a rejected upgrade, naming what the server supports.

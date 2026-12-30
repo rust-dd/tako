@@ -9,6 +9,7 @@ use std::task::ready;
 use http::Method;
 
 use super::sanitize_response;
+use super::tunnel::Tunnel;
 use crate::conn_info::ConnInfo;
 use crate::middleware::Started;
 use crate::router::Dispatch;
@@ -28,12 +29,17 @@ use crate::types::Response;
 /// Pass the router by reference: only a request that needs it later clones it.
 pub fn respond<M: Mode, R: Borrow<Arc<Arc<Router<M>>>>>(
   router: R,
-  req: Request,
+  mut req: Request,
   info: &ConnInfo,
 ) -> Answer<M> {
   let router = router.borrow();
   let head = req.method() == Method::HEAD;
   let multiplexed = matches!(req.version(), http::Version::HTTP_2 | http::Version::HTTP_3);
+  let tunnel = if multiplexed && *req.method() == Method::CONNECT {
+    Tunnel::open(&mut req)
+  } else {
+    None
+  };
   let pending = match router.begin_with_info(req, Some(info)) {
     Dispatch::Handler(future) => Pending::Started {
       started: Started::Handler { future },
@@ -53,6 +59,7 @@ pub fn respond<M: Mode, R: Borrow<Arc<Arc<Router<M>>>>>(
     pending,
     head,
     multiplexed,
+    tunnel,
   }
 }
 
@@ -63,6 +70,7 @@ pin_project_lite::pin_project! {
     pending: Pending<M>,
     head: bool,
     multiplexed: bool,
+    tunnel: Option<Box<Tunnel>>,
   }
 }
 
@@ -86,6 +94,9 @@ impl<M: Mode> Future for Answer<M> {
     if *this.multiplexed {
       drop_forbidden(&mut response, *this.head);
       response = sanitize_response(response);
+      if let Some(tunnel) = this.tunnel.take() {
+        response = tunnel.answer(response);
+      }
     }
     Poll::Ready(response)
   }

@@ -163,7 +163,7 @@ building one; see
 
 | Listener | Tokio | Compio | Feature |
 | --- | --- | --- | --- |
-| `Http`, `Http1` (HTTP/1.1, WebSocket) | yes | yes | default |
+| `Http`, `Http1` (HTTP/1.1) | yes | yes | default |
 | `H2c`, HTTP/2 through `Http` | yes | yes | `http2` |
 | `Tls` (HTTP/1.1, HTTP/2 with ALPN `h2`) | yes | yes | `tls` |
 | `H3` (HTTP/3, WebTransport) | yes | yes | `http3`, `webtransport` |
@@ -174,7 +174,7 @@ building one; see
 | `Quic` | yes | yes | `http3` |
 | `Vsock` addresses | multi-threaded, or one thread-per-core worker | no: the server fails to start | `vsock`, Linux |
 
-gRPC, SSE, GraphQL subscriptions and the `timeout::Timeout` middleware run on
+gRPC, SSE, WebSocket, GraphQL subscriptions and the `timeout::Timeout` middleware run on
 both runtimes too.
 
 ## Operating systems

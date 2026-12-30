@@ -312,8 +312,8 @@ async fn ticks(_: Request) -> impl Responder {
 }
 ```
 
-With its `http2` feature, Axum also accepts WebSockets over HTTP/2. Tako accepts them over
-HTTP/1.1 only. See [WebSocket](/docs/v3/transports/websocket) and
+Like Axum, Tako also accepts WebSockets over HTTP/2 with the `http2` feature. The route
+stays a `GET`; Axum needs `any` or a `CONNECT` route for them. See [WebSocket](/docs/v3/transports/websocket) and
 [Server-Sent Events](/docs/v3/transports/sse) for keep-alive, limits and Compio.
 
 ## Testing
@@ -335,7 +335,6 @@ See [Testing](/docs/v3/testing).
 
 - Tower's `Service` and `Layer`. Tako has its own middleware and plugin traits.
 - `Router<S>`. The type of a Tako router does not name its state.
-- WebSocket over HTTP/2.
 
 The `axum` crate in turn has no background
 [queues](/docs/v3/queue), no in-process [signals](/docs/v3/signals), no
