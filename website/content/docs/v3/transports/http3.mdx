@@ -14,7 +14,7 @@ features: [http3]
 HTTP/3 runs over QUIC (UDP) behind the `http3` feature, on both Tokio and Compio.
 Add an `H3(cert)` listener to any server. It serves the same `Router` as the
 HTTP/1.1 and HTTP/2 listeners, and handlers see a `ConnInfo` whose transport is
-`Http3`.
+`Http3`. [WebSockets](/docs/v3/transports/websocket#over-http2-and-http3) work on it too.
 
 <Callout type="warn">
 QUIC has no cleartext mode, so `H3` always takes a `TlsCert`. On a

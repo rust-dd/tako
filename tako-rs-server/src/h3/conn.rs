@@ -16,6 +16,7 @@ use tako_rs_core::conn_info::TlsInfo;
 use tako_rs_core::router::Mode;
 use tako_rs_core::router::Router;
 use tako_rs_core::server_support::Answer;
+use tako_rs_core::server_support::UpgradeRegistry;
 use tako_rs_core::server_support::connection_router;
 use tako_rs_core::types::Response;
 use tako_rs_proto::h3::Code;
@@ -49,6 +50,8 @@ pub(super) struct Core<M: Mode> {
   pub(super) half_send: Option<Duration>,
   /// When to look for responses that their clients take nothing of, while some wait.
   sending: Option<Instant>,
+  /// Where a WebSocket registers; `None` when clients are offered none.
+  pub(super) websockets: Option<UpgradeRegistry>,
   /// Request body bytes that handlers have not read yet.
   pub(super) uploads: Option<Arc<AtomicUsize>>,
   /// A WebTransport session was offered to the router or runs.
@@ -160,6 +163,7 @@ impl<M: Mode> Conn<M> {
         ending: None,
         half_send: app.half_send,
         sending: None,
+        websockets: app.websockets.clone(),
         uploads: None,
         #[cfg(feature = "webtransport")]
         offered: false,

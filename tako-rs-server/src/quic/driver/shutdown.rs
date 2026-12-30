@@ -25,6 +25,7 @@ impl<A: App, S: Socket, St: Future<Output = ()>, L: Locality> Driver<A, S, St, L
       grace: Some(now + self.settings.grace),
       drain: now + self.settings.drain_timeout,
     });
+    self.app.stop();
     for (key, slot) in self.conns.iter_mut().enumerate() {
       if let Some(slot) = slot {
         slot.conn.go_away(now);

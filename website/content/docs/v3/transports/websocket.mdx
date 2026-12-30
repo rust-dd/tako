@@ -11,11 +11,13 @@ features: [ws]
 
 # WebSocket
 
-A WebSocket starts as an HTTP/1.1 request to an ordinary route.
-`WebSocketUpgrade::new(req, handler)` answers the RFC 6455 handshake and runs
-`handler` on the upgraded connection. It needs the `ws` feature and works on both
-runtimes, on `Http`, `Http1`, `Proxy(Http1)` and `Tls` listeners, over TCP or a
-[Unix socket](/docs/v3/transports/tcp-udp-unix#http-over-a-unix-socket).
+A WebSocket starts as a GET request to an ordinary route.
+`WebSocketUpgrade::new(req, handler)` answers the handshake and runs `handler` on the
+open WebSocket. It needs the `ws` feature and works on both runtimes and on every HTTP
+listener, over TCP, QUIC or a
+[Unix socket](/docs/v3/transports/tcp-udp-unix#http-over-a-unix-socket). Over HTTP/1.1
+a WebSocket takes a connection of its own; over HTTP/2 and HTTP/3 it is
+[one stream of a connection](#over-http2-and-http3).
 
 ```rust
 use tako::Method;
@@ -47,7 +49,7 @@ fn main() -> Result<(), ServerError> {
 }
 ```
 
-The upgrade answers `101 Switching Protocols`, and the connection then runs on a
+The upgrade answers `101 Switching Protocols`, and the WebSocket then runs on a
 task of its own.
 
 <RustExample path="examples/websocket/src/main.rs" />
@@ -264,8 +266,42 @@ reads gets the pongs from `recv()` as `Message::Pong` and can ignore them.
 
 For `wss://`, register the same handler on a router served by a `Tls(cert)`
 listener; `examples/websocket-tls` does that with
-`.listen(Tls(TlsCert::pem_paths("cert.pem", "key.pem")), addr)`. Upgrades
-negotiate HTTP/1.1; WebSocket over HTTP/2 (RFC 8441) or HTTP/3 is not supported.
+`.listen(Tls(TlsCert::pem_paths("cert.pem", "key.pem")), addr)`.
+
+## Over HTTP/2 and HTTP/3
+
+With the `http2` or `http3` feature, a client can open a WebSocket as a stream of the
+connection that it already has (RFC 8441, RFC 9220). A second WebSocket, or a tenth, then
+needs no TCP or TLS handshake of its own. Nothing changes in the code: the client's
+extended CONNECT reaches the router as a `GET`, so routes, middleware, extractors and
+GraphQL subscriptions are those of HTTP/1.1.
+
+Chrome 159 does this for a page that came over HTTP/2: its WebSockets are streams of the
+page's connection. For a page that came over HTTP/3 it still opens an HTTP/1.1 connection
+for each WebSocket, so keep a `Tls` listener next to `H3`. Other browsers were not checked.
+
+What is different on a stream:
+
+- The request has no `Sec-WebSocket-Key`, `Upgrade` or `Connection` header, and its
+  `version()` is `HTTP_2` or `HTTP_3`.
+- The client gets a `200`. Your handler, its middleware and the access log see the `101`.
+- A route that is not a WebSocket and answers with a 2xx sends the client a `405`, since
+  the client would take the 2xx for an open WebSocket.
+- A WebSocket counts toward `h2_max_concurrent_streams` or
+  `h3_max_concurrent_bidi_streams`, 100 each by default, and not toward
+  `max_connections`.
+- The WebSockets and uploads of an HTTP/2 connection share 1 MiB of received bytes that
+  no handler has read yet. A handler that stops reading while its client goes on sending
+  can hold up the others.
+- [`send_timeout`](/docs/v3/transports/http#peers-that-stop-reading) applies: when a client
+  takes no byte of the messages that wait for it for 60 s, the stream is reset.
+- Over HTTP/3, a quiet connection ends after `h3_max_idle_timeout`, 30 s, unless the client
+  sends something or `.keep_alive(d)` has a shorter period.
+
+`ServerConfig::default().websocket_streams(false)` turns this off, and clients open an
+HTTP/1.1 connection for each WebSocket. Do that when a handler gives the connection of
+[`tako::upgrade::on`](/docs/v3/reference/migration-3-0#upgrades) to another WebSocket
+library that needs the `Sec-WebSocket-Key`.
 
 ## Rejected handshakes
 
@@ -273,14 +309,15 @@ negotiate HTTP/1.1; WebSocket over HTTP/2 (RFC 8441) or HTTP/3 is not supported.
 |---|---|
 | A method other than GET | `405` with `Allow: GET` |
 | A WebSocket version other than 13 | `426` with `Sec-WebSocket-Version: 13` |
-| An HTTP version other than 1.1, or malformed handshake headers or key | `400` |
+| HTTP/1.0, a plain `GET` over HTTP/2 or HTTP/3, or malformed handshake headers or key | `400` |
 | An `Origin` that is missing or not listed in `allowed_origins` | `403` |
 | The server is shutting down | `503` |
 
 ## Related
 
 - [Routing](/docs/v3/routing): registering the upgrade handler as a route.
-- [HTTP](/docs/v3/transports/http): the listeners that accept the upgrade.
+- [HTTP](/docs/v3/transports/http) and [HTTP/3](/docs/v3/transports/http3): the listeners
+  that accept WebSockets.
 - [Local routers](/docs/v3/local-router): `!Send` request handlers and middleware.
 - [Streams](/docs/v3/streams): SSE and other streaming responses.
 - [Feature flags](/docs/v3/reference/features): the `ws` feature.

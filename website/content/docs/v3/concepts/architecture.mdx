@@ -113,7 +113,7 @@ listener's protocol decides which driver a connection gets:
 All of them give their requests to the same router. The raw `Tcp`, `Udp`, `RawUnix` and
 `Quic` listeners give connections or datagrams to a handler of their own, and share the
 server's configuration and shutdown. WebSocket and SSE are in `tako-rs-core`: a
-WebSocket starts as an HTTP/1.1 request, and an event stream is a response body.
+WebSocket starts as a request, and an event stream is a response body.
 
 [Request lifecycle](/docs/v3/concepts/request-lifecycle) follows one request through
 these layers. [Design decisions](/docs/v3/concepts/design-philosophy) gives the reasons

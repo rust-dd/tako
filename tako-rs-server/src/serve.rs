@@ -341,13 +341,14 @@ impl Settings {
       .header_read_timeout
       .filter(|timeout| !timeout.is_zero());
     let send_timeout = config.send_timeout.filter(|timeout| !timeout.is_zero());
+    let upgrades = upgrades.worker_handle();
     Self {
       h1: H1Options {
         keep_alive: config.keep_alive,
         idle_timeout,
         half_close_timeout: config.half_close_timeout,
         send_timeout,
-        upgrades: Some(upgrades.worker_handle()),
+        upgrades: Some(upgrades.clone()),
         ..H1Options::default()
       },
       #[cfg(feature = "http2")]
@@ -360,6 +361,7 @@ impl Settings {
           idle_timeout,
           send_timeout,
           max_stalled_bytes: config.h2_max_stalled_bytes,
+          websockets: config.websockets(upgrades),
           ..H2Options::default()
         };
         h2.engine.max_concurrent_streams = config.h2_max_concurrent_streams;
@@ -453,7 +455,7 @@ where
       ..settings.h1.clone()
     }),
     #[cfg(feature = "http2")]
-    Wire::H2 => Http::Http2(settings.h2),
+    Wire::H2 => Http::Http2(settings.h2.clone()),
   };
   let annotation = peer.annotation();
   let answer = move |mut req: Request| {

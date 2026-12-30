@@ -170,7 +170,7 @@ async fn serve_socket<M: ServeMode>(
     #[cfg(feature = "http3")]
     (Serve::H3(connections), Socket::Quic(socket, seat)) => {
       let socket = crate::quic::CompioSocket::new(socket)?;
-      let app = crate::h3::Http3::new(Arc::clone(&ctx.router), config);
+      let app = crate::h3::Http3::new(Arc::clone(&ctx.router), config, &ctx.upgrades);
       crate::quic::serve::<_, _, Local>(socket, seat, connections, app, config, stop).await
     }
     #[cfg(feature = "http3")]

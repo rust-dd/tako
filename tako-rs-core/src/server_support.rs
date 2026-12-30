@@ -12,6 +12,7 @@ mod http;
 mod lease;
 mod request;
 mod shutdown;
+mod tunnel;
 mod upgrades;
 mod wire;
 
@@ -52,6 +53,9 @@ pub use crate::recycle::recycle_headers;
 use crate::router::Mode;
 use crate::router::Router;
 pub use crate::router::is_bodiless;
+
+/// Whether this build has the WebSocket engine, which HTTP/2 and HTTP/3 announce to clients.
+pub const WEBSOCKETS: bool = cfg!(feature = "ws");
 
 /// How many files the process may have open, sockets included; known on Linux only.
 pub fn open_file_limit() -> Option<u64> {

@@ -8,13 +8,10 @@ use async_graphql::http::DefaultOnConnInitType;
 use async_graphql::http::DefaultOnPingType;
 use async_graphql::http::default_on_connection_init;
 use async_graphql::http::default_on_ping;
-use http::HeaderValue;
 use http::StatusCode;
-use http::header;
 
 use super::GraphQLWebSocket;
 use super::websocket::OperationLimits;
-use crate::body::TakoBody;
 use crate::extractors::body::Terms;
 use crate::responder::Responder;
 use crate::types::Request;
@@ -128,7 +125,7 @@ where
   OnPingFut: Future<Output = GqlResult<Option<serde_json::Value>>> + Send + 'static,
 {
   fn into_response(self) -> Response {
-    let accept = match ws::accept(&self.request) {
+    let accept = match ws::open(&self.request) {
       Ok(accept) => accept,
       Err(status) => return ws::rejection(status),
     };
@@ -136,17 +133,7 @@ where
       Ok(super::GraphQLProtocol(protocol)) => protocol,
       Err(rejection) => return rejection.into_response(),
     };
-    let response = http::Response::builder()
-      .status(StatusCode::SWITCHING_PROTOCOLS)
-      .header(header::UPGRADE, "websocket")
-      .header(header::CONNECTION, "Upgrade")
-      .header(header::SEC_WEBSOCKET_ACCEPT, accept)
-      .header(
-        header::SEC_WEBSOCKET_PROTOCOL,
-        HeaderValue::from_static(protocol.sec_websocket_protocol()),
-      )
-      .body(TakoBody::empty())
-      .expect("valid upgrade response");
+    let response = ws::switching(accept, Some(protocol.sec_websocket_protocol()));
     let Self {
       mut request,
       executor,

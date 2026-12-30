@@ -1,4 +1,4 @@
-//! Connections handed over after a `101 Switching Protocols` response.
+//! Connections and streams handed over after a `101 Switching Protocols` response.
 
 use std::fmt;
 use std::future::Future;
@@ -17,8 +17,8 @@ use tokio::io::AsyncWrite;
 use tokio::io::ReadBuf;
 use tokio::sync::oneshot;
 
-/// Resolves to the connection once its `101` response is written; HTTP/1.1 requests that ask
-/// for an upgrade carry one in their extensions. Clones share the one connection.
+/// Resolves to the connection once its `101` response is taken. HTTP/1.1 requests that ask for an
+/// upgrade carry one in their extensions, as does a WebSocket on an HTTP/2 or HTTP/3 stream.
 #[derive(Debug, Clone)]
 pub struct OnUpgrade(Arc<Mutex<oneshot::Receiver<Upgraded>>>);
 
@@ -58,7 +58,8 @@ trait Io: AsyncRead + AsyncWrite + Unpin + Send {}
 
 impl<T: AsyncRead + AsyncWrite + Unpin + Send> Io for T {}
 
-/// An upgraded connection; bytes the client sent after its request head are read first.
+/// An upgraded connection, or the stream of one; bytes the client sent after its request head are
+/// read first.
 pub struct Upgraded {
   io: Box<dyn Io>,
   read: Bytes,
