@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::borrow::Cow;
 use std::sync::Arc;
 
 use anyhow::Result;
@@ -14,7 +14,6 @@ use tako::signals::SignalArbiter;
 use tako::signals::SignalPayload;
 use tako::signals::app_signals;
 use tako::signals::ids;
-use tako::types::BuildHasher;
 use tokio::sync::broadcast::error::RecvError;
 use tokio::time::Duration;
 use tokio::time::sleep;
@@ -31,12 +30,12 @@ impl SignalPayload for RequestCompletedEvent {
     ids::REQUEST_COMPLETED
   }
 
-  fn to_metadata(&self) -> HashMap<String, String, BuildHasher> {
-    let mut m: HashMap<String, String, BuildHasher> = HashMap::with_hasher(BuildHasher::default());
-    m.insert("method".into(), self.method.clone());
-    m.insert("path".into(), self.path.clone());
-    m.insert("status".into(), self.status.to_string());
-    m
+  fn to_metadata(&self) -> Vec<(Cow<'static, str>, String)> {
+    vec![
+      ("method".into(), self.method.clone()),
+      ("path".into(), self.path.clone()),
+      ("status".into(), self.status.to_string()),
+    ]
   }
 }
 
@@ -109,11 +108,8 @@ async fn error_route() -> anyhow::Result<String> {
 }
 
 async fn route_with_signals(State(arbiter): State<SignalArbiter>) -> impl Responder {
-  let mut meta: HashMap<String, String, BuildHasher> = HashMap::with_hasher(BuildHasher::default());
-  meta.insert("path".to_string(), "/route".to_string());
-
   arbiter
-    .emit(Signal::with_metadata("routes.hit", meta))
+    .emit(Signal::with_metadata("routes.hit", [("path", "/route")]))
     .await;
 
   "route_with_signals hit".into_response()

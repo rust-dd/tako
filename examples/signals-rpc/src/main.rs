@@ -3,7 +3,6 @@ use std::sync::Arc;
 use anyhow::Result;
 use tako::signals::Signal;
 use tako::signals::SignalArbiter;
-use tako::types::BuildHasher;
 use tokio::time::Duration;
 use tokio::time::sleep;
 
@@ -45,11 +44,8 @@ async fn main() -> Result<()> {
   });
 
   // Emit a custom event that the listener above will receive
-  let mut meta: std::collections::HashMap<String, String, BuildHasher> =
-    std::collections::HashMap::with_hasher(BuildHasher::default());
-  meta.insert("message".to_string(), "hello from signals-rpc".to_string());
   arbiter
-    .emit(Signal::with_metadata("custom.event", meta))
+    .emit(Signal::new("custom.event").meta("message", "hello from signals-rpc"))
     .await;
 
   // Give the listener a moment to process the event before exiting

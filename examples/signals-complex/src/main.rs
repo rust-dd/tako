@@ -1,4 +1,3 @@
-use std::collections::HashMap;
 use std::sync::Arc;
 
 use anyhow::Result;
@@ -13,10 +12,11 @@ use tako::signals::Signal;
 use tako::signals::SignalArbiter;
 use tako::signals::app_signals;
 use tako::signals::ids;
-use tako::types::BuildHasher;
 use tokio::sync::broadcast::error::RecvError;
 use tokio::time::Duration;
 use tokio::time::sleep;
+
+const HOT_RELOAD: &str = "router.hot_reload";
 
 #[derive(Debug)]
 struct AddRequest {
@@ -45,9 +45,7 @@ async fn calc(State(arbiter): State<SignalArbiter>) -> impl Responder {
 }
 
 async fn trigger_hot_reload() -> impl Responder {
-  let mut meta: HashMap<String, String, BuildHasher> = HashMap::with_hasher(BuildHasher::default());
-  meta.insert("reason".to_string(), "manual-trigger".to_string());
-  SignalArbiter::emit_app(Signal::with_metadata(ids::ROUTER_HOT_RELOAD, meta)).await;
+  SignalArbiter::emit_app(Signal::new(HOT_RELOAD).meta("reason", "manual-trigger")).await;
 
   "router.hot_reload emitted".into_response()
 }
@@ -85,7 +83,7 @@ fn init_app_signals() {
   // Wait once for router.hot_reload, then log
   let arbiter_once = app_signals().clone();
   tokio::spawn(async move {
-    if let Some(signal) = arbiter_once.once(ids::ROUTER_HOT_RELOAD).await {
+    if let Some(signal) = arbiter_once.once(HOT_RELOAD).await {
       println!("[signals-complex] router.hot_reload: {:?}", signal.metadata);
     }
   });
@@ -112,11 +110,8 @@ fn init_router_signals(router: &mut Router) {
 }
 
 async fn route_with_signals(State(arbiter): State<SignalArbiter>) -> impl Responder {
-  let mut meta: HashMap<String, String, BuildHasher> = HashMap::with_hasher(BuildHasher::default());
-  meta.insert("path".to_string(), "/route".to_string());
-
   arbiter
-    .emit(Signal::with_metadata("routes.hit", meta))
+    .emit(Signal::with_metadata("routes.hit", [("path", "/route")]))
     .await;
 
   "route_with_signals hit".into_response()

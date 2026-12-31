@@ -63,38 +63,35 @@ impl Signal {
 
   #[inline]
   #[must_use]
-  pub fn with_metadata(
+  pub fn with_metadata<K, V>(
     id: impl Into<Cow<'static, str>>,
-    metadata: HashMap<String, String, BuildHasher>,
-  ) -> Self {
+    metadata: impl IntoIterator<Item = (K, V)>,
+  ) -> Self
+  where
+    K: Into<Cow<'static, str>>,
+    V: Into<String>,
+  {
+    let metadata = (metadata.into_iter())
+      .map(|(key, value)| (key.into(), value.into()))
+      .collect::<Metadata>();
     Self {
       id: id.into(),
-      metadata: Arc::new(owned(metadata)),
+      metadata: Arc::new(metadata),
     }
   }
 
   #[inline]
   #[must_use]
   pub fn from_payload<P: SignalPayload>(payload: &P) -> Self {
-    Self {
-      id: Cow::Borrowed(payload.id()),
-      metadata: Arc::new(owned(payload.to_metadata())),
-    }
+    Self::with_metadata(payload.id(), payload.to_metadata())
   }
-}
-
-fn owned(metadata: HashMap<String, String, BuildHasher>) -> Metadata {
-  metadata
-    .into_iter()
-    .map(|(key, value)| (Cow::Owned(key), value))
-    .collect()
 }
 
 /// A typed event, turned into a [`Signal`] by [`Signal::from_payload`].
 pub trait SignalPayload {
   fn id(&self) -> &'static str;
 
-  fn to_metadata(&self) -> HashMap<String, String, BuildHasher>;
+  fn to_metadata(&self) -> Vec<(Cow<'static, str>, String)>;
 }
 
 /// Filtered subscription holding up to [`FILTERED_SUBSCRIPTION_BUFFER`] signals; new ones
