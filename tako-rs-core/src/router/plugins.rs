@@ -20,7 +20,6 @@ impl<M: Mode> Router<M> {
   /// use anyhow::Result;
   ///
   /// # #[cfg(feature = "plugins")]
-  /// #[derive(Clone)]
   /// struct LoggingPlugin;
   ///
   /// # #[cfg(feature = "plugins")]
@@ -45,7 +44,7 @@ impl<M: Mode> Router<M> {
   #[cfg_attr(docsrs, doc(cfg(feature = "plugins")))]
   pub fn plugin<P>(&mut self, plugin: P) -> &mut Self
   where
-    P: TakoPlugin<M> + Clone + Send + Sync + 'static,
+    P: TakoPlugin<M>,
   {
     self.plugins.push(Box::new(plugin));
     self

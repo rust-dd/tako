@@ -2,9 +2,7 @@
 #![doc = include_str!("lib.md")]
 
 pub use tako_rs_core::Bytes;
-pub use tako_rs_core::Full;
 pub use tako_rs_core::Method;
-pub use tako_rs_core::NOT_FOUND;
 pub use tako_rs_core::StatusCode;
 pub use tako_rs_core::header;
 pub use tako_rs_macros::delete;
@@ -41,7 +39,6 @@ pub mod __private {
 
 pub use tako_rs_core::body;
 pub use tako_rs_core::budget;
-pub use tako_rs_core::config;
 pub use tako_rs_core::conn_info;
 #[cfg(feature = "graphiql")]
 #[cfg_attr(docsrs, doc(cfg(feature = "graphiql")))]
@@ -52,6 +49,7 @@ pub use tako_rs_core::graphql;
 #[cfg(feature = "grpc")]
 #[cfg_attr(docsrs, doc(cfg(feature = "grpc")))]
 pub use tako_rs_core::grpc;
+pub use tako_rs_core::handler;
 #[cfg(any(feature = "utoipa", feature = "vespera"))]
 #[cfg_attr(docsrs, doc(cfg(any(feature = "utoipa", feature = "vespera"))))]
 pub use tako_rs_core::openapi;

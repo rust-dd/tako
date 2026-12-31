@@ -111,7 +111,7 @@ impl std::fmt::Display for JsonError {
       Self::InvalidContentType => {
         write!(f, "invalid content type; expected application/json")
       }
-      Self::BodyReadError(err) => write!(f, "failed to read request body: {err}"),
+      Self::BodyReadError(err) => err.fmt(f),
       Self::DeserializationError(err) => write!(f, "failed to deserialize JSON: {err}"),
     }
   }
@@ -134,7 +134,7 @@ impl Responder for JsonError {
         "Invalid content type; expected application/json",
       )
         .into_response(),
-      JsonError::BodyReadError(err) => err.respond(format!("Failed to read request body: {err}")),
+      JsonError::BodyReadError(err) => err.into_response(),
       JsonError::DeserializationError(err) => (
         StatusCode::BAD_REQUEST,
         format!("Failed to deserialize JSON: {err}"),
@@ -232,7 +232,7 @@ where
         res.headers_mut().insert(http::header::CONTENT_TYPE, JSON);
         res
       }
-      Err(err) => (StatusCode::INTERNAL_SERVER_ERROR, err.to_string()).into_response(),
+      Err(err) => anyhow::Error::new(err).into_response(),
     }
   }
 }

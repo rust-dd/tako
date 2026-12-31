@@ -105,8 +105,8 @@ impl Ready {
   }
 }
 
-/// Request extensions the router provides; a route without middleware attaches only those
-/// its handler's extractors list in `ENTRIES`, the full pipeline all of them.
+/// Request extensions the router provides; a route whose middleware, if any, are all hooks
+/// attaches only those that its handler's extractors list in `ENTRIES`, any other route all.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Entries(u8);
 
@@ -180,7 +180,7 @@ pub trait FromRequest<'a>: Sized {
   type Error: crate::responder::Responder;
 
   /// Entries this extractor reads; the default, [`Entries::ALL`], is always correct, while
-  /// an entry left out is missing on routes without middleware.
+  /// an entry left out is missing on routes without middleware or with hooks only.
   const ENTRIES: Entries = Entries::ALL;
 
   /// State this extractor fails without. A server does not start while a route lacks a type
@@ -232,7 +232,7 @@ pub trait FromRequestParts<'a>: Sized {
   type Error: crate::responder::Responder;
 
   /// Entries this extractor reads; the default, [`Entries::ALL`], is always correct, while
-  /// an entry left out is missing on routes without middleware.
+  /// an entry left out is missing on routes without middleware or with hooks only.
   const ENTRIES: Entries = Entries::ALL;
 
   /// State this extractor fails without. A server does not start while a route lacks a type

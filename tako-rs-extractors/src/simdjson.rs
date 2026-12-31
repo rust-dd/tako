@@ -98,7 +98,7 @@ impl std::fmt::Display for SimdJsonError {
   fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
     match self {
       Self::InvalidContentType => f.write_str("Invalid content type; expected JSON"),
-      Self::BodyReadError(error) => write!(f, "Failed to read request body: {error}"),
+      Self::BodyReadError(error) => error.fmt(f),
       Self::DeserializationError(error) => write!(f, "Failed to deserialize JSON: {error}"),
     }
   }

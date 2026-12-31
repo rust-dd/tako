@@ -57,12 +57,12 @@ use crate::router_state::StateType;
 use crate::types::Request;
 use crate::types::Response;
 
-/// Implemented for async functions and closures whose arguments are all extractors.
+/// Implemented for async functions and closures whose arguments are all extractors; only the
+/// last one may read the body, and the others implement `FromRequestParts`.
 ///
 /// # Examples
 ///
 /// ```rust
-/// use tako_rs_core::handler::Handler;
 /// use tako::types::{Request, Response};
 /// use tako::responder::Responder;
 /// use http::StatusCode;
@@ -82,7 +82,8 @@ use crate::types::Response;
 ///     Response::new(tako::body::TakoBody::from("Custom response"))
 /// }
 /// ```
-/// Body extractors must be last; all preceding arguments implement `FromRequestParts`.
+///
+/// Two arguments that read the body do not compile:
 ///
 /// ```compile_fail
 /// use tako_rs_core::{router::Router, extractors::json::Json};

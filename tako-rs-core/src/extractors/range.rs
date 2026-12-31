@@ -74,8 +74,7 @@ impl Range {
 #[derive(Debug)]
 #[non_exhaustive]
 pub enum RangeError {
-  /// Range header format is invalid (not `bytes=...` or contains a
-  /// malformed range component).
+  /// The header has no `=`, or one of its ranges is malformed.
   InvalidFormat,
   /// Numeric values in the range could not be parsed (invalid numbers).
   ParseError,
@@ -106,57 +105,55 @@ impl Responder for RangeError {
   }
 }
 
-fn parse_one(raw: &str) -> Result<RangeSpec, RangeError> {
-  let raw = raw.trim();
-  let Some((start_str, end_str)) = raw.split_once('-') else {
-    return Err(RangeError::InvalidFormat);
-  };
-  let start_str = start_str.trim();
-  let end_str = end_str.trim();
+/// The ranges in a header value, or `None` if they are not in bytes, which a server must ignore.
+pub(crate) fn byte_ranges(value: &str) -> Result<Option<&str>, RangeError> {
+  let (unit, ranges) = value.split_once('=').ok_or(RangeError::InvalidFormat)?;
+  Ok(unit.eq_ignore_ascii_case("bytes").then_some(ranges))
+}
 
-  match (start_str.is_empty(), end_str.is_empty()) {
-    (true, true) => Err(RangeError::InvalidFormat),
-    (true, false) => {
-      let length = end_str.parse::<u64>().map_err(|_| RangeError::ParseError)?;
-      Ok(RangeSpec::Suffix { length })
-    }
-    (false, true) => {
-      let start = start_str
-        .parse::<u64>()
-        .map_err(|_| RangeError::ParseError)?;
-      Ok(RangeSpec::From { start })
-    }
-    (false, false) => {
-      let start = start_str
-        .parse::<u64>()
-        .map_err(|_| RangeError::ParseError)?;
-      let end = end_str.parse::<u64>().map_err(|_| RangeError::ParseError)?;
-      if start > end {
-        return Err(RangeError::InvalidFormat);
-      }
-      Ok(RangeSpec::Inclusive { start, end })
-    }
+pub(crate) fn parse_one(raw: &str) -> Result<RangeSpec, RangeError> {
+  let (start, end) = raw
+    .trim()
+    .split_once('-')
+    .ok_or(RangeError::InvalidFormat)?;
+  match (position(start)?, position(end)?) {
+    (None, None) => Err(RangeError::InvalidFormat),
+    (None, Some(length)) => Ok(RangeSpec::Suffix { length }),
+    (Some(start), None) => Ok(RangeSpec::From { start }),
+    (Some(start), Some(end)) if start > end => Err(RangeError::InvalidFormat),
+    (Some(start), Some(end)) => Ok(RangeSpec::Inclusive { start, end }),
   }
+}
+
+/// `None` for an absent number. `parse` alone would take a leading `+`.
+fn position(digits: &str) -> Result<Option<u64>, RangeError> {
+  if digits.is_empty() {
+    return Ok(None);
+  }
+  if digits.starts_with('+') {
+    return Err(RangeError::ParseError);
+  }
+  (digits.parse::<u64>().map(Some)).map_err(|_| RangeError::ParseError)
 }
 
 /// Most specs accepted in one header, bounding the work per request as RFC 9110 §14.2 allows.
 pub const MAX_RANGE_SPECS: usize = 100;
 
 impl Range {
-  /// Parses `bytes=start-end[,start-end...]`, or returns `Ok(None)` without a header; more
-  /// than [`MAX_RANGE_SPECS`] specs is [`RangeError::InvalidFormat`].
+  /// Parses `bytes=start-end[,start-end...]`; `Ok(None)` without a header or in another unit.
+  /// More than [`MAX_RANGE_SPECS`] specs are [`RangeError::InvalidFormat`].
   pub fn from_headers(headers: &HeaderMap) -> Result<Option<Self>, RangeError> {
     let value = match headers.get("range") {
       Some(v) => v.to_str().map_err(|_| RangeError::InvalidFormat)?,
       None => return Ok(None),
     };
 
-    let Some(rest) = value.strip_prefix("bytes=") else {
-      return Err(RangeError::InvalidFormat);
+    let Some(ranges) = byte_ranges(value)? else {
+      return Ok(None);
     };
 
     let mut specs = Vec::new();
-    for part in rest.split(',') {
+    for part in ranges.split(',') {
       if part.trim().is_empty() {
         continue;
       }

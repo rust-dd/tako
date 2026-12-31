@@ -74,7 +74,7 @@ impl std::fmt::Display for FormError {
           "invalid content type; expected application/x-www-form-urlencoded"
         )
       }
-      Self::BodyReadError(err) => write!(f, "failed to read request body: {err}"),
+      Self::BodyReadError(err) => err.fmt(f),
       Self::InvalidUtf8 => write!(f, "request body contains invalid UTF-8"),
       Self::DeserializationError(err) => write!(f, "failed to deserialize form data: {err}"),
     }
@@ -113,7 +113,7 @@ impl Responder for FormError {
         "Invalid content type; expected application/x-www-form-urlencoded",
       )
         .into_response(),
-      FormError::BodyReadError(err) => err.respond(format!("Failed to read request body: {err}")),
+      FormError::BodyReadError(err) => err.into_response(),
       FormError::InvalidUtf8 => (
         StatusCode::BAD_REQUEST,
         "Request body contains invalid UTF-8",

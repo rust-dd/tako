@@ -168,10 +168,10 @@ impl Responder for OpenApiYaml {
   fn into_response(self) -> Response {
     match self.0.to_yaml() {
       Ok(yaml) => {
-        let content_type = http::HeaderValue::from_static("application/x-yaml");
+        let content_type = http::HeaderValue::from_static("application/yaml");
         ([(http::header::CONTENT_TYPE, content_type)], yaml).into_response()
       }
-      Err(err) => (http::StatusCode::INTERNAL_SERVER_ERROR, err.to_string()).into_response(),
+      Err(err) => anyhow::Error::new(err).into_response(),
     }
   }
 }

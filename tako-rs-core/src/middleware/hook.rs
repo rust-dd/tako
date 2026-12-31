@@ -60,7 +60,7 @@ pub trait Hook<M: Mode = Shared>: Send + Sync + 'static {
   fn after(&self, carry: Self::Carry, response: Response) -> After<M>;
 
   /// Runs instead of `after` when the rest of the chain gives no response: the request was
-  /// dropped, as when its client leaves, or, if [`std::thread::panicking`], its handler panicked.
+  /// dropped, as when its client leaves, or, if [`std::thread::panicking`], the rest panicked.
   fn abandoned(&self, carry: Self::Carry) {
     drop(carry);
   }

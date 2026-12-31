@@ -58,7 +58,7 @@ simd = ["tako-rs/simd", "simd-sonic", "simd-json-impl"]
 # The `sonic-rs` parser of `SonicJson<T>` and of the fast path of `Json<T>`.
 simd-sonic = ["tako-rs/simd-sonic", "dep:sonic-rs", "tako-rs-core/simd-sonic"]
 # The `simd-json` parser of `SimdJson<T>`.
-simd-json-impl = ["tako-rs/simd-json-impl", "dep:simd-json", "tako-rs-core/simd-json-impl"]
+simd-json-impl = ["tako-rs/simd-json-impl", "dep:simd-json"]
 zero-copy-extractors = ["tako-rs/zero-copy-extractors"]
 typed-header = ["tako-rs/typed-header", "dep:headers"]
 validator = ["tako-rs/validator", "dep:validator", "tako-rs-core/validator"]

@@ -71,7 +71,7 @@ fn router_setup_waits_for_middleware_publication() {
   assert_concurrent_setup_waits(|| router.setup_plugins_once().unwrap(), entry, &release);
   router.setup_plugins_once().unwrap();
   assert_eq!(calls.load(Ordering::SeqCst), 1);
-  assert_eq!(router.middlewares.load().len(), 1);
+  assert_eq!(router.middleware.load().len(), 1);
 }
 
 #[test]
@@ -90,5 +90,5 @@ fn route_setup_waits_for_middleware_publication() {
   assert_concurrent_setup_waits(|| route.setup_plugins_once().unwrap(), entry, &release);
   route.setup_plugins_once().unwrap();
   assert_eq!(calls.load(Ordering::SeqCst), 1);
-  assert_eq!(route.middlewares.load().len(), 2);
+  assert_eq!(route.middleware.load().len(), 2);
 }

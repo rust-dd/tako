@@ -42,7 +42,6 @@ core_affinity = { version = "0.8" }
 crc32c = "0.6"
 criterion = { version = "0.8.2", features = ["html_reports"] }
 croner = { version = "5.1.0", default-features = false, features = ["std", "jiff"] }
-envy = "0.4"
 flate2 = { version = "1.1.10", default-features = false, features = ["runtime_detection", "zlib-rs"] }
 futures-util = "0.3.31"
 garde = { version = "0.23.0", features = ["derive"] }

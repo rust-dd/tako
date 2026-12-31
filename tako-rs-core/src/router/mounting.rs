@@ -1,7 +1,6 @@
 //! Router composition: macro mounting, prefix scoping, nesting, and merging.
 
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
 
 use super::Mode;
 use super::Router;
@@ -114,18 +113,14 @@ impl<M: Mode> Router<M> {
             .unwrap_or_else(|| child.router_state.clone()),
           self.router_state.clone(),
         )));
-        if configured.scoped_timeout.is_none() && child.timeout.is_some() {
-          configured.scoped_timeout = Some(child.clone());
+        configured.scoped_timeout = configured.scoped_timeout.or(child.timeout);
+        if configured.timeout_scope.is_none() && child.answers_timeouts() {
+          configured.timeout_scope = Some(child.clone());
         }
         configured.buffering = configured.buffering.within(&child.buffering);
 
-        let existing = new_route.middlewares.load_full();
-        let mut merged = Vec::with_capacity(existing.len() + 1);
-        merged.push(Step::middleware(M::nest(child.clone())));
-        merged.extend(existing.iter().cloned());
-        new_route.middlewares.store(Arc::new(merged));
-        new_route.middleware_version.bump();
-        new_route.has_middleware.store(true, Ordering::Release);
+        let nested = Step::middleware(M::nest(child.clone()));
+        configured.middleware.prepend(&[nested]);
 
         self.add(new_route);
       }
@@ -169,8 +164,8 @@ impl<M: Mode> Router<M> {
   /// main_router.merge(api_router);
   /// ```
   #[track_caller]
-  pub fn merge(&mut self, other: Router<M>) {
-    self.nest("", other);
+  pub fn merge(&mut self, other: Router<M>) -> &mut Self {
+    self.nest("", other)
   }
 }
 

@@ -2,7 +2,6 @@
 
 use std::borrow::Cow;
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
 
 use http::Method;
 use http::StatusCode;
@@ -106,7 +105,7 @@ impl<M: Mode> Router<M> {
     req: Request,
     endpoint: BoxHandler<M>,
   ) -> Started<M> {
-    if self.has_global_middleware.load(Ordering::Acquire) {
+    if self.middleware.any() {
       let next = Next {
         chain: self.global_chain(),
         index: 0,
@@ -122,20 +121,17 @@ impl<M: Mode> Router<M> {
 
   /// This thread's copy of the global middleware, ending in the fallback.
   pub(super) fn global_chain(&self) -> Arc<Chain<M>> {
-    self.per_thread.chain(self.middleware_version.get(), || {
-      Chain::new(self.middlewares.load().to_vec(), self.fallback.clone())
+    self.per_thread.chain(self.middleware.version(), || {
+      Chain::new(self.middleware.load().to_vec(), self.fallback.clone())
     })
   }
 
   /// This thread's copy of the global and `route`'s middleware, ending in its handler.
   pub(super) fn route_chain(&self, route: &Route<M>) -> Arc<Chain<M>> {
-    let versions = (
-      self.middleware_version.get(),
-      route.middleware_version.get(),
-    );
+    let versions = (self.middleware.version(), route.middleware.version());
     route.per_thread.chain(versions, || {
-      let steps = (self.middlewares.load().iter())
-        .chain(route.middlewares.load().iter())
+      let steps = (self.middleware.load().iter())
+        .chain(route.middleware.load().iter())
         .cloned()
         .collect();
       Chain::new(steps, Some(route.handler.clone()))

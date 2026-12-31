@@ -1,21 +1,9 @@
 #![cfg(feature = "vespera")]
 
 use http::Method;
-use tako_rs_core::openapi::vespera::HttpMethod;
 use tako_rs_core::openapi::vespera::Info;
 use tako_rs_core::openapi::vespera::generate_openapi_from_routes;
-use tako_rs_core::openapi::vespera::http_method_to_vespera;
 use tako_rs_core::router::Router;
-
-#[test]
-fn unsupported_method_mapping_is_explicit() {
-  assert!(matches!(
-    http_method_to_vespera(&Method::GET),
-    Some(HttpMethod::Get)
-  ));
-  assert!(http_method_to_vespera(&Method::CONNECT).is_none());
-  assert!(http_method_to_vespera(&Method::from_bytes(b"CUSTOM").unwrap()).is_none());
-}
 
 #[test]
 fn unsupported_methods_never_create_or_replace_get_operations() {

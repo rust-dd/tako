@@ -1,6 +1,7 @@
 use http::StatusCode;
 #[cfg(feature = "sse")]
 use http_body_util::BodyExt;
+use tako::redirect::Redirect;
 use tako::responder::Responder;
 
 #[cfg(feature = "sse")]
@@ -52,43 +53,41 @@ async fn sse_body_format() {
 
 #[tokio::test]
 async fn redirect_found() {
-  let resp = tako::redirect::found("/home").into_response();
+  let resp = Redirect::found("/home").into_response();
   assert_eq!(resp.status(), StatusCode::FOUND);
   assert_eq!(resp.headers().get("location").unwrap(), "/home");
 }
 
 #[tokio::test]
 async fn redirect_see_other() {
-  let resp = tako::redirect::see_other("/login").into_response();
+  let resp = Redirect::see_other("/login").into_response();
   assert_eq!(resp.status(), StatusCode::SEE_OTHER);
   assert_eq!(resp.headers().get("location").unwrap(), "/login");
 }
 
 #[tokio::test]
 async fn redirect_temporary() {
-  let resp = tako::redirect::temporary("/new").into_response();
+  let resp = Redirect::temporary("/new").into_response();
   assert_eq!(resp.status(), StatusCode::TEMPORARY_REDIRECT);
   assert_eq!(resp.headers().get("location").unwrap(), "/new");
 }
 
 #[tokio::test]
 async fn redirect_permanent_moved() {
-  let resp = tako::redirect::permanent_moved("/forever").into_response();
+  let resp = Redirect::permanent_moved("/forever").into_response();
   assert_eq!(resp.status(), StatusCode::MOVED_PERMANENTLY);
   assert_eq!(resp.headers().get("location").unwrap(), "/forever");
 }
 
 #[tokio::test]
 async fn redirect_permanent() {
-  let resp = tako::redirect::permanent("/forever").into_response();
+  let resp = Redirect::permanent("/forever").into_response();
   assert_eq!(resp.status(), StatusCode::PERMANENT_REDIRECT);
   assert_eq!(resp.headers().get("location").unwrap(), "/forever");
 }
 
 #[tokio::test]
 async fn redirect_struct_methods() {
-  use tako::redirect::Redirect;
-
   let r1 = Redirect::found("/a");
   let r2 = Redirect::with_status("/b", StatusCode::MOVED_PERMANENTLY);
 

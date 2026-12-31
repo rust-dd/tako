@@ -3,23 +3,24 @@
 //! # Examples
 //!
 //! ```rust
-//! use tako::{redirect, responder::Responder};
+//! use tako::redirect::Redirect;
 //!
-//! async fn go_home() -> impl Responder {
-//!     redirect::found("/")
+//! async fn go_home() -> Redirect {
+//!     Redirect::found("/")
 //! }
 //!
-//! async fn login_redirect() -> impl Responder {
-//!     // Preserve method (307) or change to GET (303) depending on needs
-//!     redirect::temporary("/login")
+//! // Keeps the method (307); `Redirect::see_other` changes it to GET.
+//! async fn login() -> Redirect {
+//!     Redirect::temporary("/login")
 //! }
 //! ```
 
 use http::StatusCode;
+use http::header::HOST;
 use http::header::LOCATION;
 
-use crate::body::TakoBody;
 use crate::responder::Responder;
+use crate::types::Request;
 use crate::types::Response;
 
 /// A redirect response; a location that is not a valid header value answers 500 instead.
@@ -79,77 +80,33 @@ impl Redirect {
 impl Responder for Redirect {
   fn into_response(self) -> Response {
     let Ok(value) = http::HeaderValue::try_from(self.location) else {
-      let mut resp = http::Response::new(TakoBody::from(
-        "redirect location contains invalid header characters",
-      ));
-      *resp.status_mut() = StatusCode::INTERNAL_SERVER_ERROR;
-      return resp;
+      let message = "redirect location contains invalid header characters";
+      return (StatusCode::INTERNAL_SERVER_ERROR, message).into_response();
     };
     (self.status, [(LOCATION, value)], ()).into_response()
   }
 }
 
-/// Shorthand for a 302 Found redirect.
-pub fn found(location: impl Into<String>) -> Redirect {
-  Redirect::found(location)
-}
-
-/// Shorthand for a 303 See Other redirect.
-pub fn see_other(location: impl Into<String>) -> Redirect {
-  Redirect::see_other(location)
-}
-
-/// Shorthand for a 307 Temporary Redirect.
-pub fn temporary(location: impl Into<String>) -> Redirect {
-  Redirect::temporary(location)
-}
-
-/// Shorthand for a 301 Moved Permanently.
-pub fn permanent_moved(location: impl Into<String>) -> Redirect {
-  Redirect::permanent_moved(location)
-}
-
-/// Shorthand for a 308 Permanent Redirect.
-pub fn permanent(location: impl Into<String>) -> Redirect {
-  Redirect::permanent(location)
-}
-
-/// The host of a `Host` header without its port, or `None` unless it is a valid authority.
-fn validate_host(header_value: &str) -> Option<String> {
-  let trimmed = header_value.trim();
-  if trimmed.is_empty() {
-    return None;
-  }
-  // Reject CR / LF / NUL / whitespace within the value — these would enable
-  // header / response-splitting attacks via the Location header.
-  if trimmed
-    .bytes()
-    .any(|b| b == b'\r' || b == b'\n' || b == 0 || b == b' ' || b == b'\t')
-  {
-    return None;
-  }
-  // Use `http::uri::Authority` to enforce RFC 3986 authority syntax. This
-  // rejects scheme prefixes, paths, and other smuggled values.
-  let _authority: http::uri::Authority = trimmed.parse().ok()?;
-
-  // Strip port if present. IPv6 literals come bracketed (`[::1]:8080`).
-  let host = if let Some(after_bracket) = trimmed.strip_prefix('[') {
-    let end = after_bracket.find(']')?;
-    let bracketed = &trimmed[..=end + 1];
-    bracketed.to_string()
-  } else {
-    trimmed
-      .split(':')
-      .next()
-      .filter(|s| !s.is_empty())?
-      .to_string()
+/// The host that `req` names, without its port: that of its URI, where HTTP/2 puts it, else that
+/// of its `Host` header. An authority with credentials names none.
+fn requested_host(req: &Request) -> Option<String> {
+  let authority = match req.uri().authority() {
+    Some(authority) => authority.clone(),
+    None => req
+      .headers()
+      .get(HOST)?
+      .to_str()
+      .ok()?
+      .trim()
+      .parse()
+      .ok()?,
   };
-
-  Some(host)
+  let host = authority.host();
+  (!host.is_empty() && !authority.as_str().contains('@')).then(|| host.to_owned())
 }
 
-/// A router that 308-redirects every request to the same host on `https_port`; an invalid
-/// `Host` gets 400. On a public listener prefer [`http_to_https_router_with_allowed_hosts`].
+/// A router that 308-redirects every request to the same host on `https_port`; a missing or
+/// invalid host gets 400. On a public listener prefer [`http_to_https_router_with_allowed_hosts`].
 ///
 /// # Examples
 ///
@@ -181,23 +138,12 @@ fn http_to_https_router_inner(
 ) -> crate::router::Router {
   let allowed = std::sync::Arc::new(allowed_hosts);
   let mut router = crate::router::Router::new();
-  router.fallback(async move |req: crate::types::Request| {
-    let host_header = req
-      .headers()
-      .get(http::header::HOST)
-      .and_then(|v| v.to_str().ok())
-      .unwrap_or("");
-    let Some(host) = validate_host(host_header) else {
-      return http::Response::builder()
-        .status(StatusCode::BAD_REQUEST)
-        .body(TakoBody::from("invalid Host header"))
-        .expect("static 400 response is well-formed");
+  router.fallback(async move |req: Request| {
+    let Some(host) = requested_host(&req) else {
+      return (StatusCode::BAD_REQUEST, "invalid Host header").into_response();
     };
     if !allowed.is_empty() && !allowed.contains(&host.to_ascii_lowercase()) {
-      return http::Response::builder()
-        .status(StatusCode::MISDIRECTED_REQUEST)
-        .body(TakoBody::from("host not allowed"))
-        .expect("static 421 response is well-formed");
+      return (StatusCode::MISDIRECTED_REQUEST, "host not allowed").into_response();
     }
     let path_and_query = req
       .uri()

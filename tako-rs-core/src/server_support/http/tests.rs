@@ -32,6 +32,13 @@ fn peer() -> SocketAddr {
   SocketAddr::from(([127, 0, 0, 1], 12345))
 }
 
+fn with_tls(transport: Transport, tls: TlsInfo) -> ConnInfo {
+  ConnInfo {
+    tls: Some(tls),
+    ..ConnInfo::new(peer(), transport)
+  }
+}
+
 #[tokio::test]
 async fn plain_handler_keeps_http2_peer_and_tls_metadata_across_yield() {
   let mut router = Router::new();
@@ -49,8 +56,8 @@ async fn plain_handler_keeps_http2_peer_and_tls_metadata_across_yield() {
     "ok"
   });
   let router = Arc::new(router);
-  let info = ConnInfo::h2_tls(
-    peer(),
+  let info = with_tls(
+    Transport::Http2,
     TlsInfo {
       alpn: Some(Bytes::from_static(b"h2")),
       sni: Some(Arc::from("example.com")),
@@ -82,7 +89,7 @@ async fn full_pipeline_keeps_metadata_for_head_and_fallback() {
   });
   let router = Arc::new(router);
   let connection = connection_router(&router);
-  let info = ConnInfo::h2c(peer());
+  let info = ConnInfo::new(peer(), Transport::Http2);
   for (method, path, status) in [
     (Method::HEAD, "/", StatusCode::OK),
     (Method::GET, "/missing", StatusCode::NOT_FOUND),
@@ -114,7 +121,7 @@ fn pending_streams_do_not_retain_endpoint_router_references() {
   router.get("/", || async { "ok" });
   let router = Arc::new(router);
   let connection = connection_router(&router);
-  let info = ConnInfo::h2c(peer());
+  let info = ConnInfo::new(peer(), Transport::Http2);
   let pending: Vec<_> = (0..100)
     .map(|_| respond(Arc::clone(&connection), request(Method::GET, "/"), &info))
     .collect();
@@ -175,12 +182,12 @@ async fn plain_extractors_skip_unrequested_connection_metadata() {
   for (version, info) in [
     (
       Version::HTTP_11,
-      ConnInfo::h1_tls(peer(), TlsInfo::default()),
+      with_tls(Transport::Http1, TlsInfo::default()),
     ),
-    (Version::HTTP_2, ConnInfo::h2c(peer())),
+    (Version::HTTP_2, ConnInfo::new(peer(), Transport::Http2)),
     (
       Version::HTTP_2,
-      ConnInfo::h2_tls(peer(), TlsInfo::default()),
+      with_tls(Transport::Http2, TlsInfo::default()),
     ),
     (Version::HTTP_3, ConnInfo::h3(peer(), TlsInfo::default())),
   ] {
@@ -250,11 +257,11 @@ async fn listed_connection_metadata_is_replaced_across_transports() {
   };
   for (info, expected) in [
     (
-      ConnInfo::h2_tls(peer(), tls),
+      with_tls(Transport::Http2, tls),
       "Http2 Some(127.0.0.1:12345) example.com h2",
     ),
     (
-      ConnInfo::h2c(peer()),
+      ConnInfo::new(peer(), Transport::Http2),
       "Http2 Some(127.0.0.1:12345) none none",
     ),
     (
@@ -303,7 +310,7 @@ async fn error_formatter_never_observes_a_previous_requests_route_entries() {
     assert_eq!(parts.extensions.get::<SocketAddr>(), Some(&peer()));
     response
   });
-  let info = ConnInfo::h2c(peer());
+  let info = ConnInfo::new(peer(), Transport::Http2);
   let response =
     super::dispatch_with_info(&previous, request(Method::GET, "/users/secret"), &info).await;
   assert_eq!(response.status(), StatusCode::OK);
@@ -329,7 +336,11 @@ fn full_request_body_limits_survive_moving_to_another_worker() {
     crate::recycle::recycle_extensions(stale);
     let mut req = request(Method::POST, "/");
     *req.body_mut() = TakoBody::from(vec![0; size]);
-    let pending = respond(connection_router(&router), req, &ConnInfo::h2c(peer()));
+    let pending = respond(
+      connection_router(&router),
+      req,
+      &ConnInfo::new(peer(), Transport::Http2),
+    );
     let status = std::thread::spawn(move || {
       tokio::runtime::Builder::new_current_thread()
         .build()

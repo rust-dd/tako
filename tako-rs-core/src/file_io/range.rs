@@ -3,6 +3,8 @@ use http::header;
 
 use super::conditional::etag_match;
 use crate::body::TakoBody;
+use crate::extractors::range::byte_ranges;
+use crate::extractors::range::parse_one;
 use crate::types::Response;
 
 pub(crate) enum RequestedRange {
@@ -31,64 +33,23 @@ pub(crate) fn requested_range(
     }
   }
   let mut values = headers.get_all(header::RANGE).iter();
-  let Some(value) = values.next().and_then(|v| v.to_str().ok()) else {
+  let (Some(value), None) = (values.next(), values.next()) else {
     return Full;
   };
-  if values.next().is_some() {
-    return Full;
-  }
-  let Some((unit, range)) = value.split_once('=') else {
-    return Full;
-  };
-  if !unit.eq_ignore_ascii_case("bytes") || range.contains(',') {
-    return Full;
-  }
-  let Some((start, end)) = range.trim().split_once('-') else {
+  // A header that is malformed or asks for several ranges is ignored.
+  let spec = (value.to_str().ok())
+    .and_then(|value| byte_ranges(value).ok()?)
+    .filter(|ranges| size != 0 && !ranges.contains(','))
+    .and_then(|range| parse_one(range).ok());
+  let Some(spec) = spec else {
     return Full;
   };
-  let number = |value: &str| {
-    if value.is_empty() || !value.bytes().all(|c| c.is_ascii_digit()) {
-      None
-    } else {
-      value.parse::<u64>().ok()
-    }
-  };
-  if size == 0 {
-    return Full;
-  }
-  if start.is_empty() {
-    let Some(suffix) = number(end) else {
-      return Full;
-    };
-    if suffix == 0 {
-      return Unsatisfiable;
-    }
-    let length = suffix.min(size);
-    return Partial {
-      start: size - length,
-      length,
-    };
-  }
-  let Some(start) = number(start) else {
-    return Full;
-  };
-  let end = if end.is_empty() {
-    size - 1
-  } else {
-    let Some(end) = number(end) else {
-      return Full;
-    };
-    if end < start {
-      return Full;
-    }
-    end.min(size - 1)
-  };
-  if start >= size {
-    return Unsatisfiable;
-  }
-  Partial {
-    start,
-    length: end - start + 1,
+  match spec.resolve(size) {
+    Some((start, last)) => Partial {
+      start,
+      length: last - start + 1,
+    },
+    None => Unsatisfiable,
   }
 }
 

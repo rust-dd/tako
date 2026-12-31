@@ -5,7 +5,6 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::task::Context;
 use std::task::Poll;
-use std::task::ready;
 
 use super::After;
 use super::ErasedHook;
@@ -57,9 +56,9 @@ impl<M: Mode> Started<M> {
     match self {
       Self::Handler { future } => future,
       // SAFETY: a mode's boxed futures, and so its runs, are `Send` exactly when its kind is.
-      Self::Boxed { future } => unsafe { HandlerFuture::erase(future) },
+      Self::Boxed { future } => unsafe { HandlerFuture::store(future) },
       // SAFETY: as above.
-      Self::Hooked { run } => unsafe { HandlerFuture::erase(run) },
+      Self::Hooked { run } => unsafe { HandlerFuture::store(run) },
     }
   }
 }
@@ -91,21 +90,28 @@ impl<M: Mode> Future for Run<M> {
   fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Response> {
     let mut this = self.project();
     let unwinding = Unwinding(this.entered);
-    let polled = this.pending.as_mut().poll(cx);
-    std::mem::forget(unwinding);
-    let mut response = ready!(polled);
-    while let Some((hook, carry)) = this.entered.pop() {
-      // SAFETY: the carry was made by this hook's `before`, and is taken once.
-      match unsafe { hook.after(carry, response) } {
-        After::Ready(done) => response = done,
-        After::Pending(future) => {
-          // SAFETY: a mode's boxed futures are `Send` exactly when its kind is.
-          this.pending.set(unsafe { HandlerFuture::erase(future) });
-          response = ready!(this.pending.as_mut().poll(cx));
+    let polled = 'chain: {
+      let Poll::Ready(mut response) = this.pending.as_mut().poll(cx) else {
+        break 'chain Poll::Pending;
+      };
+      while let Some((hook, carry)) = unwinding.0.pop() {
+        // SAFETY: the carry was made by this hook's `before`, and is taken once.
+        match unsafe { hook.after(carry, response) } {
+          After::Ready(done) => response = done,
+          After::Pending(future) => {
+            // SAFETY: a mode's boxed futures are `Send` exactly when its kind is.
+            this.pending.set(unsafe { HandlerFuture::store(future) });
+            let Poll::Ready(done) = this.pending.as_mut().poll(cx) else {
+              break 'chain Poll::Pending;
+            };
+            response = done;
+          }
         }
       }
-    }
-    Poll::Ready(response)
+      Poll::Ready(response)
+    };
+    std::mem::forget(unwinding);
+    polled
   }
 }
 
