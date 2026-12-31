@@ -1,6 +1,7 @@
 use super::Error;
 use super::Framing;
 use super::Version;
+use crate::fields::content_length;
 use crate::names;
 
 /// What the fields say about framing and the connection, read one field at a time.
@@ -34,16 +35,13 @@ impl Reading {
   pub(super) fn read(&mut self, id: u8, value: &[u8], version: Version) -> Result<(), Error> {
     match id {
       names::CONTENT_LENGTH => {
-        // Not a list rule: an empty value or element is invalid, not skipped.
-        for part in value.split(|&byte| byte == b',').map(<[u8]>::trim_ascii) {
-          let parsed = parse_length(part)?;
-          if self
-            .length
-            .replace(parsed)
-            .is_some_and(|seen| seen != parsed)
-          {
-            return Err(Error::Malformed);
-          }
+        let length = content_length(value).ok_or(Error::Malformed)?;
+        if self
+          .length
+          .replace(length)
+          .is_some_and(|seen| seen != length)
+        {
+          return Err(Error::Malformed);
         }
       }
       names::TRANSFER_ENCODING => {
@@ -119,18 +117,7 @@ fn tokens(value: &[u8]) -> impl Iterator<Item = &[u8]> {
     .filter(|part| !part.is_empty())
 }
 
-/// [`is_authority_byte`] for every byte.
-static AUTHORITY: [bool; 256] = {
-  let mut table = [false; 256];
-  let mut byte = 0;
-  loop {
-    table[byte as usize] = is_authority_byte(byte);
-    if byte == u8::MAX {
-      break table;
-    }
-    byte += 1;
-  }
-};
+static AUTHORITY: [bool; 256] = table!(is_authority_byte);
 
 /// A byte `uri-host [":" port]` may hold (RFC 3986, section 3.2.2): no userinfo, path or space.
 const fn is_authority_byte(byte: u8) -> bool {
@@ -157,15 +144,4 @@ const fn is_authority_byte(byte: u8) -> bool {
         | b'['
         | b']'
     )
-}
-
-fn parse_length(value: &[u8]) -> Result<u64, Error> {
-  if value.is_empty() || value.len() > 19 || !value.iter().all(u8::is_ascii_digit) {
-    return Err(Error::Malformed);
-  }
-  Ok(
-    value
-      .iter()
-      .fold(0, |len, &digit| len * 10 + u64::from(digit - b'0')),
-  )
 }

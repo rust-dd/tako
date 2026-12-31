@@ -67,9 +67,8 @@ impl Exchange {
     Some(SessionSlot::default())
   }
 
-  /// A 2xx answer to an offer whose handler called `on_session` accepts the session: its head
-  /// gets the draft header Chrome needs, and the stream stays open. During a shutdown the answer is
-  /// 503. A driver that is not `local` answers a session from `on_session_local` with 500.
+  /// A 2xx answer to an offer whose handler called `on_session` accepts the session. The answer is
+  /// 503 in a shutdown, and 500 for `on_session_local` on a driver that is not `local`.
   pub(super) fn accept<M: Mode>(
     &mut self,
     core: &mut Core<M>,

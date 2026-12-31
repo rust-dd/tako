@@ -125,7 +125,7 @@ pub(crate) async fn serve_socket<M: ServeMode, L: Locality>(
   stop: impl Future<Output = Instant> + Send + 'static,
   balance: Option<WorkerBalance>,
 ) -> Result<Drain, BoxError> {
-  use crate::serve::on_tokio::HttpServing;
+  use crate::serve::HttpServing;
   use crate::serve::on_tokio::RawTcp;
   #[cfg(unix)]
   use crate::serve::on_tokio::RawUnix;

@@ -4,6 +4,7 @@ use std::future::Future;
 use std::io;
 #[cfg(unix)]
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -14,11 +15,14 @@ use compio_driver::ToSharedFd;
 use futures_util::FutureExt;
 use futures_util::StreamExt;
 use futures_util::stream::FuturesUnordered;
+use tako_rs_core::router::Mode;
+use tako_rs_core::server_support::Leased;
 use tako_rs_core::server_support::Stage;
 #[cfg(feature = "signals")]
 use tako_rs_core::signals::transport as signal_tx;
 use tako_rs_core::types::BoxError;
 
+use super::HttpServing;
 use super::Peer;
 use super::stop::Stop;
 use crate::ServerConfig;
@@ -31,9 +35,7 @@ use crate::server::supervisor::Drain;
 #[cfg(unix)]
 use crate::unix_path::SocketFile;
 
-mod http;
 mod socket;
-pub(crate) use http::HttpServing;
 
 /// A compio socket that HTTP can be served on.
 pub(crate) trait Stream:
@@ -162,6 +164,44 @@ pub(crate) trait Serving<S>: 'static {
 
   /// Cancels what [`Self::drained`] waits for.
   fn abort(&self) {}
+}
+
+impl<S: Stream, M: Mode> Serving<S> for Rc<HttpServing<M>> {
+  fn name(&self) -> &'static str {
+    self.protocol.name()
+  }
+
+  #[cfg(feature = "signals")]
+  fn is_tls(&self) -> bool {
+    self.protocol.is_tls()
+  }
+
+  fn serve<G: Send + 'static>(
+    &self,
+    stream: S,
+    peer: Peer,
+    lease: G,
+  ) -> impl Future<Output = ()> + 'static {
+    let serving = Rc::clone(self);
+    async move {
+      match socket::Socket::new(stream) {
+        Ok(io) => super::connection::serve(serving, Leased::new(io, lease), peer).await,
+        Err(err) => tracing::debug!("connection failed: {err}"),
+      }
+    }
+  }
+
+  fn stop(&self, stage: Stage) {
+    self.enter(stage);
+  }
+
+  fn drained(&self) -> impl Future<Output = ()> {
+    self.upgrades.join()
+  }
+
+  fn abort(&self) {
+    self.upgrades.abort();
+  }
 }
 
 /// A `Tcp` listener's handler.

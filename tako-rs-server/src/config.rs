@@ -54,9 +54,8 @@ pub struct ServerConfig {
   /// How long an HTTP/1.1 request goes on without a response byte once its client closed its
   /// side, 30 s by default; `None` waits forever, zero drops the request at once.
   pub half_close_timeout: Option<Duration>,
-  /// How long a client may take no byte of a response that waits for it. The response is cut off
-  /// after 1 to 1.5 times this (60 s; `None` or zero disables it): HTTP/1.1 closes the
-  /// connection, HTTP/2 and HTTP/3 reset the stream.
+  /// How long a client may take no byte of a response that waits for it (60 s; `None` or zero
+  /// disables it). The cut, on HTTP/2 and HTTP/3 of one stream, comes after 1 to 1.5 times this.
   pub send_timeout: Option<Duration>,
   /// HTTP/1 keep-alive (default `true`).
   pub keep_alive: bool,
@@ -104,11 +103,8 @@ pub struct ServerConfig {
   /// `SO_RCVBUF` and `SO_SNDBUF` of HTTP/3 and raw QUIC sockets, 2 MiB by default; `None` keeps
   /// the kernel's. Linux caps them at `net.core.rmem_max` and `wmem_max`, and the server warns.
   pub h3_socket_buffer: Option<usize>,
-  /// Cap on concurrent connections, `None` for none; an upgraded connection such as a WebSocket
-  /// counts until its socket closes. Raw TCP, Unix and QUIC connections count until their
-  /// handler returns. Holds for each listener and, thread-per-core, for each worker.
-  /// On raw UDP, caps active datagram handlers; excess datagrams are dropped without queuing.
-  /// A configured limit must be positive and at most [`tokio::sync::Semaphore::MAX_PERMITS`].
+  /// Cap on open connections, for each listener and, thread-per-core, each worker (`None`: no cap).
+  /// On raw UDP it caps the running handlers, and datagrams above it are dropped.
   pub max_connections: Option<usize>,
   /// Read deadline applied before the PROXY protocol header is parsed, 10 s by default.
   pub proxy_read_timeout: Duration,

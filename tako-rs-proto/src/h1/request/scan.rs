@@ -319,18 +319,6 @@ const fn lowest(flags: u64) -> usize {
 
 const VISIBLE: std::ops::RangeInclusive<u8> = 0x21..=0x7E;
 
-macro_rules! table {
-  ($admits:expr) => {{
-    let mut table = [false; 256];
-    let mut byte = 0;
-    while byte < 256 {
-      table[byte] = $admits(byte as u8);
-      byte += 1;
-    }
-    table
-  }};
-}
-
 static TOKEN: [bool; 256] = table!(is_token);
 static VALUE: [bool; 256] = table!(is_value);
 

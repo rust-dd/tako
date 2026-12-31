@@ -57,12 +57,15 @@ pub use tako_rs_proto::proxy::ProxyTlv;
 pub use tako_rs_proto::proxy::ProxyTransport;
 pub use tako_rs_proto::proxy::ProxyVersion;
 
+/// Room for a v2 header with the longest addresses, those of Unix sockets, and for any v1 header.
+const USUAL: usize = 232;
+
 /// Reads a v1 or v2 header and leaves the stream at the first byte after it; an unrecognized or
 /// malformed header is an `InvalidData` error.
 pub async fn read_proxy_protocol<R: tokio::io::AsyncReadExt + Unpin>(
   reader: &mut R,
 ) -> io::Result<ProxyHeader> {
-  let mut buf = Vec::new();
+  let mut buf = Vec::with_capacity(USUAL);
   loop {
     let needed = match next(&buf)? {
       ControlFlow::Break(header) => return Ok(header),
@@ -87,7 +90,7 @@ pub async fn read_proxy_protocol_compio<R: compio::io::AsyncRead>(
   use compio::buf::IntoInner;
   use compio::buf::IoBuf;
 
-  let mut buf = Vec::new();
+  let mut buf = Vec::with_capacity(USUAL);
   loop {
     let needed = match next(&buf)? {
       ControlFlow::Break(header) => return Ok(header),

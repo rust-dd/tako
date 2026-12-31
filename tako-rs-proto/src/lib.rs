@@ -7,5 +7,6 @@ pub mod h2;
 pub mod h3;
 mod huffman;
 pub mod names;
+mod prefixed;
 pub mod proxy;
 pub mod recycle;
