@@ -221,20 +221,6 @@ impl FrameworkGenerated {
   }
 }
 
-pub struct StaticHeaders<const N: usize>(pub [(HeaderName, &'static str); N]);
-
-impl<const N: usize> Responder for StaticHeaders<N> {
-  fn into_response(self) -> Response {
-    let mut response = ().into_response();
-    for (name, value) in self.0 {
-      response
-        .headers_mut()
-        .append(name, HeaderValue::from_static(value));
-    }
-    response
-  }
-}
-
 impl Responder for anyhow::Error {
   fn into_response(self) -> Response {
     tracing::error!(error = ?self, "request handler failed");
