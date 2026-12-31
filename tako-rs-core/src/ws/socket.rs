@@ -564,6 +564,3 @@ mod tests;
 
 #[cfg(test)]
 mod send_tests;
-
-#[cfg(test)]
-mod benchmarks;
