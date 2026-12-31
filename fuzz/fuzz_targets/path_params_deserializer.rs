@@ -1,12 +1,5 @@
 #![no_main]
 
-//! Fuzz target: path-params deserializer.
-//!
-//! Feeds arbitrary `(name, value)` slot pairs into the params deserializer
-//! through the public `Params::<T>::from_request` extractor. The
-//! deserializer must never panic on malformed input — it should return
-//! `Err(ParamsError::DeserializationError(...))` instead.
-
 use http::Method;
 use http::Request;
 use libfuzzer_sys::arbitrary::Arbitrary;
