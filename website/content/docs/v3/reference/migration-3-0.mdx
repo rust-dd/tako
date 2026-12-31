@@ -3,7 +3,7 @@ title: Migrating to 3.0
 description: What changes for an application that moves from Tako 2.8 to 3.0, with the code before and after.
 category: reference
 since: 3.0.0
-status: experimental
+status: stable
 crate: tako-rs
 runtime: both
 ---
@@ -14,14 +14,13 @@ This guide covers moving from 2.8 to 3.0. 2.8 gets no more fixes; see
 [Releases and support](/docs/v3/reference/releases).
 
 Tako 3.0 serves HTTP/1.1, HTTP/2 and HTTP/3 on its own protocol engines, and
-starts every server from one builder. Routers, handlers, extractors,
-middleware, plugins, and responders keep their API; routers gain a mode, and
-middleware a trait that works for both modes. Code needs changes where it
-starts a server, where it registers [closures](#closures) as middleware, and
-where it names hyper types or the removed server internals: custom upgrades, request body errors, `TakoBody::incoming`,
-`ServerConfig::h2_max_pending_accept_reset_streams`, and
-`tako_rs_core::server_support`. From a release older than 2.8, apply the earlier
-guides first, up to [2.6](/docs/v2/reference/migration-2-6), then the
+starts every server from one builder. Every application changes the code that
+[starts its server](#one-server-builder). Many also change
+[closures](#closures) and [named middleware](#named-middleware),
+[state](/docs/v3/state#state-that-is-missing) that was in the global store,
+[struct literals of settings](#types-that-can-grow), the options of
+[queue jobs](#queue), and code that names hyper types. From a release older than
+2.8, apply the earlier guides first, up to [2.6](/docs/v2/reference/migration-2-6), then the
 [2.7](https://github.com/rust-dd/tako/releases/tag/v2.7.0) and
 [2.8](https://github.com/rust-dd/tako/releases/tag/v2.8.0) release notes.
 
@@ -146,10 +145,11 @@ Server::builder()
     .serve(router)?;
 ```
 
-- `thread_per_core(backend)` runs one single-threaded runtime per worker, each
-  with its own `SO_REUSEPORT` socket for every listener. `multi_threaded(Backend::Tokio)`
-  runs one work-stealing runtime; `multi_threaded(Backend::Compio)` does not
-  compile, because Compio has no work-stealing mode.
+- `thread_per_core(backend)` runs one single-threaded runtime per worker;
+  [Thread-per-core](/docs/v3/concepts/runtimes#thread-per-core) says how they share the
+  listeners. `multi_threaded(Backend::Tokio)` runs one work-stealing runtime;
+  `multi_threaded(Backend::Compio)` does not compile, because Compio has no
+  work-stealing mode.
 - Every `listen` adds a listener with the same router and shutdown. Protocols are
   `Http` (HTTP/1.1, and HTTP/2 for a connection that opens with its preface),
   `Http1`, `H2c`, `Tls(cert)`, `H3(cert)`, `Proxy(Http1)`, `Tcp(handler)`,
@@ -167,9 +167,13 @@ Server::builder()
 | `Server::builder().build().spawn_http(listener, router)` | `.multi_threaded(Backend::Tokio).on_current_runtime().listen(Http1, addr).start(router)?` |
 | `spawn_h2c`, `spawn_tls`, `spawn_h3` with `.tls(cert)` | `.listen(H2c, addr)`, `.listen(Tls(cert), addr)`, `.listen(H3(cert), addr)` |
 | `spawn_unix_http(path, router)` | `.listen(Http1, Unix(path))` |
+| `spawn_vsock_http(cid, port, router)` | `.listen(Http1, Vsock { cid, port })`, on `multi_threaded` or with one worker |
 | `spawn_proxy_protocol(listener, router)` | `.listen(Proxy(Http1), addr)` |
 | `spawn_tcp_raw`, `serve_tcp`, `spawn_udp_raw`, `serve_udp` | `.listen(Tcp(handler), addr)`, `.listen(Udp(handler), addr)` |
-| `server_unix::serve_unix*` | `.listen(RawUnix(handler), Unix(path))`; the handler gets a `UnixPeerAddr` on both runtimes, and the server removes the socket file after shutdown |
+| `server_unix::serve_unix*`, `spawn_unix_raw(path, handler)` | `.listen(RawUnix(handler), Unix(path))`; the handler gets a `UnixPeerAddr` on both runtimes, and the server removes the socket file when it stops accepting |
+| `try_spawn_h3_per_thread(addr, router, workers)` | `.thread_per_core(Backend::Tokio).workers(n).listen(H3(cert), addr)` |
+| `server_h3::serve_h3_with_rustls_config*` | `.listen(H3(TlsCert::rustls(config)), addr)`, which uses the config unchanged, so it needs `h3` in its ALPN protocols |
+| `ServerBuilder::try_build` | gone: `start` and `serve` check the settings |
 | `webtransport::serve_webtransport*(addr, cert, key, handler)` | `.listen(Quic(TlsCert::pem_paths(cert, key), handler), addr)` with the `http3` feature; the handler takes `tako::server::RawQuicSession`, whose streams and errors are tako's own types, on both runtimes and returns an unboxed future, sessions get `drain_timeout` on shutdown, and 0-RTT data is refused |
 | `CompioServer::builder().build().spawn_*` | `.thread_per_core(Backend::Compio)` |
 | `serve_per_thread(addr, router, PerThreadConfig { .. })` | `.thread_per_core(Backend::Tokio).workers(n).listen(Http1, addr).serve(router)` |
@@ -177,6 +181,8 @@ Server::builder()
 | `PerThreadConfig::{workers, pin_to_core, backlog, balance_connections}` | builder methods of the same names |
 | `PerThreadConfig::{drain_timeout, header_read_timeout, max_connections}` | `ServerConfig` fields, through `.config(config)` |
 | `PerThreadHandle`, `PerThreadReadiness` | `ServerHandle`: `workers()`, `result()`, `wait()` |
+| `PerThreadShutdown`, `PerThreadWorkerState` | `ServerHandle::trigger()`, `tako::server::WorkerState` |
+| `tako::ServerBuilder`, `tako::server_unix::UnixPeerAddr` | `tako::server::ServerBuilder`, `tako::server::UnixPeerAddr` |
 | `PerThreadError`, `PerThreadErrorKind` | `tako::server::WorkerError`, `WorkerErrorKind`, inside `ServerError` |
 | `ServerError::source()` for the error inside | `ServerError::downcast_ref`; `source()` is the cause of that error |
 | `serve_tls_with_rustls_config(listener, router, config, ..)`, custom ALPN | `.listen(Tls(TlsCert::rustls(config)), addr)`, which uses the config unchanged |
@@ -368,19 +374,17 @@ See [Middleware](/docs/v3/middleware#named-middleware).
 
 ### Hooks
 
-`Hook<M>` is new: middleware with a `before` that sees the request and an
-`after` that finishes the response, registered with `router.hook(..)` or
-`route.hook(..)`. The router runs hooks inside its own future, so a hook does
-not box a future per request the way a `Middleware` does. Most bundled
-middleware are now hooks, and so are the CORS and compression plugins and the
-in-memory rate limiter. Only those a request may have to wait for stay
-`Middleware`: `Timeout`, `HmacSignature`, `JsonSchema`, idempotency, `Csrf` with a
-token store, sessions with a store other than `MemorySessionStore`, `JwtAuth` with
-a key provider or an introspection, and `Healthcheck` with probes. All are
-registered with `.wrap(..)` or `.plugin(..)`.
-Middleware that only works on the request before the handler and on the
-response after it can move to `Hook`. See
-[Hooks](/docs/v3/middleware#hooks).
+`Hook<M>` is new: middleware with a `before` that sees the request and an `after` that
+finishes the response, registered with `router.hook(..)` or `route.hook(..)`. The router
+runs hooks inside its own future, so a hook does not box a future per request the way a
+`Middleware` does. Most bundled middleware are now hooks, and so are the CORS and
+compression plugins and the in-memory rate limiter. Only those a request may have to
+wait for stay `Middleware`: `Timeout`, `HmacSignature`, `JsonSchema`, idempotency, the
+rate limiter with a store, `Csrf` with a token store, sessions with a store other than
+`MemorySessionStore`, `JwtAuth` with a key provider or an introspection, and
+`Healthcheck` with probes. All are registered with `.wrap(..)` or `.plugin(..)`.
+Middleware that only works on the request before the handler and on the response after
+it can move to `Hook`. See [Hooks](/docs/v3/middleware#hooks).
 
 Five things changed with them:
 
@@ -678,6 +682,7 @@ error or setting does not break your build. That needs two changes:
 | `OpenApiParameter`, `OpenApiRequestBody`, `RequestBodyProperty` | `new(..)`, then `description(..)`, `required(..)` and `property(..)` |
 | `Config` of the CORS, compression, idempotency and rate-limiter plugins | the plugin's builder, or `let mut config = Config::default();` and its fields |
 | `StoredSession`, `RateLimitSnapshot`, `IdempotencyEntry`, in a store of your own | `StoredSession::new(..)`, `RateLimitSnapshot::new(..)`, and `IdempotencyEntry::pending(..)` or `completed(..)` |
+| `MultipartConfig`, `IpAddrConfig`, `UriPartsConfig`, `KeyExpansionConfig`, `OtelMetricsConfig`, `PrometheusMetricsConfig`, `PrecompressedPolicy`, `graphql::limits::Limits` | their constructors and setters of 2.8; `PrometheusMetricsConfig::with_endpoint_path` is new |
 | `ConnInfo`, `TlsInfo`, in a test | `ConnInfo::new(peer, transport)`, `TlsInfo::default()` and their fields |
 
 ## ServerConfig
@@ -969,9 +974,9 @@ async fn ticker(req: Request) -> impl Responder {
   `message` are still public.
 - `with_metadata` on a reply leaves out the names the protocol sets itself, such as
   `content-type`. In 2.8 the metadata replaced them.
-- `grpc::web::encode_trailer_frame` sends `-bin` values as they are, so they must
-  already be base64, as on HTTP/2. 2.8 encoded them once more. Make them with
-  [`grpc::metadata::encode_bin`](/docs/v3/transports/grpc#metadata).
+- `grpc::interceptor` and `grpc::web` are gone. A
+  [middleware](/docs/v3/middleware) checks the metadata of a call, and a proxy such as
+  Envoy serves gRPC-Web.
 
 ## Timeouts
 
@@ -1143,6 +1148,11 @@ The trait changes with it, so a store of your own needs more than new signatures
 
 | 2.8 | 3.0 |
 | --- | --- |
+| `push(queue, &[u8], options)`, which returns a `JobId` | takes `Bytes`, and returns `Pushed::New(id)` or, for a waiting duplicate, `Pushed::Duplicate(id)` |
+| `PushOptions::run_after`, an `Instant` | `delay`, a `Duration`; `attempt` is gone |
+| `ReservedJob::id`, a `Vec<u8>` payload | `ReservedJob::lease.id`, a `Bytes` payload, and `headers`, `lost` and `waited` |
+| `BackendError::Transport(text)` | `BackendError::unavailable(error)`, or `uncertain(error)` if the change may have been made |
+| `BackendError::NotFound` | `BackendError::LeaseLost` |
 | `reserve(queue)` | `reserve(queues, lease)`, whose job goes to another worker when the lease ends |
 | `complete(id)`, `dead_letter(id)` | take the `Lease`, and return `BackendError::LeaseLost` once it is over |
 | `fail(id, retry_at)` | `retry(lease, delay, error)`; `release(lease)` for a job that did not run |
