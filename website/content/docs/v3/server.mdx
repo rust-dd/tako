@@ -494,6 +494,9 @@ A setting for a protocol that no listener of the server speaks has no effect, su
 `h3_use_retry` without an `H3` or `Quic` listener. `start` logs one warning that names
 the settings you changed in vain.
 
+After an `accept` error such as `EMFILE`, or a UDP receive error such as `ENOBUFS`, a
+listener pauses for 5 ms, and up to 1 s if the errors go on.
+
 An invalid value, such as `max_connections(0)`, makes `start` fail with a
 `ServerError` that holds a `ServerConfigError`, whose `field()` and `reason()`
 name the problem. `ServerConfig::validate()` runs the same check without starting a
@@ -522,7 +525,9 @@ authentication.
 `tako::ReloadableResolver` is a resolver whose certificate can change while the server
 runs. `reload_from_pem(cert, key)` reads new files, and `reload(certified_key)` takes a
 rustls `CertifiedKey`. New handshakes use the new certificate, and open connections go
-on. This one reads its files again twice a day:
+on. If the files cannot be read or do not belong together, as in the middle of a
+renewal, `reload_from_pem` returns an error and the old certificate stays. This one
+reads its files again twice a day:
 
 ```rust
 use std::sync::Arc;

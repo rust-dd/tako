@@ -79,7 +79,7 @@ A `SignalArbiter` delivers the signals. Each route and each router has one, and
 | `request.completed` | Router, application | the same, `status` and `duration_us` |
 | `route.request.started`, `route.request.completed` | Matching route, router, application | as for `request.*` |
 | `server.started`, `server.stopped` | Application | `addr`, `transport`, `tls` |
-| `connection.opened`, `connection.closed` | Application | `remote_addr`, `tls`, and `protocol` over QUIC |
+| `connection.opened`, `connection.closed`, except for `Tcp`, `Udp` and Unix listeners | Application | `remote_addr`, `tls`, and `protocol` over QUIC |
 | [`queue.job.*`](/docs/v3/queue#signals) | Application | `name`, `id`, and `attempt` except for `queued` |
 
 The metadata are strings. `route` is the path that the route was registered with, or
@@ -232,12 +232,11 @@ The calls differ in what they return:
 | Method | Returns |
 |---|---|
 | `call_rpc` | The response, or `None` for any error |
-| `call_rpc_result` | The response or an `RpcError`: `NoHandler`, or `TypeMismatch` for the response type |
+| `call_rpc_result` | The response or an `RpcError`: `NoHandler`, or `TypeMismatch` for the request or the response type |
 | `call_rpc_timeout` | The response or an `RpcTimeoutError`: `Timeout`, or `Rpc` with the `RpcError` |
 | `call_rpc_arc` | An `Arc` of a response that need not be `Clone`, or `None` |
 
-A second handler for an id replaces the first. A call whose request type is not that of
-the handler panics.
+A second handler for an id replaces the first.
 
 ## Examples
 

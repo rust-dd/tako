@@ -334,10 +334,11 @@ ended as `Uncertain`, so the queue repeats that push only with a `dedup_key` and
 
 ### Dead letters
 
-`dead_letters()` returns the dead letters with their payload, headers, number of attempts
-and last error. `requeue_dead_letter(id)` queues one again, with its id and all of its
-retries. It needs room like any job, and stays a dead letter if there is none.
-`remove_dead_letter(id)` discards one, and `clear_dead_letters()` all of them.
+`dead_letters()` returns the dead letters with their payload, headers, number of
+attempts, last error and the time of the failure. `requeue_dead_letter(id)` queues one
+again, with its id and all of its retries. It needs room like any job, and stays a dead
+letter if there is none. `remove_dead_letter(id)` discards one, and
+`clear_dead_letters()` all of them.
 
 The limits of dead letters are independent of those of the jobs. The oldest entries go
 first. An entry larger than the whole byte limit is discarded without evicting smaller

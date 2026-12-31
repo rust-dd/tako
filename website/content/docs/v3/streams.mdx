@@ -93,6 +93,9 @@ gets every request that no route matches. It looks for the whole path of the req
 
 `ServeFileBuilder` has `cache_control`.
 
+A directory that is asked for without its last slash gets a `308` to the path with it, so
+that relative links in its index file work.
+
 A path cannot leave the directory, not even through a link. Keep the directory read-only to
 processes that you do not trust: the check cannot stop one that swaps a part of the path
 at the same moment.

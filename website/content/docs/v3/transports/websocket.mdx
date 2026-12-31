@@ -208,7 +208,7 @@ async fn chat(request: Request) -> impl Responder {
 
 | Method | Default | Effect |
 |---|---|---|
-| `.protocols(list)` | none | Subprotocols in order of preference; the response names the first one that the client offers. Without a match the connection opens with no subprotocol. |
+| `.protocols(list)` | none | Subprotocols in order of preference; the response names the first one that the client offers. Without a match the connection opens with no subprotocol. `socket.protocol()` tells the handler which one it is. |
 | `.allowed_origins(list)` | any origin | Rejects an upgrade with `403` when its `Origin` is not on the list or missing, which it is for most clients that are not browsers. |
 | `.max_frame_size(n)` | 1 MiB | Largest frame payload; a larger frame closes the connection with 1009. |
 | `.max_message_size(n)` | 1 MiB | Largest reassembled message; a larger one closes the connection with 1009. |
