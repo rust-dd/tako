@@ -272,7 +272,8 @@ impl News {
     }
     #[cfg(feature = "signals")]
     if let (Some(signal), Ok(Pushed::New(id))) = (self.signal, &pushed) {
-      crate::rt::spawn(SignalArbiter::emit_app(signal.meta("id", id.to_string())));
+      // A dead letter may be queued again from a thread without a runtime.
+      crate::rt::spawn_from_drop(SignalArbiter::emit_app(signal.meta("id", id.to_string())));
     }
     if let Some(name) = &self.observed {
       let event = match &pushed {
