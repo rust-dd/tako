@@ -42,18 +42,15 @@ stops accepting and drains open connections for up to `drain_timeout`.
 
 ## Thread-per-core
 
-`thread_per_core(Backend::Tokio)` runs one current-thread Tokio runtime per
-worker, and `thread_per_core(Backend::Compio)` one Compio runtime, on
-`io_uring` (Linux), IOCP (Windows) or kqueue (macOS), with the `compio`
-feature. Many containers [refuse io_uring](#compio-in-a-container). Each worker
-binds its own `SO_REUSEPORT` socket for every listener, so the kernel spreads
-connections across workers, and a connection stays on one worker. Start with this
-model unless a reason [below](#multi-threaded) applies.
+Each worker thread has a runtime and sockets of its own, and a connection stays on one
+worker; see [Worker models](/docs/v3/server#worker-models). Start with this model
+unless a reason [below](#multi-threaded) applies. Many containers
+[refuse the io_uring](#compio-in-a-container) that `Backend::Compio` uses on Linux.
 
 | Setting | Default | When to change it |
 | --- | --- | --- |
 | `.workers(n)` | The CPUs the process may use | To leave cores to other processes on a shared machine |
-| `.pin_to_core(true)` | Off | When the server has the machine to itself. Worker N then stays on the Nth CPU the process may use, which keeps its caches warm |
+| `.pin_to_core(true)` | Off | When the server has the machine to itself. It keeps the caches of the cores warm |
 | `.balance_connections(false)` | On | Rarely. Balancing hands a new connection to the least busy worker when the kernel sends too many to one socket |
 | `.backlog(n)` | 1024 | When many connections arrive at once. Linux caps it at `net.core.somaxconn`, so raise that too if it is lower |
 
@@ -403,8 +400,7 @@ processes and machines it cannot.
 ## Router ownership
 
 The workers share one router through an `Arc`, and each worker keeps its own
-copy of the middleware chain. The router of a running server cannot be swapped. The
-signal ID `ROUTER_HOT_RELOAD` is there for applications to emit; tako never does.
+copy of the middleware chain. The router of a running server cannot be swapped.
 
 ## Related
 

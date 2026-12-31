@@ -9,6 +9,7 @@ use serde::Deserialize;
 use serde::Serialize;
 use tako_rs_core::body::TakoBody;
 use tako_rs_core::extractors::FromRequest;
+use tako_rs_core::extractors::body::BodyReadError;
 use tako_rs_core::types::Request;
 
 use crate::multipart::Field;
@@ -95,9 +96,10 @@ async fn timed_out_reader_cleans_upload() {
     .extensions_mut()
     .insert(MultipartConfig::new().field_timeout(Duration::from_millis(100)));
   let result = TakoTypedMultipart::<serde_json::Value, SlowFile>::from_request(&mut request).await;
-  assert!(
-    matches!(result, Err(TypedMultipartError::FieldError(message)) if message.contains("timeout"))
-  );
+  assert!(matches!(
+    result,
+    Err(TypedMultipartError::Refused(BodyReadError::TooSlow))
+  ));
   assert!(!observed_path().exists());
 }
 

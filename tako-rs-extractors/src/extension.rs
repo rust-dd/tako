@@ -2,7 +2,7 @@
 //!
 //! # Examples
 //!
-//! ```rust,ignore
+//! ```rust,no_run
 //! use tako::extractors::extension::Extension;
 //!
 //! #[derive(Clone)]
@@ -14,12 +14,8 @@
 //! ```
 
 use http::StatusCode;
-use http::request::Parts;
-use tako_rs_core::extractors::FromRequest;
-use tako_rs_core::extractors::FromRequestParts;
 use tako_rs_core::extractors::Ready;
 use tako_rs_core::responder::Responder;
-use tako_rs_core::types::Request;
 
 pub struct Extension<T>(pub T);
 
@@ -57,44 +53,13 @@ impl Responder for MissingExtension {
   }
 }
 
-impl<'a, T> FromRequest<'a> for Extension<T>
-where
-  T: Clone + Send + Sync + 'static,
-{
-  type Error = MissingExtension;
-  const READY: Ready = Ready::Always;
-
-  fn from_request(
-    req: &'a mut Request,
-  ) -> impl core::future::Future<Output = core::result::Result<Self, Self::Error>> + Send + 'a {
-    futures_util::future::ready(
-      req
-        .extensions()
-        .get::<T>()
-        .cloned()
-        .map(Extension)
-        .ok_or(MissingExtension(std::any::type_name::<T>())),
-    )
-  }
-}
-
-impl<'a, T> FromRequestParts<'a> for Extension<T>
-where
-  T: Clone + Send + Sync + 'static,
-{
-  type Error = MissingExtension;
-  const READY: Ready = Ready::Always;
-
-  fn from_request_parts(
-    parts: &'a mut Parts,
-  ) -> impl core::future::Future<Output = core::result::Result<Self, Self::Error>> + Send + 'a {
-    futures_util::future::ready(
-      parts
-        .extensions
-        .get::<T>()
-        .cloned()
-        .map(Extension)
-        .ok_or(MissingExtension(std::any::type_name::<T>())),
-    )
+tako_rs_core::head_extractor! {
+  impl<'a, T> Extension<T> where [T: Clone + Send + Sync + 'static] {
+    type Error = MissingExtension;
+    const READY: Ready = Ready::Always;
+    |head| match head.extensions.get::<T>() {
+      Some(value) => Ok(Self(value.clone())),
+      None => Err(MissingExtension(std::any::type_name::<T>())),
+    }
   }
 }

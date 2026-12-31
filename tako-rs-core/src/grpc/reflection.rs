@@ -209,11 +209,6 @@ impl ReflectionRegistry {
   }
 }
 
-/// Router-state wrapper that lets plugin or middleware code find the active registry.
-pub struct ReflectionState {
-  pub registry: ReflectionRegistry,
-}
-
 // Retaining the embedded bytes preserves custom options that prost-types does not recognize.
 #[derive(prost::Message)]
 struct EncodedDescriptorSet {

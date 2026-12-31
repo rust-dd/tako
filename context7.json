@@ -3,7 +3,7 @@
   "url": "https://context7.com/rust-dd/tako",
   "public_key": "pk_55Guna9pYbHz0AtehUEh4",
   "projectTitle": "Tako",
-  "description": "Multi-transport Rust web framework: HTTP/1.1, HTTP/2, HTTP/3, WebTransport, WebSocket, SSE, gRPC, TCP, UDP and Unix sockets behind one router, on Tokio or Compio.",
+  "description": "Rust web framework: HTTP/1.1, HTTP/2, HTTP/3, WebTransport, WebSocket, SSE and gRPC behind one router, and raw TCP, UDP, QUIC and Unix sockets next to it, on Tokio or Compio.",
   "folders": ["website/content/docs/v3", "examples"],
   "excludeFolders": [],
   "rules": [

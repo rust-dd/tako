@@ -80,7 +80,7 @@ impl Entry {
   pub(crate) fn load(
     found: Resolved,
     mut room: u64,
-    preferred: &[(&str, f32); 2],
+    preferred: &[(&str, u16); 2],
   ) -> (Self, Option<OpenFile>) {
     let [br, gzip] = found.sidecars;
     let name = found.original.target.clone();
@@ -121,10 +121,10 @@ impl Entry {
 
   /// The slot to answer with, and its encoding: the most preferred sidecar present, else the
   /// original.
-  pub(crate) fn pick(&self, preferred: &[(&str, f32); 2]) -> (usize, Option<&'static str>) {
+  pub(crate) fn pick(&self, preferred: &[(&str, u16); 2]) -> (usize, Option<&'static str>) {
     let index = preferred
       .iter()
-      .filter(|(_, quality)| *quality > 0.0)
+      .filter(|(_, quality)| *quality > 0)
       .find_map(|(name, _)| {
         let index = (ENCODINGS.iter()).position(|encoding| *encoding == Some(*name))?;
         (!matches!(self.slots[index], Slot::Missing)).then_some(index)

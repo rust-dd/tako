@@ -28,9 +28,6 @@ use http::header::HeaderValue;
 use crate::body::TakoBody;
 use crate::types::Response;
 
-/// Plain-text 404 response, e.g. for `router.fallback(|_| async { NOT_FOUND })`.
-pub const NOT_FOUND: (StatusCode, &str) = (StatusCode::NOT_FOUND, "Not Found");
-
 /// Converts a handler's return value into a response.
 ///
 /// # Examples
@@ -224,20 +221,6 @@ impl FrameworkGenerated {
   }
 }
 
-pub struct StaticHeaders<const N: usize>(pub [(HeaderName, &'static str); N]);
-
-impl<const N: usize> Responder for StaticHeaders<N> {
-  fn into_response(self) -> Response {
-    let mut response = ().into_response();
-    for (name, value) in self.0 {
-      response
-        .headers_mut()
-        .append(name, HeaderValue::from_static(value));
-    }
-    response
-  }
-}
-
 impl Responder for anyhow::Error {
   fn into_response(self) -> Response {
     tracing::error!(error = ?self, "request handler failed");
@@ -265,6 +248,13 @@ pub(crate) fn new_response(body: TakoBody) -> Response {
 // Constants, so `from_static` checks the bytes once at compile time instead of on every answer.
 const TEXT_PLAIN: HeaderValue = HeaderValue::from_static("text/plain; charset=utf-8");
 const OCTET_STREAM: HeaderValue = HeaderValue::from_static("application/octet-stream");
+
+/// A page that tako itself makes.
+#[cfg(any(feature = "graphiql", feature = "utoipa", feature = "vespera"))]
+pub(crate) fn html(page: String) -> Response {
+  let content_type = HeaderValue::from_static("text/html; charset=utf-8");
+  content_response(TakoBody::from(page), content_type)
+}
 
 fn content_response(body: TakoBody, content_type: HeaderValue) -> Response {
   let mut response = new_response(body);

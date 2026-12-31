@@ -1,4 +1,4 @@
-//! Request deadlines answered with 503, dropping the handler future.
+//! Request deadlines answered with 504, dropping the handler future.
 //!
 //! # Examples
 //!
@@ -22,25 +22,24 @@ use tako_rs_core::router::Mode;
 use tako_rs_core::types::Request;
 use tako_rs_core::types::Response;
 
-/// Per-request override closure for [`Timeout`].
-pub type TimeoutDynamicFn = Arc<dyn Fn(&Request) -> Option<Duration> + Send + Sync + 'static>;
+type LimitFn = Arc<dyn Fn(&Request) -> Option<Duration> + Send + Sync + 'static>;
 
 pub struct Timeout {
   duration: Duration,
   status: StatusCode,
-  dynamic: Option<TimeoutDynamicFn>,
+  dynamic: Option<LimitFn>,
 }
 
 impl Timeout {
   pub fn new(duration: Duration) -> Self {
     Self {
       duration,
-      status: StatusCode::SERVICE_UNAVAILABLE,
+      status: StatusCode::GATEWAY_TIMEOUT,
       dynamic: None,
     }
   }
 
-  /// Defaults to 503.
+  /// Defaults to 504, as `Router::timeout_status` does.
   pub fn status(mut self, status: StatusCode) -> Self {
     self.status = status;
     self

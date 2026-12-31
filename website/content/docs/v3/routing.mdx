@@ -46,7 +46,8 @@ Each of them returns an `Arc<Route>`. `.middleware(closure)` or
 the router add *global* middleware, which runs on every request. See
 [Middleware](/docs/v3/middleware).
 
-`.version(http::Version::HTTP_2)`, or `.h2()` for short, limits a route to one
+`.version(http::Version::HTTP_2)`, or `.h2()` for short beside `.h10()`, `.h11()` and
+`.h3()`, limits a route to one
 HTTP version. Requests of another version get `505 HTTP Version Not Supported`.
 
 `router.routes()` lists the registered routes with their full paths.
@@ -214,7 +215,8 @@ root.scope("/admin", |r| {
 ```
 
 A path or a prefix without its leading slash gets one, so `r.get("users", h)` in
-`scope("api", …)` serves `/api/users`.
+`scope("api", …)` serves `/api/users`. `"/"` under a prefix is the prefix itself: the
+route above serves `/admin`, not `/admin/`.
 
 A nested route keeps what its router had: the global middleware, which runs ahead
 of the route's own, plugins, [state](/docs/v3/state#nested-routers), timeout,
@@ -247,7 +249,27 @@ router.route_with_tsr(Method::GET, "/api", api_handler);
 ```
 
 A path that ends in a slash works the other way round: `/api/` is served and `/api`
-redirected. `"/"` panics, because it has no other form.
+redirected. `"/"` panics outside a `scope`, because it has no other form.
+
+## Redirects
+
+`tako::redirect::Redirect` has a constructor for each status: `found` (302),
+`see_other` (303, for the page after a form), `permanent_moved` (301), and
+`temporary` (307) and `permanent` (308), which keep the method:
+
+```rust
+use tako::redirect::Redirect;
+
+async fn old_page() -> Redirect {
+  Redirect::permanent("/new")
+}
+```
+
+`redirect::http_to_https_router_with_allowed_hosts(443, ["example.com"])` returns a
+router that sends every request to HTTPS with a `308`, and answers `421` to a host
+outside the list. All listeners of a server share one router, so start a second server
+with this one on port 80. `http_to_https_router(443)` accepts every host, so a cache in
+front of it could store a redirect to a host that an attacker chose.
 
 ## Fallback and error handlers
 
@@ -342,7 +364,8 @@ async fn orders() -> Result<String, OrderError> {
 
 `router.timeout(duration)` limits every request without a limit of its own, and
 `route.timeout(duration)` replaces it for one route. A nested router's timeout
-applies to its routes, ahead of the outer one.
+applies to its routes, ahead of the outer one, and so do its `timeout_status` and
+`timeout_fallback`.
 
 ```rust
 use std::time::Duration;
@@ -389,10 +412,12 @@ pub fn app() -> Router {
 }
 ```
 
-`tako::openapi::ui` also has `SwaggerUi`, `Redoc` and `RapiDoc`. `merge` adds such a document to one from `#[derive(OpenApi)]` with a title, servers or
-security schemes. Inside a `scope`, the document has the paths with their prefix. A
-nested router does not know its prefix yet, so nest its document along with it:
-`api.nest("/v1", users_api)`.
+`tako::openapi::ui` also has `SwaggerUi`, `Redoc` and `RapiDoc`.
+
+The document that `routes!` returns is utoipa's `OpenApi`. Its `merge` adds it to one
+from `#[derive(OpenApi)]` with a title, servers or security schemes. Inside a `scope`,
+the document has the paths with their prefix. A nested router does not know its prefix
+yet, so nest its document along with it: `api.nest("/v1", users_api)`.
 
 With the `vespera` feature, the document comes from the routes. Describe them where they
 are registered, and `generate_openapi_from_routes` collects those with a description:

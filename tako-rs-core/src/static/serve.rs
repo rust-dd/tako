@@ -3,6 +3,7 @@ use std::sync::Arc;
 
 use http::HeaderMap;
 use http::StatusCode;
+use http::Uri;
 use http::header;
 use http::request::Parts;
 
@@ -11,10 +12,12 @@ use super::dir::ServeDir;
 use super::entry::Entry;
 use super::entry::Located;
 use super::entry::Slot;
+use crate::accept_encoding::codings;
 use crate::file_io::OpenFile;
 use crate::file_io::page_cache;
 use crate::file_io::response;
 use crate::file_io::response::Contents;
+use crate::redirect::Redirect;
 use crate::responder::Responder;
 use crate::types::Request;
 use crate::types::Response;
@@ -23,17 +26,20 @@ use crate::types::Response;
 const FALLBACK: &str = ".";
 
 /// The sidecar encodings a client takes, most preferred first.
-type Preferred = [(&'static str, f32); 2];
+type Preferred = [(&'static str, u16); 2];
 
 enum Loaded {
   /// With the file to answer from, if it is open already.
   Entry(Arc<Held>, Option<OpenFile>),
   /// The path leads nowhere, and the cache has the fallback.
   Fallback,
+  /// The path leads to the index of a directory, but for its last slash.
+  Unslashed,
 }
 
 impl ServeDir {
   /// Serves GET and HEAD, percent-decoding the path before checking it; other methods get 405.
+  /// A directory with an index file, asked for without its last slash, gets a 308 to add it.
   pub async fn handle(&self, request: Request) -> Response {
     let (parts, _) = request.into_parts();
     if let Some(response) = response::method_error(&parts) {
@@ -149,6 +155,7 @@ impl ServeDir {
     for _ in 0..3 {
       let response = match self.load(relative, preferred).await? {
         Loaded::Fallback => self.fallback(preferred, parts).await,
+        Loaded::Unslashed => return Some(with_slash(&parts.uri)),
         Loaded::Entry(held, file) => match self.memory_response(&held, preferred, parts) {
           None => self.disk_response(&held, file, preferred, parts).await,
           response => response,
@@ -182,17 +189,19 @@ impl ServeDir {
     let has_fallback = cache.contains(FALLBACK);
     let loaded = crate::rt::spawn_blocking(move || {
       let (key, found) = match config.resolve(&path) {
+        Some(found) if found.lacks_slash => return Some(Err(Loaded::Unslashed)),
         Some(found) => (path, found),
-        None if has_fallback => return Some(None),
+        None if has_fallback => return Some(Err(Loaded::Fallback)),
         None => (FALLBACK.to_owned(), config.resolve_fallback()?),
       };
       let (entry, file) = Entry::load(found, config.cache.capacity(), &preferred);
       let readable = !matches!(entry.slots[entry.pick(&preferred).0], Slot::Missing);
-      readable.then_some(Some((key, entry, file)))
+      readable.then_some(Ok((key, entry, file)))
     })
     .await??;
-    let Some((key, entry, file)) = loaded else {
-      return Some(Loaded::Fallback);
+    let (key, entry, file) = match loaded {
+      Ok(loaded) => loaded,
+      Err(other) => return Some(other),
     };
     // Compio streams only files of its own.
     #[cfg(feature = "compio")]
@@ -210,7 +219,7 @@ impl ServeDir {
       ("br", self.config.precompressed.brotli),
       ("gzip", self.config.precompressed.gzip),
     ]
-    .map(|(name, enabled)| (name, if enabled { quality(headers, name) } else { 0.0 }));
+    .map(|(name, enabled)| (name, if enabled { quality(headers, name) } else { 0 }));
     if encodings[1].1 > encodings[0].1 {
       encodings.swap(0, 1);
     }
@@ -221,6 +230,17 @@ impl ServeDir {
 fn failed(error: std::io::Error) -> Response {
   tracing::debug!(%error, "could not stream static file");
   StatusCode::INTERNAL_SERVER_ERROR.into_response()
+}
+
+/// Relative, so that a prefix cut off before this service stays and `//host` names no host.
+fn with_slash(uri: &Uri) -> Response {
+  let (_, segment) = uri.path().rsplit_once('/').unwrap_or_default();
+  let mut location = format!("./{segment}/");
+  if let Some(query) = uri.query() {
+    location.push('?');
+    location.push_str(query);
+  }
+  Redirect::permanent(location).into_response()
 }
 
 /// `path` with runs of slashes as one: they lead to the same file, which is to be kept once.
@@ -237,35 +257,16 @@ fn single_slashes(path: &str) -> Cow<'_, str> {
   )
 }
 
-fn quality(headers: &HeaderMap, encoding: &str) -> f32 {
-  let mut wildcard = 0.0;
+fn quality(headers: &HeaderMap, encoding: &str) -> u16 {
+  let mut wildcard = 0;
   let mut explicit = None;
-  for value in headers
-    .get_all(header::ACCEPT_ENCODING)
-    .iter()
-    .filter_map(|value| value.to_str().ok())
-  {
-    for entry in value.split(',') {
-      let mut parts = entry.split(';');
-      let name = parts.next().unwrap_or("").trim();
-      let mut quality = 1.0;
-      for parameter in parts {
-        if let Some((name, value)) = parameter.trim().split_once('=')
-          && name.eq_ignore_ascii_case("q")
-        {
-          quality = value
-            .trim()
-            .parse::<f32>()
-            .ok()
-            .filter(|q| (0.0..=1.0).contains(q))
-            .unwrap_or(0.0);
-        }
-      }
-      if name.eq_ignore_ascii_case(encoding) {
-        explicit = Some(quality);
-      } else if name == "*" {
-        wildcard = quality;
-      }
+  let fields = (headers.get_all(header::ACCEPT_ENCODING).iter()).filter_map(|v| v.to_str().ok());
+  for (coding, quality) in fields.flat_map(codings) {
+    let quality = quality.unwrap_or(0);
+    if coding.eq_ignore_ascii_case(encoding) {
+      explicit = Some(quality);
+    } else if coding == "*" {
+      wildcard = quality;
     }
   }
   explicit.unwrap_or(wildcard)

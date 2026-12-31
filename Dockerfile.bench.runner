@@ -1,18 +1,19 @@
 #!/usr/bin/env bash
 set -e
 
-MODE=${1:-multi}
-WORKERS=${2:-14}
-CONNS=${3:-200,1000}
+SERVER=$1
+MODE=$2
+WORKERS=${3:-14}
+CONNS=${4:-200,1000}
 ADDR=127.0.0.1:18080
 WRK_THREADS=${WRK_THREADS:-10}
 DURATION=${DURATION:-20}
 
 ulimit -n 1048576 || true
 echo "[runner] kernel: $(uname -sr)"
-echo "[runner] starting bench-pt mode=$MODE workers=$WORKERS"
+echo "[runner] starting $SERVER mode=$MODE workers=$WORKERS"
 
-bench-pt "$MODE" "$ADDR" "$WORKERS" &
+"$SERVER" "$MODE" "$ADDR" "$WORKERS" &
 PID=$!
 trap 'kill $PID 2>/dev/null || true' EXIT
 

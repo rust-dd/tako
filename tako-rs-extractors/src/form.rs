@@ -19,6 +19,7 @@
 //! ```
 
 use http::StatusCode;
+use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use tako_rs_core::extractors::Entries;
 use tako_rs_core::extractors::FromRequest;
@@ -27,6 +28,7 @@ use tako_rs_core::extractors::body::collect_body;
 use tako_rs_core::responder::Responder;
 use tako_rs_core::types::Request;
 
+use crate::media_type;
 use crate::urlencoded;
 
 /// A form body as `T`; the route's body limit applies.
@@ -54,11 +56,11 @@ pub struct Form<T>(pub T);
 
 tako_rs_core::validate_inner!(Form<T>, 0);
 
-/// Rejection of [`Form`]; a body read error keeps its own status, everything else is 400.
+/// Rejection of a form; a body read error keeps its own status, everything else is 400.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum FormError {
-  /// The `Content-Type` does not start with `application/x-www-form-urlencoded`.
+  /// The `Content-Type` is not `application/x-www-form-urlencoded`.
   InvalidContentType,
   BodyReadError(tako_rs_core::extractors::body::BodyReadError),
   InvalidUtf8,
@@ -74,7 +76,7 @@ impl std::fmt::Display for FormError {
           "invalid content type; expected application/x-www-form-urlencoded"
         )
       }
-      Self::BodyReadError(err) => write!(f, "failed to read request body: {err}"),
+      Self::BodyReadError(err) => err.fmt(f),
       Self::InvalidUtf8 => write!(f, "request body contains invalid UTF-8"),
       Self::DeserializationError(err) => write!(f, "failed to deserialize form data: {err}"),
     }
@@ -113,7 +115,7 @@ impl Responder for FormError {
         "Invalid content type; expected application/x-www-form-urlencoded",
       )
         .into_response(),
-      FormError::BodyReadError(err) => err.respond(format!("Failed to read request body: {err}")),
+      FormError::BodyReadError(err) => err.into_response(),
       FormError::InvalidUtf8 => (
         StatusCode::BAD_REQUEST,
         "Request body contains invalid UTF-8",
@@ -128,6 +130,12 @@ impl Responder for FormError {
   }
 }
 
+/// The form in `body` as a `T`, which may borrow from it.
+pub(crate) fn parse<'de, T: Deserialize<'de>>(body: &'de [u8]) -> Result<T, FormError> {
+  let text = std::str::from_utf8(body).map_err(|_| FormError::InvalidUtf8)?;
+  urlencoded::from_str::<T>(text).map_err(|e| FormError::DeserializationError(e.to_string()))
+}
+
 impl<'a, T> FromRequest<'a> for Form<T>
 where
   T: DeserializeOwned + Send + 'a,
@@ -140,23 +148,12 @@ where
     req: &'a mut Request,
   ) -> impl core::future::Future<Output = core::result::Result<Self, Self::Error>> + Send + 'a {
     async move {
-      // A prefix match admits `; charset=utf-8`, the same check `FormBorrowed` uses.
-      let content_type = req
-        .headers()
-        .get(http::header::CONTENT_TYPE)
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("");
-
-      if !content_type.starts_with("application/x-www-form-urlencoded") {
+      if !media_type::declared(req.headers(), &["application/x-www-form-urlencoded"]) {
         return Err(FormError::InvalidContentType);
       }
 
-      let body_bytes = collect_body(req).await.map_err(FormError::BodyReadError)?;
-      let body_str = std::str::from_utf8(&body_bytes).map_err(|_| FormError::InvalidUtf8)?;
-      let form_data = urlencoded::from_str::<T>(body_str)
-        .map_err(|e| FormError::DeserializationError(e.to_string()))?;
-
-      Ok(Form(form_data))
+      let body = collect_body(req).await.map_err(FormError::BodyReadError)?;
+      parse::<T>(&body).map(Form)
     }
   }
 }

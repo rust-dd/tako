@@ -1,21 +1,4 @@
 //! Zstandard for bodies that are compressed while they are sent.
-//!
-//! # Examples
-//!
-//! ```rust
-//! # #[cfg(feature = "zstd")]
-//! use tako::plugins::compression::zstd_stream::stream_zstd;
-//! use tako::body::TakoBody;
-//!
-//! # #[cfg(feature = "zstd")]
-//! # fn example() {
-//! // Compress a response body with Zstandard level 3 (balanced)
-//! let body = TakoBody::from("Hello, World! This is test content.");
-//! let compressed = stream_zstd(body, 3);
-//! # }
-//! ```
-#![cfg(feature = "zstd")]
-#![cfg_attr(docsrs, doc(cfg(feature = "zstd")))]
 
 use bytes::Bytes;
 use http_body::Body;
@@ -38,7 +21,7 @@ const FOR_EVENTS: [CParameter; 3] = [
 ];
 
 /// Sends what it has coded as soon as `body` has nothing more ready.
-pub fn stream_zstd<B>(body: B, level: i32) -> TakoBody
+pub(super) fn stream_zstd<B>(body: B, level: i32) -> TakoBody
 where
   B: Body<Data = Bytes, Error = BoxError> + Send + 'static,
 {

@@ -173,9 +173,8 @@ impl ServerHandle {
     self.supervisor.workers()
   }
 
-  /// Triggers shutdown and waits at most the smaller of `timeout` and the drain timeout before
-  /// dropping what is still running. A handler that blocks its thread cannot be dropped: five
-  /// seconds later this returns without it, as `join` and `wait` do.
+  /// Shuts down, and drops what still runs after `timeout` or the drain timeout, if that is less.
+  /// A handler that blocks its thread is left behind five seconds later, as in `join` and `wait`.
   ///
   /// # Errors
   ///

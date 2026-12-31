@@ -97,9 +97,8 @@ impl<B: Runtime> ServerBuilder<ThreadPerCore<B>> {
     self
   }
 
-  /// Hands a connection to the least busy worker when its own has more than an eighth more live
-  /// connections, evening out kernels that put all `SO_REUSEPORT` connections on one socket. On
-  /// by default, and always on in Windows, where one worker accepts for all.
+  /// Hands a connection to the least busy worker when its own has over an eighth more, as some
+  /// kernels give one socket all of them. On by default, and always on Windows.
   pub fn balance_connections(mut self, balance: bool) -> Self {
     self.mode.balance_connections = balance;
     self
@@ -154,7 +153,7 @@ impl<B: Runtime> ServerBuilder<ThreadPerCore<B>> {
         notices,
       },
     ) = self.into_parts(router)?;
-    if !mode.balances() {
+    if mode.workers > 1 && !mode.balances() {
       super::socket::warn_reuseport_platform_once();
     }
     let mut workers = split(bound, mode.workers, |bound| mode.balancers(bound));

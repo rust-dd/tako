@@ -3,6 +3,7 @@
 use std::future::Future;
 use std::io;
 use std::sync::Arc;
+use std::time::Duration;
 use std::time::Instant;
 
 #[cfg(feature = "http3")]
@@ -21,6 +22,9 @@ use crate::server::socket::for_http;
 use crate::server::socket::without_nagle;
 use crate::server::supervisor::Drain;
 use crate::server::supervisor::Supervisor;
+
+/// Windows reports a cancelled operation at once; the rest is margin.
+const CANCELLED: Duration = Duration::from_millis(10);
 
 /// Compio: a completion-based runtime per core, on `io_uring`, IOCP or kqueue.
 #[derive(Debug, Clone, Copy, Default)]
@@ -97,6 +101,11 @@ impl super::sealed::Sealed for Compio {
       }
       upgrades.abort();
       upgrades.join().await;
+      if cfg!(windows) {
+        // A cancelled operation holds its socket until the driver takes this report, and compio
+        // drops the driver without doing so. The socket would then stay open.
+        compio::time::sleep(CANCELLED).await;
+      }
       failure.map_or(Ok(()), Err)
     })
   }
@@ -135,7 +144,7 @@ async fn serve_socket<M: ServeMode>(
   stop: impl Future<Output = Instant> + 'static,
   balance: Option<WorkerBalance>,
 ) -> Result<Drain, BoxError> {
-  use crate::serve::on_compio::HttpServing;
+  use crate::serve::HttpServing;
   use crate::serve::on_compio::RawTcp;
   #[cfg(unix)]
   use crate::serve::on_compio::RawUnix;
@@ -145,7 +154,7 @@ async fn serve_socket<M: ServeMode>(
   use crate::server::balance::on_compio::Balanced;
 
   let config = &ctx.config;
-  let http = |protocol| std::rc::Rc::new(HttpServing::new(ctx.service(protocol), config));
+  let http = |protocol| std::rc::Rc::new(HttpServing::new(ctx.service(protocol), config, true));
   match (serve, socket) {
     (Serve::Http(protocol), Socket::Tcp(listener)) => {
       let listener = for_http(listener);
@@ -160,12 +169,12 @@ async fn serve_socket<M: ServeMode>(
     (
       Serve::Http(protocol),
       Socket::Unix {
+        file,
         listener,
         path,
-        owner,
       },
     ) => {
-      let listener = UnixSocket::from_std(listener, path, owner)?;
+      let listener = UnixSocket::from_std(file, listener, path)?;
       accept_loop(listener, http(protocol), config, stop).await
     }
     #[cfg(feature = "http3")]
@@ -193,18 +202,18 @@ async fn serve_socket<M: ServeMode>(
     (
       Serve::RawUnix(handler),
       Socket::Unix {
+        file,
         listener,
         path,
-        owner,
       },
     ) => {
-      let listener = UnixSocket::from_std(listener, path, owner)?;
+      let listener = UnixSocket::from_std(file, listener, path)?;
       accept_loop(listener, RawUnix(handler), config, stop).await
     }
     #[cfg(feature = "udp")]
     (Serve::Udp(handler), Socket::Udp(socket)) => {
       let socket = compio::net::UdpSocket::from_std(socket)?;
-      Ok(crate::server_udp::run_socket_compio(socket, handler, stop, (**config).clone()).await?)
+      Ok(crate::server_udp::run_socket_compio(socket, handler, stop, config).await?)
     }
     #[allow(
       unreachable_patterns,

@@ -26,11 +26,10 @@ enum TenantStrategy {
   Subdomain,
   /// Zero-based path segment index (e.g. `1` selects `acme` in `/t/acme/...`).
   PathPrefix(usize),
-  Custom(TenantCustomFn),
+  Custom(TenantFn),
 }
 
-/// Closure that extracts a tenant identifier from the request.
-pub type TenantCustomFn = Box<dyn Fn(&Request) -> Option<String> + Send + Sync + 'static>;
+type TenantFn = Box<dyn Fn(&Request) -> Option<String> + Send + Sync + 'static>;
 
 pub struct TenantMiddleware {
   strategy: TenantStrategy,

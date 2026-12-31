@@ -84,8 +84,8 @@ async fn backend_dead_letters_release_active_budget_and_evict_oldest() {
   }
   let dead = backend.dead_letters();
   assert_eq!(dead.len(), 2);
-  assert_eq!(dead[0].payload, b"bb");
-  assert_eq!(dead[1].payload, b"c");
+  assert_eq!(dead[0].payload.as_ref(), b"bb");
+  assert_eq!(dead[1].payload.as_ref(), b"c");
   assert_eq!(backend.dead_letter_payload_bytes(), 3);
   assert_eq!(backend.dead_letter_evictions(), 1);
 }

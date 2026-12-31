@@ -27,6 +27,7 @@ pub use vespera_core::route;
 pub use vespera_core::schema;
 
 use super::Difference;
+use super::PropertyType;
 use super::difference::Described;
 use crate::extractors::json::Json;
 use crate::responder::Responder;
@@ -61,17 +62,8 @@ impl Responder for VesperaOpenApiJson {
   }
 }
 
-/// Converts supported `OpenAPI` methods; `CONNECT` and extension methods return `None`.
-///
-/// # Examples
-///
-/// ```rust,ignore
-/// use tako::openapi::vespera::http_method_to_vespera;
-/// use http::Method;
-///
-/// let method = http_method_to_vespera(&Method::GET);
-/// ```
-pub fn http_method_to_vespera(method: &http::Method) -> Option<HttpMethod> {
+/// `CONNECT` and extension methods have no place in a document.
+fn http_method_to_vespera(method: &http::Method) -> Option<HttpMethod> {
   Some(match method.as_str() {
     "GET" => HttpMethod::Get,
     "POST" => HttpMethod::Post,
@@ -85,7 +77,7 @@ pub fn http_method_to_vespera(method: &http::Method) -> Option<HttpMethod> {
   })
 }
 
-pub fn parameter_location_to_vespera(loc: &super::ParameterLocation) -> ParameterLocation {
+fn parameter_location_to_vespera(loc: &super::ParameterLocation) -> ParameterLocation {
   match loc {
     super::ParameterLocation::Query => ParameterLocation::Query,
     super::ParameterLocation::Header => ParameterLocation::Header,
@@ -94,7 +86,7 @@ pub fn parameter_location_to_vespera(loc: &super::ParameterLocation) -> Paramete
   }
 }
 
-pub fn route_openapi_to_operation(route: &super::RouteOpenApi) -> Operation {
+fn route_openapi_to_operation(route: &super::RouteOpenApi) -> Operation {
   use std::collections::BTreeMap;
 
   let parameters: Vec<Parameter> = route
@@ -136,13 +128,13 @@ pub fn route_openapi_to_operation(route: &super::RouteOpenApi) -> Operation {
         properties.insert(
           prop.name.clone(),
           SchemaRef::Inline(Box::new(Schema {
-            schema_type: Some(match prop.property_type.as_str() {
-              "integer" => SchemaType::Integer,
-              "number" => SchemaType::Number,
-              "boolean" => SchemaType::Boolean,
-              "array" => SchemaType::Array,
-              "object" => SchemaType::Object,
-              _ => SchemaType::String,
+            schema_type: Some(match prop.property_type {
+              PropertyType::String => SchemaType::String,
+              PropertyType::Integer => SchemaType::Integer,
+              PropertyType::Number => SchemaType::Number,
+              PropertyType::Boolean => SchemaType::Boolean,
+              PropertyType::Array => SchemaType::Array,
+              PropertyType::Object => SchemaType::Object,
             }),
             description: prop.description.clone(),
             ..Default::default()
@@ -217,7 +209,7 @@ pub fn route_openapi_to_operation(route: &super::RouteOpenApi) -> Operation {
 ///
 /// # Examples
 ///
-/// ```rust,ignore
+/// ```rust,no_run
 /// use tako::openapi::vespera::{generate_openapi_from_routes, Info};
 /// use tako::router::Router;
 ///

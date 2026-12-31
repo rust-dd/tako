@@ -10,46 +10,41 @@ use tako_rs_core::router::Mode;
 use tako_rs_core::router::Shared;
 use tokio::task::JoinSet;
 
+use super::Connection;
+use super::HttpServing;
 use super::Peer;
-use super::on_tokio::HttpServing;
-use super::on_tokio::Socket;
+use super::connection::serve;
 
 pub(crate) trait ServeMode: Mode {
   /// Spawns the task serving one HTTP connection of a Tokio listener with locality `Loc`.
-  fn spawn_http<Loc: Locality, S, G>(
+  fn spawn_http<Loc: Locality, S: Connection>(
     serving: &Arc<HttpServing<Self>>,
     connections: &mut JoinSet<()>,
-    connection: (S, Peer, G),
-  ) where
-    S: Socket,
-    G: Send + 'static;
+    io: S,
+    peer: Peer,
+  );
 }
 
 impl ServeMode for Shared {
-  fn spawn_http<Loc: Locality, S, G>(
+  fn spawn_http<Loc: Locality, S: Connection>(
     serving: &Arc<HttpServing<Self>>,
     connections: &mut JoinSet<()>,
-    (stream, peer, lease): (S, Peer, G),
-  ) where
-    S: Socket,
-    G: Send + 'static,
-  {
-    let connection = serving.serve(stream, peer, lease);
-    super::on_tokio::spawn::<Loc>(connections, connection);
+    io: S,
+    peer: Peer,
+  ) {
+    super::on_tokio::spawn::<Loc>(connections, serve(Arc::clone(serving), io, peer));
   }
 }
 
 #[cfg(local_router)]
 impl ServeMode for Local {
-  fn spawn_http<Loc: Locality, S, G>(
+  fn spawn_http<Loc: Locality, S: Connection>(
     serving: &Arc<HttpServing<Self>>,
     connections: &mut JoinSet<()>,
-    (stream, peer, lease): (S, Peer, G),
-  ) where
-    S: Socket,
-    G: Send + 'static,
-  {
+    io: S,
+    peer: Peer,
+  ) {
     // Only thread-per-core workers, which run a `LocalSet`, serve a local router.
-    connections.spawn_local(serving.serve(stream, peer, lease));
+    connections.spawn_local(serve(Arc::clone(serving), io, peer));
   }
 }

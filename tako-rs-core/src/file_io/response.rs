@@ -116,7 +116,7 @@ pub(crate) fn respond(
       response
     } else {
       let range = if request.method == Method::GET {
-        requested_range(&request.headers, meta.size, etag)
+        requested_range(&request.headers, meta.size)
       } else {
         RequestedRange::Full
       };

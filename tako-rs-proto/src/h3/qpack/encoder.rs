@@ -3,6 +3,7 @@ use bytes::BytesMut;
 
 use super::static_table;
 use crate::huffman;
+use crate::prefixed;
 
 /// Appends a field section of `:status`, when given, and `fields` as (name, value, sensitive),
 /// names lowercase. Static table only, so the prefix is zero; Huffman where it is shorter.
@@ -74,20 +75,8 @@ fn field(name: &[u8], value: &[u8], sensitive: bool, out: &mut BytesMut) {
   }
 }
 
-/// A prefixed integer (RFC 7541, section 5.1) under `flags`.
 fn integer(out: &mut BytesMut, value: usize, prefix: u8, flags: u8) {
-  let max = (1usize << prefix) - 1;
-  if value < max {
-    out.put_u8(flags | value as u8);
-    return;
-  }
-  out.put_u8(flags | max as u8);
-  let mut rest = value - max;
-  while rest >= 0x80 {
-    out.put_u8((rest & 0x7f) as u8 | 0x80);
-    rest >>= 7;
-  }
-  out.put_u8(rest as u8);
+  prefixed::encode(value, prefix, flags, |byte| out.put_u8(byte));
 }
 
 /// A string literal with its length under a `prefix`-bit prefix and the Huffman flag above it.

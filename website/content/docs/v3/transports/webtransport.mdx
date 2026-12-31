@@ -44,7 +44,7 @@ use tokio::io::AsyncWriteExt;
 
 async fn echo(wt: WebTransport) -> Response {
   wt.on_session(|session: WebTransportSession| async move {
-    while let Ok(Some(stream)) = session.accept_bi().await {
+    while let Ok(stream) = session.accept_bi().await {
       tokio::spawn(async move {
         let (mut send, mut recv) = stream.split();
         let _ = tokio::io::copy(&mut recv, &mut send).await;
@@ -87,7 +87,7 @@ const stream = await transport.createBidirectionalStream();
 | `accept_uni()` | The next unidirectional stream the client opens |
 | `open_bi()` / `open_uni()` | A stream opened by the server |
 | `read_datagram()` | The next datagram of the session; of 64 unread ones, the oldest goes when another arrives |
-| `send_datagram(bytes)` | Queues an unreliable datagram; past 1 MiB of unsent ones the oldest go. One that is too large for the connection is an error |
+| `send_datagram(bytes)` | Queues an unreliable datagram; past 1 MiB of unsent ones the oldest go. One that is too large for the connection is a `DatagramError` |
 | `close(code, reason)` | Ends the session with a code and a reason of at most 1,024 bytes; a longer one is cut |
 | `closed()` | Waits for the end of the session, see [Closing a session](#closing-a-session) |
 | `remote_address()` / `session_id()` | The client and the session |
@@ -103,20 +103,21 @@ accepts streams. Each QUIC connection carries one session: the extractor rejects
 second CONNECT on it with `400`. Other HTTP/3 requests on the same connection are
 still served by the router.
 
-QUIC datagrams are always on with the `webtransport` feature, whatever
-`ServerConfig::h3_enable_datagrams` says, because WebTransport requires them.
+QUIC datagrams are always on with the `webtransport` feature, because WebTransport
+requires them.
 
 ## Closing a session
 
 A session ends when:
 
 - the browser calls `transport.close({ closeCode, reason })` or goes away;
-- the server calls `session.close(code, reason).await`;
+- the server calls `session.close(code, reason)`;
 - the handler returns, or panics, which closes the session with code 0;
 - the server shuts down.
 
-After that, `accept_bi`, `accept_uni`, and `read_datagram` return `Ok(None)` once
-they have handed out what had already arrived, so accept loops end on their own.
+After that, `accept_bi`, `accept_uni` and `read_datagram` return a `WebTransportClose` as
+their error once they have handed out what had already arrived, so accept loops end on
+their own.
 `session.closed().await` resolves with a `WebTransportClose { code, reason }` from
 whichever side closed first, and the browser reads the server's code and reason
 from `transport.closed`.
@@ -150,7 +151,7 @@ use tako::webtransport::{WebTransport, WebTransportSession};
 
 async fn echo(wt: WebTransport) -> Response {
   wt.on_session(|session: WebTransportSession| async move {
-    while let Ok(Some(stream)) = session.accept_bi().await {
+    while let Ok(stream) = session.accept_bi().await {
       compio::runtime::spawn(async move {
         let (mut send, recv) = stream.split();
         let _ = futures_util::io::copy(recv, &mut send).await;
@@ -182,7 +183,7 @@ use tako::webtransport::{WebTransport, WebTransportSession};
 async fn count(wt: WebTransport) -> Response {
   wt.on_session_local(|session: WebTransportSession| async move {
     let streams = Rc::new(Cell::new(0u64));
-    while let Ok(Some(_stream)) = session.accept_bi().await {
+    while let Ok(_stream) = session.accept_bi().await {
       streams.set(streams.get() + 1);
     }
   })

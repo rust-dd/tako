@@ -48,11 +48,16 @@ impl Queue {
   ///
   /// # Examples
   ///
-  /// ```rust,ignore
+  /// ```rust,no_run
+  /// # use std::time::Duration;
+  /// # use tako::queue::{EnqueueError, PushOptions, Queue};
+  /// # async fn run(queue: &Queue) -> Result<(), EnqueueError> {
   /// let options = PushOptions::default()
   ///     .dedup_key("user-42")
   ///     .wait(Duration::from_secs(2));
   /// queue.push_with("reindex", &42, options).await?;
+  /// # Ok(())
+  /// # }
   /// ```
   pub async fn push_with(
     &self,
@@ -84,7 +89,7 @@ impl Queue {
         _permit: Some(permit),
         id,
         name: dead.name.clone(),
-        payload: dead.payload.clone().into(),
+        payload: dead.payload.clone(),
         headers: dead.headers.clone(),
         attempt: 0,
         lost: 0,
@@ -272,7 +277,8 @@ impl News {
     }
     #[cfg(feature = "signals")]
     if let (Some(signal), Ok(Pushed::New(id))) = (self.signal, &pushed) {
-      crate::rt::spawn(SignalArbiter::emit_app(signal.meta("id", id.to_string())));
+      // A dead letter may be queued again from a thread without a runtime.
+      crate::rt::spawn_from_drop(SignalArbiter::emit_app(signal.meta("id", id.to_string())));
     }
     if let Some(name) = &self.observed {
       let event = match &pushed {

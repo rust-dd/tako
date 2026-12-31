@@ -2,7 +2,7 @@
 //!
 //! # Examples
 //!
-//! ```rust,ignore
+//! ```rust,no_run
 //! use tako::openapi::ui::{SwaggerUi, Scalar, RapiDoc};
 //! use tako::router::Router;
 //!

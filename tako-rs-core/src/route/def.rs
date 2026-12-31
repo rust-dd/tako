@@ -2,11 +2,8 @@
 
 use std::sync::Arc;
 use std::sync::OnceLock;
-use std::sync::atomic::AtomicBool;
-use std::sync::atomic::Ordering;
 use std::time::Duration;
 
-use arc_swap::ArcSwap;
 use http::Method;
 #[cfg(any(feature = "plugins", feature = "utoipa", feature = "vespera"))]
 use parking_lot::RwLock;
@@ -14,7 +11,6 @@ use thread_local::ThreadLocal;
 
 use crate::extractors::json::SimdJsonMode;
 use crate::handler::BoxHandler;
-use crate::middleware::Step;
 #[cfg(any(feature = "utoipa", feature = "vespera"))]
 use crate::openapi::RouteOpenApi;
 #[cfg(feature = "plugins")]
@@ -22,7 +18,7 @@ use crate::plugins::TakoPlugin;
 use crate::router::Mode;
 use crate::router::Shared;
 use crate::router::chain::PerThread;
-use crate::router::chain::Version;
+use crate::router::chain::Steps;
 #[cfg(feature = "signals")]
 use crate::signals::SignalArbiter;
 
@@ -36,10 +32,7 @@ pub struct Route<M: Mode = Shared> {
   names: ThreadLocal<Names>,
   pub method: Method,
   pub(crate) handler: BoxHandler<M>,
-  /// Every change must also set `has_middleware`, which dispatch checks to skip the chain.
-  pub(crate) middlewares: ArcSwap<Vec<Step<M>>>,
-  pub(crate) has_middleware: AtomicBool,
-  pub(crate) middleware_version: Version,
+  pub(crate) middleware: Steps<M>,
   /// Per-thread copies of the middleware chain, ending in the handler, and of `scoped_state`.
   pub(crate) per_thread: PerThread<M, (usize, usize)>,
   /// Whether trailing slash redirection is enabled.
@@ -60,27 +53,23 @@ pub struct Route<M: Mode = Shared> {
   /// Route-level SIMD JSON dispatch mode (set once at registration, lock-free reads).
   pub(crate) simd_json_mode: OnceLock<SimdJsonMode>,
   pub(crate) scoped_state: Option<Arc<crate::router_state::RouterState>>,
-  pub(crate) scoped_timeout: Option<Arc<crate::router::Router<M>>>,
+  /// The timeout of the innermost nested router that has one.
+  pub(crate) scoped_timeout: Option<Duration>,
+  /// The innermost nested router that says how a late request is answered.
+  pub(crate) timeout_scope: Option<Arc<crate::router::Router<M>>>,
   pub(crate) buffering: crate::router::Buffering,
 }
 
 impl<M: Mode> Route<M> {
-  pub(crate) fn new(
-    path: String,
-    method: Method,
-    handler: BoxHandler<M>,
-    tsr: Option<bool>,
-  ) -> Self {
+  pub(crate) fn new(path: String, method: Method, handler: BoxHandler<M>, tsr: bool) -> Self {
     Self {
       path: path.into(),
       names: ThreadLocal::new(),
       method,
       handler,
-      middlewares: ArcSwap::new(Arc::default()),
-      has_middleware: AtomicBool::new(false),
-      middleware_version: Version::default(),
+      middleware: Steps::default(),
       per_thread: PerThread::new(),
-      tsr: tsr.unwrap_or(false),
+      tsr,
       #[cfg(feature = "plugins")]
       plugins: RwLock::new(Vec::new()),
       #[cfg(feature = "plugins")]
@@ -94,6 +83,7 @@ impl<M: Mode> Route<M> {
       simd_json_mode: OnceLock::new(),
       scoped_state: None,
       scoped_timeout: None,
+      timeout_scope: None,
       buffering: crate::router::Buffering::default(),
     }
   }
@@ -124,45 +114,26 @@ impl<M: Mode> Route<M> {
       path: new_path.into(),
       names: ThreadLocal::new(),
       scoped_state: self.scoped_state.clone(),
-      scoped_timeout: self.scoped_timeout.clone(),
+      scoped_timeout: self.scoped_timeout,
+      timeout_scope: self.timeout_scope.clone(),
       buffering: self.buffering.clone(),
       method: self.method.clone(),
       handler: self.handler.clone(),
-      middlewares: ArcSwap::new(self.middlewares.load_full()),
-      has_middleware: AtomicBool::new(self.has_middleware.load(Ordering::Acquire)),
-      middleware_version: Version::default(),
+      middleware: self.middleware.clone(),
       per_thread: PerThread::new(),
       tsr: self.tsr,
       #[cfg(feature = "plugins")]
       plugins: RwLock::new(self.plugins.read().clone()),
       #[cfg(feature = "plugins")]
       plugins_initialized: self.plugins_initialized.clone(),
-      http_protocol: {
-        let lock = OnceLock::new();
-        if let Some(v) = self.http_protocol.get() {
-          let _ = lock.set(*v);
-        }
-        lock
-      },
+      http_protocol: self.http_protocol.clone(),
       // Shared, so handlers registered on the original route still fire.
       #[cfg(feature = "signals")]
       signals: self.signals.clone(),
       #[cfg(any(feature = "utoipa", feature = "vespera"))]
       openapi: RwLock::new(self.openapi.read().clone()),
-      timeout: {
-        let lock = OnceLock::new();
-        if let Some(v) = self.timeout.get() {
-          let _ = lock.set(*v);
-        }
-        lock
-      },
-      simd_json_mode: {
-        let lock = OnceLock::new();
-        if let Some(v) = self.simd_json_mode.get() {
-          let _ = lock.set(*v);
-        }
-        lock
-      },
+      timeout: self.timeout.clone(),
+      simd_json_mode: self.simd_json_mode.clone(),
     };
     Arc::new(cloned)
   }
@@ -197,7 +168,7 @@ mod tests {
 
   fn route(path: &str) -> Route {
     let handler = BoxHandler::new::<_, (Request,)>(|_req: Request| async { "ok" });
-    Route::new(path.to_string(), Method::GET, handler, None)
+    Route::new(path.to_string(), Method::GET, handler, false)
   }
 
   #[test]

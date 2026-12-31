@@ -31,13 +31,9 @@ use cookie::CookieJar;
 use cookie::Key;
 use http::HeaderMap;
 use http::StatusCode;
-use http::request::Parts;
 use tako_rs_core::extractors::Entries;
-use tako_rs_core::extractors::FromRequest;
-use tako_rs_core::extractors::FromRequestParts;
 use tako_rs_core::extractors::Ready;
 use tako_rs_core::responder::Responder;
-use tako_rs_core::types::Request;
 use tako_rs_core::types::Response;
 
 use crate::cookie_signed::KeyRing;
@@ -195,30 +191,17 @@ impl CookiePrivate {
     crate::cookie_jar::append_delta(&self.jar, response.into_response())
   }
 
-  fn extract_from_request(req: &Request) -> Result<Self, CookiePrivateError> {
-    if let Some(ring) = req.extensions().get::<KeyRing>().cloned() {
-      return Ok(Self::from_headers_with_ring(req.headers(), ring));
+  fn extract(
+    headers: &HeaderMap,
+    extensions: &http::Extensions,
+  ) -> Result<Self, CookiePrivateError> {
+    if let Some(ring) = extensions.get::<KeyRing>() {
+      return Ok(Self::from_headers_with_ring(headers, ring.clone()));
     }
-    let key = req
-      .extensions()
+    let key = extensions
       .get::<Key>()
-      .ok_or(CookiePrivateError::MissingKey)?
-      .clone();
-
-    Ok(Self::from_headers(req.headers(), key))
-  }
-
-  fn extract_from_parts(parts: &Parts) -> Result<Self, CookiePrivateError> {
-    if let Some(ring) = parts.extensions.get::<KeyRing>().cloned() {
-      return Ok(Self::from_headers_with_ring(&parts.headers, ring));
-    }
-    let key = parts
-      .extensions
-      .get::<Key>()
-      .ok_or(CookiePrivateError::MissingKey)?
-      .clone();
-
-    Ok(Self::from_headers(&parts.headers, key))
+      .ok_or(CookiePrivateError::MissingKey)?;
+    Ok(Self::from_headers(headers, key.clone()))
   }
 }
 
@@ -228,26 +211,11 @@ impl Responder for CookiePrivate {
   }
 }
 
-impl<'a> FromRequest<'a> for CookiePrivate {
-  type Error = CookiePrivateError;
-  const ENTRIES: Entries = Entries::NONE;
-  const READY: Ready = Ready::Always;
-
-  fn from_request(
-    req: &'a mut Request,
-  ) -> impl core::future::Future<Output = core::result::Result<Self, Self::Error>> + Send + 'a {
-    futures_util::future::ready(Self::extract_from_request(req))
-  }
-}
-
-impl<'a> FromRequestParts<'a> for CookiePrivate {
-  type Error = CookiePrivateError;
-  const ENTRIES: Entries = Entries::NONE;
-  const READY: Ready = Ready::Always;
-
-  fn from_request_parts(
-    parts: &'a mut Parts,
-  ) -> impl core::future::Future<Output = core::result::Result<Self, Self::Error>> + Send + 'a {
-    futures_util::future::ready(Self::extract_from_parts(parts))
+tako_rs_core::head_extractor! {
+  impl<'a> CookiePrivate {
+    type Error = CookiePrivateError;
+    const ENTRIES: Entries = Entries::NONE;
+    const READY: Ready = Ready::Always;
+    |head| Self::extract(head.headers, head.extensions)
   }
 }

@@ -3,7 +3,6 @@ export interface DocsVersion {
   release: string;
   title: string;
   label: string;
-  released: boolean;
   gitRef: string;
   /** Its `RustExample`s read frozen copies of the workspace files from `snapshots/<slug>/`. */
   snapshot?: boolean;
@@ -14,7 +13,6 @@ const v2: DocsVersion = {
   release: '2.8',
   title: 'Tako 2.8',
   label: 'previous release',
-  released: true,
   gitRef: 'v2.8.1',
   snapshot: true,
 };
@@ -24,7 +22,6 @@ const v3: DocsVersion = {
   release: '3.0',
   title: 'Tako 3.0',
   label: 'current release',
-  released: true,
   gitRef: 'v3.0.0',
 };
 

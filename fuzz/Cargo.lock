@@ -339,15 +339,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "252afb9ae5eaa683babdc6a068b3f5726eb19e05070c731f9b2a23a7c3e8ed34"
 
 [[package]]
-name = "envy"
-version = "0.4.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3f47e0157f2cb54f5ae1bd371b30a2ae4311e1c028f575cd4e81de7353215965"
-dependencies = [
- "serde",
-]
-
-[[package]]
 name = "equivalent"
 version = "1.0.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -393,12 +384,6 @@ name = "futures-core"
 version = "0.3.34"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "92d699e522242e69e3003b94ecc1f960f3a5e015aa7c5d7486e65ad01dd94f5e"
-
-[[package]]
-name = "futures-io"
-version = "0.3.34"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "53c0fa8157de1303bfffdaa1cc2a673bfffb60102f76b0ef4441659124373fed"
 
 [[package]]
 name = "futures-macro"
@@ -1268,7 +1253,6 @@ name = "tako-fuzz"
 version = "0.0.0"
 dependencies = [
  "http",
- "http-body-util",
  "libfuzzer-sys",
  "serde",
  "smallvec",
@@ -1288,7 +1272,6 @@ dependencies = [
  "async-trait",
  "base64 0.23.1",
  "bytes",
- "envy",
  "futures-util",
  "http",
  "http-body",
@@ -1345,7 +1328,6 @@ dependencies = [
  "serde_json",
  "sha2 0.11.0",
  "tako-rs-core",
- "tokio",
  "tracing",
  "uuid",
 ]
@@ -1395,7 +1377,6 @@ name = "tako-rs-server"
 version = "3.0.0"
 dependencies = [
  "anyhow",
- "arc-swap",
  "bytes",
  "core_affinity",
  "futures-util",
@@ -1494,7 +1475,6 @@ checksum = "494815d09bf52b5548659851081238f0ca39ff638363907596da739561c62c52"
 dependencies = [
  "bytes",
  "futures-core",
- "futures-io",
  "futures-sink",
  "pin-project-lite",
  "tokio",

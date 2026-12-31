@@ -3,7 +3,7 @@
 //!
 //! # Examples
 //!
-//! ```rust,ignore
+//! ```rust,no_run
 //! use tako::openapi::utoipa::{OpenApiJson, routes};
 //! use tako::router::Router;
 //!
@@ -17,17 +17,20 @@
 //! router.get("/openapi.json", move || { let api = api.clone(); async move { OpenApiJson(api) } });
 //! ```
 //!
-//! ```rust,ignore
+//! ```rust,no_run
+//! use tako::openapi::{OpenApiParameter, ParameterLocation};
 //! use tako::openapi::vespera::{Info, generate_openapi_from_routes};
 //! use tako::router::Router;
 //!
 //! let mut router = Router::new();
 //! router
-//!     .get("/users/{id}", get_user)
-//!     .summary("Get user by ID")
+//!     .get("/users", async || "users")
+//!     .operation_id("listUsers")
+//!     .summary("List users")
 //!     .tag("users")
-//!     .response(200, "The user")
-//!     .response(404, "No such user");
+//!     .parameter(OpenApiParameter::new("limit", ParameterLocation::Query))
+//!     .response(200, "The users")
+//!     .security("bearerAuth");
 //! let spec = generate_openapi_from_routes(&router, Info::default());
 //! ```
 
@@ -136,21 +139,33 @@ impl OpenApiRequestBody {
   }
 }
 
+/// The JSON Schema type of a [`RequestBodyProperty`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum PropertyType {
+  #[default]
+  String,
+  Integer,
+  Number,
+  Boolean,
+  Array,
+  Object,
+}
+
 #[derive(Clone, Debug, Default)]
 #[non_exhaustive]
 pub struct RequestBodyProperty {
   pub name: String,
-  /// JSON Schema type such as `string`, `integer` or `boolean`.
-  pub property_type: String,
+  pub property_type: PropertyType,
   pub description: Option<String>,
 }
 
 impl RequestBodyProperty {
   #[must_use]
-  pub fn new(name: impl Into<String>, property_type: impl Into<String>) -> Self {
+  pub fn new(name: impl Into<String>, property_type: PropertyType) -> Self {
     Self {
       name: name.into(),
-      property_type: property_type.into(),
+      property_type,
       description: None,
     }
   }

@@ -175,11 +175,11 @@ HTTP/2 and HTTP/3. It rejects missing or malformed authorities, user information
 multiple Host values, and contradictory Host/authority pairs. Host names compare
 case-insensitively; the URI scheme supplies the default HTTP or HTTPS port.
 
-Forwarding headers take precedence only when the direct peer's IP appears in
-`UriPartsConfig::trusted_proxies`. The first `Forwarded` entry's `host` value,
-then the first `X-Forwarded-Host` value, can override a valid direct authority;
-forwarding does not bypass conflicting direct Host/authority checks. The
-configuration comes from the request extensions or the router's state:
+Behind a proxy, `X-Forwarded-Host` takes precedence, but only when `UriPartsConfig` trusts
+the direct peer, by its address or its network. It is not the `IpAddrConfig` of
+[`IpAddr`](#ipaddr): set both if you need the address and the host. A request whose own
+Host and authority contradict each other is rejected all the same. The configuration comes
+from the request extensions or the router's state:
 
 ```rust
 use tako::extractors::uri_parts::{Host, Scheme, UriPartsConfig};
@@ -199,13 +199,21 @@ fn app() -> Router {
 ```
 
 `uri_parts::Scheme` is the `X-Forwarded-Proto` of a trusted proxy, else the scheme of
-the URI, else `https` on a TLS connection and `http` on others. It does not read
-`Forwarded: proto=`.
+the URI, else `https` on a TLS connection and `http` on others.
+
+If your proxy sets `Forwarded` (RFC 7239) instead, add `.forwarded()` to the
+`UriPartsConfig`. Then the host and the scheme are the `host` and `proto` values that the
+trusted proxy nearest to the client wrote, and the `X-Forwarded-*` headers are ignored.
+
+<Callout type="warn">
+  Trust a proxy here only if it replaces the `X-Forwarded-Host` and `X-Forwarded-Proto` that
+  a client sends. If it passes them on or adds to them, the client chooses the host.
+</Callout>
 
 `TenantMiddleware::from_subdomain()` uses the same resolver as `Host` and lowercases
 the first DNS label. IP literals and single-label hosts have no tenant;
 `.require(true)` rejects them with 400. Behind a proxy that puts the tenant's name into
-a forwarding header, the proxy has to be in `trusted_proxies`.
+a forwarding header, the proxy has to be trusted in the `UriPartsConfig`.
 
 ## `HeaderMap`
 
@@ -290,8 +298,8 @@ client that sends only `en-US`, and true for `en;q=0`.
 ## `Range`
 
 The byte ranges of a `Range` header (RFC 9110). The extractor is `Option<Range>`:
-`None` when the header is missing. A header that is not `bytes=…`, that does not parse
-or that has more than 100 ranges is answered with `416`.
+`None` when the header is missing or has another unit than bytes. A header that does not
+parse or that has more than 100 ranges is answered with `416`.
 
 Each entry of `specs` is `Inclusive { start, end }`, `From { start }` or
 `Suffix { length }`. `resolve(total_size)` turns it into the first and the last byte,
@@ -343,11 +351,25 @@ fn behind_a_proxy(router: &mut Router) {
 }
 ```
 
-Headers are read only when the direct peer is one of them, and the first of these that
-is present decides: `Forwarded`, `X-Forwarded-For`, `X-Real-IP`, `X-Client-IP`,
-`CF-Connecting-IP`, `True-Client-IP`. The first two list every hop. There, the address
-is the last hop that is not a trusted proxy itself. If all hops are trusted, or a hop
-does not parse before one is found, it is the address of the peer.
+The address then comes from `X-Forwarded-For`, if the direct peer is one of these proxies.
+Each proxy adds the address it got the request from at the end, so tako reads the list from
+there and stops at the first address that is not a trusted proxy. If all are trusted, the
+address is the farthest one. An entry that is not an address ends the search too.
+
+If your proxy sets another header, name it. It can be `Forwarded` or one that holds just the
+address, such as `X-Real-IP` or `CF-Connecting-IP`:
+
+```rust
+use tako::extractors::ipaddr::IpAddrConfig;
+use tako::header::HeaderName;
+
+let config = IpAddrConfig::new()
+  .trust_network("10.0.0.0/8".parse()?)
+  .header(HeaderName::from_static("cf-connecting-ip"));
+```
+
+Only this one header is read. A proxy passes the others on as the client wrote them, so a
+fallback to them would let a client choose its address.
 
 A connection without an IP address, as on a Unix socket, is rejected with `400`.
 

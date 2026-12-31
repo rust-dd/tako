@@ -479,16 +479,11 @@ gRPC, and health checks and reflection with grpcurl.
 `grpc_encode(&message)` frames one message, and `grpc_decode(&bytes)` decodes the
 first frame of a byte slice, for example in a test.
 
-`tako::grpc::interceptor` has the `GrpcInterceptor` trait, a check on the metadata
-that can end a call with a `GrpcStatus` before its handler runs. An
-`InterceptorChain` holds several, and `run_chain` runs them on a request, for
-example in a middleware.
+tako has no interceptors of its own: a [middleware](/docs/v3/middleware) sees the
+metadata as request headers, and can end a call by returning a `GrpcStatus`.
 
-`tako::grpc::web` has the framing functions of gRPC-Web, such as
-`decode_request_body` and `encode_trailer_frame`. tako has no middleware that
-serves gRPC-Web, so you write that part, or put a proxy such as Envoy in front. For
-messages to a browser, [SSE](/docs/v3/transports/sse) and
-[WebSocket](/docs/v3/transports/websocket) need neither.
+gRPC-Web is not supported. Put a proxy such as Envoy in front, or send messages to a
+browser with [SSE](/docs/v3/transports/sse) or [WebSocket](/docs/v3/transports/websocket).
 
 ## Examples
 

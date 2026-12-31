@@ -93,6 +93,9 @@ gets every request that no route matches. It looks for the whole path of the req
 
 `ServeFileBuilder` has `cache_control`.
 
+A directory that is asked for without its last slash gets a `308` to the path with it, so
+that relative links in its index file work.
+
 A path cannot leave the directory, not even through a link. Keep the directory read-only to
 processes that you do not trust: the check cannot stop one that swaps a part of the path
 at the same moment.
@@ -156,7 +159,8 @@ async fn invoice() -> Result<impl Responder, StatusCode> {
 It does not look at the headers of the request. For a range, `try_range_response(path,
 start, end)` returns the `206` or the `416`. For a conditional request, call
 `evaluate_conditional(headers, etag, modified)`, which returns the `304` or `412` if there
-is one. `FileStream::new` takes any stream of bytes in place of a file, as here:
+is one. `FileStream::new` takes any stream of bytes in place of a file. This server sends
+one file:
 
 <RustExample path="examples/file-stream/src/main.rs" />
 
@@ -176,7 +180,7 @@ fn export(rows: impl Stream<Item = Result<Bytes, io::Error>> + Send + 'static) -
   Response::new(TakoBody::from_stream(rows).on_end(|end| match end.outcome {
     BodyOutcome::Complete => tracing::info!(end.bytes, "export sent"),
     BodyOutcome::Failed => tracing::error!(end.bytes, "the source failed"),
-    BodyOutcome::Dropped => tracing::info!(end.bytes, "the client left"),
+    _ => tracing::info!(end.bytes, "the client left"),
   }))
 }
 ```
@@ -192,7 +196,5 @@ ends without code of your own.
 
 - [`examples/streams`](https://github.com/rust-dd/tako/tree/main/examples/streams): bodies
   from a stream, and Server-Sent Events.
-- [`examples/streams-compio`](https://github.com/rust-dd/tako/tree/main/examples/streams-compio):
-  the same on Compio.
 - [`examples/file-stream`](https://github.com/rust-dd/tako/tree/main/examples/file-stream):
   the file above.

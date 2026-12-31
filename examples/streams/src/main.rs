@@ -1,10 +1,11 @@
 use std::convert::Infallible;
+use std::time::Duration;
 
 use anyhow::Result;
 use bytes::Bytes;
 use futures_util::StreamExt;
 use futures_util::stream;
-use http::StatusCode;
+use http::HeaderValue;
 use http::header;
 use http_body::Frame;
 use tako::Backend;
@@ -15,50 +16,40 @@ use tako::responder::Responder;
 use tako::router::Router;
 use tako::server::Http1;
 use tako::sse::Sse;
-use tako::types::Request;
 
-async fn numbers(_: Request) -> impl Responder {
-  let s = stream::iter(0u8..=9)
-    .then(|n| async move {
-      tokio::time::sleep(std::time::Duration::from_secs(1)).await;
-      Bytes::from(format!("{}\n", n))
-    })
-    .map(Ok::<_, Infallible>);
+const TEXT: HeaderValue = HeaderValue::from_static("text/plain; charset=utf-8");
+const JSON_LINES: HeaderValue = HeaderValue::from_static("application/x-ndjson");
 
-  http::Response::builder()
-    .status(StatusCode::OK)
-    .header(header::CONTENT_TYPE, "text/event-stream")
-    .header(header::CACHE_CONTROL, "no-cache")
-    .header(header::CONNECTION, "keep-alive")
-    .body(TakoBody::from_stream(s))
-    .unwrap()
-    .into_response()
-}
-
-async fn json_ticks(_: Request) -> impl Responder {
-  let s = stream::unfold(0u64, |i| async move {
-    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
-    if i % 5 == 4 {
-      Some((Err::<Frame<Bytes>, _>(std::io::Error::other("boom")), i + 1))
-    } else {
-      let payload = format!("{{\"tick\":{}}}", i);
-      Some((Ok(Frame::data(Bytes::from(payload))), i + 1))
-    }
+async fn numbers() -> impl Responder {
+  let s = stream::iter(0u8..=9).then(|n| async move {
+    tako::time::sleep(Duration::from_secs(1)).await;
+    Ok::<_, Infallible>(Bytes::from(format!("{n}\n")))
   });
 
-  http::Response::builder()
-    .status(StatusCode::OK)
-    .header(header::CONTENT_TYPE, "text/event-stream")
-    .header(header::CACHE_CONTROL, "no-cache")
-    .header(header::CONNECTION, "keep-alive")
-    .body(TakoBody::from_try_stream(s))
-    .unwrap()
-    .into_response()
+  ([(header::CONTENT_TYPE, TEXT)], TakoBody::from_stream(s))
 }
 
-async fn ticker(_: Request) -> impl Responder {
+/// Fails after four lines: the response is cut off, so the client sees that it is incomplete.
+async fn json_ticks() -> impl Responder {
   let s = stream::unfold(0u64, |i| async move {
-    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    tako::time::sleep(Duration::from_millis(500)).await;
+    let line = if i < 4 {
+      Ok(Frame::data(Bytes::from(format!("{{\"tick\":{i}}}\n"))))
+    } else {
+      Err(std::io::Error::other("boom"))
+    };
+    Some((line, i + 1))
+  });
+
+  (
+    [(header::CONTENT_TYPE, JSON_LINES)],
+    TakoBody::from_try_stream(s),
+  )
+}
+
+async fn ticker() -> impl Responder {
+  let s = stream::unfold(0u64, |i| async move {
+    tako::time::sleep(Duration::from_secs(1)).await;
     Some((format!("tick: {i}"), i + 1))
   });
 

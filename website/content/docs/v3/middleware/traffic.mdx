@@ -46,7 +46,7 @@ router.plugin(limiter);
 | `requests_per_second(n)`, `requests_per_minute(n)` | | Set all three: a burst of `n`, and `n` back in that time |
 | `key_fn` | the address of the peer | Names the bucket of a request |
 | `client_ip` | `false` | Uses the client's address behind trusted proxies |
-| `ipv6_prefix` | 128 | Puts IPv6 clients of one prefix into one bucket, for example 64 |
+| `ipv6_prefix` | 64 | How many bits of an IPv6 address name a client. One client usually has a whole /64; 128 counts every address alone |
 | `on_unkeyed` | `Allow` | What happens to a request without a key |
 | `status` | `429` | The status of a refusal |
 
@@ -105,9 +105,11 @@ allows that host and every one below it, on any scheme and port,
 `allow_origin_predicate(closure)` decides by the `Origin` header, and
 `allow_private_network(true)` opts into the Private Network Access preflight.
 
-Without `allow_methods`, the answer lists GET, POST, PUT, PATCH, DELETE and OPTIONS. Without
-`allow_headers` it allows every header, with credentials by repeating those the browser asked
-for. `max_age_secs` is one hour by default.
+Without `allow_methods`, the answer lists GET, POST, PUT, PATCH, DELETE and OPTIONS.
+Without `allow_headers` it allows every header, with credentials by repeating those the
+browser asked for. `max_age_secs` is one hour by default. A script can read only a few
+response headers unless `expose_headers(&[..])` names others, such as
+`RateLimit-Remaining`.
 
 <Callout type="warn">
   CORS tells browsers which pages may read a response. It does not keep anybody out: a
@@ -156,9 +158,11 @@ feature. The highest `Accept-Encoding` q-value wins; equal ones prefer
 gzip, then Brotli, DEFLATE and zstd, since gzip is the cheapest to produce per
 request.
 
-A response is compressed if its status is `2xx` other than `204`, `205` and `206`, and its
-`Content-Type` is `text/*` or contains `json`, `javascript` or `xml`. `content_types(policy)`
-changes the types. These stay as they are:
+A response is compressed if its status is `2xx` other than `204`, `205` and `206`, and
+its `Content-Type` is `text/*` or contains `json`, `javascript` or `xml`.
+`content_types(policy)` changes the types; the policy is
+`ContentTypePolicy::Exact(list)`, `Prefix(list)` or `Custom(Arc::new(closure))`. These
+stay as they are:
 
 - responses with `Set-Cookie`, and those to requests with `Authorization`,
   `Proxy-Authorization` or `Cookie`. Attackers can guess secrets from the size of a
@@ -348,9 +352,21 @@ Entries are in memory by default, or in an `IdempotencyStore` passed to `store(.
 request holds its key with a lease of 5 minutes in the memory store. A handler that can take
 longer needs `MemoryIdempotencyStore::new().with_inflight_ttl(..)`, or a retry runs beside it.
 
+The responses in memory take up to 64 MiB. Beyond that the oldest go before their lifetime
+ends, the log warns, and a retry of such a request runs the handler again. Some 40,000 responses
+of 1 KB fit. If you serve more within the time in which clients retry, raise the limit:
+
+```rust
+use tako::plugins::idempotency::IdempotencyBuilder;
+use tako::stores::memory::MemoryIdempotencyStore;
+
+let store = MemoryIdempotencyStore::new().with_max_bytes(256 * 1024 * 1024);
+let idempotency = IdempotencyBuilder::new().store(store).build();
+```
+
 ## Timeout
 
-`timeout::Timeout` answers `503` without a body when the rest of the chain takes too long, and
+`timeout::Timeout` answers `504` without a body when the rest of the chain takes too long, and
 drops the handler:
 
 ```rust
@@ -360,7 +376,7 @@ use tako::middleware::timeout::Timeout;
 
 router.wrap(
   Timeout::new(Duration::from_secs(30))
-    .status(StatusCode::GATEWAY_TIMEOUT)
+    .status(StatusCode::SERVICE_UNAVAILABLE)
     .dynamic(|req| {
       let export = req.uri().path().starts_with("/export");
       (!export).then_some(Duration::from_secs(10))
@@ -390,10 +406,11 @@ router.wrap(
 );
 ```
 
-It counts the requests of each window. Once there are `min_requests` and the share of failures
-reaches `failure_ratio`, the breaker opens: requests get `503` with `Retry-After: 30` and do
-not reach the handler. After `cool_down` it lets one request through, which decides whether the
-breaker closes or stays open. `open_status` and `retry_after_secs` change the answer.
+It counts the requests of each window. Once there are `min_requests` and the share of
+failures reaches `failure_ratio`, the breaker opens: requests get `503` and do not reach
+the handler, with `cool_down` as their `Retry-After`. After `cool_down` it lets one
+request through, which decides whether the breaker closes or stays open. `open_status`
+and `retry_after_secs` change the answer.
 
 A failure is a `5xx`, or what `.classifier(|response| ..)` says. Each route has its own
 breaker, by its template, and requests that no route matches share one. `.key_fn(|req| ..)`

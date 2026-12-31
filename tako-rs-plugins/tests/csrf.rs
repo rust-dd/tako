@@ -49,62 +49,22 @@ fn token(response: &Response) -> &str {
     .unwrap()
 }
 
-fn seeded_response() -> Response {
-  http::Response::builder()
-    .header(header::SET_COOKIE, "theme=dark; Path=/")
-    .header(header::SET_COOKIE, "__csrf_seed=server-seed; Path=/")
-    .header(header::SET_COOKIE, "__csrf_seed=another-seed; Path=/")
-    .body(TakoBody::empty())
-    .unwrap()
-}
-
-fn seed_router(stored: bool) -> Router {
-  let mut router = Router::new();
-  router.wrap(SessionMiddleware::new());
-  router.wrap(csrf(stored));
-  router.get("/", || async { "ready" });
-  for method in [Method::GET, Method::POST] {
-    router.route(method.clone(), "/seed", || async { seeded_response() });
-    router.route(method, "/rotate", |request: Request| async move {
-      request.extensions().get::<Session>().unwrap().rotate();
-      seeded_response()
-    });
-  }
-  router
-}
-
-fn assert_seed_removed(response: &Response) {
-  assert_eq!(response.status(), StatusCode::OK);
-  let cookies = cookies(response);
-  assert!(!cookies.contains("__csrf_seed="), "{cookies}");
-  assert!(cookies.contains("theme=dark"));
-}
-
 #[cfg_attr(feature = "compio", compio::test)]
 #[cfg_attr(not(feature = "compio"), tokio::test)]
-async fn csrf_seed_is_removed_after_verified_unsafe_requests() {
-  for stored in [false, true] {
-    let router = seed_router(stored);
-    let initial = router.dispatch(request(Method::GET, "/", "", "")).await;
-    let response = router
-      .dispatch(request(
-        Method::POST,
-        "/seed",
-        &cookies(&initial),
-        token(&initial),
-      ))
-      .await;
-
-    assert_seed_removed(&response);
-  }
-}
-
-#[cfg_attr(feature = "compio", compio::test)]
-#[cfg_attr(not(feature = "compio"), tokio::test)]
-async fn csrf_seed_is_removed_when_session_rotation_ignores_it() {
+async fn session_rotation_replaces_the_token_and_preserves_unrelated_cookies() {
   for stored in [false, true] {
     for method in [Method::GET, Method::POST] {
-      let router = seed_router(stored);
+      let mut router = Router::new();
+      router.wrap(SessionMiddleware::new());
+      router.wrap(csrf(stored));
+      router.get("/", || async { "ready" });
+      router.route(method.clone(), "/rotate", |request: Request| async move {
+        request.extensions().get::<Session>().unwrap().rotate();
+        http::Response::builder()
+          .header(header::SET_COOKIE, "theme=dark; Path=/")
+          .body(TakoBody::empty())
+          .unwrap()
+      });
       let initial = router.dispatch(request(Method::GET, "/", "", "")).await;
       let response = router
         .dispatch(request(
@@ -115,22 +75,11 @@ async fn csrf_seed_is_removed_when_session_rotation_ignores_it() {
         ))
         .await;
 
-      assert_seed_removed(&response);
-      assert_ne!(token(&response), "server-seed");
+      assert_eq!(response.status(), StatusCode::OK);
+      assert!(cookies(&response).contains("theme=dark"));
       assert_ne!(token(&response), token(&initial));
     }
   }
-}
-
-#[cfg_attr(feature = "compio", compio::test)]
-#[cfg_attr(not(feature = "compio"), tokio::test)]
-async fn safe_request_consumes_seed_and_preserves_unrelated_cookies() {
-  let response = seed_router(false)
-    .dispatch(request(Method::GET, "/seed", "", ""))
-    .await;
-
-  assert_seed_removed(&response);
-  assert_eq!(token(&response), "server-seed");
 }
 
 async fn assert_exempt_boundaries(stored: bool) {

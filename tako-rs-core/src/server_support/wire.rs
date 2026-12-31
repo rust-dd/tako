@@ -1,4 +1,4 @@
-//! Pieces the HTTP/1.1 and HTTP/2 drivers share: buffered reads, vectored writes, timers.
+//! Pieces the connection drivers share: vectored writes, timers and the end of a connection.
 
 use std::collections::VecDeque;
 use std::io;
@@ -200,7 +200,10 @@ impl Tick {
       self.deadline = on_grid(now + self.period, self.period);
     }
     self.timer.reset(self.deadline);
-    let _ = self.timer.poll_deadline(&mut timer_cx);
+    // A timer that is over by now keeps no waker, and the next period would never end.
+    if self.timer.poll_deadline(&mut timer_cx).is_ready() {
+      self.waker.wake_by_ref();
+    }
     true
   }
 }

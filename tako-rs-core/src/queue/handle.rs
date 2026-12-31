@@ -39,6 +39,7 @@ pub struct Unfinished {
 
 /// Worker lifecycle handle; dropping the last clone cancels its workers.
 #[derive(Clone)]
+#[must_use = "dropping the handle cancels the workers; `Queue::start` runs them without one"]
 pub struct QueueHandle {
   pub(crate) owner: Arc<HandleOwner>,
 }

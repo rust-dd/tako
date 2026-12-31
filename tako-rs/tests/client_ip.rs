@@ -1,3 +1,4 @@
+use http::header::FORWARDED;
 use http_body_util::BodyExt;
 use tako::body::TakoBody;
 use tako::extractors::ipaddr::IpAddr;
@@ -45,9 +46,11 @@ async fn cidr_trust_is_router_local_and_walks_from_the_nearest_hop() {
 fn forwarded_parameters_support_ipv6_and_stop_at_opaque_hops() {
   let resolve = |value: &str| {
     let mut req = request("forwarded", value, "127.0.0.1:80");
-    req
-      .extensions_mut()
-      .insert(IpAddrConfig::new().trust("127.0.0.1".parse().unwrap()));
+    req.extensions_mut().insert(
+      IpAddrConfig::new()
+        .trust("127.0.0.1".parse().unwrap())
+        .header(FORWARDED),
+    );
     IpAddr::resolve(req.extensions(), req.headers())
       .unwrap()
       .to_string()
@@ -64,9 +67,11 @@ fn forwarded_parameters_support_ipv6_and_stop_at_opaque_hops() {
 #[test]
 fn repeated_forwarding_headers_preserve_hop_order_and_reject_fallback_spoofing() {
   let mut req = request("forwarded", "for=203.0.113.9", "127.0.0.1:80");
-  req
-    .extensions_mut()
-    .insert(IpAddrConfig::new().trust("127.0.0.1".parse().unwrap()));
+  req.extensions_mut().insert(
+    IpAddrConfig::new()
+      .trust("127.0.0.1".parse().unwrap())
+      .header(FORWARDED),
+  );
   req
     .headers_mut()
     .append("forwarded", "for=192.0.2.42".parse().unwrap());

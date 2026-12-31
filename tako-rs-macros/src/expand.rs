@@ -6,10 +6,10 @@ use quote::quote;
 use syn::Ident;
 use syn::ItemFn;
 use syn::LitStr;
-use syn::Type;
 use syn::parse_macro_input;
 
 use crate::check;
+use crate::parse::PathParam;
 use crate::parse::ShortcutArgs;
 use crate::parse::parse_path;
 
@@ -65,69 +65,63 @@ pub(crate) fn expand_route(
   );
 
   let checks = check::expand(&func, check::Options::default());
-  if params.is_empty() {
-    // An explicit `name` still gets a unit struct carrying `METHOD` and `PATH`.
-    if let Some(struct_name) = name_override {
-      let expanded: TokenStream2 = quote! {
-        #checks
-
-        pub struct #struct_name;
-
-        impl #struct_name {
-          pub const METHOD: ::tako::Method = ::tako::Method::#method;
-          pub const PATH: &'static str = #stripped;
-        }
-
-        #[::tako::__private::linkme::distributed_slice(::tako::router::TAKO_ROUTES)]
-        #[linkme(crate = ::tako::__private::linkme)]
-        static #registrar_ident: fn(&mut ::tako::router::Router) = |__router| {
-          __router.route(#struct_name::METHOD, #struct_name::PATH, #fn_name);
-        };
-
-        #func
-      };
-      return expanded.into();
-    }
-
-    let expanded: TokenStream2 = quote! {
-      #checks
-
-      #[::tako::__private::linkme::distributed_slice(::tako::router::TAKO_ROUTES)]
-      #[linkme(crate = ::tako::__private::linkme)]
-      static #registrar_ident: fn(&mut ::tako::router::Router) = |__router| {
-        __router.route(::tako::Method::#method, #stripped, #fn_name);
-      };
-
-      #func
-    };
-    return expanded.into();
-  }
-
-  let struct_name = name_override.unwrap_or_else(|| {
-    format_ident!(
-      "{}Params",
-      pascal_case(&fn_name.to_string()),
-      span = fn_name.span()
-    )
+  let struct_name = name_override.or_else(|| {
+    (!params.is_empty()).then(|| {
+      format_ident!(
+        "{}Params",
+        pascal_case(&fn_name.to_string()),
+        span = fn_name.span()
+      )
+    })
   });
+  let params_struct = struct_name.map(|name| expand_params(&name, &method, &stripped, &params));
 
-  let field_idents: Vec<&Ident> = params.iter().map(|p| &p.name).collect();
-  let field_names_str: Vec<String> = params.iter().map(|p| p.name.to_string()).collect();
-  let field_types: Vec<&Type> = params.iter().map(|p| &p.ty).collect();
-
-  let expanded: TokenStream2 = quote! {
+  quote! {
     #checks
 
-    pub struct #struct_name {
+    #params_struct
+
+    #[::tako::__private::linkme::distributed_slice(::tako::router::TAKO_ROUTES)]
+    #[linkme(crate = ::tako::__private::linkme)]
+    static #registrar_ident: fn(&mut ::tako::router::Router) = |__router| {
+      __router.route(::tako::Method::#method, #stripped, #fn_name);
+    };
+
+    #func
+  }
+  .into()
+}
+
+/// The struct of a route, with its `METHOD` and `PATH`; without placeholders it has no fields.
+fn expand_params(name: &Ident, method: &Ident, path: &str, params: &[PathParam]) -> TokenStream2 {
+  let route = quote! {
+    impl #name {
+      pub const METHOD: ::tako::Method = ::tako::Method::#method;
+      pub const PATH: &'static str = #path;
+    }
+  };
+  if params.is_empty() {
+    return quote! {
+      pub struct #name;
+
+      #route
+    };
+  }
+
+  let field_idents = params.iter().map(|p| &p.name).collect::<Vec<_>>();
+  let field_names = params
+    .iter()
+    .map(|p| p.name.to_string())
+    .collect::<Vec<_>>();
+  let field_types = params.iter().map(|p| &p.ty).collect::<Vec<_>>();
+  quote! {
+    pub struct #name {
       #(pub #field_idents: #field_types,)*
     }
 
-    impl #struct_name {
-      pub const METHOD: ::tako::Method = ::tako::Method::#method;
-      pub const PATH: &'static str = #stripped;
-    }
+    #route
 
-    impl ::tako::extractors::typed_params::TypedParamsStruct for #struct_name {
+    impl ::tako::extractors::typed_params::TypedParamsStruct for #name {
       // `FromStr::Err` is uninhabited for `String`, making the `map_err` closure unreachable.
       #[allow(unreachable_code)]
       fn from_path_params(
@@ -139,14 +133,14 @@ pub(crate) fn expand_route(
               let __raw = __pp
                 .0
                 .iter()
-                .find(|(__k, _)| __k.as_ref() == #field_names_str)
+                .find(|(__k, _)| __k.as_ref() == #field_names)
                 .map(|(_, __v)| __v.as_str())
                 .ok_or(::tako::extractors::typed_params::TypedParamsError::MissingField(
-                  #field_names_str,
+                  #field_names,
                 ))?;
               <#field_types as ::core::str::FromStr>::from_str(__raw).map_err(|__e| {
                 ::tako::extractors::typed_params::TypedParamsError::Parse(
-                  #field_names_str,
+                  #field_names,
                   __e.to_string(),
                 )
               })?
@@ -155,17 +149,7 @@ pub(crate) fn expand_route(
         })
       }
     }
-
-    #[::tako::__private::linkme::distributed_slice(::tako::router::TAKO_ROUTES)]
-    #[linkme(crate = ::tako::__private::linkme)]
-    static #registrar_ident: fn(&mut ::tako::router::Router) = |__router| {
-      __router.route(#struct_name::METHOD, #struct_name::PATH, #fn_name);
-    };
-
-    #func
-  };
-
-  expanded.into()
+  }
 }
 
 pub(crate) fn shortcut(

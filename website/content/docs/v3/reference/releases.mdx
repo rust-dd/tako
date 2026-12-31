@@ -32,8 +32,8 @@ not breaking:
 
 These parts are outside the promise and can change in a minor release:
 
-- `tako-rs-proto`, the protocol engines without I/O. It is published because the other
-  crates need it.
+- `tako-rs-proto`, the protocol engines without I/O, except for the types that
+  `tako::proxy_protocol` exports. It is published because the other crates need it.
 - `tako_rs_core::server_support` and items hidden from the rustdoc.
 - `Router::local()`, as long as it needs a nightly compiler.
 

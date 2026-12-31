@@ -36,8 +36,8 @@ impl ConnectionConfig {
     tls.max_early_data_size = 0;
     tls.alpn_protocols = vec![b"h3".to_vec()];
     // WebTransport advertises HTTP/3 datagrams, which RFC 9297 allows only on top of QUIC
-    // datagrams (RFC 9221).
-    let datagrams = config.h3_enable_datagrams || cfg!(feature = "webtransport");
+    // datagrams (RFC 9221). Nothing else reads them.
+    let datagrams = cfg!(feature = "webtransport");
     // RFC 9114 needs three peer uni streams: control, QPACK encoder and decoder.
     let mut config = config.clone();
     config.h3_max_concurrent_uni_streams = config.h3_max_concurrent_uni_streams.max(3);
@@ -119,11 +119,8 @@ fn transport(config: &crate::ServerConfig, datagrams: bool) -> TransportConfig {
   tc.max_concurrent_bidi_streams(VarInt::from_u32(config.h3_max_concurrent_bidi_streams));
   tc.max_concurrent_uni_streams(VarInt::from_u32(config.h3_max_concurrent_uni_streams));
   Windows::new(config).first().transport(&mut tc);
-  if let Some(idle) = config.h3_max_idle_timeout
-    && let Ok(idle) = idle.try_into()
-  {
-    tc.max_idle_timeout(Some(idle));
-  }
+  let idle = config.h3_max_idle_timeout;
+  tc.max_idle_timeout(idle.and_then(|idle| idle.try_into().ok()));
   tc.datagram_receive_buffer_size(datagrams.then_some(64 * 1024));
   match config.h3_congestion {
     H3Congestion::Cubic => {

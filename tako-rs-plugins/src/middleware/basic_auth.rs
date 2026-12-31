@@ -29,9 +29,9 @@ use std::collections::HashMap;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use http::HeaderValue;
+use http::header::AUTHORIZATION;
 use subtle::Choice;
 use subtle::ConstantTimeEq;
-use tako_rs_core::body::TakoBody;
 use tako_rs_core::extractors::Entries;
 use tako_rs_core::middleware::After;
 use tako_rs_core::middleware::Hook;
@@ -43,8 +43,7 @@ use tako_rs_core::types::Response;
 use super::api_key_auth::unauthorized;
 use super::bearer_auth::credentials;
 
-/// Custom verification closure for [`BasicAuth`].
-pub type BasicAuthVerifyFn = Box<dyn Fn(&str, &str) -> bool + Send + Sync + 'static>;
+type VerifyFn = Box<dyn Fn(&str, &str) -> bool + Send + Sync + 'static>;
 
 /// Credentials pass when a static pair matches or the verify callback accepts them.
 ///
@@ -54,7 +53,7 @@ pub type BasicAuthVerifyFn = Box<dyn Fn(&str, &str) -> bool + Send + Sync + 'sta
 /// ```
 pub struct BasicAuth {
   users: HashMap<String, String, BuildHasher>,
-  verify: Option<BasicAuthVerifyFn>,
+  verify: Option<VerifyFn>,
   challenge: HeaderValue,
 }
 
@@ -154,13 +153,12 @@ impl<M: Mode> Hook<M> for BasicAuth {
   const ENTRIES: Entries = Entries::NONE;
 
   fn before(&self, req: &mut Request) -> Result<(), Response> {
-    let decoded = credentials(req, "Basic").and_then(|text| STANDARD.decode(text).ok());
-    let body = match decoded {
-      None => TakoBody::from("Missing credentials"),
-      Some(decoded) if self.accepts(&decoded) => return Ok(()),
-      Some(_) => TakoBody::empty(),
-    };
-    Err(unauthorized(self.challenge.clone(), body))
+    let sent = credentials(req.headers().get(AUTHORIZATION), "Basic");
+    match sent.and_then(|text| STANDARD.decode(text).ok()) {
+      Some(decoded) if self.accepts(&decoded) => Ok(()),
+      Some(_) => Err(unauthorized(self.challenge.clone(), ())),
+      None => Err(unauthorized(self.challenge.clone(), "Missing credentials")),
+    }
   }
 
   fn after(&self, (): (), response: Response) -> After<M> {

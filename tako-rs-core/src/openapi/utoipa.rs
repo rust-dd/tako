@@ -140,14 +140,19 @@ fn path_parameter(api: &openapi::OpenApi, parameter: &RefOr<Parameter>) -> Optio
 ///
 /// # Examples
 ///
-/// ```rust,ignore
+/// ```rust,no_run
 /// use tako::openapi::utoipa::{OpenApi, OpenApiJson};
 ///
+/// #[utoipa::path(get, path = "/health", responses((status = 200)))]
+/// async fn health() -> &'static str {
+///     "ok"
+/// }
+///
 /// #[derive(OpenApi)]
-/// #[openapi(paths(health), components(schemas(HealthResponse)))]
+/// #[openapi(paths(health))]
 /// struct ApiDoc;
 ///
-/// async fn openapi_handler(_req: tako::types::Request) -> OpenApiJson {
+/// async fn openapi() -> OpenApiJson {
 ///     OpenApiJson(ApiDoc::openapi())
 /// }
 /// ```
@@ -168,10 +173,10 @@ impl Responder for OpenApiYaml {
   fn into_response(self) -> Response {
     match self.0.to_yaml() {
       Ok(yaml) => {
-        let content_type = http::HeaderValue::from_static("application/x-yaml");
+        let content_type = http::HeaderValue::from_static("application/yaml");
         ([(http::header::CONTENT_TYPE, content_type)], yaml).into_response()
       }
-      Err(err) => (http::StatusCode::INTERNAL_SERVER_ERROR, err.to_string()).into_response(),
+      Err(err) => anyhow::Error::new(err).into_response(),
     }
   }
 }

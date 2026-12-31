@@ -136,9 +136,13 @@ operations run on one connection at a time, and their messages take up to 1 MiB
 together; one more gets an `error` message, and the others go on.
 `operation_limits(max_operations, max_bytes)` changes both.
 
+`keepalive_timeout(duration)` closes a connection whose client sent nothing for that
+long, pings of the protocol included. It is off by default, and tako sends no such
+pings itself, so set it only for clients that ping.
+
 A running subscription keeps its parsed query, which takes over a hundred times
-the memory of its text. `tako::graphql::limits::Limits` caps the depth and the
-complexity of a query, so a large one is refused before it runs.
+the memory of its text. `limit_depth` and `limit_complexity` of async-graphql's schema
+builder cap a query, so a large one is refused before it runs.
 
 `with_data` gives every operation of the connection the same context data, and
 `on_connection_init` makes that data from the payload of the client's first message,
@@ -204,7 +208,7 @@ async fn chat(request: Request) -> impl Responder {
 
 | Method | Default | Effect |
 |---|---|---|
-| `.protocols(list)` | none | Subprotocols in order of preference; the response names the first one that the client offers. Without a match the connection opens with no subprotocol. |
+| `.protocols(list)` | none | Subprotocols in order of preference; the response names the first one that the client offers. Without a match the connection opens with no subprotocol. `socket.protocol()` tells the handler which one it is. |
 | `.allowed_origins(list)` | any origin | Rejects an upgrade with `403` when its `Origin` is not on the list or missing, which it is for most clients that are not browsers. |
 | `.max_frame_size(n)` | 1 MiB | Largest frame payload; a larger frame closes the connection with 1009. |
 | `.max_message_size(n)` | 1 MiB | Largest reassembled message; a larger one closes the connection with 1009. |
@@ -265,8 +269,7 @@ reads gets the pongs from `recv()` as `Message::Pong` and can ignore them.
 ## TLS listeners
 
 For `wss://`, register the same handler on a router served by a `Tls(cert)`
-listener; `examples/websocket-tls` does that with
-`.listen(Tls(TlsCert::pem_paths("cert.pem", "key.pem")), addr)`.
+listener: `.listen(Tls(TlsCert::pem_paths("cert.pem", "key.pem")), addr)`.
 
 ## Over HTTP/2 and HTTP/3
 

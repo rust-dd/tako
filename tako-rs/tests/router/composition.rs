@@ -1,3 +1,6 @@
+use std::sync::Arc;
+use std::sync::Mutex;
+
 use super::*;
 
 #[tokio::test]
@@ -9,15 +12,16 @@ async fn nest_mounts_child_under_prefix() {
   let mut root = Router::new();
   root.nest("/api/v1", child);
 
-  let resp = root.dispatch(make_req(Method::GET, "/api/v1/users")).await;
+  let client = TestClient::new(root);
+  let resp = client.get("/api/v1/users").send().await;
   assert_eq!(resp.status(), StatusCode::OK);
-  assert_eq!(body_str(resp).await, "users");
+  assert_eq!(resp.text().await, "users");
 
-  let resp = root.dispatch(make_req(Method::POST, "/api/v1/users")).await;
+  let resp = client.post("/api/v1/users").send().await;
   assert_eq!(resp.status(), StatusCode::OK);
-  assert_eq!(body_str(resp).await, "created");
+  assert_eq!(resp.text().await, "created");
 
-  let resp = root.dispatch(make_req(Method::GET, "/users")).await;
+  let resp = client.get("/users").send().await;
   assert_eq!(resp.status(), StatusCode::NOT_FOUND);
 }
 
@@ -48,13 +52,14 @@ async fn nest_does_not_double_stack_middleware_on_re_nest() {
   root.nest("/a", child);
   root.nest("/b", child2);
 
-  let _ = root.dispatch(make_req(Method::GET, "/a/ping")).await;
+  let client = TestClient::new(root);
+  let _ = client.get("/a/ping").send().await;
   assert_eq!(
     *counter.lock().unwrap(),
     1,
     "middleware fired more than once on /a/ping"
   );
-  let _ = root.dispatch(make_req(Method::GET, "/b/ping")).await;
+  let _ = client.get("/b/ping").send().await;
   assert_eq!(
     *counter.lock().unwrap(),
     2,
@@ -78,11 +83,13 @@ async fn with_state_isolates_two_routers_in_same_process() {
   router_b.with_state::<String>("router-b".to_string());
   router_b.get("/whoami", echo_state);
 
-  let resp_a = router_a.dispatch(make_req(Method::GET, "/whoami")).await;
-  assert_eq!(body_str(resp_a).await, "router-a");
+  let client_a = TestClient::new(router_a);
+  let resp_a = client_a.get("/whoami").send().await;
+  assert_eq!(resp_a.text().await, "router-a");
 
-  let resp_b = router_b.dispatch(make_req(Method::GET, "/whoami")).await;
-  assert_eq!(body_str(resp_b).await, "router-b");
+  let client_b = TestClient::new(router_b);
+  let resp_b = client_b.get("/whoami").send().await;
+  assert_eq!(resp_b.text().await, "router-b");
 }
 
 #[derive(Clone)]
@@ -99,9 +106,10 @@ async fn state_does_not_read_the_process_global_value() {
   tako::state::get_or_init_state(|| GlobalOnly("global"));
 
   let mut router = Router::new();
-  router.get("/g", read_global);
+  router.get("/", read_global);
 
-  let resp = router.dispatch(make_req(Method::GET, "/g")).await;
+  // `TestClient` refuses a router with missing state.
+  let resp = router.dispatch(Request::new(TakoBody::empty())).await;
   assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
 }
 
@@ -115,15 +123,12 @@ async fn scope_groups_routes_under_prefix() {
     });
   });
 
-  let resp = router
-    .dispatch(make_req(Method::GET, "/api/v1/users"))
-    .await;
+  let client = TestClient::new(router);
+  let resp = client.get("/api/v1/users").send().await;
   assert_eq!(resp.status(), StatusCode::OK);
-  let resp = router
-    .dispatch(make_req(Method::GET, "/api/v1/admin/dashboard"))
-    .await;
+  let resp = client.get("/api/v1/admin/dashboard").send().await;
   assert_eq!(resp.status(), StatusCode::OK);
-  assert_eq!(body_str(resp).await, "dashboard");
+  assert_eq!(resp.text().await, "dashboard");
 }
 
 #[test]

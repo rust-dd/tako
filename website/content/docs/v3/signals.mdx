@@ -79,7 +79,7 @@ A `SignalArbiter` delivers the signals. Each route and each router has one, and
 | `request.completed` | Router, application | the same, `status` and `duration_us` |
 | `route.request.started`, `route.request.completed` | Matching route, router, application | as for `request.*` |
 | `server.started`, `server.stopped` | Application | `addr`, `transport`, `tls` |
-| `connection.opened`, `connection.closed` | Application | `remote_addr`, `tls`, and `protocol` over QUIC |
+| `connection.opened`, `connection.closed`, except for `Tcp`, `Udp` and Unix listeners | Application | `remote_addr`, `tls`, and `protocol` over QUIC |
 | [`queue.job.*`](/docs/v3/queue#signals) | Application | `name`, `id`, and `attempt` except for `queued` |
 
 The metadata are strings. `route` is the path that the route was registered with, or
@@ -108,9 +108,6 @@ ids and put what differs from one event to the next into the metadata. A type th
 implements `SignalPayload` turns into a signal with `Signal::from_payload`, and
 `once(id).await` waits for the next signal with an id.
 
-The constant `ids::ROUTER_HOT_RELOAD` is reserved for applications that change their
-routes. Tako does not emit it.
-
 ## Request hooks and deadlines
 
 The [timeout](/docs/v3/routing#timeouts) of a router or a route is one deadline for the
@@ -136,7 +133,7 @@ Signals are not stored: what nobody takes in time is gone.
 | Handler: `on`, `on_signal` | The emitter waits for it, beside the event's other handlers | Holds up what emits the event: the request, the connection, the job | It is logged, and everything else goes on |
 | Exporter: `register_exporter` | On the emitter's thread; must not block | As above | As above |
 | Subscription: `subscribe`, `subscribe_prefix`, `subscribe_all` | On its own | Loses the oldest signals past 64; `recv()` then returns `Lagged` with their number | Is dropped like any receiver |
-| `subscribe_filtered` | On its own | Loses the newest signals past 1,024, uncounted | As above |
+| `subscribe_filtered` | On its own, through a task, so call it on a running runtime | Loses the newest signals past 1,024, uncounted | As above |
 
 `SignalArbiter::set_global_broadcast_capacity(n)` changes the 64, up to 1,048,576, for the
 prefix subscriptions made after it and for each id that nobody has subscribed to yet.
@@ -235,12 +232,11 @@ The calls differ in what they return:
 | Method | Returns |
 |---|---|
 | `call_rpc` | The response, or `None` for any error |
-| `call_rpc_result` | The response or an `RpcError`: `NoHandler`, or `TypeMismatch` for the response type |
+| `call_rpc_result` | The response or an `RpcError`: `NoHandler`, or `TypeMismatch` for the request or the response type |
 | `call_rpc_timeout` | The response or an `RpcTimeoutError`: `Timeout`, or `Rpc` with the `RpcError` |
 | `call_rpc_arc` | An `Arc` of a response that need not be `Clone`, or `None` |
 
-A second handler for an id replaces the first. A call whose request type is not that of
-the handler panics.
+A second handler for an id replaces the first.
 
 ## Examples
 
@@ -252,5 +248,3 @@ the handler panics.
   an RPC, and waiting for one event.
 - [`signals-advanced`](https://github.com/rust-dd/tako/tree/main/examples/signals-advanced):
   an exporter, prefix and filtered subscriptions, a typed event and an RPC with a timeout.
-- [`signals-complex`](https://github.com/rust-dd/tako/tree/main/examples/signals-complex):
-  several of these in one server.

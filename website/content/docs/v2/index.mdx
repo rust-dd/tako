@@ -8,16 +8,12 @@ since: 2.0.0
 
 # Introduction
 
-**Tako** (*"octopus"* in Japanese) is a pragmatic, ergonomic, and extensible
-Rust framework for services that go beyond plain HTTP. One application
-surface covers HTTP/1.1, HTTP/2, HTTP/3, WebSocket, SSE, gRPC, TCP, UDP,
-Unix sockets, and WebTransport — with a shared routing, middleware, and
-observability model, running on **Tokio** or **Compio**.
+**Tako** (*"octopus"* in Japanese) is a Rust framework for services that
+speak more than plain HTTP: HTTP/1.1, HTTP/2, HTTP/3, WebSocket, SSE, gRPC,
+TCP, UDP, Unix sockets, and WebTransport. They share routing, middleware,
+and observability, and run on **Tokio** or **Compio**.
 
-This site is the long-form companion to the in-source rustdoc. The
-rustdoc is the reference; this site is the *guide*. When the two disagree,
-the rustdoc wins for a single API; the site wins for the intent and the
-recommended pattern.
+This site is the guide; the rustdoc describes every type and function.
 
 ## What's in here
 
@@ -68,13 +64,9 @@ The left sidebar is grouped into:
 
 ## Who this is for
 
-- **Service teams** building APIs that need more than plain REST —
-  WebSockets, SSE, gRPC, raw TCP/UDP, or QUIC in the same binary.
-- **Platform teams** that want one Rust framework story across protocols,
-  runtimes (Tokio + Compio), and deployment shapes.
-- **Operators** who want first-class signals, queues, and graceful
-  shutdown without composing them from scratch.
+- APIs that need WebSockets, SSE, gRPC, raw TCP/UDP, or QUIC next to HTTP
+  in the same binary.
+- Services that should run on Tokio or on Compio.
+- Services that need signals, a job queue, and graceful shutdown.
 
-If you are building a plain JSON-over-HTTP service and never need the
-realtime / multi-transport surface, you can use Tako as a straight HTTP
-framework and ignore the rest.
+For a JSON API over HTTP, ignore the rest.

@@ -19,7 +19,6 @@ pub use rpc::RpcResult;
 pub use rpc::RpcTimeoutError;
 pub use signal::FILTERED_SUBSCRIPTION_BUFFER;
 pub use signal::MAX_BROADCAST_CAPACITY;
-pub use signal::RpcHandler;
 pub use signal::Signal;
 pub use signal::SignalPayload;
 pub use signal::SignalStream;

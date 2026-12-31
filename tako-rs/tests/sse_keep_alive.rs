@@ -48,7 +48,6 @@ async fn completed_event_stream_stops_keep_alive_frames() {
   assert!(body.frame().await.is_none());
 }
 
-#[cfg(not(feature = "compio"))]
 #[tokio::test(start_paused = true)]
 async fn event_and_keep_alive_frames_restart_the_idle_period() {
   use futures_util::future::poll_immediate;

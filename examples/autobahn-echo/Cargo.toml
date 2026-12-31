@@ -5,4 +5,4 @@ edition = "2024"
 publish = false
 
 [dependencies]
-tako-rs = { workspace = true, features = ["ws"] }
+tako-rs = { workspace = true, features = ["compio", "ws"] }

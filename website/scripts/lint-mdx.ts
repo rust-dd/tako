@@ -17,6 +17,7 @@
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { z } from 'zod';
+import { pageFields } from '../lib/frontmatter';
 
 const ROOT = join(import.meta.dir, '..', 'content', 'docs');
 const WORKSPACE = join(import.meta.dir, '..', '..');
@@ -24,32 +25,7 @@ const WORKSPACE = join(import.meta.dir, '..', '..');
 const schema = z.object({
   title: z.string().min(1),
   description: z.string().min(20).max(160),
-  category: z
-    .enum([
-      'concept',
-      'guide',
-      'transport',
-      'extractor',
-      'middleware',
-      'plugin',
-      'tutorial',
-      'reference',
-    ])
-    .optional(),
-  subcategory: z.string().optional(),
-  crate: z
-    .string()
-    .regex(/^tako-rs(-[a-z]+)*$/)
-    .optional(),
-  module_path: z.string().optional(),
-  since: z
-    .string()
-    .regex(/^\d+\.\d+(\.\d+)?(-[a-z0-9.]+)?$/)
-    .optional(),
-  status: z.enum(['stable', 'experimental', 'deprecated']).optional(),
-  runtime: z.enum(['tokio', 'compio', 'both']).optional(),
-  features: z.array(z.string()).default([]),
-  replaced_by: z.string().optional(),
+  ...pageFields,
 });
 
 function* walk(dir: string): Generator<string> {

@@ -1,10 +1,7 @@
 use std::future::Future;
 use std::sync::Arc;
 
-use http::HeaderValue;
-use http::StatusCode;
 use http::header::AUTHORIZATION;
-use http::header::WWW_AUTHENTICATE;
 use tako_rs_core::extractors::Entries;
 use tako_rs_core::middleware::After;
 use tako_rs_core::middleware::Hook;
@@ -12,7 +9,6 @@ use tako_rs_core::middleware::Middleware;
 use tako_rs_core::middleware::Next;
 use tako_rs_core::middleware::Step;
 use tako_rs_core::middleware::Storable;
-use tako_rs_core::responder::Responder;
 use tako_rs_core::router::Mode;
 use tako_rs_core::types::Request;
 use tako_rs_core::types::Response;
@@ -22,6 +18,9 @@ use super::revocation::RevocationCheck;
 use super::revocation::RevocationList;
 use super::verifier::JwtVerifier;
 use super::verifier::VerifyConstraints;
+use crate::middleware::api_key_auth::unauthorized;
+use crate::middleware::bearer_auth::BEARER;
+use crate::middleware::bearer_auth::credentials;
 use crate::stores::StoreResult;
 use crate::stores::runtime::unavailable;
 
@@ -95,35 +94,29 @@ impl<V: JwtVerifier> Checks<V> {
   #[allow(clippy::result_large_err, reason = "the answer is moved once")]
   fn admit(&self, claims: Option<V::Claims>, req: &mut Request) -> Result<(), Response> {
     let Some(claims) = claims else {
-      return Err(unauthorized("Invalid token"));
+      return Err(refuse("Invalid token"));
     };
     if let Err(e) = (self.verifier).validate_constraints(&claims, &self.constraints) {
       tracing::debug!(error = %e, "JWT constraints rejected");
-      return Err(unauthorized("Invalid token"));
+      return Err(refuse("Invalid token"));
     }
     if let Some(RevocationCheck { list, key }) = &self.revocation
       && let Some(jti) = key(&claims)
       && list.is_revoked(&jti).map_err(unavailable)?
     {
-      return Err(unauthorized("token revoked"));
+      return Err(refuse("token revoked"));
     }
     req.extensions_mut().insert(claims);
     Ok(())
   }
 }
 
-fn bearer(header: &HeaderValue) -> Option<&str> {
-  let (scheme, token) = header.to_str().ok()?.split_once(' ')?;
-  scheme.eq_ignore_ascii_case("Bearer").then(|| token.trim())
-}
-
 fn missing() -> Response {
-  unauthorized("Missing or invalid Authorization header")
+  refuse("Missing or invalid Authorization header")
 }
 
-fn unauthorized(body: &'static str) -> Response {
-  let challenge = [(WWW_AUTHENTICATE, HeaderValue::from_static("Bearer"))];
-  (StatusCode::UNAUTHORIZED, challenge, body).into_response()
+fn refuse(why: &'static str) -> Response {
+  unauthorized(BEARER, why)
 }
 
 impl<M: Mode, V: JwtVerifier> Hook<M> for Checks<V> {
@@ -132,7 +125,7 @@ impl<M: Mode, V: JwtVerifier> Hook<M> for Checks<V> {
   const ENTRIES: Entries = Entries::NONE;
 
   fn before(&self, req: &mut Request) -> Result<(), Response> {
-    let token = req.headers().get(AUTHORIZATION).and_then(bearer);
+    let token = credentials(req.headers().get(AUTHORIZATION), "Bearer");
     let claims = super::rotation::verify_static(&self.verifier, token.ok_or_else(missing)?);
     self.admit(claims, req)
   }
@@ -187,7 +180,7 @@ impl<V: JwtVerifier, M: Mode> Middleware<M> for JwtLayer<V> {
   async fn call(&self, mut req: Request, next: Next<M>) -> Response {
     let layer = &self.0;
     let header = req.headers().get(AUTHORIZATION).cloned();
-    let Some(token) = header.as_ref().and_then(bearer) else {
+    let Some(token) = credentials(header.as_ref(), "Bearer") else {
       return missing();
     };
     let provider = layer.provider.as_deref();
@@ -201,7 +194,7 @@ impl<V: JwtVerifier, M: Mode> Middleware<M> for JwtLayer<V> {
     if let Some(introspect) = &layer.introspect {
       match introspect(token).await {
         Ok(true) => {}
-        Ok(false) => return unauthorized("token introspection failed"),
+        Ok(false) => return refuse("token introspection failed"),
         Err(error) => return unavailable(error),
       }
     }

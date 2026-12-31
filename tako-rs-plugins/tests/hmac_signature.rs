@@ -128,16 +128,17 @@ async fn stale_signed_timestamp_is_rejected() {
 }
 
 #[tokio::test]
-async fn conventional_timestamp_still_signs_requests_without_configured_freshness() {
+async fn conventional_timestamp_is_not_signed_unless_it_is_configured() {
   let router = router(verifier());
-  let signed = signature(b"POST /hook\n42\npayload");
-  let mut request = request(now(), &signed);
-  request
-    .headers_mut()
-    .insert("x-timestamp", "42".parse().unwrap());
+  for (signed, status) in [
+    (&b"POST /hook\npayload"[..], StatusCode::ACCEPTED),
+    (b"POST /hook\n42\npayload", StatusCode::UNAUTHORIZED),
+  ] {
+    let mut request = request(now(), &signature(signed));
+    request
+      .headers_mut()
+      .insert("x-timestamp", "42".parse().unwrap());
 
-  assert_eq!(
-    router.dispatch(request).await.status(),
-    StatusCode::ACCEPTED
-  );
+    assert_eq!(router.dispatch(request).await.status(), status);
+  }
 }

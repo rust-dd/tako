@@ -31,6 +31,8 @@ pub use message::CloseFrame;
 pub use message::Message;
 pub use message::Utf8Bytes;
 pub use socket::WebSocket;
+#[cfg(feature = "async-graphql")]
+pub(crate) use upgrade::Handover;
 pub use upgrade::WebSocketUpgrade;
 #[cfg(feature = "async-graphql")]
 pub(crate) use upgrade::spawn_session;

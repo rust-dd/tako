@@ -1,3 +1,4 @@
+use http::HeaderValue;
 use http::Method;
 use http::header;
 use tako_rs_core::types::Request;
@@ -11,9 +12,9 @@ pub(crate) fn generate_csrf_token() -> String {
 }
 
 pub(crate) fn is_unsafe_method(method: &Method) -> bool {
-  matches!(
+  !matches!(
     *method,
-    Method::POST | Method::PUT | Method::DELETE | Method::PATCH
+    Method::GET | Method::HEAD | Method::OPTIONS | Method::TRACE
   )
 }
 
@@ -37,6 +38,12 @@ pub(crate) fn origin_trusted(req: &Request, allow: &[String]) -> bool {
         .and_then(|value| origin::of(value.to_str().ok()?))
         .is_some_and(|origin| allow.contains(&origin))
     })
+}
+
+/// Whether a `Set-Cookie` line is for the cookie `name`.
+pub(crate) fn sets(line: &HeaderValue, name: &str) -> bool {
+  let pair = line.to_str().ok().and_then(|line| line.split_once('='));
+  pair.is_some_and(|(set, _)| set.trim() == name)
 }
 
 pub(crate) fn build_cookie(name: &str, token: &str, secure: bool, same_site: SameSite) -> String {

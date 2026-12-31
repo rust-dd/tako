@@ -54,15 +54,14 @@ cargo +nightly fuzz run proxy_protocol_parser -- -max_total_time=300
    bench = false
    ```
 2. Create `fuzz_targets/my_target.rs` using the `libfuzzer_sys::fuzz_target!`
-   macro. Keep the inner closure side-effect-free apart from the parser
-   call you are exercising.
+   macro. Call only the parser under test in its closure.
 3. Add the target to the `fuzz-smoke` matrix in `.github/workflows/ci.yml`.
 
 ## Triaging crashes
 
-`cargo-fuzz` writes a reproducer file to `fuzz/artifacts/<target>/`. Check it
-into a private branch (do NOT push corpus files to a public branch — they
-may contain malicious input). Reproduce locally with:
+`cargo-fuzz` writes a reproducer file to `fuzz/artifacts/<target>/`. Do not push it to a
+public branch before the bug is fixed, because it shows how to trigger it. Reproduce it
+with:
 
 ```bash
 cargo +nightly fuzz run <target> fuzz/artifacts/<target>/<file>

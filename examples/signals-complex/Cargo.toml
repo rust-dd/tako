@@ -1,9 +1,0 @@
-[package]
-name = "signals-complex"
-version = "0.1.0"
-edition = "2024"
-
-[dependencies]
-anyhow = { workspace = true }
-tako-rs = { workspace = true, features = ["signals"] }
-tokio = { workspace = true }

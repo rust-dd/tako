@@ -1,8 +1,7 @@
 use tokio_util::sync::CancellationToken;
 
-/// Tells streams and background tasks that a server drains, so that they can end by themselves.
-/// Give it to [`ServerBuilder::drain_signal`](super::ServerBuilder::drain_signal); clones share
-/// one state.
+/// Tells streams and background tasks that a server drains, once it is given to
+/// [`ServerBuilder::drain_signal`](super::ServerBuilder::drain_signal); clones share one state.
 #[derive(Clone, Debug, Default)]
 pub struct DrainSignal(CancellationToken);
 

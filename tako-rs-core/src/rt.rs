@@ -56,7 +56,7 @@ pub fn spawn(future: impl Future<Output = ()> + Send + 'static) {
   tokio::spawn(future);
 }
 
-/// Like [`spawn`], from a `Drop` that may come after the runtime, which drops `future` too.
+/// Like [`spawn`], but without a runtime, as in a `Drop` that comes after it, drops `future`.
 pub fn spawn_from_drop(future: impl Future<Output = ()> + Send + 'static) {
   #[cfg(feature = "compio")]
   if on_compio() {
@@ -104,14 +104,27 @@ pub fn spawn_local(future: impl Future<Output = ()> + 'static) -> Result<(), Not
   Ok(())
 }
 
-/// A timer on the caller's runtime. It is `Send`, but one made on a compio thread panics when
-/// it is polled or dropped on another thread.
+/// A timer on the caller's runtime; once over, it stays ready. It is `Send`, but one made on a
+/// compio thread panics when it is polled or dropped on another thread.
 pub struct Sleep(Inner);
 
 enum Inner {
   Tokio(Pin<Box<tokio::time::Sleep>>),
   #[cfg(feature = "compio")]
-  Compio(send_wrapper::SendWrapper<Pin<Box<dyn Future<Output = ()>>>>),
+  Compio(send_wrapper::SendWrapper<CompioTimer>),
+}
+
+/// `None` once it is over, since compio's timer must not be polled again.
+#[cfg(feature = "compio")]
+type CompioTimer = Option<Pin<Box<dyn Future<Output = ()>>>>;
+
+#[cfg(feature = "compio")]
+fn poll_compio(timer: &mut CompioTimer, cx: &mut Context<'_>) -> Poll<()> {
+  if let Some(running) = timer {
+    std::task::ready!(running.as_mut().poll(cx));
+    *timer = None;
+  }
+  Poll::Ready(())
 }
 
 #[must_use]
@@ -127,8 +140,8 @@ pub fn sleep(duration: Duration) -> Sleep {
 pub fn sleep_until(deadline: Instant) -> Sleep {
   #[cfg(feature = "compio")]
   if on_compio() {
-    let sleep: Pin<Box<dyn Future<Output = ()>>> = Box::pin(compio::time::sleep_until(deadline));
-    return Sleep(Inner::Compio(send_wrapper::SendWrapper::new(sleep)));
+    let timer: CompioTimer = Some(Box::pin(compio::time::sleep_until(deadline)));
+    return Sleep(Inner::Compio(send_wrapper::SendWrapper::new(timer)));
   }
   Sleep(Inner::Tokio(Box::pin(tokio::time::sleep_until(
     deadline.into(),
@@ -153,7 +166,7 @@ impl Sleep {
         Pin::new(&mut tokio::task::coop::unconstrained(sleep.as_mut())).poll(cx)
       }
       #[cfg(feature = "compio")]
-      Inner::Compio(sleep) => sleep.as_mut().poll(cx),
+      Inner::Compio(timer) => poll_compio(timer, cx),
     }
   }
 }
@@ -165,7 +178,7 @@ impl Future for Sleep {
     match &mut self.get_mut().0 {
       Inner::Tokio(sleep) => sleep.as_mut().poll(cx),
       #[cfg(feature = "compio")]
-      Inner::Compio(sleep) => sleep.as_mut().poll(cx),
+      Inner::Compio(timer) => poll_compio(timer, cx),
     }
   }
 }

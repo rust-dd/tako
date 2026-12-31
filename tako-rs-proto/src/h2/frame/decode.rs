@@ -19,7 +19,6 @@ use super::PING;
 use super::PRIORITY;
 use super::PRIORITY_FLAG;
 use super::PUSH_PROMISE;
-use super::Priority;
 use super::RST_STREAM;
 use super::SETTINGS;
 use super::SettingsFrame;
@@ -82,17 +81,14 @@ impl Head {
         .on_stream()
         .map(|stream_id| Frame::PushPromise { stream_id }),
       PING => self.ping(&payload),
-      GOAWAY => self.goaway(payload),
+      GOAWAY => self.goaway(&payload),
       WINDOW_UPDATE => self.window_update(&payload),
       CONTINUATION => Ok(Frame::Continuation {
         stream_id: self.on_stream()?,
         block: payload,
         end_headers: self.has(END_HEADERS),
       }),
-      kind => Ok(Frame::Unknown {
-        kind,
-        stream_id: self.stream_id,
-      }),
+      _ => Ok(Frame::Ignored),
     }
   }
 
@@ -129,39 +125,32 @@ impl Head {
   fn headers(&self, mut payload: Bytes) -> Result<Frame, FrameError> {
     let stream_id = self.on_stream()?;
     self.strip_padding(&mut payload)?;
-    let priority = if self.has(PRIORITY_FLAG) {
-      if payload.len() < 5 {
+    if self.has(PRIORITY_FLAG) {
+      let Some((priority, _)) = payload.split_first_chunk::<5>() else {
         return Err(connection(Reason::FRAME_SIZE_ERROR));
+      };
+      // A stream error would skip the field block, and the dynamic tables would no longer match.
+      if dependency(priority) == stream_id {
+        return Err(connection(Reason::PROTOCOL_ERROR));
       }
-      let priority = read_priority(&mut payload);
-      self.check_dependency(&priority)?;
-      Some(priority)
-    } else {
-      None
-    };
+      payload.advance(5);
+    }
     Ok(Frame::Headers(Headers {
       stream_id,
       block: payload,
       end_stream: self.has(END_STREAM),
       end_headers: self.has(END_HEADERS),
-      priority,
     }))
   }
 
   fn priority(&self, payload: &[u8]) -> Result<Frame, FrameError> {
     let stream_id = self.on_stream()?;
-    if payload.len() != 5 {
-      return Err(FrameError::Stream {
-        stream_id,
-        reason: Reason::FRAME_SIZE_ERROR,
-      });
-    }
-    let priority = read_priority(&mut &payload[..]);
-    self.check_dependency(&priority)?;
-    Ok(Frame::Priority {
-      stream_id,
-      priority,
-    })
+    let reason = match <&[u8; 5]>::try_from(payload) {
+      Ok(priority) if dependency(priority) != stream_id => return Ok(Frame::Ignored),
+      Ok(_) => Reason::PROTOCOL_ERROR,
+      Err(_) => Reason::FRAME_SIZE_ERROR,
+    };
+    Err(FrameError::Stream { stream_id, reason })
   }
 
   fn rst_stream(&self, payload: &[u8]) -> Result<Frame, FrameError> {
@@ -197,18 +186,12 @@ impl Head {
     })
   }
 
-  fn goaway(&self, mut payload: Bytes) -> Result<Frame, FrameError> {
+  fn goaway(&self, payload: &[u8]) -> Result<Frame, FrameError> {
     self.on_connection()?;
     if payload.len() < 8 {
       return Err(connection(Reason::FRAME_SIZE_ERROR));
     }
-    let last_stream_id = payload.get_u32() & STREAM_ID_MASK;
-    let reason = Reason(payload.get_u32());
-    Ok(Frame::GoAway {
-      last_stream_id,
-      reason,
-      debug: payload,
-    })
+    Ok(Frame::Ignored)
   }
 
   fn window_update(&self, payload: &[u8]) -> Result<Frame, FrameError> {
@@ -242,25 +225,11 @@ impl Head {
     payload.truncate(payload.len() - pad);
     Ok(())
   }
-
-  fn check_dependency(&self, priority: &Priority) -> Result<(), FrameError> {
-    if priority.dependency == self.stream_id {
-      return Err(FrameError::Stream {
-        stream_id: self.stream_id,
-        reason: Reason::PROTOCOL_ERROR,
-      });
-    }
-    Ok(())
-  }
 }
 
-fn read_priority(payload: &mut impl Buf) -> Priority {
-  let raw = payload.get_u32();
-  Priority {
-    dependency: raw & STREAM_ID_MASK,
-    exclusive: raw & !STREAM_ID_MASK != 0,
-    weight: payload.get_u8(),
-  }
+/// The stream a priority signal names; RFC 9113 deprecates the rest of it.
+fn dependency(&[a, b, c, d, _weight]: &[u8; 5]) -> u32 {
+  u32::from_be_bytes([a, b, c, d]) & STREAM_ID_MASK
 }
 
 fn fixed<const N: usize>(payload: &[u8]) -> Result<[u8; N], FrameError> {

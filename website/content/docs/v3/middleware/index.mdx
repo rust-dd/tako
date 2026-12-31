@@ -190,9 +190,9 @@ pub trait Hook<M: Mode = Shared>: Send + Sync + 'static {
 - `after` returns `After::Ready(response)`, or `After::later(future)` when it
   still has work to do, such as compressing the body. Only that future is
   boxed.
-- `abandoned` runs instead of `after` when no response comes: the request was
-  dropped, for example because its client left, or its handler panicked, which
-  `std::thread::panicking()` tells. The default drops the carry.
+- `abandoned` runs instead of `after` when no response comes: the request was dropped,
+  for example because its client left, or its handler or the `after` of a hook inside it
+  panicked, which `std::thread::panicking()` tells. The default drops the carry.
 - `ENTRIES` lists the request entries ([`Entries`](/docs/v3/extractors#writing-an-extractor))
   `before` reads beyond the request itself. A route whose middleware are all
   hooks listing `Entries::NONE` attaches only the entries its handler's
@@ -329,7 +329,7 @@ See [Traffic](/docs/v3/middleware/traffic).
 | Compression | `plugins::compression::CompressionBuilder` | gzip, Brotli, DEFLATE and zstd by `Accept-Encoding` |
 | Idempotency | `plugins::idempotency::IdempotencyBuilder` | Runs a request with an `Idempotency-Key` once and replays its response |
 | ETag | `etag::ETag` | Weak `ETag`s and `304` answers |
-| Timeout | `timeout::Timeout` | A deadline for the rest of the chain, `503` by default |
+| Timeout | `timeout::Timeout` | A deadline for the rest of the chain, `504` by default |
 | Circuit Breaker | `circuit_breaker::CircuitBreaker` | Refuses requests of a route that keeps failing |
 | Tenant | `tenant::TenantMiddleware` | Reads a tenant id from a header, the host or the path |
 | Alt-Svc | `alt_svc::AltSvc` | Advertises an HTTP/3 endpoint on HTTP/1 and HTTP/2 responses |

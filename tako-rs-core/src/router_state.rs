@@ -258,39 +258,12 @@ impl MatchedPath {
   }
 }
 
-impl<'a> crate::extractors::FromRequest<'a> for MatchedPath {
-  type Error = MatchedPathMissing;
-  const ENTRIES: Entries = Entries::MATCHED_PATH;
-  const READY: Ready = Ready::Always;
-
-  fn from_request(
-    req: &'a mut crate::types::Request,
-  ) -> impl core::future::Future<Output = core::result::Result<Self, Self::Error>> + Send + 'a {
-    futures_util::future::ready(
-      req
-        .extensions()
-        .get::<MatchedPath>()
-        .cloned()
-        .ok_or(MatchedPathMissing),
-    )
-  }
-}
-
-impl<'a> crate::extractors::FromRequestParts<'a> for MatchedPath {
-  type Error = MatchedPathMissing;
-  const ENTRIES: Entries = Entries::MATCHED_PATH;
-  const READY: Ready = Ready::Always;
-
-  fn from_request_parts(
-    parts: &'a mut http::request::Parts,
-  ) -> impl core::future::Future<Output = core::result::Result<Self, Self::Error>> + Send + 'a {
-    futures_util::future::ready(
-      parts
-        .extensions
-        .get::<MatchedPath>()
-        .cloned()
-        .ok_or(MatchedPathMissing),
-    )
+crate::head_extractor! {
+  impl<'a> MatchedPath {
+    type Error = MatchedPathMissing;
+    const ENTRIES: Entries = Entries::MATCHED_PATH;
+    const READY: Ready = Ready::Always;
+    |head| (head.extensions.get::<Self>().cloned()).ok_or(MatchedPathMissing)
   }
 }
 

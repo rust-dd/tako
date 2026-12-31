@@ -19,29 +19,15 @@ async fn session_get_set_data() {
   });
   router.wrap(SessionMiddleware::new());
 
-  let resp = router.dispatch(make_req(Method::POST, "/set")).await;
+  let client = TestClient::new(router);
+  let resp = client.post("/set").send().await;
   assert_eq!(resp.status(), StatusCode::OK);
 
-  let cookie = resp
-    .headers()
-    .get_all("set-cookie")
-    .iter()
-    .find(|v| v.to_str().unwrap().starts_with("tako_session="))
-    .unwrap()
-    .to_str()
-    .unwrap()
-    .to_string();
-  let session_id = cookie.split('=').nth(1).unwrap().split(';').next().unwrap();
+  assert!(client.cookie("tako_session").is_some());
 
-  let mut req = make_req(Method::GET, "/get");
-  req.headers_mut().insert(
-    "cookie",
-    format!("tako_session={session_id}").parse().unwrap(),
-  );
-
-  let resp = router.dispatch(req).await;
+  let resp = client.get("/get").send().await;
   assert_eq!(resp.status(), StatusCode::OK);
-  assert_eq!(body_str(resp).await, "counter=42");
+  assert_eq!(resp.text().await, "counter=42");
 }
 
 #[cfg_attr(not(feature = "compio"), tokio::test)]
@@ -63,29 +49,10 @@ async fn session_destroy_expires_cookie() {
   });
   router.wrap(SessionMiddleware::new());
 
-  let first = router
-    .dispatch(make_req(Method::POST, "/login"))
-    .await
-    .headers()
-    .get_all("set-cookie")
-    .iter()
-    .filter_map(|v| v.to_str().ok())
-    .find(|s| s.starts_with("tako_session="))
-    .map(str::to_owned);
-  let inbound = first.expect("first response should set cookie");
-  let sid = inbound
-    .split('=')
-    .nth(1)
-    .unwrap()
-    .split(';')
-    .next()
-    .unwrap();
-
-  let mut req = make_req(Method::POST, "/logout");
-  req
-    .headers_mut()
-    .insert("cookie", format!("tako_session={sid}").parse().unwrap());
-  let resp = router.dispatch(req).await;
+  let client = TestClient::new(router);
+  client.post("/login").send().await;
+  assert!(client.cookie("tako_session").is_some());
+  let resp = client.post("/logout").send().await;
 
   let expired = resp
     .headers()

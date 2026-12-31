@@ -82,10 +82,10 @@ let registry = PrometheusMetricsConfig::default()  // endpoint_path = "/metrics"
   .install(&mut router);
 ```
 
-The field `endpoint_path` changes the path. The endpoint sends the Prometheus text format, or
-`500` if the metrics cannot be encoded, so that the scraper notices. It is a route like any
-other: whoever reaches the server can read it, unless a load balancer or a middleware of the
-router keeps them out.
+`with_endpoint_path(path)` changes the path. The endpoint sends the Prometheus text
+format, or `500` if the metrics cannot be encoded, so that the scraper notices. It is a
+route like any other: whoever reaches the server can read it, unless a load balancer or
+a middleware of the router keeps them out.
 
 ### OpenTelemetry
 
@@ -318,7 +318,7 @@ router.wrap(progress);
 ```
 
 The callback runs while the body is read, so it must not block. A last call comes at the end
-of the body.
+of the body. If the handler does not read the body, there are no calls.
 
 A handler finds the same numbers in the `ProgressTracker` extension, with `bytes_read()`,
 `total_bytes()` and `percent()`:

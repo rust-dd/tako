@@ -3,6 +3,7 @@ use bytes::Bytes;
 use super::static_table;
 use super::table::Table;
 use super::table::entry_size;
+use crate::prefixed;
 
 /// Fields whose values rarely repeat, so indexing them would only churn the table.
 const NOT_INDEXED: [&[u8]; 6] = [
@@ -145,18 +146,7 @@ impl Encoder {
 }
 
 fn integer(out: &mut Vec<u8>, value: usize, prefix: u8, flags: u8) {
-  let max = (1usize << prefix) - 1;
-  if value < max {
-    out.push(flags | value as u8);
-    return;
-  }
-  out.push(flags | max as u8);
-  let mut rest = value - max;
-  while rest >= 0x80 {
-    out.push((rest & 0x7f) as u8 | 0x80);
-    rest >>= 7;
-  }
-  out.push(rest as u8);
+  prefixed::encode(value, prefix, flags, |byte| out.push(byte));
 }
 
 fn string(out: &mut Vec<u8>, raw: &[u8]) {

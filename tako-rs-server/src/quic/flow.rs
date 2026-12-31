@@ -200,9 +200,8 @@ impl Quic {
     Some(Event::Stream(StreamEvent::Writable { id }))
   }
 
-  /// Whether QUIC takes more, if the control stream can tell. After a no, QUIC reports that stream
-  /// as writable once it does; without an answer, each stream has to try. A yes puts an empty
-  /// STREAM frame on the wire, and clients close a connection for many of them.
+  /// Whether QUIC takes more, if the control stream can tell; after a no, QUIC reports it writable.
+  /// A yes puts an empty STREAM frame on the wire, and clients close a connection for many of them.
   fn has_room(&mut self) -> Option<bool> {
     let control = self.control.filter(|_| self.control_tells)?;
     let mut control = self.inner.send_stream(control);

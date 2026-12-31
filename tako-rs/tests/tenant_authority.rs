@@ -127,9 +127,11 @@ async fn tenant_forwarding_requires_a_trusted_peer() {
   assert_eq!(router.dispatch(req).await.status(), StatusCode::BAD_REQUEST);
   let mut req = request(Version::HTTP_2, "https://backend.internal/", None);
   req.extensions_mut().insert(ConnInfo::tcp(trusted));
+  let config = UriPartsConfig::default().with_trusted_proxy(trusted.ip());
+  req.extensions_mut().insert(config.forwarded());
   req.headers_mut().insert(
     "forwarded",
-    "for=192.0.2.1; Host=\"Acme.example.test:443\", host=ignored.test"
+    "host=ignored.test, for=192.0.2.1; Host=\"Acme.example.test:443\""
       .parse()
       .unwrap(),
   );
@@ -143,12 +145,16 @@ async fn tenant_forwarding_requires_a_trusted_peer() {
 
 #[cfg_attr(feature = "compio", compio::test)]
 #[cfg_attr(not(feature = "compio"), tokio::test)]
-async fn quoted_forwarded_extensions_do_not_change_the_first_host() {
+async fn quoted_forwarded_extensions_do_not_change_the_host() {
   let peer: std::net::SocketAddr = "10.0.0.5:12345".parse().unwrap();
   let mut router = router();
-  router.with_state(UriPartsConfig::default().with_trusted_proxy(peer.ip()));
+  router.with_state(
+    UriPartsConfig::default()
+      .with_trusted_proxy(peer.ip())
+      .forwarded(),
+  );
   for forwarded in [
-    r#"for=192.0.2.1; ext="a,b"; host=Acme.example.test, host=ignored.test"#,
+    r#"host=ignored.test, for=192.0.2.1; ext="a,b"; host=Acme.example.test"#,
     r#"for=192.0.2.1; ext="a;b"; host=Acme.example.test"#,
     r#"ext="a;host=evil.example.test"; host=Acme.example.test"#,
     r#"ext="a\";host=evil.example.test,b"; host=Acme.example.test"#,
@@ -171,15 +177,19 @@ async fn quoted_forwarded_extensions_do_not_change_the_first_host() {
 
 #[cfg_attr(feature = "compio", compio::test)]
 #[cfg_attr(not(feature = "compio"), tokio::test)]
-async fn quoted_host_text_and_later_elements_do_not_supply_a_forwarded_host() {
+async fn quoted_host_text_and_earlier_elements_do_not_supply_a_forwarded_host() {
   let peer: std::net::SocketAddr = "10.0.0.5:12345".parse().unwrap();
   let mut router = router();
-  router.with_state(UriPartsConfig::default().with_trusted_proxy(peer.ip()));
+  router.with_state(
+    UriPartsConfig::default()
+      .with_trusted_proxy(peer.ip())
+      .forwarded(),
+  );
   let mut req = request(Version::HTTP_2, "https://backend.internal/", None);
   req.extensions_mut().insert(ConnInfo::tcp(peer));
   req.headers_mut().insert(
     "forwarded",
-    r#"ext="a;host=evil.example.test", host=ignored.test"#
+    r#"host=ignored.test, ext="a;host=evil.example.test""#
       .parse()
       .unwrap(),
   );

@@ -22,7 +22,7 @@ WebTransport from one router, on Tokio or Compio. The same server can listen for
 
 Requires **Rust 1.95+**. Tako uses edition 2024.
 
-Add these dependencies to your `Cargo.toml`:
+Add it to your `Cargo.toml`:
 
 ```toml
 [dependencies]
@@ -110,7 +110,7 @@ settings and mimalloc. Over HTTP/1.1 most cycles of a small request are the syst
 calls of its connection, so there is little to gain there.
 
 The [benchmarks page](https://tako.rust-dd.com/docs/v3/benchmarks) has more requests
-and the method. The [one of 2.x](https://tako.rust-dd.com/docs/v2/benchmarks) compares
+and the method. The [2.x benchmarks](https://tako.rust-dd.com/docs/v2/benchmarks) compare
 Tako 2.4 with Axum, Actix Web and ntex. [HttpArena](https://http-arena.com/) compares
 frameworks over HTTP/1.1, HTTP/2, HTTP/3, gRPC and WebSocket under one set of rules.
 

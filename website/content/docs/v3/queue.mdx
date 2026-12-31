@@ -334,10 +334,11 @@ ended as `Uncertain`, so the queue repeats that push only with a `dedup_key` and
 
 ### Dead letters
 
-`dead_letters()` returns the dead letters with their payload, headers, number of attempts
-and last error. `requeue_dead_letter(id)` queues one again, with its id and all of its
-retries. It needs room like any job, and stays a dead letter if there is none.
-`remove_dead_letter(id)` discards one, and `clear_dead_letters()` all of them.
+`dead_letters()` returns the dead letters with their payload, headers, number of
+attempts, last error and the time of the failure. `requeue_dead_letter(id)` queues one
+again, with its id and all of its retries. It needs room like any job, and stays a dead
+letter if there is none. `remove_dead_letter(id)` discards one, and
+`clear_dead_letters()` all of them.
 
 The limits of dead letters are independent of those of the jobs. The oldest entries go
 first. An entry larger than the whole byte limit is discarded without evicting smaller
@@ -415,10 +416,8 @@ it to test handlers that run at least once.
 
 ### Checking a store
 
-A store that hands a job to two workers, or loses one, seldom does so in the tests
-of an application. `tako::stores::contract::queue_backend` runs a store through its
-operations, several at the same time, and panics at the first promise that it
-breaks:
+`tako::stores::contract::queue_backend` tests a store, as the
+[other store checks](/docs/v3/middleware#state-and-stores) do:
 
 ```rust
 use tako::stores::contract;
@@ -430,8 +429,7 @@ async fn jobs_in_postgres_keep_the_contract() {
 }
 ```
 
-It uses new random queue names, so the database may hold other jobs, and takes a few
-seconds. The order of the jobs, `ready` and the limits of the store are not checked.
+The order of the jobs, `ready` and the limits of the store are not checked.
 
 ### Example: Postgres
 

@@ -87,7 +87,7 @@ async fn client_ip_mode_only_trusts_configured_proxies() {
 #[cfg_attr(feature = "compio", compio::test)]
 #[cfg_attr(not(feature = "compio"), tokio::test)]
 async fn ipv6_prefixes_aggregate_without_merging_distinct_subnets() {
-  let aggregated = router(RateLimiterBuilder::new().ipv6_prefix(64));
+  let aggregated = router(RateLimiterBuilder::new());
   assert_eq!(
     aggregated
       .dispatch(request("[2001:db8:1:2::1]:1", ""))
@@ -109,14 +109,14 @@ async fn ipv6_prefixes_aggregate_without_merging_distinct_subnets() {
       .status(),
     StatusCode::OK
   );
-  let individual = router(RateLimiterBuilder::new());
+  let individual = router(RateLimiterBuilder::new().ipv6_prefix(128));
   for peer in ["[2001:db8::1]:1", "[2001:db8::2]:2"] {
     assert_eq!(
       individual.dispatch(request(peer, "")).await.status(),
       StatusCode::OK
     );
   }
-  let mapped = router(RateLimiterBuilder::new().ipv6_prefix(64));
+  let mapped = router(RateLimiterBuilder::new());
   mapped.dispatch(request("192.0.2.1:1", "")).await;
   assert_eq!(
     mapped

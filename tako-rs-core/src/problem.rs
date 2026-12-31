@@ -8,6 +8,7 @@ use serde::Deserialize;
 use serde::Serialize;
 
 use crate::body::TakoBody;
+use crate::extractors::is_json_content_type;
 use crate::responder::Responder;
 use crate::responder::new_response;
 use crate::types::Response;
@@ -99,18 +100,8 @@ pub fn default_problem_responder(response: Response) -> Response {
     return response;
   }
 
-  if let Some(ct) = response.headers().get(http::header::CONTENT_TYPE)
-    && let Ok(s) = ct.to_str()
-  {
-    let essence = s
-      .split(';')
-      .next()
-      .unwrap_or("")
-      .trim()
-      .to_ascii_lowercase();
-    if essence == "application/json" || essence == "application/problem+json" {
-      return response;
-    }
+  if is_json_content_type(response.headers()) {
+    return response;
   }
 
   let (mut parts, body) = response.into_parts();

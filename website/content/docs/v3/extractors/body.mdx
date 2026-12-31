@@ -158,8 +158,9 @@ Failed to deserialize JSON: missing field `email` at line 1 column 14
 With the `simd-sonic` feature, `Json<T>` parses bodies of 2 MiB and more with
 `sonic-rs`. That is as large as the default body limit allows, so on most routes it
 changes nothing until you set another threshold with
-`route.simd_json(SimdJsonMode::Threshold(bytes))`. `Always` and `Never` are the other
-modes; prefer `Never` for bodies from clients that you do not trust.
+`route.simd_json(SimdJsonMode::Threshold(bytes))`, whose type is in
+`tako::extractors::json`. `Always` and `Never` are the other modes; prefer `Never` for
+bodies from clients that you do not trust.
 
 Every parser reads a fraction as the exact double it names. For `serde_json`,
 tako enables its `float_roundtrip` feature, which Cargo applies to the whole
@@ -287,7 +288,7 @@ async fn create_user(SimdJson(user): SimdJson<User>) -> SimdJson<User> {
 }
 ```
 
-Both reject with a `SimdJsonError`, which has the same three variants as `JsonError`.
+Both reject with a `JsonError`, as `Json` does.
 
 ## `Multipart`
 
@@ -335,7 +336,8 @@ for several files under one name, use `TakoMultipart`.
 
 The temporary file of an `UploadedFile` has a random UUID for a name. The name that the
 client sent is only in `file_name` and never part of the path; do not build a path from
-it yourself. The file is deleted when the `UploadedFile` is dropped. `persist(dest)`
+it yourself. Only the user of the server can read it on Unix. The file is deleted when the
+`UploadedFile` is dropped. `persist(dest)`
 renames it to `dest`, which has to be on the same file system, and keeps it;
 `disarm_cleanup()` keeps it where it is. While one batch of the data is written, the next
 one is received.
@@ -375,10 +377,10 @@ router's state. `Field::config()` returns the one in force.
 | --- | --- | --- |
 | `per_part_size_limit` | 1 MiB | The largest part, files included. Past it, `413` |
 | `total_size_limit` | none | The largest form. Past it, `413` |
-| `max_parts` | none | The most parts. Past it, `413` |
-| `allowed_content_types` | any | The types that a part may have, without wildcards. Other parts, and parts without a `Content-Type`, are a `415`. Browsers send none for text fields |
+| `max_parts` | 1,000 | The most parts. Past it, `413` |
+| `allowed_content_types` | any | The types that a part may name, without wildcards. Another type is a `415`, and so is a file without one. A text field needs none; browsers send it without |
 | `disk_spill_threshold` | none | Where `BufferedUploadedFile` goes to disk |
-| `field_timeout` | none | The longest that one whole field may take, not one chunk of it. `TakoTypedMultipart` only |
+| `field_timeout` | none | The longest that one whole field may take, not one chunk of it. Past it, `408`. `TakoTypedMultipart` only |
 
 ```rust
 use tako::extractors::multipart::MultipartConfig;
@@ -395,8 +397,8 @@ fn photos() -> Router {
 `TakoTypedMultipart` keeps to the shared [`BodyLimit`](#buffering-limits) as well, so a
 form has at most 2 MiB until you raise it, as above. Temporary files that were written
 before a form is refused are removed. `TakoMultipart` has only the limits of its
-configuration: set `total_size_limit` or `max_parts` when a form must end somewhere. A
-form that is malformed or ends early is a `400`.
+configuration: set `total_size_limit` when a form must end somewhere. A form that is
+malformed or ends early is a `400`, and one that the server cannot store a `500`.
 
 <RustExample path="examples/multipart/src/main.rs" />
 
@@ -404,7 +406,8 @@ form that is malformed or ends early is a `400`.
 
 <Callout type="info">Requires the `async-graphql` feature. HTTP extraction works on Tokio and Compio.</Callout>
 
-`tako::graphql::GraphQLRequest` reads a GET query string or one POST request.
+`tako::graphql::GraphQLRequest` reads a GET query string or one POST request. A mutation
+needs a POST; over GET it gets a `405`.
 `application/json` and `application/graphql-response+json` carry a JSON object
 with `query`, optional `variables`, and optional `operationName`.
 `application/graphql` carries the raw UTF-8 query, such as `{ __typename }`.
@@ -421,6 +424,9 @@ router.post("/graphql", async move |GraphQLRequest(request): GraphQLRequest| {
 });
 ```
 
+The response carries the headers that resolvers set, and a `Cache-Control` from the cache
+hints of the schema if there was no error.
+
 POST bodies obey the shared `BodyLimit` and the 4 MiB
 `MAX_GRAPHQL_BODY_SIZE` ceiling. The smaller one applies, even with missing or
 false `Content-Length`. `BodyLimit(None)` leaves the 4 MiB ceiling active.
@@ -433,8 +439,14 @@ With Apollo Persisted Queries a client sends the hash of a query in its place.
 `tako::graphql::apq::process(request, &store)` looks such a query up, and keeps
 the ones that clients send in full. `MemoryPersistedQueryStore` holds up to 1,024
 queries and 16 MiB, or what `with_limits(max_entries, max_bytes)` allows. When it
-is full, queries that were not used lately make room; a client whose query is gone
-is told to send it again.
+is full, queries that were not used lately make room. For a hash that the store does
+not have, `process` returns `ApqError::PersistedQueryNotFound`. Answer it with a
+GraphQL error whose `extensions.code` is `error.extensions_code()`, and the client
+sends the query in full.
+
+With the `graphiql` feature, `tako::graphql::graphiql("/graphql", None)` returns the
+GraphiQL page for a handler to send. The second argument is the WebSocket URL for
+subscriptions, as in `examples/graphql`.
 
 ## `GraphQLBatchRequest`
 

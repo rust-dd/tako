@@ -8,6 +8,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use tako_rs_core::router::Locality;
+use tako_rs_core::server_support::Leased;
 use tako_rs_core::server_support::Stage;
 #[cfg(feature = "signals")]
 use tako_rs_core::signals::transport as signal_tx;
@@ -16,23 +17,26 @@ use tokio::net::TcpListener;
 use tokio::net::TcpStream;
 use tokio::task::JoinSet;
 
+use super::Connection;
+use super::HttpServing;
 use super::Peer;
+use super::mode::ServeMode;
 use super::stop::Stop;
 use crate::ServerConfig;
+use crate::backoff::Backoff;
 use crate::server::backend::Tokio;
 use crate::server::handler::TcpHandler;
 #[cfg(unix)]
 use crate::server::handler::UnixHandler;
 use crate::server::supervisor::Drain;
+#[cfg(unix)]
+use crate::unix_path::SocketFile;
 
-mod http;
 mod socket;
-pub(crate) use http::HttpServing;
-pub(crate) use socket::Socket;
 
 /// A Tokio listener the accept loop can drive.
 pub(crate) trait Listener: Send + 'static {
-  type Stream: Socket;
+  type Stream: Connection;
   /// Held for as long as the connection lives, such as a per-core balancer slot.
   type Guard: Send + 'static;
 
@@ -45,9 +49,6 @@ pub(crate) trait Listener: Send + 'static {
   fn accept(
     &mut self,
   ) -> impl Future<Output = io::Result<(Self::Stream, Peer, Self::Guard)>> + Send;
-
-  /// Runs once the listener stops, before it is closed.
-  fn finish(&self) {}
 }
 
 impl Listener for TcpListener {
@@ -72,27 +73,26 @@ impl Listener for TcpListener {
   }
 }
 
-/// A bound Unix socket plus the path it removes after shutdown.
+/// A bound Unix socket and its path.
 #[cfg(unix)]
 pub(crate) struct UnixSocket {
+  _file: Option<SocketFile>,
   inner: tokio::net::UnixListener,
   path: PathBuf,
-  /// Whether this copy removes the socket file after shutdown.
-  owner: bool,
 }
 
 #[cfg(unix)]
 impl UnixSocket {
   /// Takes a bound, non-blocking listener; must run inside a Tokio runtime.
   pub(crate) fn from_std(
+    file: Option<SocketFile>,
     listener: std::os::unix::net::UnixListener,
     path: PathBuf,
-    owner: bool,
   ) -> io::Result<Self> {
     Ok(Self {
+      _file: file,
       inner: tokio::net::UnixListener::from_std(listener)?,
       path,
-      owner,
     })
   }
 }
@@ -116,12 +116,6 @@ impl Listener for UnixSocket {
       path: addr.as_pathname().map(std::path::Path::to_path_buf),
     };
     Ok((stream, Peer::Unix(peer), ()))
-  }
-
-  fn finish(&self) {
-    if self.owner && !crate::unix_path::is_abstract_path(&self.path) {
-      let _ = std::fs::remove_file(&self.path);
-    }
   }
 }
 
@@ -189,6 +183,37 @@ pub(crate) trait Serving<S>: Send + Sync + 'static {
 
   /// Cancels what [`Self::drained`] waits for.
   fn abort(&self) {}
+}
+
+impl<S: Connection, M: ServeMode> Serving<S> for Arc<HttpServing<M>> {
+  fn name(&self) -> &'static str {
+    self.protocol.name()
+  }
+
+  #[cfg(feature = "signals")]
+  fn is_tls(&self) -> bool {
+    self.protocol.is_tls()
+  }
+
+  fn start<Loc: Locality, G: Send + 'static>(
+    &self,
+    connections: &mut JoinSet<()>,
+    (stream, peer, lease): (S, Peer, G),
+  ) {
+    M::spawn_http::<Loc, _>(self, connections, Leased::new(stream, lease), peer);
+  }
+
+  fn stop(&self, stage: Stage) {
+    self.enter(stage);
+  }
+
+  fn drained(&self) -> impl Future<Output = ()> + Send {
+    self.upgrades.join()
+  }
+
+  fn abort(&self) {
+    self.upgrades.abort();
+  }
 }
 
 /// A `Tcp` listener's handler; its tasks are local exactly when the worker's are.
@@ -261,7 +286,7 @@ where
   let semaphore = config
     .max_connections
     .map(|n| Arc::new(tokio::sync::Semaphore::new(n)));
-  let mut backoff = config.accept_backoff;
+  let mut backoff = Backoff::new();
   let mut connections = JoinSet::new();
   let stop = std::pin::pin!(stop);
   let mut stop = Stop::new(stop);
@@ -274,7 +299,7 @@ where
       }
       Err(err) => {
         tracing::warn!("accept on {label} failed: {err}; backing off");
-        match stop.or(backoff.sleep_and_grow()).await {
+        match stop.or(backoff.sleep()).await {
           Some(()) => continue,
           None => break,
         }
@@ -296,7 +321,6 @@ where
   }
 
   tracing::debug!("{label}: shutting down, draining connections");
-  listener.finish();
   drop(listener);
   let drained = tokio::time::timeout(config.drain_timeout, async {
     let ended = async { while connections.join_next().await.is_some() {} };

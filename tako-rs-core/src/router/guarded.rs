@@ -12,7 +12,6 @@ use http::Method;
 
 use super::Mode;
 use super::Router;
-use super::dispatch::empty_status_response;
 use super::observe::Observed;
 use super::timeout::Limit;
 use crate::middleware::Started;
@@ -126,7 +125,7 @@ impl<M: Mode, R: Held<M>> Future for Guarded<M, R> {
     {
       // The handler is dropped before its replacement answer is made.
       this.pending.set(Started::never());
-      Poll::Ready(empty_status_response(scope.timeout_status))
+      Poll::Ready(scope.timed_out())
     } else {
       Poll::Pending
     };

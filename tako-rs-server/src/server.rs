@@ -169,15 +169,14 @@ impl<M> ServerBuilder<M> {
     self
   }
 
-  /// Begins `signal` when the server stops accepting, which is after
-  /// [`ServerConfig::shutdown_delay`]. A signal may belong to several servers, and begins with
-  /// the first.
+  /// Begins `signal` when the server stops accepting, after [`ServerConfig::shutdown_delay`]. A
+  /// signal of several servers begins with the first.
   pub fn drain_signal(mut self, signal: DrainSignal) -> Self {
     self.common.notices.drains.push(signal);
     self
   }
 
-  /// Writes a qlog file per HTTP/3 connection into an existing directory.
+  /// Writes a qlog file for each HTTP/3 and raw QUIC connection into an existing directory.
   #[cfg(feature = "http3-qlog")]
   pub fn h3_qlog_dir(mut self, directory: impl Into<PathBuf>) -> Self {
     self.common.qlog_dir = Some(directory.into());

@@ -15,7 +15,7 @@ use super::listener::Exporter;
 use super::listener::Handler;
 use super::listener::Listener;
 use super::listener::Registration;
-use super::signal::RpcHandler;
+use super::rpc::RpcHandler;
 use super::signal::Signal;
 use crate::types::BuildHasher;
 
@@ -347,9 +347,7 @@ impl SignalArbiter {
   pub fn signal_ids(&self) -> Vec<String> {
     let mut ids = Vec::new();
     self.inner.topics.iter_sync(|k, _| {
-      if !k.ends_with('*') {
-        ids.push(k.clone());
-      }
+      ids.push(k.clone());
       true
     });
     ids

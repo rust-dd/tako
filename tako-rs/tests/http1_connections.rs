@@ -1,5 +1,3 @@
-#![cfg(not(feature = "compio"))]
-
 use std::convert::Infallible;
 use std::future::Future;
 use std::net::SocketAddr;

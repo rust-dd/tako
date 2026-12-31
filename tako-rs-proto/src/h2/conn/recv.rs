@@ -46,7 +46,7 @@ impl Connection {
     match frame {
       Frame::Data(data) => self.on_data(data, events),
       Frame::Headers(headers) => self.on_headers(headers, events),
-      Frame::Priority { .. } | Frame::Unknown { .. } => Ok(()),
+      Frame::Ignored => Ok(()),
       Frame::Ping { ack: true, payload } => {
         if self.ping == Some(payload) {
           self.ping = None;
@@ -64,17 +64,6 @@ impl Connection {
       } => {
         self.count_control()?;
         frame::ping(self.output.buf(), true, payload);
-        Ok(())
-      }
-      Frame::GoAway {
-        last_stream_id,
-        reason,
-        ..
-      } => {
-        events.push(Event::GoAway {
-          last_stream_id,
-          reason,
-        });
         Ok(())
       }
       Frame::WindowUpdate {

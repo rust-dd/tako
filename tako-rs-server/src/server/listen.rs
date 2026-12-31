@@ -15,7 +15,7 @@ use super::handler::TcpHandler;
 use super::handler::UdpHandler;
 #[cfg(unix)]
 use super::handler::UnixHandler;
-#[cfg(any(feature = "tls", feature = "http3"))]
+#[cfg(feature = "tls")]
 use crate::TlsCert;
 use crate::serve::Protocol;
 

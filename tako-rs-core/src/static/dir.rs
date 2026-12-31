@@ -39,6 +39,8 @@ pub(crate) struct Resolved {
   pub(crate) link: Option<Located>,
   /// Enabled `.br` and `.gz` sidecars that exist, in that order.
   pub(crate) sidecars: [Option<Found>; 2],
+  /// The index of a directory asked for without its slash, which would misplace relative links.
+  pub(crate) lacks_slash: bool,
 }
 
 pub(crate) struct Found {
@@ -187,6 +189,7 @@ impl DirectoryConfig {
         stamp: Stamp::of(&metadata),
       }),
       original: Found { target, path },
+      lacks_slash: is_dir && !relative.is_empty() && !relative.ends_with('/'),
     })
   }
 
@@ -201,6 +204,7 @@ impl DirectoryConfig {
         target: path.clone(),
         path,
       },
+      lacks_slash: false,
     })
   }
 

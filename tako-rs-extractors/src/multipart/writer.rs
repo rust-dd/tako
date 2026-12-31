@@ -110,7 +110,12 @@ impl UploadWriter {
   fn create_blocking() -> io::Result<Self> {
     // Client names must never influence a filesystem path.
     let path = std::env::temp_dir().join(format!("upload-{}", Uuid::new_v4()));
-    let file = File::options().write(true).create_new(true).open(&path)?;
+    let mut options = File::options();
+    options.write(true).create_new(true);
+    // The folder is shared with every user of the machine.
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let file = options.open(&path)?;
     Ok(Self {
       file,
       cleanup: TempFileCleanup::for_path(path.clone()),

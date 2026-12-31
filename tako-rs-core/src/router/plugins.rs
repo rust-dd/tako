@@ -20,7 +20,6 @@ impl<M: Mode> Router<M> {
   /// use anyhow::Result;
   ///
   /// # #[cfg(feature = "plugins")]
-  /// #[derive(Clone)]
   /// struct LoggingPlugin;
   ///
   /// # #[cfg(feature = "plugins")]
@@ -45,7 +44,7 @@ impl<M: Mode> Router<M> {
   #[cfg_attr(docsrs, doc(cfg(feature = "plugins")))]
   pub fn plugin<P>(&mut self, plugin: P) -> &mut Self
   where
-    P: TakoPlugin<M> + Clone + Send + Sync + 'static,
+    P: TakoPlugin<M>,
   {
     self.plugins.push(Box::new(plugin));
     self
@@ -93,21 +92,6 @@ impl<M: Mode> Router<M> {
   }
 
   /// `(method, path, metadata)` for every route that has `OpenAPI` metadata attached.
-  ///
-  /// # Examples
-  ///
-  /// ```rust,ignore
-  /// use tako::{router::Router, Method};
-  ///
-  /// let mut router = Router::new();
-  /// router.route(Method::GET, "/users", list_users)
-  ///     .summary("List users")
-  ///     .tag("users");
-  ///
-  /// for (method, path, openapi) in router.collect_openapi_routes() {
-  ///     println!("{} {} - {:?}", method, path, openapi.summary);
-  /// }
-  /// ```
   #[cfg(any(feature = "utoipa", feature = "vespera"))]
   #[cfg_attr(docsrs, doc(cfg(any(feature = "utoipa", feature = "vespera"))))]
   pub fn collect_openapi_routes(&self) -> Vec<(Method, String, crate::openapi::RouteOpenApi)> {

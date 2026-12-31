@@ -65,7 +65,6 @@ use tako::middleware::request_id::RequestId;
 use tako::plugins::TakoPlugin;
 use tako::router::{Mode, Router};
 
-#[derive(Clone)]
 struct Tracing;
 
 impl<M: Mode> TakoPlugin<M> for Tracing
@@ -84,8 +83,8 @@ where
 ```
 
 The `where` clause states that `RequestId` can be stored on a router of mode `M`. `name`
-appears in the message of an error from `setup`. To register, a plugin must be
-`Clone + Send + Sync + 'static`.
+appears in the message of an error from `setup`. A plugin must be
+`Send + Sync + 'static`.
 
 `setup` can add state with `router.router_state().insert(value)`. It cannot add a route, which
 needs `&mut Router`. A config type that needs one adds it before it registers its plugin:

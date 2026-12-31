@@ -155,9 +155,8 @@ impl Out {
     }
   }
 
-  /// Writes what the stream takes, polling the body with the stream's waker, made on the first
-  /// body that is not ready. Short pieces that are ready share a DATA frame and a chunk, the
-  /// first ones with the head.
+  /// Writes what the stream takes. Short pieces of the body that are ready share a DATA frame and
+  /// a chunk, the first ones with the head.
   pub(super) fn drive(
     &mut self,
     quic: &mut Quic,

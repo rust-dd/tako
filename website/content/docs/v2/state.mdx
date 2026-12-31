@@ -104,8 +104,7 @@ tokio::join!(public_h.join(), admin_h.join());
 ```
 
 Both routers carry an `AppConfig`, but the values differ. With
-`GLOBAL_STATE` this required a newtype wrapper per router; with
-`with_state` it just works.
+`GLOBAL_STATE` this required a newtype wrapper per router.
 
 ## Process-global state
 
@@ -132,5 +131,5 @@ a `T` is requested and returns the stored `Arc<T>` afterwards;
 and keyed by `TypeId`, there is one value per type per process. Reach for
 `with_state` whenever the value belongs to a single router.
 
-See [`examples/with-state`](https://github.com/rust-dd/tako/tree/main/examples/with-state)
+See [`examples/with-state`](https://github.com/rust-dd/tako/tree/v2.8.1/examples/with-state)
 for a runnable demonstration.

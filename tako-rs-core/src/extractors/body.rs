@@ -348,7 +348,7 @@ impl<'a> FromRequest<'a> for String {
   const READY: Ready = Ready::IfBuffered;
 
   async fn from_request(req: &'a mut Request) -> Result<Self, Self::Error> {
-    String::from_utf8(collect_body(req).await?.to_vec()).map_err(|_| BodyReadError::InvalidUtf8)
+    String::from_utf8(collect_body(req).await?.into()).map_err(|_| BodyReadError::InvalidUtf8)
   }
 }
 

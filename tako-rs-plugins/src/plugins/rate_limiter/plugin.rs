@@ -26,7 +26,7 @@ use crate::stores::runtime;
 #[cfg(test)]
 mod tests;
 
-/// Defaults: a token bucket of 60 requests refilled every second, keyed by peer IP.
+/// Defaults: a token bucket of 60 requests refilled every second, keyed by peer IPv4 or IPv6 /64.
 pub struct RateLimiterBuilder {
   cfg: Config,
   key_fn: Option<KeyFn>,
@@ -55,11 +55,13 @@ impl RateLimiterBuilder {
     self
   }
 
+  /// Burst capacity.
   pub fn max_requests(mut self, n: u32) -> Self {
     self.cfg.max_requests = n;
     self
   }
 
+  /// Requests that come back each interval, up to the burst: the sustained rate.
   pub fn refill_rate(mut self, n: u32) -> Self {
     self.cfg.refill_rate = n;
     self
@@ -70,6 +72,7 @@ impl RateLimiterBuilder {
     self
   }
 
+  /// Of a refused request; 429 by default.
   pub fn status(mut self, st: StatusCode) -> Self {
     self.cfg.status_on_limit = st;
     self
@@ -92,8 +95,8 @@ impl RateLimiterBuilder {
     self
   }
 
-  /// Groups IPv6 clients by prefix: 64 per subnet, 128 (the default) per address. Panics
-  /// above 128.
+  /// How much of an IPv6 address names a client: 64 bits by default, since one client usually has
+  /// a whole /64; 128 counts every address alone. Panics above 128.
   #[track_caller]
   pub fn ipv6_prefix(mut self, prefix: u8) -> Self {
     assert!(prefix <= 128, "IPv6 prefix must be at most 128");
@@ -127,17 +130,13 @@ impl RateLimiterBuilder {
     self
   }
 
-  /// Panics on a zero `refill_rate`, `refill_interval_ms` or `max_requests`: a zero rate
-  /// breaks GCRA's arithmetic and a zero cap silently denies every request.
+  /// Panics on a zero `refill_rate` or `max_requests`: a zero rate breaks GCRA's arithmetic and
+  /// a zero cap silently denies every request.
   #[track_caller]
   pub fn build(self) -> RateLimiterPlugin {
     assert!(
       self.cfg.refill_rate > 0,
       "RateLimiter::refill_rate must be > 0 (zero rate produces INFINITY in GCRA)"
-    );
-    assert!(
-      self.cfg.refill_interval_ms > 0,
-      "RateLimiter::refill_interval_ms must be > 0 (zero interval is divide-by-zero)"
     );
     assert!(
       self.cfg.max_requests > 0,

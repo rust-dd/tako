@@ -1,6 +1,7 @@
 //! Apollo Persisted Queries: a client may send only a query's `sha256Hash` and, on
 //! `PERSISTED_QUERY_NOT_FOUND`, retry with the full query, which is then cached.
 
+use std::any::TypeId;
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -9,6 +10,8 @@ use sha2::Sha256;
 
 use crate::cache::Cache;
 use crate::cache::Kept;
+use crate::graphql::request::OverGet;
+use crate::graphql::request::is_mutation;
 
 /// Cache of persisted queries keyed by their hash.
 #[async_trait]
@@ -80,6 +83,8 @@ pub enum ApqError {
   HashMismatch,
   /// `extensions.persistedQuery.version` was not `1`.
   UnsupportedVersion,
+  /// The hash of a GET is that of a mutation.
+  MutationOverGet,
 }
 
 impl ApqError {
@@ -89,6 +94,7 @@ impl ApqError {
       ApqError::PersistedQueryNotFound => "PERSISTED_QUERY_NOT_FOUND",
       ApqError::HashMismatch => "PERSISTED_QUERY_HASH_MISMATCH",
       ApqError::UnsupportedVersion => "PERSISTED_QUERY_UNSUPPORTED_VERSION",
+      ApqError::MutationOverGet => "PERSISTED_QUERY_MUTATION_OVER_GET",
     }
   }
 }
@@ -99,6 +105,7 @@ impl std::fmt::Display for ApqError {
       Self::PersistedQueryNotFound => "persisted query not found",
       Self::HashMismatch => "the persisted query hash does not match the query",
       Self::UnsupportedVersion => "unsupported persisted query version",
+      Self::MutationOverGet => "a persisted mutation needs a POST request",
     })
   }
 }
@@ -145,6 +152,9 @@ pub async fn process(
   if req.query.is_empty() {
     if let Some(query) = store.get(hash).await {
       req.query = query;
+      if req.data.contains_key(&TypeId::of::<OverGet>()) && is_mutation(&mut req) {
+        return Err(ApqError::MutationOverGet);
+      }
       Ok(req)
     } else {
       Err(ApqError::PersistedQueryNotFound)

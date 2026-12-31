@@ -192,10 +192,7 @@ async fn create_user(Json(data): Json<CreateUserRequest>) -> Response {
         (status = 204, description = "User deleted"),
         (status = 404, description = "User not found", body = ErrorResponse)
     ),
-    tag = "users",
-    security(
-        ("bearer_auth" = [])
-    )
+    tag = "users"
 )]
 async fn delete_user(Params(params): Params<IdParam>) -> Response {
   if params.id == 1 {

@@ -8,14 +8,14 @@ async fn api_key_valid() {
   router.route(Method::GET, "/api", |_req: Request| async { "ok" });
   router.wrap(ApiKeyAuth::new("secret-key"));
 
-  let mut req = make_req(Method::GET, "/api");
-  req
-    .headers_mut()
-    .insert("x-api-key", "secret-key".parse().unwrap());
-
-  let resp = router.dispatch(req).await;
+  let client = TestClient::new(router);
+  let resp = client
+    .get("/api")
+    .header("x-api-key", "secret-key")
+    .send()
+    .await;
   assert_eq!(resp.status(), StatusCode::OK);
-  assert_eq!(body_str(resp).await, "ok");
+  assert_eq!(resp.text().await, "ok");
 }
 
 #[tokio::test]
@@ -26,10 +26,11 @@ async fn api_key_missing() {
   router.route(Method::GET, "/api", |_req: Request| async { "ok" });
   router.wrap(ApiKeyAuth::new("secret-key"));
 
-  let resp = router.dispatch(make_req(Method::GET, "/api")).await;
+  let client = TestClient::new(router);
+  let resp = client.get("/api").send().await;
   assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
   assert_eq!(resp.headers().get("www-authenticate").unwrap(), "ApiKey");
-  assert_eq!(body_str(resp).await, "API key is missing");
+  assert_eq!(resp.text().await, "API key is missing");
 }
 
 #[tokio::test]
@@ -40,14 +41,14 @@ async fn api_key_invalid() {
   router.route(Method::GET, "/api", |_req: Request| async { "ok" });
   router.wrap(ApiKeyAuth::new("secret-key"));
 
-  let mut req = make_req(Method::GET, "/api");
-  req
-    .headers_mut()
-    .insert("x-api-key", "wrong-key".parse().unwrap());
-
-  let resp = router.dispatch(req).await;
+  let client = TestClient::new(router);
+  let resp = client
+    .get("/api")
+    .header("x-api-key", "wrong-key")
+    .send()
+    .await;
   assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
-  assert_eq!(body_str(resp).await, "Invalid API key");
+  assert_eq!(resp.text().await, "Invalid API key");
 }
 
 #[tokio::test]
@@ -59,9 +60,8 @@ async fn api_key_from_query() {
   router.route(Method::GET, "/api", |_req: Request| async { "ok" });
   router.wrap(ApiKeyAuth::new("qkey").location(ApiKeyLocation::Query("api_key")));
 
-  let resp = router
-    .dispatch(make_req(Method::GET, "/api?api_key=qkey"))
-    .await;
+  let client = TestClient::new(router);
+  let resp = client.get("/api?api_key=qkey").send().await;
   assert_eq!(resp.status(), StatusCode::OK);
 }
 
@@ -73,18 +73,19 @@ async fn api_key_with_verify() {
   router.route(Method::GET, "/api", |_req: Request| async { "ok" });
   router.wrap(ApiKeyAuth::with_verify(|key| key.starts_with("valid_")));
 
-  let mut req = make_req(Method::GET, "/api");
-  req
-    .headers_mut()
-    .insert("x-api-key", "valid_abc".parse().unwrap());
-  let resp = router.dispatch(req).await;
+  let client = TestClient::new(router);
+  let resp = client
+    .get("/api")
+    .header("x-api-key", "valid_abc")
+    .send()
+    .await;
   assert_eq!(resp.status(), StatusCode::OK);
 
-  let mut req2 = make_req(Method::GET, "/api");
-  req2
-    .headers_mut()
-    .insert("x-api-key", "invalid".parse().unwrap());
-  let resp2 = router.dispatch(req2).await;
+  let resp2 = client
+    .get("/api")
+    .header("x-api-key", "invalid")
+    .send()
+    .await;
   assert_eq!(resp2.status(), StatusCode::UNAUTHORIZED);
 }
 
@@ -96,7 +97,8 @@ async fn basic_auth_missing() {
   router.route(Method::GET, "/secure", |_req: Request| async { "ok" });
   router.wrap(BasicAuth::single("admin", "password"));
 
-  let resp = router.dispatch(make_req(Method::GET, "/secure")).await;
+  let client = TestClient::new(router);
+  let resp = client.get("/secure").send().await;
   assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
   assert!(
     resp
@@ -107,7 +109,7 @@ async fn basic_auth_missing() {
       .unwrap()
       .contains("Basic realm=")
   );
-  assert_eq!(body_str(resp).await, "Missing credentials");
+  assert_eq!(resp.text().await, "Missing credentials");
 }
 
 #[tokio::test]
@@ -119,12 +121,12 @@ async fn basic_auth_wrong_password() {
   router.wrap(BasicAuth::single("admin", "password"));
 
   let encoded = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, "admin:wrong");
-  let mut req = make_req(Method::GET, "/secure");
-  req
-    .headers_mut()
-    .insert("authorization", format!("Basic {encoded}").parse().unwrap());
-
-  let resp = router.dispatch(req).await;
+  let client = TestClient::new(router);
+  let resp = client
+    .get("/secure")
+    .header("authorization", format!("Basic {encoded}"))
+    .send()
+    .await;
   assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
 }
 
@@ -136,7 +138,8 @@ async fn basic_auth_custom_realm() {
   router.route(Method::GET, "/admin", |_req: Request| async { "ok" });
   router.wrap(BasicAuth::single("admin", "pass").realm("Admin Area"));
 
-  let resp = router.dispatch(make_req(Method::GET, "/admin")).await;
+  let client = TestClient::new(router);
+  let resp = client.get("/admin").send().await;
   assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
   let www_auth = resp
     .headers()
@@ -156,9 +159,10 @@ async fn bearer_auth_missing() {
   router.route(Method::GET, "/api", |_req: Request| async { "ok" });
   router.wrap(BearerAuth::static_token("my-token"));
 
-  let resp = router.dispatch(make_req(Method::GET, "/api")).await;
+  let client = TestClient::new(router);
+  let resp = client.get("/api").send().await;
   assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
-  assert_eq!(body_str(resp).await, "Token is missing");
+  assert_eq!(resp.text().await, "Token is missing");
 }
 
 #[tokio::test]
@@ -169,12 +173,12 @@ async fn bearer_auth_wrong_token() {
   router.route(Method::GET, "/api", |_req: Request| async { "ok" });
   router.wrap(BearerAuth::static_token("my-token"));
 
-  let mut req = make_req(Method::GET, "/api");
-  req
-    .headers_mut()
-    .insert("authorization", "Bearer wrong".parse().unwrap());
-
-  let resp = router.dispatch(req).await;
+  let client = TestClient::new(router);
+  let resp = client
+    .get("/api")
+    .header("authorization", "Bearer wrong")
+    .send()
+    .await;
   assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
 }
 
@@ -186,12 +190,12 @@ async fn bearer_auth_wrong_scheme() {
   router.route(Method::GET, "/api", |_req: Request| async { "ok" });
   router.wrap(BearerAuth::static_token("my-token"));
 
-  let mut req = make_req(Method::GET, "/api");
-  req
-    .headers_mut()
-    .insert("authorization", "Basic dXNlcjpwYXNz".parse().unwrap());
-
-  let resp = router.dispatch(req).await;
+  let client = TestClient::new(router);
+  let resp = client
+    .get("/api")
+    .header("authorization", "Basic dXNlcjpwYXNz")
+    .send()
+    .await;
   assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
 }
 
@@ -203,17 +207,18 @@ async fn bearer_auth_scheme_is_case_insensitive() {
   router.route(Method::GET, "/api", |_req: Request| async { "ok" });
   router.wrap(BearerAuth::static_token("my-token"));
 
+  let client = TestClient::new(router);
   for variant in &[
     "Bearer my-token",
     "bearer my-token",
     "BEARER my-token",
     "BeArEr my-token",
   ] {
-    let mut req = make_req(Method::GET, "/api");
-    req
-      .headers_mut()
-      .insert("authorization", variant.parse().unwrap());
-    let resp = router.dispatch(req).await;
+    let resp = client
+      .get("/api")
+      .header("authorization", *variant)
+      .send()
+      .await;
     assert_eq!(
       resp.status(),
       StatusCode::OK,
@@ -230,16 +235,17 @@ async fn basic_auth_scheme_is_case_insensitive() {
   router.route(Method::GET, "/api", |_req: Request| async { "ok" });
   router.wrap(BasicAuth::single("user", "pass"));
 
+  let client = TestClient::new(router);
   for variant in &[
     "Basic dXNlcjpwYXNz",
     "basic dXNlcjpwYXNz",
     "BASIC dXNlcjpwYXNz",
   ] {
-    let mut req = make_req(Method::GET, "/api");
-    req
-      .headers_mut()
-      .insert("authorization", variant.parse().unwrap());
-    let resp = router.dispatch(req).await;
+    let resp = client
+      .get("/api")
+      .header("authorization", *variant)
+      .send()
+      .await;
     assert_eq!(
       resp.status(),
       StatusCode::OK,

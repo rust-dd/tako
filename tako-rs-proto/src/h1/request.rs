@@ -10,6 +10,19 @@ use super::MAX_HEADERS;
 use super::Version;
 use crate::names::Name;
 
+/// `$admits` of every byte.
+macro_rules! table {
+  ($admits:expr) => {{
+    let mut table = [false; 256];
+    let mut byte = 0;
+    while byte < 256 {
+      table[byte] = $admits(byte as u8);
+      byte += 1;
+    }
+    table
+  }};
+}
+
 mod reading;
 mod scan;
 mod simd;

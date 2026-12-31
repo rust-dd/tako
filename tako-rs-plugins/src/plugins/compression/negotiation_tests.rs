@@ -1,4 +1,4 @@
-use super::Encoding;
+use super::encoding::Encoding;
 use super::negotiate::choose_encoding;
 
 #[test]

@@ -9,7 +9,6 @@
 
 pub mod body;
 pub mod budget;
-pub mod config;
 pub mod conn_info;
 pub mod extractors;
 pub mod handler;
@@ -28,6 +27,8 @@ pub mod time;
 pub mod types;
 pub mod upgrade;
 
+#[doc(hidden)]
+pub mod accept_encoding;
 mod cache;
 mod file_io;
 mod local_arc;
@@ -85,5 +86,3 @@ pub use bytes::Bytes;
 pub use http::Method;
 pub use http::StatusCode;
 pub use http::header;
-pub use http_body_util::Full;
-pub use responder::NOT_FOUND;

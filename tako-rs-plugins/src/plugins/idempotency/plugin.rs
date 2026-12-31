@@ -33,7 +33,6 @@ use crate::stores::IdempotencyBegin;
 use crate::stores::IdempotencyEntry;
 use crate::stores::IdempotencyStore;
 use crate::stores::StoreResult;
-use crate::stores::memory::MemoryIdempotencyStore;
 use crate::stores::runtime;
 
 /// Identity-scoped retries; run authentication and authorization before this layer.
@@ -53,17 +52,21 @@ impl IdempotencyPlugin {
   pub fn builder() -> IdempotencyBuilder {
     IdempotencyBuilder::new()
   }
-  /// Panics on a zero `ttl_secs`, with which no response could be replayed.
+
   #[track_caller]
-  pub fn new(cfg: Config) -> Self {
+  pub(super) fn new(
+    cfg: Config,
+    identity_source: IdentitySource,
+    store: Arc<dyn IdempotencyStore>,
+  ) -> Self {
     assert!(
       cfg.ttl_secs > 0,
       "the idempotency lifetime must not be zero"
     );
     Self {
       cfg,
-      identity_source: IdentitySource::default(),
-      store: Arc::new(MemoryIdempotencyStore::new()),
+      identity_source,
+      store,
       janitor_started: Arc::new(AtomicBool::new(false)),
     }
   }

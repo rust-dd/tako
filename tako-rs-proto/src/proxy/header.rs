@@ -56,7 +56,6 @@ pub(crate) const MAX_PROXY_ADDR_LEN: usize = 536;
 const PP2_TYPE_ALPN: u8 = 0x01;
 const PP2_TYPE_AUTHORITY: u8 = 0x02;
 pub(crate) const PP2_TYPE_CRC32C: u8 = 0x03;
-const PP2_TYPE_NOOP: u8 = 0x04;
 const PP2_TYPE_UNIQUE_ID: u8 = 0x05;
 const PP2_TYPE_SSL: u8 = 0x20;
 const PP2_SUBTYPE_SSL_VERSION: u8 = 0x21;
@@ -64,7 +63,6 @@ const PP2_SUBTYPE_SSL_CN: u8 = 0x22;
 const PP2_SUBTYPE_SSL_CIPHER: u8 = 0x23;
 const PP2_SUBTYPE_SSL_SIG_ALG: u8 = 0x24;
 const PP2_SUBTYPE_SSL_KEY_ALG: u8 = 0x25;
-const PP2_TYPE_NETNS: u8 = 0x30;
 const PP2_TYPE_AWS_VPC_ENDPOINT_ID: u8 = 0xEA;
 
 /// Parsed PROXY protocol header, whose fields are those of [`ProxyFields`]. Every request of a
@@ -152,6 +150,10 @@ pub(super) fn next_tlv(buf: &[u8]) -> Result<(u8, &[u8], &[u8]), Error> {
   Ok((*kind, value, rest))
 }
 
+fn text(value: &[u8]) -> Option<String> {
+  std::str::from_utf8(value).ok().map(str::to_owned)
+}
+
 /// Walks a PROXY v2 TLV byte stream and applies each entry to `header`.
 pub(crate) fn apply_tlvs(header: &mut ProxyFields, mut buf: &[u8]) -> Result<(), Error> {
   while !buf.is_empty() {
@@ -159,52 +161,38 @@ pub(crate) fn apply_tlvs(header: &mut ProxyFields, mut buf: &[u8]) -> Result<(),
     match kind {
       PP2_TYPE_ALPN => header.alpn = Some(value.to_vec()),
       PP2_TYPE_AUTHORITY => {
-        if let Ok(s) = std::str::from_utf8(value) {
-          header.authority = Some(s.to_string());
+        if let Some(value) = text(value) {
+          header.authority = Some(value);
         }
       }
       PP2_TYPE_AWS_VPC_ENDPOINT_ID => {
-        if let Ok(s) = std::str::from_utf8(value) {
-          header.aws_vpc_endpoint_id = Some(s.to_string());
+        if let Some(value) = text(value) {
+          header.aws_vpc_endpoint_id = Some(value);
         }
       }
       PP2_TYPE_UNIQUE_ID => header.unique_id = Some(value.to_vec()),
-      PP2_TYPE_SSL => {
-        // 1 byte of client flags, a 4-byte big-endian verify result, then sub-TLVs.
-        if value.len() >= 5 {
-          let mut tls = ProxyTlsInfo {
-            client_flags: value[0],
-            verify: u32::from_be_bytes([value[1], value[2], value[3], value[4]]),
-            ..Default::default()
-          };
-          let mut sub = &value[5..];
-          while !sub.is_empty() {
-            let (sk, sval, rest) = next_tlv(sub)?;
-            match sk {
-              PP2_SUBTYPE_SSL_VERSION => {
-                tls.version = std::str::from_utf8(sval).ok().map(str::to_string);
-              }
-              PP2_SUBTYPE_SSL_CN => {
-                tls.common_name = std::str::from_utf8(sval).ok().map(str::to_string);
-              }
-              PP2_SUBTYPE_SSL_CIPHER => {
-                tls.cipher = std::str::from_utf8(sval).ok().map(str::to_string);
-              }
-              PP2_SUBTYPE_SSL_SIG_ALG => {
-                tls.sig_alg = std::str::from_utf8(sval).ok().map(str::to_string);
-              }
-              PP2_SUBTYPE_SSL_KEY_ALG => {
-                tls.key_alg = std::str::from_utf8(sval).ok().map(str::to_string);
-              }
-              _ => {}
-            }
-            sub = rest;
+      // 1 byte of client flags, a 4-byte big-endian verify result, then sub-TLVs.
+      PP2_TYPE_SSL if value.len() >= 5 => {
+        let mut tls = ProxyTlsInfo {
+          client_flags: value[0],
+          verify: u32::from_be_bytes([value[1], value[2], value[3], value[4]]),
+          ..Default::default()
+        };
+        let mut sub = &value[5..];
+        while !sub.is_empty() {
+          let (sk, sval, rest) = next_tlv(sub)?;
+          match sk {
+            PP2_SUBTYPE_SSL_VERSION => tls.version = text(sval),
+            PP2_SUBTYPE_SSL_CN => tls.common_name = text(sval),
+            PP2_SUBTYPE_SSL_CIPHER => tls.cipher = text(sval),
+            PP2_SUBTYPE_SSL_SIG_ALG => tls.sig_alg = text(sval),
+            PP2_SUBTYPE_SSL_KEY_ALG => tls.key_alg = text(sval),
+            _ => {}
           }
-          header.tls = Some(tls);
+          sub = rest;
         }
+        header.tls = Some(tls);
       }
-      // `verify_v2_crc32c` already checked the CRC; NOOP and NETNS carry nothing to surface.
-      PP2_TYPE_CRC32C | PP2_TYPE_NOOP | PP2_TYPE_NETNS => {}
       _ => {}
     }
     header.tlvs.push(ProxyTlv {

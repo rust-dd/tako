@@ -6,5 +6,3 @@ edition = "2024"
 [dependencies]
 anyhow = { workspace = true }
 tako-rs = { workspace = true, features = ["file-stream"] }
-tokio = { workspace = true }
-tokio-util = { workspace = true }

@@ -36,7 +36,7 @@ use tako::server::Http1;
 use tako::{Backend, Server, ServerError};
 
 async fn hello() -> impl Responder {
-  "Hello, World!".into_response()
+  "Hello, World!"
 }
 
 fn main() -> Result<(), ServerError> {

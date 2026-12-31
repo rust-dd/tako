@@ -65,7 +65,9 @@ async fn logout(mut jar: CookieJar) -> CookieJar {
 ## `CookieSigned`
 
 `add` signs a value, and `get` returns a cookie only if its signature is right. Without
-one, or with a wrong one, it returns `None`; the request does not fail.
+one, or with a wrong one, it returns `None`; the request does not fail. The name of the
+cookie is not signed: a client can send the signed value of one cookie under the name of
+another, so put into the value what it is for.
 
 ```rust
 use cookie::Cookie;

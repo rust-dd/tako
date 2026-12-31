@@ -17,7 +17,6 @@ mod uni;
 
 pub use request::Event;
 pub use request::RequestStream;
-pub use uni::UniEvent;
 pub use uni::UniKind;
 pub use uni::UniStream;
 
@@ -72,6 +71,7 @@ pub struct Connection {
   /// Whether the peer opened its control, QPACK encoder and QPACK decoder streams.
   critical: [bool; 3],
   max_push_id: Option<u64>,
+  /// The push ID of the peer's last GOAWAY, which a later one may only lower.
   peer_goaway: Option<u64>,
   /// The stream ID our GOAWAY carried; requests from it on are rejected.
   goaway: Option<u64>,
@@ -145,12 +145,6 @@ impl Connection {
   #[must_use]
   pub fn peer_settings(&self) -> Option<&Settings> {
     self.peer.as_ref()
-  }
-
-  /// The push ID of the peer's last GOAWAY: it is shutting the connection down.
-  #[must_use]
-  pub fn peer_goaway(&self) -> Option<u64> {
-    self.peer_goaway
   }
 
   /// Once the connection failed, every stream reports that error.

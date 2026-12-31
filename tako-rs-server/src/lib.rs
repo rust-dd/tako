@@ -1,12 +1,13 @@
 #![cfg_attr(docsrs, feature(doc_cfg))]
 
-//! The tako server: one builder for HTTP/1.1, h2c, TLS, HTTP/3, raw TCP, UDP and QUIC, Unix
-//! sockets and the PROXY protocol, thread-per-core or multi-threaded; use it through `tako`.
+//! The tako server: one builder for HTTP/1.1, h2c, TLS, HTTP/3, WebTransport, raw TCP, UDP and
+//! QUIC, Unix sockets and the PROXY protocol, thread-per-core or multi-threaded; use it through `tako`.
 
 pub use tako_rs_core::server_support::shutdown_signal;
 
+mod backoff;
+
 mod config;
-pub use config::AcceptBackoff;
 pub use config::H3Congestion;
 pub use config::ServerConfig;
 pub use config::ServerConfigError;
@@ -16,11 +17,13 @@ mod serve;
 mod server;
 pub use server::*;
 
+#[cfg(feature = "tls")]
 mod tls_cert;
 #[cfg(feature = "tls")]
 pub use tls_cert::ClientAuth;
 #[cfg(feature = "tls")]
 pub use tls_cert::ReloadableResolver;
+#[cfg(feature = "tls")]
 pub use tls_cert::TlsCert;
 #[cfg(feature = "tls")]
 pub use tls_cert::build_rustls_server_config;

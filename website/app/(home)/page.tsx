@@ -11,25 +11,18 @@ export const metadata: Metadata = {
 };
 
 const cargoToml = `[dependencies]
-tako-rs = "${crateMinorVersion}"
-tokio = { version = "1", features = ["macros", "net", "rt-multi-thread"] }`;
+tako-rs = "${crateMinorVersion}"`;
 
-const mainRs = `use tako::{router::Router, types::BoxError, Server};
-use tokio::net::TcpListener;
+const mainRs = `use tako::{router::Router, server::Http1, Backend, Server, ServerError};
 
-#[tokio::main]
-async fn main() -> Result<(), BoxError> {
+fn main() -> Result<(), ServerError> {
     let mut router = Router::new();
     router.get("/", || async { "Hello, Tako!" });
 
-    let listener = TcpListener::bind("127.0.0.1:8080").await?;
     Server::builder()
-        .build()
-        .try_spawn_http(listener, router)?
-        .result()
-        .await?;
-
-    Ok(())
+        .thread_per_core(Backend::Tokio)
+        .listen(Http1, "127.0.0.1:8080")
+        .serve(router)
 }`;
 
 const codeThemes = { light: 'github-light', dark: 'github-dark' } as const;
@@ -49,13 +42,13 @@ const faqs: { question: string; answer: string; link?: { href: string; label: st
   {
     question: 'Which async runtimes does Tako support?',
     answer:
-      'Tokio by default, and Compio (io_uring on Linux, IOCP on Windows) through the compio feature. Every transport, including HTTP/3 and WebTransport, runs on both.',
+      'Tokio by default, and Compio (io_uring on Linux, IOCP on Windows, kqueue on macOS) through the compio feature. Every transport but vsock runs on both.',
     link: { href: `${stableDocsUrl}/concepts/runtimes`, label: 'Runtime compatibility' },
   },
   {
     question: 'Does Tako have a thread-per-core mode?',
     answer:
-      'Yes. The per-thread feature runs the router on one current-thread runtime per core with SO_REUSEPORT and balances connections across workers. In the published benchmarks it serves 3% more requests than Actix Web on loopback and 7% more when the server is the bottleneck.',
+      'Yes. Server::builder().thread_per_core(Backend::Tokio) runs one current-thread runtime per core and evens out the connections between the workers.',
     link: { href: `${stableDocsUrl}/deployment#thread-per-core`, label: 'Thread-per-core deployment' },
   },
   {
@@ -169,7 +162,7 @@ export default function HomePage() {
         />
         <Feature
           title="Tokio or Compio"
-          body="Handlers, extractors and middleware are the same on both. Compio uses io_uring on Linux and IOCP on Windows."
+          body="Handlers, extractors and middleware are the same on both. Compio uses io_uring on Linux, IOCP on Windows and kqueue on macOS."
         />
         <Feature
           title="Extractors"
@@ -192,16 +185,14 @@ export default function HomePage() {
       <section className="mt-24 w-full max-w-3xl">
         <h2 className="text-2xl font-semibold">Benchmarks</h2>
         <p className="mt-2 text-fd-muted-foreground">
-          Hello-world requests per second under loopback, server-bound, and
-          pipelined load, measured with tako-rs 2.4.0 in a 24 vCPU Linux
-          container. The thread-per-core server leads Actix Web by 3% on
-          loopback, 7% server-bound, and 17% pipelined; the default server
-          serves about 24% more than Axum.
+          A request for 0.8 KB of JSON costs the server 4,738 CPU cycles over
+          HTTP/2 and 25,336 over HTTP/1.1, where 2.8.1 took 17,365 and 27,367.
+          A 13-byte response over HTTP/1.1 costs 3% more than in 2.8.1.
         </p>
         <p className="mt-4 text-sm text-fd-muted-foreground">
-          Results move with hardware and configuration.{' '}
+          Measured on an Apple M4 Max with one worker and no TLS.{' '}
           <Link href={`${stableDocsUrl}/benchmarks`} className="underline">
-            Methodology and reproduction steps
+            All results and the method
           </Link>
           .
         </p>

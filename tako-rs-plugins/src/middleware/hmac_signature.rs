@@ -58,8 +58,8 @@ impl HmacSignature {
     self
   }
 
-  /// Replaces the default `METHOD PATH\n[timestamp\n]body`; a custom closure must sign its
-  /// own freshness input (timestamp, nonce) to resist replay.
+  /// Replaces the default `METHOD PATH[?QUERY]\n[timestamp\n]body`, which has the timestamp only
+  /// with [`Self::timestamp_header`]; a closure must sign its own timestamp or nonce.
   pub fn canonical<F>(mut self, f: F) -> Self
   where
     F: Fn(&http::request::Parts, &[u8]) -> Vec<u8> + Send + Sync + 'static,
@@ -88,25 +88,23 @@ impl HmacSignature {
   }
 }
 
-/// Feeds `METHOD PATH\n[timestamp\n]`, which the body follows.
+/// Feeds `METHOD PATH[?QUERY]\n[timestamp\n]`, which the body follows.
 fn sign_head(mac: &mut HmacSha256, req: &Request, timestamp_header: Option<&HeaderName>) {
+  let uri = req.uri();
+  let target = uri
+    .path_and_query()
+    .map_or(uri.path(), http::uri::PathAndQuery::as_str);
   mac.update(req.method().as_str().as_bytes());
   mac.update(b" ");
-  mac.update(req.uri().path().as_bytes());
+  mac.update(target.as_bytes());
   mac.update(b"\n");
-  let timestamp = match timestamp_header {
-    Some(name) => trimmed(req, name),
-    None => ["x-timestamp", "x-signature-timestamp", "date"]
-      .into_iter()
-      .find_map(|name| trimmed(req, name)),
-  };
-  if let Some(timestamp) = timestamp {
+  if let Some(timestamp) = timestamp_header.and_then(|name| trimmed(req, name)) {
     mac.update(timestamp.as_bytes());
     mac.update(b"\n");
   }
 }
 
-fn trimmed(req: &Request, name: impl http::header::AsHeaderName) -> Option<&str> {
+fn trimmed<'r>(req: &'r Request, name: &HeaderName) -> Option<&'r str> {
   let value = req.headers().get(name)?;
   value.to_str().ok().map(str::trim)
 }

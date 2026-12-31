@@ -1,7 +1,5 @@
 //! Requests no route matches: the trailing-slash redirect, 405 and 404, or the fallback.
 
-use std::sync::atomic::Ordering;
-
 use http::HeaderName;
 use http::HeaderValue;
 use http::Method;
@@ -46,7 +44,7 @@ impl<M: Mode> Router<M> {
     if super::request_signals::listening(&self.signals, None::<&crate::route::Route<M>>) {
       return None;
     }
-    if self.has_global_middleware.load(Ordering::Acquire) || self.fallback.is_some() {
+    if self.middleware.any() || self.fallback.is_some() {
       return None;
     }
     let observed = (self.observers.any()).then(|| self.start_observed(req.method(), None));
@@ -62,7 +60,7 @@ impl<M: Mode> Router<M> {
   pub(super) fn start_unmatched(&self, req: Request) -> Started<M> {
     let miss = self.miss(req.method(), req.uri());
     let fallback = (self.fallback.as_ref()).filter(|_| miss.status == StatusCode::NOT_FOUND);
-    let has_middleware = self.has_global_middleware.load(Ordering::Acquire);
+    let has_middleware = self.middleware.any();
     match fallback {
       // The global chain ends in the fallback.
       Some(_) if has_middleware => Self::start_chain(self.global_chain(), req),

@@ -38,7 +38,8 @@ use super::writer::Upload;
 /// }
 /// ```
 pub trait FromMultipartField: Serialize + Sized {
-  /// An error rejects the request with 400. [`Field::config`] has the request's limits.
+  /// An error rejects the request with 400, and an I/O error that is not about the data with
+  /// 500. [`Field::config`] has the request's limits.
   fn from_field(field: Field<'_>)
   -> impl std::future::Future<Output = anyhow::Result<Self>> + Send;
 

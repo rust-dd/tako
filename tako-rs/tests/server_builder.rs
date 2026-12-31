@@ -1,6 +1,4 @@
-//! `Server::builder()` against real TCP and UDP sockets.
-
-#![cfg(not(feature = "compio"))]
+//! `Server::builder()` against real TCP sockets.
 
 use std::net::SocketAddr;
 use std::time::Duration;
@@ -12,10 +10,7 @@ use tako::Server;
 use tako::ServerConfig;
 use tako::ServerHandle;
 use tako::router::Router;
-use tako::server::CurrentRuntime;
 use tako::server::Http1;
-use tako::server::Listen;
-use tako::server::Tokio;
 use tako::types::Request;
 use tokio::io::AsyncReadExt;
 use tokio::io::AsyncWriteExt;
@@ -25,11 +20,12 @@ async fn hello(_req: Request) -> &'static str {
   "ok"
 }
 
-fn start(protocol: impl Listen<CurrentRuntime<Tokio>>, router: Router) -> ServerHandle {
+fn start(router: Router) -> ServerHandle {
   Server::builder()
     .multi_threaded(Backend::Tokio)
     .on_current_runtime()
-    .listen(protocol, "127.0.0.1:0")
+    .config(ServerConfig::default())
+    .listen(Http1, "127.0.0.1:0")
     .start(router)
     .unwrap()
 }
@@ -50,13 +46,7 @@ async fn server_builder_handles_http_request() {
   let mut router = Router::new();
   router.get("/ping", hello);
 
-  let handle = Server::builder()
-    .multi_threaded(Backend::Tokio)
-    .on_current_runtime()
-    .config(ServerConfig::default())
-    .listen(Http1, "127.0.0.1:0")
-    .start(router)
-    .unwrap();
+  let handle = start(router);
   let addr = handle.local_addr().unwrap();
 
   let status_line = fetch_status_line(&addr).await;
@@ -69,56 +59,11 @@ async fn server_builder_handles_http_request() {
 }
 
 #[tokio::test]
-async fn server_builder_handles_raw_tcp_echo() {
-  let echo = tako::server::Tcp(|mut stream: TcpStream, _peer: SocketAddr| async move {
-    let mut buf = [0u8; 16];
-    let n = stream.read(&mut buf).await?;
-    stream.write_all(&buf[..n]).await?;
-    Ok::<_, std::io::Error>(())
-  });
-  let handle = start(echo, Router::new());
-  let addr = handle.local_addr().unwrap();
-
-  let mut s = TcpStream::connect(&addr).await.unwrap();
-  s.write_all(b"hi").await.unwrap();
-  let mut out = [0u8; 16];
-  let n = s.read(&mut out).await.unwrap();
-  assert_eq!(&out[..n], b"hi");
-
-  handle.shutdown(Duration::from_secs(10)).await.unwrap();
-}
-
-#[cfg(feature = "udp")]
-#[tokio::test]
-async fn server_builder_handles_raw_udp_echo() {
-  use std::sync::Arc;
-
-  let echo = tako::server::Udp(
-    |data: Vec<u8>, peer: SocketAddr, sock: Arc<tokio::net::UdpSocket>| async move {
-      let _ = sock.send_to(&data, peer).await;
-    },
-  );
-  let handle = start(echo, Router::new());
-  let addr = handle.local_addr().unwrap();
-
-  let client = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
-  client.send_to(b"udp-hi", &addr).await.unwrap();
-  let mut buf = [0u8; 32];
-  let recv = tokio::time::timeout(Duration::from_secs(2), client.recv_from(&mut buf))
-    .await
-    .unwrap()
-    .unwrap();
-  assert_eq!(&buf[..recv.0], b"udp-hi");
-
-  handle.trigger();
-}
-
-#[tokio::test]
 async fn server_builder_propagates_405_with_allow() {
   let mut router = Router::new();
   router.route(Method::GET, "/only-get", hello);
 
-  let handle = start(Http1, router);
+  let handle = start(router);
   let addr = handle.local_addr().unwrap();
 
   let mut stream = TcpStream::connect(&addr).await.unwrap();

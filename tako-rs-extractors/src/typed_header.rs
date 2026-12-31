@@ -2,7 +2,7 @@
 //!
 //! # Examples
 //!
-//! ```rust,ignore
+//! ```rust,no_run
 //! use tako::extractors::typed_header::TypedHeader;
 //! use headers::UserAgent;
 //!
@@ -12,13 +12,9 @@
 //! ```
 
 use http::StatusCode;
-use http::request::Parts;
 use tako_rs_core::extractors::Entries;
-use tako_rs_core::extractors::FromRequest;
-use tako_rs_core::extractors::FromRequestParts;
 use tako_rs_core::extractors::Ready;
 use tako_rs_core::responder::Responder;
-use tako_rs_core::types::Request;
 
 pub struct TypedHeader<H>(pub H);
 
@@ -63,32 +59,11 @@ where
   })
 }
 
-impl<'a, H> FromRequest<'a> for TypedHeader<H>
-where
-  H: headers::Header + Send + 'a,
-{
-  type Error = TypedHeaderRejection;
-  const ENTRIES: Entries = Entries::NONE;
-  const READY: Ready = Ready::Always;
-
-  fn from_request(
-    req: &'a mut Request,
-  ) -> impl core::future::Future<Output = core::result::Result<Self, Self::Error>> + Send + 'a {
-    futures_util::future::ready(decode::<H>(req.headers()).map(TypedHeader))
-  }
-}
-
-impl<'a, H> FromRequestParts<'a> for TypedHeader<H>
-where
-  H: headers::Header + Send + 'a,
-{
-  type Error = TypedHeaderRejection;
-  const ENTRIES: Entries = Entries::NONE;
-  const READY: Ready = Ready::Always;
-
-  fn from_request_parts(
-    parts: &'a mut Parts,
-  ) -> impl core::future::Future<Output = core::result::Result<Self, Self::Error>> + Send + 'a {
-    futures_util::future::ready(decode::<H>(&parts.headers).map(TypedHeader))
+tako_rs_core::head_extractor! {
+  impl<'a, H> TypedHeader<H> where [H: headers::Header + Send + 'a] {
+    type Error = TypedHeaderRejection;
+    const ENTRIES: Entries = Entries::NONE;
+    const READY: Ready = Ready::Always;
+    |head| decode::<H>(head.headers).map(TypedHeader)
   }
 }

@@ -111,10 +111,9 @@ async fn main() -> anyhow::Result<()> {
 }
 ```
 
-`mount_all()` collects every route registered via the macro through
-the `linkme` distributed-slice. To mount them under a prefix use
-`mount_all_into("/api/v1")`. See
-[`examples/typed-routes`](https://github.com/rust-dd/tako/tree/main/examples/typed-routes).
+`mount_all()` collects every route registered via the macro through the `linkme`
+distributed-slice. To mount them under a prefix use `mount_all_into("/api/v1")`. See
+[`examples/typed-routes`](https://github.com/rust-dd/tako/tree/v2.8.1/examples/typed-routes).
 
 ## Sub-routing: `nest` and `scope`
 
