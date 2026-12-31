@@ -15,7 +15,7 @@ use super::listener::Exporter;
 use super::listener::Handler;
 use super::listener::Listener;
 use super::listener::Registration;
-use super::signal::RpcHandler;
+use super::rpc::RpcHandler;
 use super::signal::Signal;
 use crate::types::BuildHasher;
 

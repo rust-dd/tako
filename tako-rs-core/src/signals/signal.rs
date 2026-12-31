@@ -1,9 +1,7 @@
-use std::any::Any;
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use futures_util::future::BoxFuture;
 use tokio::sync::mpsc;
 
 use crate::types::BuildHasher;
@@ -98,13 +96,6 @@ pub trait SignalPayload {
 
   fn to_metadata(&self) -> HashMap<String, String, BuildHasher>;
 }
-
-/// Type-erased RPC handler; request and response are downcast at call time.
-pub type RpcHandler = Arc<
-  dyn Fn(Arc<dyn Any + Send + Sync>) -> BoxFuture<'static, Arc<dyn Any + Send + Sync>>
-    + Send
-    + Sync,
->;
 
 /// Filtered subscription holding up to [`FILTERED_SUBSCRIPTION_BUFFER`] signals; new ones
 /// are dropped while it is full.
