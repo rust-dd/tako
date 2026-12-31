@@ -171,29 +171,27 @@ pub(crate) fn apply_tlvs(header: &mut ProxyFields, mut buf: &[u8]) -> Result<(),
         }
       }
       PP2_TYPE_UNIQUE_ID => header.unique_id = Some(value.to_vec()),
-      PP2_TYPE_SSL => {
-        // 1 byte of client flags, a 4-byte big-endian verify result, then sub-TLVs.
-        if value.len() >= 5 {
-          let mut tls = ProxyTlsInfo {
-            client_flags: value[0],
-            verify: u32::from_be_bytes([value[1], value[2], value[3], value[4]]),
-            ..Default::default()
-          };
-          let mut sub = &value[5..];
-          while !sub.is_empty() {
-            let (sk, sval, rest) = next_tlv(sub)?;
-            match sk {
-              PP2_SUBTYPE_SSL_VERSION => tls.version = text(sval),
-              PP2_SUBTYPE_SSL_CN => tls.common_name = text(sval),
-              PP2_SUBTYPE_SSL_CIPHER => tls.cipher = text(sval),
-              PP2_SUBTYPE_SSL_SIG_ALG => tls.sig_alg = text(sval),
-              PP2_SUBTYPE_SSL_KEY_ALG => tls.key_alg = text(sval),
-              _ => {}
-            }
-            sub = rest;
+      // 1 byte of client flags, a 4-byte big-endian verify result, then sub-TLVs.
+      PP2_TYPE_SSL if value.len() >= 5 => {
+        let mut tls = ProxyTlsInfo {
+          client_flags: value[0],
+          verify: u32::from_be_bytes([value[1], value[2], value[3], value[4]]),
+          ..Default::default()
+        };
+        let mut sub = &value[5..];
+        while !sub.is_empty() {
+          let (sk, sval, rest) = next_tlv(sub)?;
+          match sk {
+            PP2_SUBTYPE_SSL_VERSION => tls.version = text(sval),
+            PP2_SUBTYPE_SSL_CN => tls.common_name = text(sval),
+            PP2_SUBTYPE_SSL_CIPHER => tls.cipher = text(sval),
+            PP2_SUBTYPE_SSL_SIG_ALG => tls.sig_alg = text(sval),
+            PP2_SUBTYPE_SSL_KEY_ALG => tls.key_alg = text(sval),
+            _ => {}
           }
-          header.tls = Some(tls);
+          sub = rest;
         }
+        header.tls = Some(tls);
       }
       _ => {}
     }

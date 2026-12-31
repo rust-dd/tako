@@ -34,6 +34,7 @@ pub use socket::WebSocket;
 #[cfg(feature = "async-graphql")]
 pub(crate) use upgrade::Handover;
 pub use upgrade::WebSocketUpgrade;
+#[cfg(feature = "async-graphql")]
 pub(crate) use upgrade::spawn_session;
 
 /// Feeds `data` to the frame decoder in two pieces, as a fuzz target does.

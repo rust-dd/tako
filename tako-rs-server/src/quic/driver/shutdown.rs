@@ -27,7 +27,7 @@ impl<A: App, S: Socket, St: Future<Output = Instant>, L: Locality> Driver<A, S, 
   pub(super) fn begin_shutdown(&mut self, now: Instant, deadline: Instant) {
     tracing::debug!("Shutdown signal received, stopping {}...", A::NAME);
     let left = deadline.saturating_duration_since(now);
-    let left = left - FAREWELL.min(left / 4);
+    let left = left.saturating_sub(FAREWELL.min(left / 4));
     self.shutdown = Some(Shutdown {
       grace: Some(now + left.min(self.settings.grace)),
       drain: deadline,
