@@ -60,7 +60,7 @@ starts every server from one builder. Every application changes the code that
 | `!Send` handler futures | not possible | `Router::local()` on nightly, with the `local-router` feature |
 | Raw handler futures (`Tcp`, `Udp`, `RawUnix`, `Quic`) | `Send` on Tokio | `Send` on `multi_threaded` only; thread-per-core, on Tokio and Compio, need not be |
 | Handler and middleware closures | cloned for every request | lent to every request; some have to be rewritten as `async` closures, see [Closures](#closures) |
-| `tako_rs_core::handler::Handler::call`, for a handler type of your own | takes `self` | takes `&self`, and the future may borrow it |
+| `Handler::call`, for a handler type of your own | takes `self` | takes `&self`, and the future may borrow it. The trait is `tako::handler::Handler` |
 | Named middleware | `IntoMiddleware` and `into_middleware()` | `Middleware<M>` and `router.wrap(..)`; `IntoMiddleware` is gone |
 | Middleware without a boxed future | none | `Hook<M>` and `router.hook(..)` |
 | CORS headers on responses other than preflights | methods, headers and max age included | only the origin and credentials |
@@ -96,9 +96,20 @@ starts every server from one builder. Every application changes the code that
 | `SessionStore` | an update keeps the version | every write changes the version; new `touch` |
 | Empty values of `QueryMulti`, such as `?q=` | `None` for every `Option` field | [passed on](#empty-query-values), except to numbers and `bool` |
 | `FormBorrowed` with a body that is not UTF-8 | wrong bytes are replaced | a `400`, as from `Form` |
+| A GraphQL mutation over GET | runs | `405`; send it with POST |
+| Headers and cache hints of a GraphQL response | dropped | sent |
 | `MemoryPersistedQueryStore` | 1,024 queries of any size, all dropped when it is full | up to 16 MiB too, and the queries not used lately go first |
 | `ServeDir` and a directory without its last slash, such as `/docs` | its index file, whose relative links then miss | a `308` to `/docs/` |
 | Download names outside ASCII | raw UTF-8 in `filename` | ASCII in `filename`, the whole name in `filename*` |
+| `JsonSchema::for_response` and a response that does not match | the `500` lists the violations | a `500` without a body; the log has them |
+| What `HmacSignature` signs without `timestamp_header` | the value of `X-Timestamp`, `X-Signature-Timestamp` or `Date` too, if there is one | none of them; a sender that signs one needs `timestamp_header` on the server |
+| The methods that `Csrf` checks | `POST`, `PUT`, `PATCH` and `DELETE` | all but `GET`, `HEAD`, `OPTIONS` and `TRACE` |
+| `Csrf` and a second tab | takes the token away from the first | both have the same token |
+| `Retry-After` of an open `CircuitBreaker` | 30 seconds | `cool_down` |
+| `MultiKeyVerifier::new` | a `HashMap` with tako's hasher | any pairs, such as `[("HS256", key)]` |
+| `Range` with another unit than bytes | `416` | `None` |
+| `timeout_status` and `timeout_fallback` of a nested router | count only if it sets `timeout` too | count always |
+| `http_to_https_router` over HTTP/2 | `400` | redirects |
 | Violations a `JsonSchema` answer lists | all | up to 32, or the first one for a body over 64 KiB |
 | Features of the `cookie` crate that tako turns on | `private` and `signed` | `signed`; turn on `private` yourself to call `CookieJar::private` |
 | `TakoMultipart`, `TakoTypedMultipart<T, F>` | a lifetime parameter; read with `from_request` | no lifetime; handler arguments |
@@ -525,6 +536,9 @@ Forms are read by tako's own reader instead of `multer`:
   `Option<&str>` as the client sent it, `text()` takes UTF-8 only, and `json()`
   and `text_with_charset()` are gone.
 - A field borrows the form until it is dropped, so read one at a time.
+- A form has at most 1,000 parts by default, a field over `field_timeout` gets a `408`, and
+  a form that the server cannot store a `500` (`TypedMultipartError::Io`).
+- `allowed_content_types` checks files only. In 2.8 it refused every form with a text field.
   `Field::index()` replaces `next_field_with_idx()`.
 - `FromMultipartField::from_field_with` is gone. `from_field` finds the limits in
   `Field::config()`.
@@ -686,10 +700,10 @@ error or setting does not break your build. That needs two changes:
 | `VerifyConstraints` | `VerifyConstraints::default().issuer(..).audience(..).leeway_secs(..)` |
 | `SessionTtl` | `SessionTtl::new(idle_secs, absolute_secs)` |
 | `GraphQLOptions` | `GraphQLOptions::default().multipart(..)` |
-| `OpenApiParameter`, `OpenApiRequestBody`, `RequestBodyProperty` | `new(..)`, then `description(..)`, `required(..)` and `property(..)` |
-| `Config` of the CORS, compression, idempotency and rate-limiter plugins | the plugin's builder, or `let mut config = Config::default();` and its fields |
+| `OpenApiParameter`, `OpenApiRequestBody`, `RequestBodyProperty` | `new(..)`, where the type of a property is now a `PropertyType`, then `description(..)`, `required(..)` and `property(..)` |
+| `Config` of the idempotency plugin | the plugin's builder, or `let mut config = Config::default();` and its fields |
 | `StoredSession`, `RateLimitSnapshot`, `IdempotencyEntry`, in a store of your own | `StoredSession::new(..)`, `RateLimitSnapshot::new(..)`, and `IdempotencyEntry::pending(..)` or `completed(..)` |
-| `MultipartConfig`, `IpAddrConfig`, `UriPartsConfig`, `KeyExpansionConfig`, `OtelMetricsConfig`, `PrometheusMetricsConfig`, `PrecompressedPolicy`, `graphql::limits::Limits` | their constructors and setters of 2.8; `PrometheusMetricsConfig::with_endpoint_path` is new |
+| `MultipartConfig`, `IpAddrConfig`, `UriPartsConfig`, `KeyExpansionConfig`, `OtelMetricsConfig`, `PrometheusMetricsConfig`, `PrecompressedPolicy` | their constructors and setters of 2.8; `PrometheusMetricsConfig::with_endpoint_path` is new |
 | `FileStream` | `FileStream::new(..)`, `from_path(..)` and the `with_` methods |
 | `ConnInfo`, `TlsInfo`, in a test | `ConnInfo::new(peer, transport)`, `TlsInfo::default()` and their fields |
 
@@ -697,6 +711,21 @@ error or setting does not break your build. That needs two changes:
 
 | Removed | Instead |
 | --- | --- |
+| `tako::config` | the `envy` crate: `envy::from_env::<T>()` |
+| `Router::layer` | `Router::middleware`, which does the same and chains |
+| `redirect::found` and the other functions | `Redirect::found(..)` and so on |
+| `responder::StaticHeaders` | an array: `([(CACHE_CONTROL, HeaderValue::from_static("no-store"))], body)` |
+| `tako::Full`, `tako::NOT_FOUND` | `http_body_util::Full`, `StatusCode::NOT_FOUND` |
+| `graphql::limits::Limits` | `limit_depth` and `limit_complexity` of the schema builder |
+| `Route::h09` | nothing: tako does not serve HTTP/0.9 |
+| `ConnInfo::h1_tls`, `h2_tls`, `h2c` | `ConnInfo::new(peer, transport)` |
+| `openapi::vespera::http_method_to_vespera` and the other converters | `generate_openapi_from_routes` |
+| `SimdJsonError`, `FormBorrowedError`, `QueryBorrowedError` | `JsonError`, `FormError`, `QueryError` |
+| `HeaderRef`, `BorrowedHeader` | `HeaderMap::get` |
+| `Config` of the CORS, compression and rate-limiter plugins, `cors::OriginMatcher`, `rate_limiter::KeyFn` | the builder of the plugin |
+| `compression::gzip_stream` and the other stream modules | the compression plugin |
+| `ApiKeyVerifyFn` and the other aliases for closures | closures |
+| The features of `tako-rs-core` that did nothing, such as `multipart` and `zstd`, and `affinity` of `tako-rs-server` | the features of `tako-rs`, which stay |
 | `ServerConfig::accept_backoff`, `AcceptBackoff` | nothing: every listener pauses for 5 ms, and up to 1 s if the errors go on |
 | `ServerConfig::h3_enable_datagrams` | nothing: datagrams are on for WebTransport and raw QUIC, the only ones to read them |
 | `TlsCert::pem_paths_with_client_auth(cert, key, auth)` | `TlsCert::pem_paths(cert, key).with_client_auth(auth)` |
@@ -1218,7 +1247,7 @@ gzip and DEFLATE responses use flate2 on the zlib-rs backend instead of
 miniz_oxide; both are pure Rust. Level 1, the default for gzip, is an encoder of
 tako's own, which takes less time than the one of 2.8 and gives output that was 4
 to 12% smaller for JSON of 1 to 144 KB. The compressed bytes can differ from 2.8
-and decode to the same body. The compression API and its
+and decode to the same body. `CompressionBuilder` and its
 defaults do not change. A strong `ETag` becomes a weak one when its response is
 compressed. A response with `Cache-Control: no-transform` is sent as it is.
 

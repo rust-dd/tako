@@ -46,7 +46,8 @@ Each of them returns an `Arc<Route>`. `.middleware(closure)` or
 the router add *global* middleware, which runs on every request. See
 [Middleware](/docs/v3/middleware).
 
-`.version(http::Version::HTTP_2)`, or `.h2()` for short, limits a route to one
+`.version(http::Version::HTTP_2)`, or `.h2()` for short beside `.h10()`, `.h11()` and
+`.h3()`, limits a route to one
 HTTP version. Requests of another version get `505 HTTP Version Not Supported`.
 
 `router.routes()` lists the registered routes with their full paths.
@@ -248,7 +249,7 @@ router.route_with_tsr(Method::GET, "/api", api_handler);
 ```
 
 A path that ends in a slash works the other way round: `/api/` is served and `/api`
-redirected. `"/"` panics, because it has no other form.
+redirected. `"/"` panics outside a `scope`, because it has no other form.
 
 ## Redirects
 
@@ -363,7 +364,8 @@ async fn orders() -> Result<String, OrderError> {
 
 `router.timeout(duration)` limits every request without a limit of its own, and
 `route.timeout(duration)` replaces it for one route. A nested router's timeout
-applies to its routes, ahead of the outer one.
+applies to its routes, ahead of the outer one, and so do its `timeout_status` and
+`timeout_fallback`.
 
 ```rust
 use std::time::Duration;

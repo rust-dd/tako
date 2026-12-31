@@ -206,7 +206,7 @@ the URI, else `https` on a TLS connection and `http` on others. It does not read
 `TenantMiddleware::from_subdomain()` uses the same resolver as `Host` and lowercases
 the first DNS label. IP literals and single-label hosts have no tenant;
 `.require(true)` rejects them with 400. Behind a proxy that puts the tenant's name into
-a forwarding header, the proxy has to be in `trusted_proxies`.
+a forwarding header, the proxy has to be trusted in the `UriPartsConfig`.
 
 ## `HeaderMap`
 
@@ -291,8 +291,8 @@ client that sends only `en-US`, and true for `en;q=0`.
 ## `Range`
 
 The byte ranges of a `Range` header (RFC 9110). The extractor is `Option<Range>`:
-`None` when the header is missing. A header that is not `bytes=…`, that does not parse
-or that has more than 100 ranges is answered with `416`.
+`None` when the header is missing or has another unit than bytes. A header that does not
+parse or that has more than 100 ranges is answered with `416`.
 
 Each entry of `specs` is `Inclusive { start, end }`, `From { start }` or
 `Suffix { length }`. `resolve(total_size)` turns it into the first and the last byte,

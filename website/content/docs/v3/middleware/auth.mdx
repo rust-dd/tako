@@ -121,7 +121,6 @@ Implement that trait with the JWT library you use, or enable the `jwt-simple` fe
 `MultiKeyVerifier`:
 
 ```rust
-use std::collections::HashMap;
 use std::sync::Arc;
 
 use jwt_simple::prelude::{HS256Key, JWTClaims};
@@ -140,13 +139,12 @@ async fn me(JwtClaimsVerified(claims): JwtClaimsVerified<JWTClaims<Role>>) -> St
 }
 
 fn app(secret: &[u8]) -> Router {
-  let mut keys = HashMap::default();
-  keys.insert("HS256", AnyVerifyKey::HS256(Arc::new(HS256Key::from_bytes(secret))));
+  let key = AnyVerifyKey::HS256(Arc::new(HS256Key::from_bytes(secret)));
   let constraints = VerifyConstraints::default()
     .issuer("https://issuer.example")
     .audience("my-api")
     .leeway_secs(30);
-  let jwt = JwtAuth::new(MultiKeyVerifier::<Role>::new(keys)).constraints(constraints);
+  let jwt = JwtAuth::new(MultiKeyVerifier::<Role>::new([("HS256", key)])).constraints(constraints);
 
   let mut router = Router::new();
   router.get("/me", me).wrap(jwt);
@@ -221,7 +219,7 @@ let keys = JwksCache::new(move || {
   async move { Ok(request.send().await?.error_for_status()?.bytes().await?) }
 });
 
-let verifier = MultiKeyVerifier::<NoCustomClaims>::new(HashMap::default())
+let verifier = MultiKeyVerifier::<NoCustomClaims>::new(HashMap::<&str, _>::new())
   .allowed_algorithms(["RS256"]);
 let jwt = JwtAuth::new(verifier)
   .store(keys)

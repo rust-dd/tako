@@ -190,9 +190,9 @@ pub trait Hook<M: Mode = Shared>: Send + Sync + 'static {
 - `after` returns `After::Ready(response)`, or `After::later(future)` when it
   still has work to do, such as compressing the body. Only that future is
   boxed.
-- `abandoned` runs instead of `after` when no response comes: the request was
-  dropped, for example because its client left, or its handler panicked, which
-  `std::thread::panicking()` tells. The default drops the carry.
+- `abandoned` runs instead of `after` when no response comes: the request was dropped,
+  for example because its client left, or its handler or the `after` of a hook inside it
+  panicked, which `std::thread::panicking()` tells. The default drops the carry.
 - `ENTRIES` lists the request entries ([`Entries`](/docs/v3/extractors#writing-an-extractor))
   `before` reads beyond the request itself. A route whose middleware are all
   hooks listing `Entries::NONE` attaches only the entries its handler's

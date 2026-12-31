@@ -105,9 +105,11 @@ allows that host and every one below it, on any scheme and port,
 `allow_origin_predicate(closure)` decides by the `Origin` header, and
 `allow_private_network(true)` opts into the Private Network Access preflight.
 
-Without `allow_methods`, the answer lists GET, POST, PUT, PATCH, DELETE and OPTIONS. Without
-`allow_headers` it allows every header, with credentials by repeating those the browser asked
-for. `max_age_secs` is one hour by default.
+Without `allow_methods`, the answer lists GET, POST, PUT, PATCH, DELETE and OPTIONS.
+Without `allow_headers` it allows every header, with credentials by repeating those the
+browser asked for. `max_age_secs` is one hour by default. A script can read only a few
+response headers unless `expose_headers(&[..])` names others, such as
+`RateLimit-Remaining`.
 
 <Callout type="warn">
   CORS tells browsers which pages may read a response. It does not keep anybody out: a
@@ -392,10 +394,11 @@ router.wrap(
 );
 ```
 
-It counts the requests of each window. Once there are `min_requests` and the share of failures
-reaches `failure_ratio`, the breaker opens: requests get `503` with `Retry-After: 30` and do
-not reach the handler. After `cool_down` it lets one request through, which decides whether the
-breaker closes or stays open. `open_status` and `retry_after_secs` change the answer.
+It counts the requests of each window. Once there are `min_requests` and the share of
+failures reaches `failure_ratio`, the breaker opens: requests get `503` and do not reach
+the handler, with `cool_down` as their `Retry-After`. After `cool_down` it lets one
+request through, which decides whether the breaker closes or stays open. `open_status`
+and `retry_after_secs` change the answer.
 
 A failure is a `5xx`, or what `.classifier(|response| ..)` says. Each route has its own
 breaker, by its template, and requests that no route matches share one. `.key_fn(|req| ..)`
