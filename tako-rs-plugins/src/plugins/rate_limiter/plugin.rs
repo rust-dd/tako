@@ -26,7 +26,7 @@ use crate::stores::runtime;
 #[cfg(test)]
 mod tests;
 
-/// Defaults: a token bucket of 60 requests refilled every second, keyed by peer IP.
+/// Defaults: a token bucket of 60 requests refilled every second, keyed by peer IPv4 or IPv6 /64.
 pub struct RateLimiterBuilder {
   cfg: Config,
   key_fn: Option<KeyFn>,
@@ -95,8 +95,8 @@ impl RateLimiterBuilder {
     self
   }
 
-  /// Groups IPv6 clients by prefix: 64 per subnet, 128 (the default) per address. Panics
-  /// above 128.
+  /// How much of an IPv6 address names a client: 64 bits by default, since one client usually has
+  /// a whole /64; 128 counts every address alone. Panics above 128.
   #[track_caller]
   pub fn ipv6_prefix(mut self, prefix: u8) -> Self {
     assert!(prefix <= 128, "IPv6 prefix must be at most 128");

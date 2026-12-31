@@ -45,7 +45,7 @@ impl Default for Config {
       algorithm: Algorithm::TokenBucket,
       on_unkeyed: UnkeyedBehavior::Allow,
       client_ip: false,
-      ipv6_prefix: 128,
+      ipv6_prefix: 64,
     }
   }
 }
