@@ -136,21 +136,33 @@ impl OpenApiRequestBody {
   }
 }
 
+/// The JSON Schema type of a [`RequestBodyProperty`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum PropertyType {
+  #[default]
+  String,
+  Integer,
+  Number,
+  Boolean,
+  Array,
+  Object,
+}
+
 #[derive(Clone, Debug, Default)]
 #[non_exhaustive]
 pub struct RequestBodyProperty {
   pub name: String,
-  /// JSON Schema type such as `string`, `integer` or `boolean`.
-  pub property_type: String,
+  pub property_type: PropertyType,
   pub description: Option<String>,
 }
 
 impl RequestBodyProperty {
   #[must_use]
-  pub fn new(name: impl Into<String>, property_type: impl Into<String>) -> Self {
+  pub fn new(name: impl Into<String>, property_type: PropertyType) -> Self {
     Self {
       name: name.into(),
-      property_type: property_type.into(),
+      property_type,
       description: None,
     }
   }

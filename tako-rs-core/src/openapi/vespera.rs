@@ -27,6 +27,7 @@ pub use vespera_core::route;
 pub use vespera_core::schema;
 
 use super::Difference;
+use super::PropertyType;
 use super::difference::Described;
 use crate::extractors::json::Json;
 use crate::responder::Responder;
@@ -136,13 +137,13 @@ pub fn route_openapi_to_operation(route: &super::RouteOpenApi) -> Operation {
         properties.insert(
           prop.name.clone(),
           SchemaRef::Inline(Box::new(Schema {
-            schema_type: Some(match prop.property_type.as_str() {
-              "integer" => SchemaType::Integer,
-              "number" => SchemaType::Number,
-              "boolean" => SchemaType::Boolean,
-              "array" => SchemaType::Array,
-              "object" => SchemaType::Object,
-              _ => SchemaType::String,
+            schema_type: Some(match prop.property_type {
+              PropertyType::String => SchemaType::String,
+              PropertyType::Integer => SchemaType::Integer,
+              PropertyType::Number => SchemaType::Number,
+              PropertyType::Boolean => SchemaType::Boolean,
+              PropertyType::Array => SchemaType::Array,
+              PropertyType::Object => SchemaType::Object,
             }),
             description: prop.description.clone(),
             ..Default::default()
