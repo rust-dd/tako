@@ -1,28 +1,4 @@
 //! [`TakoBody`], the body of every request and response.
-//!
-//! # Examples
-//!
-//! ```rust
-//! use tako::body::TakoBody;
-//! use bytes::Bytes;
-//! use futures_util::stream;
-//!
-//! // Create empty body
-//! let empty = TakoBody::empty();
-//!
-//! // Create from string
-//! let text_body = TakoBody::from("Hello, World!");
-//!
-//! // Create from bytes
-//! let bytes_body = TakoBody::from(Bytes::from("Binary data"));
-//!
-//! // Create from stream
-//! let stream_data = stream::iter(vec![
-//!     Ok::<_, std::io::Error>(Bytes::from("chunk1")),
-//!     Ok(Bytes::from("chunk2")),
-//! ]);
-//! let stream_body = TakoBody::from_stream(stream_data);
-//! ```
 
 use std::convert::Infallible;
 use std::fmt::Debug;
@@ -77,23 +53,17 @@ enum BodyInner {
 /// # Examples
 ///
 /// ```rust
-/// use tako::body::TakoBody;
-/// use http_body_util::Full;
 /// use bytes::Bytes;
+/// use futures_util::stream;
+/// use tako::body::TakoBody;
 ///
-/// // Static content
-/// let static_body = TakoBody::from("Static response");
+/// let empty = TakoBody::empty();
+/// let text = TakoBody::from("Hello, World!");
+/// let owned = TakoBody::from(format!("User count: {}", 42));
+/// let binary = TakoBody::from(vec![0u8, 1, 2, 3, 4]);
 ///
-/// // Dynamic content
-/// let dynamic = format!("User count: {}", 42);
-/// let dynamic_body = TakoBody::from(dynamic);
-///
-/// // Binary data
-/// let binary_data = vec![0u8, 1, 2, 3, 4];
-/// let binary_body = TakoBody::from(binary_data);
-///
-/// // Empty response
-/// let empty_body = TakoBody::empty();
+/// let chunks = [Ok::<_, std::io::Error>(Bytes::from("chunk1")), Ok(Bytes::from("chunk2"))];
+/// let streamed = TakoBody::from_stream(stream::iter(chunks));
 /// ```
 pub struct TakoBody(BodyInner);
 

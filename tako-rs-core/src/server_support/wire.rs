@@ -1,4 +1,4 @@
-//! Pieces the HTTP/1.1 and HTTP/2 drivers share: buffered reads, vectored writes, timers.
+//! Pieces the connection drivers share: vectored writes, timers and the end of a connection.
 
 use std::collections::VecDeque;
 use std::io;

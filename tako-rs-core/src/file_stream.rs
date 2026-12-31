@@ -7,7 +7,6 @@
 //! use tako::responder::Responder;
 //!
 //! # async fn example() -> Result<(), Box<dyn std::error::Error>> {
-//! // `Stream` a file from disk
 //! let file_stream = FileStream::from_path("./assets/video.mp4").await?;
 //! let response = file_stream.into_response();
 //! # Ok(())
