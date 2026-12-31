@@ -43,7 +43,6 @@
 //! ```
 
 pub mod apq;
-pub mod limits;
 
 mod protocol;
 mod request;
