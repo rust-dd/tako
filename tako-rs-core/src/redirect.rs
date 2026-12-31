@@ -3,15 +3,15 @@
 //! # Examples
 //!
 //! ```rust
-//! use tako::{redirect, responder::Responder};
+//! use tako::redirect::Redirect;
 //!
-//! async fn go_home() -> impl Responder {
-//!     redirect::found("/")
+//! async fn go_home() -> Redirect {
+//!     Redirect::found("/")
 //! }
 //!
-//! async fn login_redirect() -> impl Responder {
-//!     // Preserve method (307) or change to GET (303) depending on needs
-//!     redirect::temporary("/login")
+//! // Keeps the method (307); `Redirect::see_other` changes it to GET.
+//! async fn login() -> Redirect {
+//!     Redirect::temporary("/login")
 //! }
 //! ```
 
@@ -19,7 +19,6 @@ use http::StatusCode;
 use http::header::HOST;
 use http::header::LOCATION;
 
-use crate::body::TakoBody;
 use crate::responder::Responder;
 use crate::types::Request;
 use crate::types::Response;
@@ -81,39 +80,11 @@ impl Redirect {
 impl Responder for Redirect {
   fn into_response(self) -> Response {
     let Ok(value) = http::HeaderValue::try_from(self.location) else {
-      let mut resp = http::Response::new(TakoBody::from(
-        "redirect location contains invalid header characters",
-      ));
-      *resp.status_mut() = StatusCode::INTERNAL_SERVER_ERROR;
-      return resp;
+      let message = "redirect location contains invalid header characters";
+      return (StatusCode::INTERNAL_SERVER_ERROR, message).into_response();
     };
     (self.status, [(LOCATION, value)], ()).into_response()
   }
-}
-
-/// Shorthand for a 302 Found redirect.
-pub fn found(location: impl Into<String>) -> Redirect {
-  Redirect::found(location)
-}
-
-/// Shorthand for a 303 See Other redirect.
-pub fn see_other(location: impl Into<String>) -> Redirect {
-  Redirect::see_other(location)
-}
-
-/// Shorthand for a 307 Temporary Redirect.
-pub fn temporary(location: impl Into<String>) -> Redirect {
-  Redirect::temporary(location)
-}
-
-/// Shorthand for a 301 Moved Permanently.
-pub fn permanent_moved(location: impl Into<String>) -> Redirect {
-  Redirect::permanent_moved(location)
-}
-
-/// Shorthand for a 308 Permanent Redirect.
-pub fn permanent(location: impl Into<String>) -> Redirect {
-  Redirect::permanent(location)
 }
 
 /// The host that `req` names, without its port: that of its URI, where HTTP/2 puts it, else that
@@ -169,16 +140,10 @@ fn http_to_https_router_inner(
   let mut router = crate::router::Router::new();
   router.fallback(async move |req: Request| {
     let Some(host) = requested_host(&req) else {
-      return http::Response::builder()
-        .status(StatusCode::BAD_REQUEST)
-        .body(TakoBody::from("invalid Host header"))
-        .expect("static 400 response is well-formed");
+      return (StatusCode::BAD_REQUEST, "invalid Host header").into_response();
     };
     if !allowed.is_empty() && !allowed.contains(&host.to_ascii_lowercase()) {
-      return http::Response::builder()
-        .status(StatusCode::MISDIRECTED_REQUEST)
-        .body(TakoBody::from("host not allowed"))
-        .expect("static 421 response is well-formed");
+      return (StatusCode::MISDIRECTED_REQUEST, "host not allowed").into_response();
     }
     let path_and_query = req
       .uri()
