@@ -32,9 +32,9 @@ not breaking:
 
 These parts are outside the promise and can change in a minor release:
 
-- `tako-rs-proto`, the protocol engines without I/O, except for the types that
-  `tako::proxy_protocol` exports. It is published because the other crates need it.
-- `tako_rs_core::server_support` and items hidden from the rustdoc.
+- `tako-rs-proto` and `tako-rs-io`, except for the types that `tako` exports. They are
+  published because the other crates need them.
+- `tako_rs_core::connection` and items hidden from the rustdoc.
 - `Router::local()`, as long as it needs a nightly compiler.
 
 Tako's API contains types of other crates. `http`, `http-body` and `bytes` move to an

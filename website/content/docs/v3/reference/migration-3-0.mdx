@@ -1336,11 +1336,12 @@ What a replica keeps in memory ends with its process, as with every restart.
    Give clients time to [leave each replica](/docs/v3/deployment#leaving-a-load-balancer)
    first.
 
-## Custom servers on `tako-rs-core`
+## Custom servers
 
-`tako_rs_core::server_support` is the doc-hidden module the server crates build
-on; the `tako` umbrella does not re-export it. Code that served connections with
-it changes as follows:
+`tako_rs_core::server_support` was the doc-hidden module that the server crates build
+on. Its connections are now in `tako_rs_io::conn`, and `respond`, `connection_router`
+and `dispatch_with_info`, which need a router, in `tako_rs_core::connection`. The `tako`
+umbrella re-exports neither. Code that served connections with them changes as follows:
 
 | Removed | Use instead |
 | --- | --- |
@@ -1369,8 +1370,17 @@ closes it at once, as before.
 
 ## Workspace
 
-`tako-rs-proto` joins the workspace and is published with it. It depends on
-`bytes`, `http` and `httparse` only. Applications do not depend on it directly.
+Five crates join the workspace. Applications do not depend on them directly:
+
+| Crate | What it has | Where that was |
+| --- | --- | --- |
+| `tako-rs-proto` | the protocol engines, without I/O | new |
+| `tako-rs-io` | bodies, timers and connections, without a router | `tako-rs-core` |
+| `tako-rs-ws` | WebSocket | `tako_rs_core::ws` |
+| `tako-rs-grpc` | gRPC | `tako_rs_core::grpc` |
+| `tako-rs-graphql` | GraphQL and GraphiQL | `tako_rs_core::graphql`, `tako_rs_core::graphiql` |
+
+Under `tako::` everything keeps its path, such as `tako::ws` and `tako::grpc`.
 
 `tako-rs-server-pt` is gone: the thread-per-core server is part of
 `tako-rs-server` and always built, so the `per-thread` and `per-thread-compio`
