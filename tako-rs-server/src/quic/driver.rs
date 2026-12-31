@@ -32,6 +32,7 @@ use super::udp::Socket;
 use super::udp::Udp;
 use super::wake::Key;
 use super::wake::Ready;
+use crate::AcceptBackoff;
 use crate::server::supervisor::Drain;
 
 mod shutdown;
@@ -82,6 +83,9 @@ struct Slot<C> {
 pub(super) struct Driver<A: App, S, St, L: Locality> {
   socket: S,
   udp: Udp,
+  /// After a receive error, the time before which the driver does not try again.
+  paused: Option<Instant>,
+  backoff: AcceptBackoff,
   endpoint: quinn_proto::Endpoint,
   listener: Arc<ConnectionConfig>,
   settings: Settings,
@@ -127,6 +131,8 @@ impl<A: App, S: Socket, St: Future<Output = Instant>, L: Locality> Driver<A, S, 
     Ok(Self {
       socket,
       udp,
+      paused: None,
+      backoff: AcceptBackoff::new(),
       endpoint,
       listener,
       settings,
@@ -203,13 +209,11 @@ impl<A: App, S: Socket, St: Future<Output = Instant>, L: Locality> Driver<A, S, 
   fn receive(&mut self, now: Instant, cx: &mut Context<'_>) -> io::Result<bool> {
     let mut busy = false;
     for _ in 0..RECV_BATCHES {
-      match self.udp.recv(&self.socket, cx, &mut self.datagrams) {
+      match self.poll_recv(now, cx)? {
         // `wake_streams` left some that came through another worker.
         Poll::Pending if !self.datagrams.is_empty() => {}
         Poll::Pending => break,
-        Poll::Ready(Err(error)) if error.kind() == io::ErrorKind::ConnectionReset => continue,
-        Poll::Ready(Err(error)) => return Err(error),
-        Poll::Ready(Ok(())) => busy = true,
+        Poll::Ready(()) => busy = true,
       }
       let mut datagrams = std::mem::take(&mut self.datagrams);
       if let Some(router) = &mut self.router {
@@ -221,6 +225,27 @@ impl<A: App, S: Socket, St: Future<Output = Instant>, L: Locality> Driver<A, S, 
       self.datagrams = datagrams;
     }
     Ok(busy)
+  }
+
+  /// Receives one batch; an error that leaves the socket open only pauses this.
+  fn poll_recv(&mut self, now: Instant, cx: &mut Context<'_>) -> io::Result<Poll<()>> {
+    if self.paused.is_some_and(|until| now < until) {
+      return Ok(Poll::Pending);
+    }
+    match self.udp.recv(&self.socket, cx, &mut self.datagrams) {
+      Poll::Pending => return Ok(Poll::Pending),
+      Poll::Ready(Ok(())) => self.backoff.reset(),
+      // Windows reports with it that an earlier datagram found no socket.
+      Poll::Ready(Err(error)) if error.kind() == io::ErrorKind::ConnectionReset => {}
+      // ENOBUFS and EBADF share an `ErrorKind`; only a socket that is gone loses its address.
+      Poll::Ready(Err(error)) if self.socket.local_addr().is_err() => return Err(error),
+      Poll::Ready(Err(error)) => {
+        tracing::warn!("{} receive failed: {error}; backing off", A::NAME);
+        self.paused = Some(now + self.backoff.current_and_grow());
+        return Ok(Poll::Pending);
+      }
+    }
+    Ok(Poll::Ready(()))
   }
 
   fn datagram(&mut self, now: Instant, datagram: Datagram, cx: &mut Context<'_>) {
@@ -527,7 +552,8 @@ impl<A: App, S: Socket, St: Future<Output = Instant>, L: Locality> Driver<A, S, 
       .as_ref()
       .map(|s| s.grace.unwrap_or(s.drain).min(s.drain));
     let next = self.next_timer().map(|(at, _)| at);
-    let Some(next) = next.into_iter().chain(shutdown).min() else {
+    let paused = self.paused.filter(|&until| now < until);
+    let Some(next) = next.into_iter().chain(shutdown).chain(paused).min() else {
       return false;
     };
     if next <= now {
