@@ -56,9 +56,9 @@ impl<M: Mode> Started<M> {
     match self {
       Self::Handler { future } => future,
       // SAFETY: a mode's boxed futures, and so its runs, are `Send` exactly when its kind is.
-      Self::Boxed { future } => unsafe { HandlerFuture::erase(future) },
+      Self::Boxed { future } => unsafe { HandlerFuture::store(future) },
       // SAFETY: as above.
-      Self::Hooked { run } => unsafe { HandlerFuture::erase(run) },
+      Self::Hooked { run } => unsafe { HandlerFuture::store(run) },
     }
   }
 }
@@ -100,7 +100,7 @@ impl<M: Mode> Future for Run<M> {
           After::Ready(done) => response = done,
           After::Pending(future) => {
             // SAFETY: a mode's boxed futures are `Send` exactly when its kind is.
-            this.pending.set(unsafe { HandlerFuture::erase(future) });
+            this.pending.set(unsafe { HandlerFuture::store(future) });
             let Poll::Ready(done) = this.pending.as_mut().poll(cx) else {
               break 'chain Poll::Pending;
             };
