@@ -7,11 +7,11 @@ use std::time::Duration;
 use std::time::Instant;
 
 use arc_swap::ArcSwap;
+use tako_rs_io::guard;
 
 use super::DeadJob;
 use super::EnqueueError;
 use super::Queue;
-use crate::server_support::guard;
 
 /// What happened to a job. Each run that starts ends as `Completed`, `Retried`, `Lost` or
 /// `DeadLetter`.

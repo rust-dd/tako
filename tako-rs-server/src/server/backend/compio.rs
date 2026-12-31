@@ -8,9 +8,9 @@ use std::time::Instant;
 
 #[cfg(feature = "http3")]
 use tako_rs_core::router::Local;
-use tako_rs_core::server_support::UpgradeRegistry;
-use tako_rs_core::server_support::UpgradeSupervisor;
 use tako_rs_core::types::BoxError;
+use tako_rs_io::conn::UpgradeRegistry;
+use tako_rs_io::conn::UpgradeSupervisor;
 
 use crate::serve::mode::ServeMode;
 use crate::server::balance::WorkerBalance;
@@ -69,7 +69,7 @@ impl super::sealed::Sealed for Compio {
       tracing::info!("io_uring is not available here; Compio runs on epoll");
     }
     runtime.block_on(async move {
-      tako_rs_core::rt::enter_worker();
+      tako_rs_io::rt::enter_worker();
       supervisor.running(id);
       let upgrades = UpgradeSupervisor::new(upgrades);
       let mut tasks = futures_util::stream::FuturesUnordered::new();

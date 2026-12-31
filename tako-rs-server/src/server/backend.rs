@@ -25,7 +25,7 @@ impl Backend {
 pub(crate) mod sealed {
   use std::sync::Arc;
 
-  use tako_rs_core::server_support::UpgradeRegistry;
+  use tako_rs_io::conn::UpgradeRegistry;
 
   use crate::server::error::WorkerError;
   use crate::server::per_core::WorkerListener;

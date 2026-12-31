@@ -13,7 +13,7 @@ use futures_util::future::Abortable;
 use quinn_proto::Dir;
 use quinn_proto::StreamId;
 use tako_rs_core::router::Mode;
-use tako_rs_core::server_support::guard;
+use tako_rs_io::guard;
 use tako_rs_proto::h3::Code;
 use tako_rs_proto::h3::conn::encode_webtransport_stream;
 

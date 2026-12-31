@@ -183,7 +183,7 @@ impl ServerHandle {
   pub async fn shutdown(self, timeout: Duration) -> Result<(), ServerError> {
     let timeout = timeout.min(self.drain_timeout);
     self.supervisor.stop_within(timeout);
-    let deadline = std::pin::pin!(tako_rs_core::rt::sleep(timeout));
+    let deadline = std::pin::pin!(tako_rs_io::rt::sleep(timeout));
     let finished = std::pin::pin!(self.supervisor.done());
     if let futures_util::future::Either::Right(_) =
       futures_util::future::select(finished, deadline).await
@@ -210,15 +210,15 @@ impl ServerHandle {
   /// Waits for Ctrl+C, SIGTERM or the server's end, and after a signal for the shutdown delay.
   pub(super) async fn signalled(&self) -> Result<(), ServerError> {
     let ended = std::pin::pin!(self.join());
-    let signal = std::pin::pin!(tako_rs_core::server_support::shutdown_signal());
+    let signal = std::pin::pin!(tako_rs_io::conn::shutdown_signal());
     match futures_util::future::select(ended, signal).await {
       futures_util::future::Either::Left(_) => Ok(()),
       futures_util::future::Either::Right((Ok(()), ended)) => {
         self.supervisor.announce();
         if !self.shutdown_delay.is_zero() {
           tracing::info!("shutting down in {:?}", self.shutdown_delay);
-          let again = std::pin::pin!(tako_rs_core::server_support::shutdown_signal());
-          let delay = std::pin::pin!(tako_rs_core::rt::sleep(self.shutdown_delay));
+          let again = std::pin::pin!(tako_rs_io::conn::shutdown_signal());
+          let delay = std::pin::pin!(tako_rs_io::rt::sleep(self.shutdown_delay));
           let early = futures_util::future::select(ended, again);
           futures_util::future::select(early, delay).await;
         }

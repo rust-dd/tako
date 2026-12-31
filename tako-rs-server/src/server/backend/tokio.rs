@@ -8,9 +8,9 @@ use std::time::Instant;
 
 use tako_rs_core::router::Local;
 use tako_rs_core::router::Locality;
-use tako_rs_core::server_support::UpgradeRegistry;
-use tako_rs_core::server_support::UpgradeSupervisor;
 use tako_rs_core::types::BoxError;
+use tako_rs_io::conn::UpgradeRegistry;
+use tako_rs_io::conn::UpgradeSupervisor;
 
 use crate::serve::mode::ServeMode;
 use crate::server::balance::WorkerBalance;
@@ -63,7 +63,7 @@ impl super::sealed::Sealed for Tokio {
     let runtime = WorkerRuntime::new(runtime, supervisor);
     let local = tokio::task::LocalSet::new();
     local.block_on(&runtime, async move {
-      tako_rs_core::rt::enter_worker();
+      tako_rs_io::rt::enter_worker();
       supervisor.running(id);
       let upgrades = UpgradeSupervisor::new(upgrades);
       let mut tasks = tokio::task::JoinSet::new();

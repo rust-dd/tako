@@ -239,7 +239,8 @@ impl<T: Responder, E: Responder> Responder for Result<T, E> {
 }
 
 /// Builds a response on a header map recycled from an earlier request.
-pub(crate) fn new_response(body: TakoBody) -> Response {
+#[doc(hidden)]
+pub fn new_response(body: TakoBody) -> Response {
   let mut response = Response::new(body);
   *response.headers_mut() = crate::recycle::take_headers();
   response
@@ -250,8 +251,8 @@ const TEXT_PLAIN: HeaderValue = HeaderValue::from_static("text/plain; charset=ut
 const OCTET_STREAM: HeaderValue = HeaderValue::from_static("application/octet-stream");
 
 /// A page that tako itself makes.
-#[cfg(any(feature = "graphiql", feature = "utoipa", feature = "vespera"))]
-pub(crate) fn html(page: String) -> Response {
+#[doc(hidden)]
+pub fn html(page: String) -> Response {
   let content_type = HeaderValue::from_static("text/html; charset=utf-8");
   content_response(TakoBody::from(page), content_type)
 }

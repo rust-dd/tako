@@ -10,12 +10,12 @@ use std::task::Context;
 use std::task::Poll;
 
 use tako_rs_core::router::Mode;
-use tako_rs_core::server_support::Leased;
-use tako_rs_core::server_support::SendFile;
-use tako_rs_core::server_support::Stage;
-use tako_rs_core::server_support::UpgradeSupervisor;
 #[cfg(feature = "signals")]
 use tako_rs_core::signals::transport as signal_tx;
+use tako_rs_io::conn::Leased;
+use tako_rs_io::conn::SendFile;
+use tako_rs_io::conn::Stage;
+use tako_rs_io::conn::UpgradeSupervisor;
 use tokio::io::AsyncRead;
 use tokio::io::AsyncWrite;
 use tokio_util::sync::CancellationToken;
@@ -212,7 +212,7 @@ impl<M: Mode> HttpServing<M> {
     let header = tokio::select! {
       biased;
       () = self.cancel.cancelled() => return None,
-      header = tako_rs_core::rt::timeout(self.settings.proxy_read_timeout, read) => header,
+      header = tako_rs_io::rt::timeout(self.settings.proxy_read_timeout, read) => header,
     };
     match header {
       Ok(Ok(header)) => Some(header),

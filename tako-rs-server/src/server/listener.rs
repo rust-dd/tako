@@ -114,10 +114,7 @@ pub(super) fn check_settings<B: Runtime>(bound: &[Bound<B>], config: &ServerConf
 
 /// Warns when `max_connections` allows more connections than the process may have files.
 pub(super) fn check_file_limit<B: Runtime>(bound: &[Bound<B>], max_connections: Option<usize>) {
-  let (Some(max), Some(files)) = (
-    max_connections,
-    tako_rs_core::server_support::open_file_limit(),
-  ) else {
+  let (Some(max), Some(files)) = (max_connections, tako_rs_io::conn::open_file_limit()) else {
     return;
   };
   // A QUIC connection has no socket of its own.

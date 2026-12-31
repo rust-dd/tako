@@ -1,7 +1,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use tako_rs_core::rt::spawn_from_drop;
+use tako_rs_io::rt::spawn_from_drop;
 
 use crate::stores::IdempotencyEntry;
 use crate::stores::IdempotencyStore;

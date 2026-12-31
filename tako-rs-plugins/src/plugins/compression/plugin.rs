@@ -197,7 +197,7 @@ async fn compress_buffered(mut resp: Response, enc: Encoding, cfg: Arc<Config>) 
 
   let compressed = if body_bytes.len() >= cfg.blocking_threshold {
     let input = body_bytes.clone();
-    tako_rs_core::rt::spawn_blocking(move || compress_buffer(&input, enc, &cfg))
+    tako_rs_io::rt::spawn_blocking(move || compress_buffer(&input, enc, &cfg))
       .await
       .flatten()
   } else {

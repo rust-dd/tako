@@ -12,11 +12,11 @@ use http::uri::PathAndQuery;
 use tako_rs_core::body::BodyOutcome;
 use tako_rs_core::conn_info::ConnInfo;
 use tako_rs_core::conn_info::PeerAddr;
+use tako_rs_core::connection::is_bodiless;
 use tako_rs_core::extractors::Entries;
 use tako_rs_core::middleware::After;
 use tako_rs_core::middleware::Hook;
 use tako_rs_core::router::Mode;
-use tako_rs_core::server_support::is_bodiless;
 use tako_rs_core::types::Request;
 use tako_rs_core::types::Response;
 

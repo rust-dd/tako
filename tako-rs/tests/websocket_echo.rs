@@ -48,7 +48,7 @@ fn router() -> Router {
   });
   router.get("/moved", |req: Request| async move {
     WebSocketUpgrade::new(req, |mut ws| async move {
-      tako_rs_core::rt::spawn(async move {
+      tako_rs_io::rt::spawn(async move {
         if let Some(Ok(message)) = ws.recv().await {
           ws.send(message).await.unwrap();
         }

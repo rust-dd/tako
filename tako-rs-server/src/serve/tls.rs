@@ -33,7 +33,7 @@ where
   let accepted = tokio::select! {
     biased;
     () = cancel.cancelled() => return None,
-    accepted = tako_rs_core::rt::timeout(timeout, accepted) => accepted,
+    accepted = tako_rs_io::rt::timeout(timeout, accepted) => accepted,
   };
   match accepted {
     Ok(Ok(stream)) => {

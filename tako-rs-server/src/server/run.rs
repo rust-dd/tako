@@ -8,9 +8,9 @@ use tako_rs_core::router::Local;
 use tako_rs_core::router::Mode;
 use tako_rs_core::router::Router;
 use tako_rs_core::router::Shared;
-use tako_rs_core::server_support::UpgradeRegistry;
-use tako_rs_core::server_support::UpgradeSupervisor;
 use tako_rs_core::types::BoxError;
+use tako_rs_io::conn::UpgradeRegistry;
+use tako_rs_io::conn::UpgradeSupervisor;
 
 use super::backend::Runtime;
 use super::bind::Serve;

@@ -20,9 +20,7 @@ path = "src/lib.rs"
 ahash = { workspace = true, optional = true }
 anyhow = { workspace = true }
 arc-swap = { workspace = true }
-async-graphql = { workspace = true, optional = true }
 async-trait = { workspace = true }
-base64 = { workspace = true, optional = true }
 bytes = { workspace = true }
 compio = { workspace = true, optional = true }
 croner = { workspace = true, optional = true }
@@ -41,55 +39,38 @@ mime_guess = { workspace = true }
 parking_lot = { workspace = true }
 percent-encoding = { workspace = true }
 pin-project-lite = { workspace = true }
-prost = { workspace = true, optional = true }
-prost-types = { workspace = true, optional = true }
 rmcp = { workspace = true, optional = true }
 rustls = { workspace = true, optional = true }
 scc = { workspace = true }
-send_wrapper = { workspace = true, optional = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
-sha1 = { workspace = true, optional = true }
-sha2 = { workspace = true, optional = true }
-simdutf8 = { workspace = true, optional = true }
 smallvec = { workspace = true }
 sonic-rs = { workspace = true, optional = true }
+tako-rs-io = { workspace = true }
 tako-rs-macros = { workspace = true, optional = true }
 tako-rs-proto = { workspace = true }
 thread_local = { workspace = true }
 tokio = { workspace = true }
-tokio-util = { workspace = true, features = ["io"] }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true, optional = true }
-url = { workspace = true, optional = true }
 utoipa = { workspace = true, optional = true }
 validator = { workspace = true, optional = true }
 vespera_core = { workspace = true, optional = true }
 
-[target.'cfg(target_os = "linux")'.dependencies]
-libc = { workspace = true }
-rustix = { workspace = true, features = ["fs", "param", "process"] }
-
 [features]
-async-graphql = ["tako-rs/async-graphql", "dep:async-graphql", "dep:sha2"]
-compio = ["tako-rs/compio", "dep:compio", "dep:send_wrapper"]
+compio = ["tako-rs/compio", "tako-rs-io/compio", "dep:compio"]
 garde = ["tako-rs/garde", "dep:garde"]
-graphiql = ["tako-rs/graphiql", "dep:async-graphql", "async-graphql/graphiql"]
 default = []
-ws = ["tako-rs/ws", "dep:base64", "dep:sha1", "dep:simdutf8", "dep:url", "futures-util/sink"]
 file-stream = ["tako-rs/file-stream"]
-http2 = ["tako-rs/http2"]
 # Routers whose handler and middleware futures need not be `Send`; needs a nightly compiler.
 local-router = ["tako-rs/local-router"]
 mcp = ["tako-rs/mcp", "dep:rmcp"]
 plugins = ["tako-rs/plugins"]
-protobuf = ["tako-rs/protobuf", "dep:prost"]
 signals = ["tako-rs/signals"]
 sse = ["tako-rs/sse", "dep:memchr"]
 # The `sonic-rs` fast path of `Json<T>`, which otherwise uses `serde_json`.
 simd-sonic = ["tako-rs/simd-sonic", "dep:sonic-rs"]
 tls = ["tako-rs/tls", "dep:rustls"]
-grpc = ["tako-rs/grpc", "protobuf", "dep:base64", "dep:prost-types"]
 queue-cron = ["tako-rs/queue-cron", "dep:croner", "dep:jiff"]
 http3 = ["tako-rs/http3", "dep:rustls"]
 ahash = ["tako-rs/ahash", "dep:ahash"]
@@ -120,11 +101,6 @@ harness = false
 [[bench]]
 name = "queue"
 harness = false
-
-[[bench]]
-name = "grpc_decode"
-harness = false
-required-features = ["grpc"]
 
 [lints]
 workspace = true

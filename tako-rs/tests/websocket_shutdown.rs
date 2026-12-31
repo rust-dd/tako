@@ -100,7 +100,7 @@ async fn forced_shutdown_closes_a_socket_retained_by_another_task() {
           let _socket = ws;
           std::future::pending::<()>().await;
         };
-        tako_rs_core::rt::spawn(hold);
+        tako_rs_io::rt::spawn(hold);
         started.send(()).await.unwrap();
       })
     }
@@ -165,7 +165,7 @@ async fn a_handler_constructor_panic_closes_a_retained_socket() {
         let _socket = socket;
         std::future::pending::<()>().await;
       };
-      tako_rs_core::rt::spawn(hold);
+      tako_rs_io::rt::spawn(hold);
       panic!("handler construction failed");
     })
   });

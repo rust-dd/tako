@@ -7,8 +7,8 @@ use std::time::Instant;
 
 use futures_util::future::Either;
 use futures_util::future::select;
-use tako_rs_core::rt;
-use tako_rs_core::server_support::Stage;
+use tako_rs_io::conn::Stage;
+use tako_rs_io::rt;
 
 /// How long the queue of a listener that stops must stay empty, and how long emptying it may take
 /// while more clients connect.

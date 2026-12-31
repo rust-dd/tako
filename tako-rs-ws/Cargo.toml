@@ -1,0 +1,46 @@
+[package]
+name = "tako-rs-ws"
+description = "Internal WebSocket implementation for tako-rs. Use the `tako-rs` umbrella crate instead."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+documentation = "https://docs.rs/tako-rs-ws"
+homepage.workspace = true
+readme = "../README.md"
+
+[lib]
+name = "tako_rs_ws"
+path = "src/lib.rs"
+
+[dependencies]
+base64 = { workspace = true }
+bytes = { workspace = true }
+futures-util = { workspace = true, features = ["sink"] }
+http = { workspace = true }
+sha1 = { workspace = true }
+simdutf8 = { workspace = true }
+smallvec = { workspace = true }
+tako-rs-core = { workspace = true }
+tako-rs-io = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }
+url = { workspace = true }
+
+[features]
+default = []
+compio = ["tako-rs/compio", "tako-rs-core/compio", "tako-rs-io/compio"]
+
+[package.metadata.docs.rs]
+all-features = true
+rustdoc-args = ["--cfg", "docsrs"]
+
+[dev-dependencies]
+compio = { workspace = true, features = ["macros"] }
+tako-rs = { workspace = true, features = ["ws"] }
+tokio = { workspace = true, features = ["test-util"] }
+
+[lints]
+workspace = true

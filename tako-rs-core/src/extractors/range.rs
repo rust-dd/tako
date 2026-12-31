@@ -2,8 +2,10 @@
 
 use http::HeaderMap;
 use http::StatusCode;
+use http::request::Parts;
 
 use crate::extractors::Entries;
+use crate::extractors::OptionalFromRequestParts;
 use crate::extractors::Ready;
 use crate::responder::Responder;
 
@@ -165,12 +167,15 @@ impl Range {
   }
 }
 
-crate::head_extractor! {
-  impl<'a> Option<Range> {
-    type Error = RangeError;
-    const ENTRIES: Entries = Entries::NONE;
-    const READY: Ready = Ready::Always;
-    |head| Range::from_headers(head.headers)
+impl<'a> OptionalFromRequestParts<'a> for Range {
+  type Error = RangeError;
+  const ENTRIES: Entries = Entries::NONE;
+  const READY: Ready = Ready::Always;
+
+  fn from_request_parts(
+    parts: &'a mut Parts,
+  ) -> impl Future<Output = Result<Option<Self>, Self::Error>> + Send + 'a {
+    std::future::ready(Self::from_headers(&parts.headers))
   }
 }
 
