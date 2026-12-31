@@ -84,7 +84,7 @@ impl Queue {
         _permit: Some(permit),
         id,
         name: dead.name.clone(),
-        payload: dead.payload.clone().into(),
+        payload: dead.payload.clone(),
         headers: dead.headers.clone(),
         attempt: 0,
         lost: 0,

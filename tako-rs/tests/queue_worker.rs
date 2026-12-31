@@ -104,7 +104,7 @@ async fn panicking_handlers_go_to_dead_letters_and_the_worker_survives() {
   assert_eq!(dead.len(), 2);
   assert_eq!(dead[0].id, poll_id);
   assert_eq!(dead[1].id, call_id);
-  assert_eq!(dead[0].payload, b"42");
+  assert_eq!(dead[0].payload.as_ref(), b"42");
   assert!(
     dead
       .iter()
