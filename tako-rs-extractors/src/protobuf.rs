@@ -61,7 +61,7 @@ impl std::fmt::Display for ProtobufError {
       Self::InvalidContentType => {
         f.write_str("Invalid content type; expected application/x-protobuf or application/protobuf")
       }
-      Self::BodyReadError(error) => write!(f, "Failed to read request body: {error}"),
+      Self::BodyReadError(error) => error.fmt(f),
       Self::ProtobufDecodeError(error) => write!(f, "Failed to decode protobuf: {error}"),
     }
   }

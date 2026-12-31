@@ -27,7 +27,7 @@ impl std::fmt::Display for FormBorrowedError {
       Self::InvalidContentType => {
         f.write_str("invalid content type; expected application/x-www-form-urlencoded")
       }
-      Self::BodyReadError(error) => write!(f, "failed to read request body: {error}"),
+      Self::BodyReadError(error) => error.fmt(f),
       Self::InvalidUtf8 => f.write_str("request body contains invalid UTF-8"),
       Self::DeserializationError(error) => write!(f, "failed to deserialize form: {error}"),
     }
