@@ -124,7 +124,7 @@ pub enum IpAddrError {
 impl IpAddrError {
   fn message(&self) -> &'static str {
     match self {
-      Self::NoIpFound => "No valid IP address found in request headers",
+      Self::NoIpFound => "the connection has no IP address",
     }
   }
 }
