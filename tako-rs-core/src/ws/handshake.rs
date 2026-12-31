@@ -150,19 +150,14 @@ fn normalize_origin(raw: &str) -> String {
   if !url.username().is_empty() || url.password().is_some() {
     return String::new();
   }
-  let scheme = url.scheme().to_ascii_lowercase();
   let Some(host) = url.host_str() else {
     return String::new();
   };
-  let host = host.to_ascii_lowercase();
-  let port = url.port();
-  let default = matches!(
-    (scheme.as_str(), port),
-    ("http" | "ws", Some(80)) | ("https" | "wss", Some(443))
-  );
-  match port {
-    Some(port) if !default => format!("{scheme}://{host}:{port}"),
-    _ => format!("{scheme}://{host}"),
+  // `Url` leaves the host as it is for schemes it does not know.
+  let (scheme, host) = (url.scheme(), host.to_ascii_lowercase());
+  match url.port() {
+    Some(port) => format!("{scheme}://{host}:{port}"),
+    None => format!("{scheme}://{host}"),
   }
 }
 
