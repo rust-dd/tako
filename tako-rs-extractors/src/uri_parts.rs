@@ -4,13 +4,16 @@
 use std::borrow::Cow;
 use std::net::IpAddr;
 
+use http::HeaderMap;
 use http::StatusCode;
 use http::Uri;
+use http::header::FORWARDED;
 use http::uri::Authority;
 use tako_rs_core::extractors::Entries;
 use tako_rs_core::extractors::Ready;
 use tako_rs_core::responder::Responder;
 
+use crate::ipaddr::hop_ip;
 use crate::ipaddr::peer_ip;
 use crate::ipaddr::trusts;
 
@@ -21,6 +24,7 @@ use crate::ipaddr::trusts;
 pub struct UriPartsConfig {
   pub trusted_proxies: Vec<IpAddr>,
   pub trusted_networks: Vec<ipnet::IpNet>,
+  pub forwarded: bool,
 }
 
 impl UriPartsConfig {
@@ -33,16 +37,77 @@ impl UriPartsConfig {
     self.trusted_networks.push(network);
     self
   }
+
+  /// Reads the `host` and `proto` of `Forwarded` (RFC 7239), for proxies that set that header, and
+  /// no longer `X-Forwarded-Host` and `X-Forwarded-Proto`.
+  pub fn forwarded(mut self) -> Self {
+    self.forwarded = true;
+    self
+  }
+
+  fn is_trusted(&self, ip: IpAddr) -> bool {
+    trusts(&self.trusted_proxies, &self.trusted_networks, ip)
+  }
+
+  /// `parameter` from the farthest `Forwarded` element that a trusted proxy wrote. An element names
+  /// the peer of its writer, so the one before it counts only if that peer is trusted too.
+  fn parameter<'h>(&self, headers: &'h HeaderMap, parameter: &str) -> Proxied<'h> {
+    let mut elements = Vec::new();
+    for value in headers.get_all(FORWARDED) {
+      let mut rest = Some(value.to_str().map_err(|_| Malformed)?);
+      while let Some(text) = rest {
+        let (element, after) = split_forwarded(text, b',').ok_or(Malformed)?;
+        elements.push(element);
+        rest = after;
+      }
+    }
+    let mut found = None;
+    for element in elements.into_iter().rev() {
+      let mut rest = Some(element);
+      while let Some(text) = rest {
+        let (pair, after) = split_forwarded(text, b';').ok_or(Malformed)?;
+        rest = after;
+        if let Some((name, value)) = pair.trim().split_once('=')
+          && name.eq_ignore_ascii_case(parameter)
+        {
+          found = Some(forwarded_value(value.trim()).ok_or(Malformed)?);
+          break;
+        }
+      }
+      if !hop_ip(element.trim()).is_some_and(|ip| self.is_trusted(ip)) {
+        break;
+      }
+    }
+    Ok(found)
+  }
 }
 
-fn peer_is_trusted(ext: &http::Extensions) -> bool {
+/// A `Forwarded` header that cannot be read.
+struct Malformed;
+
+type Proxied<'h> = Result<Option<Cow<'h, str>>, Malformed>;
+
+/// What a trusted peer says: the first value of `header`, or the `Forwarded` `parameter`.
+fn proxied<'h>(
+  headers: &'h HeaderMap,
+  ext: &http::Extensions,
+  header: &str,
+  parameter: &str,
+) -> Proxied<'h> {
   let Some(peer) = peer_ip(ext) else {
-    return false;
+    return Ok(None);
   };
   tako_rs_core::state::configured(ext, |cfg: &UriPartsConfig| {
-    trusts(&cfg.trusted_proxies, &cfg.trusted_networks, peer)
+    if !cfg.is_trusted(peer) {
+      return Ok(None);
+    }
+    if cfg.forwarded {
+      return cfg.parameter(headers, parameter);
+    }
+    let value = headers.get(header).and_then(|value| value.to_str().ok());
+    Ok(value.and_then(|value| Some(Cow::Borrowed(value.split(',').next()?.trim()))))
   })
-  .unwrap_or(false)
+  .unwrap_or(Ok(None))
 }
 
 pub use tako_rs_core::router_state::OriginalUriMarker;
@@ -62,9 +127,8 @@ tako_rs_core::head_extractor! {
   }
 }
 
-/// The `Host` header, else the URI authority, with a trusted proxy's `Forwarded: host=` and
-/// `X-Forwarded-Host` taking precedence. Missing, malformed, or conflicting Host/authority
-/// values reject with 400, including when forwarding headers are trusted.
+/// The `Host` header or the URI authority, unless a proxy in [`UriPartsConfig`] names another host.
+/// Missing, malformed or conflicting values reject with 400, also behind a trusted proxy.
 pub struct Host(pub String);
 
 #[derive(Debug)]
@@ -90,7 +154,7 @@ impl Responder for HostMissing {
   }
 }
 
-fn extract_host(headers: &http::HeaderMap, uri: &Uri, trust_forwarded: bool) -> Option<String> {
+fn extract_host(headers: &HeaderMap, uri: &Uri, ext: &http::Extensions) -> Option<String> {
   let mut hosts = headers.get_all(http::header::HOST).iter();
   let host = match hosts.next() {
     Some(value) => Some(valid_authority(value.to_str().ok()?)?),
@@ -115,30 +179,11 @@ fn extract_host(headers: &http::HeaderMap, uri: &Uri, trust_forwarded: bool) -> 
       return None;
     }
   }
-  if trust_forwarded {
-    if let Some(forwarded) = headers.get("forwarded").and_then(|v| v.to_str().ok()) {
-      let (first, _) = split_forwarded(forwarded, b',')?;
-      let mut remaining = Some(first);
-      while let Some(parameters) = remaining {
-        let (pair, rest) = split_forwarded(parameters, b';')?;
-        remaining = rest;
-        if let Some((name, value)) = pair.trim().split_once('=')
-          && name.eq_ignore_ascii_case("host")
-        {
-          let value = forwarded_value(value.trim())?;
-          return valid_authority(&value).map(|a| a.to_string());
-        }
-      }
-    }
-    if let Some(xfh) = headers
-      .get("x-forwarded-host")
-      .and_then(|v| v.to_str().ok())
-      .and_then(|v| v.split(',').next())
-    {
-      return valid_authority(xfh.trim()).map(|a| a.to_string());
-    }
+  match proxied(headers, ext, "x-forwarded-host", "host").ok()? {
+    Some(host) => valid_authority(&host),
+    None => host.or(authority),
   }
-  host.or(authority).map(|a| a.to_string())
+  .map(|authority| authority.to_string())
 }
 
 fn split_forwarded(value: &str, separator: u8) -> Option<(&str, Option<&str>)> {
@@ -196,31 +241,20 @@ tako_rs_core::head_extractor! {
     const ENTRIES: Entries = Entries::CONN.union(Entries::STATE);
     const READY: Ready = Ready::Always;
     |head| {
-      let trust = peer_is_trusted(head.extensions);
-      (extract_host(head.headers, head.uri, trust).map(Host)).ok_or(HostMissing)
+      (extract_host(head.headers, head.uri, head.extensions).map(Host)).ok_or(HostMissing)
     }
   }
 }
 
-/// The lowercase scheme: a trusted proxy's `X-Forwarded-Proto`, else the URI's, else `https`
-/// on TLS connections and `http` otherwise.
+/// The lowercase scheme that a proxy in [`UriPartsConfig`] names, else the URI's, else `https` on
+/// TLS connections and `http` otherwise.
 pub struct Scheme(pub String);
 
-fn extract_scheme(
-  headers: &http::HeaderMap,
-  uri: &Uri,
-  ext: &http::Extensions,
-  trust_forwarded: bool,
-) -> String {
-  if trust_forwarded
-    && let Some(p) = headers
-      .get("x-forwarded-proto")
-      .and_then(|v| v.to_str().ok())
-      .and_then(|v| v.split(',').next())
-      .map(str::trim)
-    && !p.is_empty()
+fn extract_scheme(headers: &HeaderMap, uri: &Uri, ext: &http::Extensions) -> String {
+  if let Ok(Some(scheme)) = proxied(headers, ext, "x-forwarded-proto", "proto")
+    && !scheme.is_empty()
   {
-    return p.to_ascii_lowercase();
+    return scheme.to_ascii_lowercase();
   }
   if let Some(s) = uri.scheme_str() {
     return s.to_ascii_lowercase();
@@ -238,9 +272,6 @@ tako_rs_core::head_extractor! {
     type Error = std::convert::Infallible;
     const ENTRIES: Entries = Entries::CONN.union(Entries::STATE);
     const READY: Ready = Ready::Always;
-    |head| {
-      let trust = peer_is_trusted(head.extensions);
-      Ok(Self(extract_scheme(head.headers, head.uri, head.extensions, trust)))
-    }
+    |head| Ok(Self(extract_scheme(head.headers, head.uri, head.extensions)))
   }
 }

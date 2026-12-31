@@ -25,6 +25,7 @@ use std::net::IpAddr as StdIpAddr;
 use std::net::SocketAddr;
 use std::str::FromStr;
 
+use http::HeaderName;
 use http::StatusCode;
 use tako_rs_core::conn_info::ConnInfo;
 use tako_rs_core::conn_info::PeerAddr;
@@ -32,8 +33,8 @@ use tako_rs_core::extractors::Entries;
 use tako_rs_core::extractors::Ready;
 use tako_rs_core::responder::Responder;
 
-/// The peer IP; for a peer that [`IpAddrConfig`] trusts, the nearest untrusted `Forwarded` or
-/// `X-Forwarded-For` hop, else `X-Real-IP`, `X-Client-IP`, `CF-Connecting-IP`, `True-Client-IP`.
+/// The peer IP; for a peer that [`IpAddrConfig`] trusts, the nearest untrusted hop in the header
+/// that it names.
 ///
 /// # Examples
 ///
@@ -50,13 +51,24 @@ use tako_rs_core::responder::Responder;
 #[doc(alias = "ipaddr")]
 pub struct IpAddr(pub StdIpAddr);
 
-/// Trusted proxies, read from a request extension, else from `Router::with_state`.
-/// The default trusts nothing.
-#[derive(Debug, Clone, Default)]
+/// Trusted proxies and the header they write, read from a request extension, else from
+/// `Router::with_state`. The default trusts nothing.
+#[derive(Debug, Clone)]
 #[non_exhaustive]
 pub struct IpAddrConfig {
   pub trusted_proxies: Vec<StdIpAddr>,
   pub trusted_networks: Vec<ipnet::IpNet>,
+  pub header: HeaderName,
+}
+
+impl Default for IpAddrConfig {
+  fn default() -> Self {
+    Self {
+      trusted_proxies: Vec::new(),
+      trusted_networks: Vec::new(),
+      header: HeaderName::from_static("x-forwarded-for"),
+    }
+  }
 }
 
 impl IpAddrConfig {
@@ -74,6 +86,13 @@ impl IpAddrConfig {
     self
   }
 
+  /// The one header that counts, `X-Forwarded-For` by default. Name the one your proxy sets, such
+  /// as `Forwarded` or `X-Real-IP`: it passes others on as the client wrote them.
+  pub fn header(mut self, name: HeaderName) -> Self {
+    self.header = name;
+    self
+  }
+
   /// Whether `ip` is a trusted proxy or inside a trusted network.
   pub fn is_trusted(&self, ip: &StdIpAddr) -> bool {
     trusts(
@@ -87,6 +106,19 @@ impl IpAddrConfig {
   pub fn with_trusted_proxies(mut self, ips: Vec<StdIpAddr>) -> Self {
     self.trusted_proxies = ips;
     self
+  }
+
+  /// Goes from `peer` to the hop before it for as long as a trusted proxy vouches for that one.
+  fn client(&self, peer: StdIpAddr, headers: &http::HeaderMap) -> StdIpAddr {
+    let values = headers.get_all(&self.header).iter().rev();
+    let mut hops = values.flat_map(|value| value.to_str().unwrap_or_default().rsplit(','));
+    let mut client = peer;
+    while self.is_trusted(&client)
+      && let Some(hop) = hops.next().and_then(|hop| hop_ip(hop.trim()))
+    {
+      client = hop;
+    }
+    client
   }
 }
 
@@ -178,74 +210,40 @@ impl IpAddr {
     headers: &http::HeaderMap,
   ) -> Result<Self, IpAddrError> {
     let peer = peer_ip(extensions).ok_or(IpAddrError::NoIpFound)?;
-    let forwarded = tako_rs_core::state::configured(extensions, |cfg: &IpAddrConfig| {
-      (cfg.is_trusted(&peer))
-        .then(|| Self::parse_forwarded_headers(headers, cfg))
-        .flatten()
+    let client =
+      tako_rs_core::state::configured(extensions, |cfg: &IpAddrConfig| cfg.client(peer, headers));
+    Ok(Self(client.unwrap_or(peer)))
+  }
+}
+
+/// One hop, as a bare IP or `for=`, optionally quoted, bracketed (IPv6) or with a port.
+pub(crate) fn hop_ip(hop: &str) -> Option<StdIpAddr> {
+  let node = if hop.contains('=') {
+    let mut values = hop.split(';').filter_map(|field| {
+      let (name, value) = field.trim().split_once('=')?;
+      name
+        .trim()
+        .eq_ignore_ascii_case("for")
+        .then_some(value.trim())
     });
-    Ok(Self(forwarded.flatten().unwrap_or(peer)))
-  }
-
-  fn parse_forwarded_headers(
-    headers: &http::HeaderMap,
-    config: &IpAddrConfig,
-  ) -> Option<StdIpAddr> {
-    for name in ["forwarded", "x-forwarded-for"] {
-      if headers.contains_key(name) {
-        for value in headers.get_all(name).iter().rev() {
-          for part in value.to_str().ok()?.rsplit(',') {
-            // Opaque or malformed hops prevent trusting anything to their left.
-            let ip = Self::parse_ip_from_part(part.trim())?;
-            if !config.is_trusted(&ip) {
-              return Some(ip);
-            }
-          }
-        }
-        return None;
-      }
+    let value = values.next()?;
+    if values.next().is_some() {
+      return None;
     }
-    for name in [
-      "x-real-ip",
-      "x-client-ip",
-      "cf-connecting-ip",
-      "true-client-ip",
-    ] {
-      if let Some(value) = headers.get(name) {
-        return Self::parse_ip_from_part(value.to_str().ok()?.trim());
-      }
-    }
-    None
-  }
-
-  /// One hop, as a bare IP or `for=`, optionally quoted, bracketed (IPv6) or with a port.
-  fn parse_ip_from_part(part: &str) -> Option<StdIpAddr> {
-    let node = if part.contains('=') {
-      let mut values = part.split(';').filter_map(|field| {
-        let (name, value) = field.trim().split_once('=')?;
-        name
-          .trim()
-          .eq_ignore_ascii_case("for")
-          .then_some(value.trim())
-      });
-      let value = values.next()?;
-      if values.next().is_some() {
-        return None;
-      }
-      value
-    } else {
-      part
-    };
-    let node = if node.starts_with('"') || node.ends_with('"') {
-      node.strip_prefix('"')?.strip_suffix('"')?
-    } else {
-      node
-    };
-    StdIpAddr::from_str(node)
-      .ok()
-      .or_else(|| SocketAddr::from_str(node).ok().map(|addr| addr.ip()))
-      .or_else(|| node.strip_prefix('[')?.strip_suffix(']')?.parse().ok())
-      .map(|ip| ip.to_canonical())
-  }
+    value
+  } else {
+    hop
+  };
+  let node = if node.starts_with('"') || node.ends_with('"') {
+    node.strip_prefix('"')?.strip_suffix('"')?
+  } else {
+    node
+  };
+  StdIpAddr::from_str(node)
+    .ok()
+    .or_else(|| SocketAddr::from_str(node).ok().map(|addr| addr.ip()))
+    .or_else(|| node.strip_prefix('[')?.strip_suffix(']')?.parse().ok())
+    .map(|ip| ip.to_canonical())
 }
 
 /// The canonical address of the transport peer, if it has one.
