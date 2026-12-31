@@ -3,7 +3,6 @@
 //! Drives W3C WebTransport sessions through the `wtransport` client.
 
 use std::net::SocketAddr;
-use std::sync::Arc;
 use std::time::Duration;
 
 use bytes::Bytes;
@@ -12,24 +11,11 @@ use http::StatusCode;
 use rustls::pki_types::CertificateDer;
 use tako_rs_core::router::Router;
 use tako_rs_core::types::Response;
-use tako_rs_server::TlsCert;
 use tako_rs_server::webtransport::WebTransport;
 use tako_rs_server::webtransport::WebTransportClose;
 use tako_rs_server::webtransport::WebTransportSession;
 use tokio::io::AsyncReadExt;
 use tokio::io::AsyncWriteExt;
-
-#[path = "support/server.rs"]
-mod server;
-
-fn identity() -> (CertificateDer<'static>, TlsCert) {
-  let identity =
-    rcgen::generate_simple_self_signed(vec!["localhost".into(), "127.0.0.1".into()]).unwrap();
-  let certificate = identity.cert.der().clone();
-  let key = rustls::pki_types::PrivatePkcs8KeyDer::from(identity.signing_key.serialize_der());
-  let tls = TlsCert::der(vec![certificate.clone()], key.into());
-  (certificate, tls)
-}
 
 async fn echo(wt: WebTransport) -> Response {
   wt.on_session(serve_session)
@@ -102,18 +88,9 @@ async fn exercise(
   certificate: CertificateDer<'static>,
   mut closes: tokio::sync::mpsc::UnboundedReceiver<WebTransportClose>,
 ) {
-  let mut roots = rustls::RootCertStore::empty();
-  roots.add(certificate).unwrap();
-  let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
-  let mut tls = rustls::ClientConfig::builder_with_provider(provider)
-    .with_protocol_versions(&[&rustls::version::TLS13])
-    .unwrap()
-    .with_root_certificates(roots)
-    .with_no_client_auth();
-  tls.alpn_protocols = vec![b"h3".to_vec()];
   let config = wtransport::ClientConfig::builder()
     .with_bind_address("127.0.0.1:0".parse().unwrap())
-    .with_custom_tls(tls)
+    .with_custom_tls(super::tls::client(certificate, b"h3"))
     .build();
   let endpoint = wtransport::Endpoint::client(config).unwrap();
   let url = |path: &str| format!("https://{address}{path}");
@@ -182,9 +159,9 @@ async fn exercise(
 
 #[tokio::test]
 async fn wtransport_client_uses_streams_and_datagrams() {
-  let (certificate, tls) = identity();
+  let (certificate, tls) = super::tls::identity();
   let (closes, closed) = tokio::sync::mpsc::unbounded_channel();
-  let handle = server::builder()
+  let handle = crate::builder()
     .listen(tako_rs_server::H3(tls), "127.0.0.1:0")
     .start(router(closes))
     .unwrap();

@@ -9,14 +9,10 @@ use tako_rs_core::router::Router;
 use tako_rs_server::H2c;
 use tako_rs_server::ServerConfig;
 use tako_rs_server::Tls;
-use tako_rs_server::TlsCert;
 use tokio::io::AsyncRead;
 use tokio::io::AsyncReadExt;
 use tokio::io::AsyncWrite;
 use tokio::io::AsyncWriteExt;
-
-#[path = "support/server.rs"]
-mod server;
 
 #[test]
 fn h2c_applies_configured_settings_and_preserves_flow_control_defaults() {
@@ -29,25 +25,21 @@ fn tls_applies_configured_settings_and_preserves_flow_control_defaults() {
 }
 
 fn run(tls: bool) {
-  let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
   tokio::runtime::Runtime::new()
     .unwrap()
     .block_on(exercise(tls));
 }
 
 async fn exercise(tls: bool) {
-  let identity = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
-  let certificate = identity.cert.der().clone();
-  let key = rustls::pki_types::PrivatePkcs8KeyDer::from(identity.signing_key.serialize_der());
+  let (certificate, cert) = super::tls::identity();
   let config = ServerConfig::default()
     .h2_max_concurrent_streams(7)
     .h2_max_header_list_size(12_345)
     .h2_max_send_buf_size(16_384)
     .h2_keep_alive_interval(Some(Duration::from_millis(20)))
     .drain_timeout(Duration::from_millis(100));
-  let server = server::builder().config(config);
+  let server = crate::builder().config(config);
   let server = if tls {
-    let cert = TlsCert::der(vec![certificate.clone()], key.into());
     server.listen(Tls(cert), "127.0.0.1:0")
   } else {
     server.listen(H2c, "127.0.0.1:0")
@@ -72,17 +64,8 @@ async fn exercise(tls: bool) {
 async fn exchange(address: SocketAddr, certificate: CertificateDer<'static>, tls: bool) {
   let stream = tokio::net::TcpStream::connect(address).await.unwrap();
   if tls {
-    let mut roots = rustls::RootCertStore::empty();
-    roots.add(certificate).unwrap();
-    let mut config = rustls::ClientConfig::builder_with_provider(
-      rustls::crypto::aws_lc_rs::default_provider().into(),
-    )
-    .with_safe_default_protocol_versions()
-    .unwrap()
-    .with_root_certificates(roots)
-    .with_no_client_auth();
-    config.alpn_protocols = vec![b"h2".to_vec()];
-    let connector = tokio_rustls::TlsConnector::from(Arc::new(config));
+    let connector =
+      tokio_rustls::TlsConnector::from(Arc::new(super::tls::client(certificate, b"h2")));
     let stream = connector
       .connect(
         rustls::pki_types::ServerName::try_from("localhost").unwrap(),

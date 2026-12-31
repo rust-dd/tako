@@ -1,8 +1,5 @@
 #![cfg(feature = "http3")]
 
-#[path = "support/h3.rs"]
-mod support;
-
 use std::convert::Infallible;
 use std::net::SocketAddr;
 
@@ -70,7 +67,7 @@ fn h3_preserves_metadata_for_extractors_middleware_and_fallback() {
     assert_request(&req);
     "ok"
   });
-  support::run(router, |mut client| async move {
+  super::run_h3(router, |mut client| async move {
     for path in [
       "/plain",
       "/typed",

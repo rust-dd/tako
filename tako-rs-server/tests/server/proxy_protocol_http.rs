@@ -14,9 +14,6 @@ use tako_rs_server::Proxy;
 use tako_rs_server::ServerConfig;
 use tako_rs_server::proxy_protocol::ProxyHeader;
 
-#[path = "support/server.rs"]
-mod server;
-
 const REQUEST: &[u8] =
   b"GET /peer HTTP/1.1\r\nHost: localhost\r\nX-Forwarded-For: 6.6.6.6\r\nConnection: close\r\n\r\n";
 
@@ -96,7 +93,7 @@ fn run_clients(address: SocketAddr) -> Vec<String> {
 
 #[tokio::test]
 async fn proxy_protocol_names_the_real_client() {
-  let handle = server::builder()
+  let handle = crate::builder()
     .config(config())
     .listen(Proxy(Http1), "127.0.0.1:0")
     .start(router())

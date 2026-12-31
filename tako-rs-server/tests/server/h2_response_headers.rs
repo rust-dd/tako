@@ -1,10 +1,5 @@
 #![cfg(feature = "http2")]
 
-#[path = "support/response_headers.rs"]
-mod headers;
-#[path = "support/server.rs"]
-mod server;
-
 use std::net::SocketAddr;
 use std::time::Duration;
 
@@ -29,9 +24,9 @@ async fn client(address: SocketAddr) {
     )
     .await
     .unwrap();
-  headers::assert_clean(response.headers());
+  super::response_headers::assert_clean(response.headers());
   let body = response.into_body().collect().await.unwrap();
-  headers::assert_clean(body.trailers().unwrap());
+  super::response_headers::assert_clean(body.trailers().unwrap());
   assert_eq!(body.to_bytes(), "event");
   let response = sender
     .send_request(
@@ -54,9 +49,9 @@ async fn client(address: SocketAddr) {
 
 #[tokio::test]
 async fn h2_suppresses_connection_fields_in_headers_and_trailers() {
-  let server = server::builder()
+  let server = crate::builder()
     .listen(tako_rs_server::H2c, "127.0.0.1:0")
-    .start(headers::router())
+    .start(super::response_headers::router())
     .unwrap();
   tokio::time::timeout(Duration::from_secs(5), client(server.local_addr().unwrap()))
     .await

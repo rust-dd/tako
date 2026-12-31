@@ -1,8 +1,5 @@
 #![cfg(feature = "http3")]
 
-#[path = "support/h3.rs"]
-mod support;
-
 use std::pin::Pin;
 use std::task::Poll;
 
@@ -46,7 +43,7 @@ fn partially_read_upload_stops_without_invalidating_the_response() {
 
 fn check_early_response(mut router: Router, send_data: bool) {
   router.get("/healthy", || async { "healthy" });
-  support::run(router, move |mut client| async move {
+  super::run_h3(router, move |mut client| async move {
     let (mut upload, mut response) = client.connection.open_bi().await.unwrap();
     // Static QPACK fields encode POST https://localhost/; keeping the send half open tests
     // cancellation without letting a client library normalize the peer's STOP_SENDING code.

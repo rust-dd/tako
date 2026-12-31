@@ -1,5 +1,3 @@
-#![cfg(not(feature = "compio"))]
-
 //! An upgraded connection keeps its `max_connections` slot until its socket closes.
 
 use std::future::Future;
@@ -15,9 +13,6 @@ use tokio::io::AsyncReadExt;
 use tokio::io::AsyncWrite;
 use tokio::io::AsyncWriteExt;
 
-#[path = "support/server.rs"]
-mod server;
-
 const UPGRADE: &[u8] =
   b"GET /upgrade HTTP/1.1\r\nHost: localhost\r\nConnection: upgrade\r\nUpgrade: test\r\n\r\n";
 const GET: &[u8] = b"GET / HTTP/1.1\r\nHost: localhost\r\n\r\n";
@@ -28,7 +23,7 @@ async fn hold_upgrade(req: Request) -> Response {
     .get::<tako_rs_core::upgrade::OnUpgrade>()
     .cloned()
   {
-    tokio::spawn(async move {
+    tako_rs_core::rt::spawn(async move {
       if let Ok(mut io) = on_upgrade.await {
         let mut buf = [0; 64];
         while matches!(io.read(&mut buf).await, Ok(read) if read > 0) {}
@@ -99,12 +94,26 @@ where
     .unwrap();
 }
 
+#[tokio::test]
+async fn tcp_upgrade_holds_its_connection_slot() {
+  let handle = crate::builder()
+    .config(one_connection())
+    .listen(tako_rs_server::Http1, "127.0.0.1:0")
+    .start(router())
+    .unwrap();
+  let address = handle.local_addr().unwrap();
+  assert_upgrade_holds_the_only_slot(move || async move {
+    tokio::net::TcpStream::connect(address).await.unwrap()
+  })
+  .await;
+  handle.shutdown(Duration::from_secs(10)).await.unwrap();
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn unix_upgrade_holds_its_connection_slot() {
-  let path = std::env::temp_dir().join(format!("tako-upgrade-lease-{}.sock", std::process::id()));
-  let _ = std::fs::remove_file(&path);
-  let handle = server::builder()
+  let path = super::unix_http::socket_path("upgrade-lease");
+  let handle = crate::builder()
     .config(one_connection())
     .listen(tako_rs_server::Http1, tako_rs_server::Unix(path.clone()))
     .start(router())
@@ -116,13 +125,12 @@ async fn unix_upgrade_holds_its_connection_slot() {
   })
   .await;
   handle.shutdown(Duration::from_secs(10)).await.unwrap();
-  let _ = std::fs::remove_file(&path);
 }
 
 #[cfg(feature = "proxy-protocol")]
 #[tokio::test]
 async fn proxy_protocol_upgrade_holds_its_connection_slot() {
-  let handle = server::builder()
+  let handle = crate::builder()
     .config(one_connection())
     .listen(tako_rs_server::Proxy(tako_rs_server::Http1), "127.0.0.1:0")
     .start(router())
@@ -143,31 +151,15 @@ async fn proxy_protocol_upgrade_holds_its_connection_slot() {
 #[cfg(feature = "tls")]
 #[tokio::test]
 async fn tls_upgrade_holds_its_connection_slot() {
-  use std::sync::Arc;
-
-  let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
-  let identity = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
-  let cert = identity.cert.der().clone();
-  let key = rustls::pki_types::PrivatePkcs8KeyDer::from(identity.signing_key.serialize_der());
-  let handle = server::builder()
+  let (certificate, tls) = super::tls::identity();
+  let handle = crate::builder()
     .config(one_connection())
-    .listen(
-      tako_rs_server::Tls(tako_rs_server::TlsCert::der(vec![cert.clone()], key.into())),
-      "127.0.0.1:0",
-    )
+    .listen(tako_rs_server::Tls(tls), "127.0.0.1:0")
     .start(router())
     .unwrap();
   let address = handle.local_addr().unwrap();
-  let mut roots = rustls::RootCertStore::empty();
-  roots.add(cert).unwrap();
-  let client = rustls::ClientConfig::builder_with_provider(
-    rustls::crypto::aws_lc_rs::default_provider().into(),
-  )
-  .with_safe_default_protocol_versions()
-  .unwrap()
-  .with_root_certificates(roots)
-  .with_no_client_auth();
-  let connector = tokio_rustls::TlsConnector::from(Arc::new(client));
+  let client = std::sync::Arc::new(super::tls::client(certificate, b"http/1.1"));
+  let connector = tokio_rustls::TlsConnector::from(client);
   assert_upgrade_holds_the_only_slot(move || {
     let connector = connector.clone();
     async move {

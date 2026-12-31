@@ -1,15 +1,10 @@
 #![cfg(feature = "http3")]
 
-#[path = "support/response_headers.rs"]
-mod headers;
-#[path = "support/h3.rs"]
-mod support;
-
 use bytes::Buf;
 
 #[test]
 fn h3_suppresses_connection_fields_in_headers_and_trailers() {
-  support::run(headers::router(), |mut client| async move {
+  super::run_h3(super::response_headers::router(), |mut client| async move {
     let mut stream = client
       .sender
       .send_request(
@@ -22,11 +17,11 @@ fn h3_suppresses_connection_fields_in_headers_and_trailers() {
       .unwrap();
     stream.finish().await.unwrap();
     let response = stream.recv_response().await.unwrap();
-    headers::assert_clean(response.headers());
+    super::response_headers::assert_clean(response.headers());
     let mut data = stream.recv_data().await.unwrap().unwrap();
     assert_eq!(data.copy_to_bytes(data.remaining()), "event");
     assert!(stream.recv_data().await.unwrap().is_none());
-    headers::assert_clean(&stream.recv_trailers().await.unwrap().unwrap());
+    super::response_headers::assert_clean(&stream.recv_trailers().await.unwrap().unwrap());
     drop(stream);
     let mut sse = client
       .sender

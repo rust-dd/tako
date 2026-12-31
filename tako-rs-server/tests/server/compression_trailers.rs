@@ -9,9 +9,6 @@ use tako::plugins::compression::CompressionBuilder;
 use tako_rs_core::body::TakoBody;
 use tako_rs_core::router::Router;
 
-#[path = "support/server.rs"]
-mod server;
-
 fn router() -> Router {
   let mut router = Router::new();
   router.plugin(CompressionBuilder::new().min_size(0).build());
@@ -92,7 +89,7 @@ async fn client(address: SocketAddr) {
 
 #[tokio::test]
 async fn buffered_compression_delivers_http1_trailers() {
-  let server = server::builder()
+  let server = crate::builder()
     .listen(tako_rs_server::Http1, "127.0.0.1:0")
     .start(router())
     .unwrap();

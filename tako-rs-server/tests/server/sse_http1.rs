@@ -6,9 +6,6 @@ use http_body_util::BodyExt;
 use tako_rs_core::body::TakoBody;
 use tako_rs_core::router::Router;
 
-#[path = "support/server.rs"]
-mod server;
-
 fn router() -> Router {
   let mut router = Router::new();
   router.get("/", || async {
@@ -47,7 +44,7 @@ async fn client(address: SocketAddr) {
 
 #[tokio::test]
 async fn http1_keeps_sse_connections_reusable() {
-  let server = server::builder()
+  let server = crate::builder()
     .listen(tako_rs_server::Http1, "127.0.0.1:0")
     .start(router())
     .unwrap();

@@ -8,12 +8,8 @@ use rustls::pki_types::CertificateDer;
 use tako_rs_core::router::Router;
 use tako_rs_server::H3;
 use tako_rs_server::ServerConfig;
-use tako_rs_server::TlsCert;
 use tako_rs_server::webtransport::WebTransport;
 use tokio_util::sync::CancellationToken;
-
-#[path = "support/server.rs"]
-mod server;
 
 #[test]
 fn server_shutdown_cancels_session_http_requests() {
@@ -26,17 +22,13 @@ fn peer_close_cancels_session_http_requests() {
 }
 
 fn run(peer_close: bool) {
-  let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
   tokio::runtime::Runtime::new()
     .unwrap()
     .block_on(exercise(peer_close));
 }
 
 async fn exercise(peer_close: bool) {
-  let identity =
-    rcgen::generate_simple_self_signed(vec!["localhost".into(), "127.0.0.1".into()]).unwrap();
-  let certificate = identity.cert.der().clone();
-  let key = rustls::pki_types::PrivatePkcs8KeyDer::from(identity.signing_key.serialize_der());
+  let (certificate, tls) = super::tls::identity();
   let marker = Arc::new(());
   let handler_marker = marker.clone();
   let started = Arc::new(tokio::sync::Notify::new());
@@ -59,16 +51,13 @@ async fn exercise(peer_close: bool) {
       "done"
     }
   });
-  let server = server::builder()
+  let server = crate::builder()
     .config(
       ServerConfig::default()
         .drain_timeout(Duration::from_millis(300))
         .h3_goaway_grace(Duration::from_millis(30)),
     )
-    .listen(
-      H3(TlsCert::der(vec![certificate.clone()], key.into())),
-      "127.0.0.1:0",
-    )
+    .listen(H3(tls), "127.0.0.1:0")
     .start(router)
     .unwrap();
   let address = server.local_addr().unwrap();
@@ -124,19 +113,9 @@ async fn send_request(
   certificate: CertificateDer<'static>,
   close: CancellationToken,
 ) {
-  let mut roots = rustls::RootCertStore::empty();
-  roots.add(certificate).unwrap();
-  let mut tls = rustls::ClientConfig::builder_with_provider(
-    rustls::crypto::aws_lc_rs::default_provider().into(),
-  )
-  .with_safe_default_protocol_versions()
-  .unwrap()
-  .with_root_certificates(roots)
-  .with_no_client_auth();
-  tls.alpn_protocols = vec![b"h3".to_vec()];
   let config = wtransport::ClientConfig::builder()
     .with_bind_address("127.0.0.1:0".parse().unwrap())
-    .with_custom_tls(tls)
+    .with_custom_tls(super::tls::client(certificate, b"h3"))
     .build();
   let endpoint = wtransport::Endpoint::client(config).unwrap();
   let session = endpoint

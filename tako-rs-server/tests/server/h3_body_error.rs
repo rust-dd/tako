@@ -1,8 +1,5 @@
 #![cfg(feature = "http3")]
 
-#[path = "support/h3.rs"]
-mod support;
-
 use bytes::Buf;
 use bytes::Bytes;
 use futures_util::StreamExt;
@@ -29,7 +26,7 @@ fn response_body_error_resets_the_stream_after_the_prefix() {
       TakoBody::from_stream(prefix.chain(error))
     }
   });
-  support::run(router, move |mut client| async move {
+  super::run_h3(router, move |mut client| async move {
     let mut stream = client
       .sender
       .send_request(

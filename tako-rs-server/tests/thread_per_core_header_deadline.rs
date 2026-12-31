@@ -1,5 +1,3 @@
-#![cfg(not(feature = "compio"))]
-
 use std::time::Duration;
 
 use tako_rs_core::router::Router;

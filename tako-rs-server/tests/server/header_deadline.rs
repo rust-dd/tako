@@ -1,5 +1,3 @@
-#![cfg(not(feature = "compio"))]
-
 use std::time::Duration;
 
 use bytes::Bytes;
@@ -9,9 +7,6 @@ use tako_rs_server::Http1;
 use tako_rs_server::ServerConfig;
 use tokio::io::AsyncReadExt;
 use tokio::io::AsyncWriteExt;
-
-#[path = "support/server.rs"]
-mod server;
 
 #[tokio::test]
 async fn header_deadline_must_not_truncate_a_buffered_response() {
@@ -40,7 +35,7 @@ async fn exercise_backpressure(streamed: bool) {
       .body(body)
       .unwrap()
   });
-  let server = server::builder()
+  let server = crate::builder()
     .config(ServerConfig::default().header_read_timeout(Some(Duration::from_millis(20))))
     .listen(Http1, "127.0.0.1:0")
     .start(router)

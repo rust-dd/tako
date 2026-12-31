@@ -16,15 +16,11 @@ fn router() -> Router {
 }
 
 #[cfg(feature = "http3")]
-#[path = "support/h3.rs"]
-mod support;
-
-#[cfg(feature = "http3")]
 #[test]
 fn h3_authority_without_host_resolves_the_tenant() {
   use bytes::Buf;
 
-  support::run(router(), |mut client| async move {
+  super::run_h3(router(), |mut client| async move {
     let mut request = client
       .sender
       .send_request(
@@ -84,15 +80,12 @@ async fn h2_request(address: std::net::SocketAddr) {
 }
 
 #[cfg(feature = "http2")]
-#[path = "support/server.rs"]
-mod server;
-
 #[cfg(feature = "http2")]
 #[tokio::test]
 async fn h2_authority_without_host_resolves_the_tenant() {
   use std::time::Duration;
 
-  let server = server::builder()
+  let server = crate::builder()
     .listen(tako_rs_server::H2c, "127.0.0.1:0")
     .start(router())
     .unwrap();

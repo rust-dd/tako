@@ -10,13 +10,13 @@ use rustls::pki_types::CertificateDer;
 use tako_rs_core::router::Router;
 use tako_rs_server::H3;
 use tako_rs_server::ServerError;
-use tako_rs_server::TlsCert;
 
 #[path = "support/h3.rs"]
-#[allow(dead_code)]
 mod h3;
 #[path = "support/server.rs"]
 mod server;
+#[path = "support/tls.rs"]
+mod tls;
 
 #[test]
 fn each_connection_writes_a_distinct_usable_trace() {
@@ -61,19 +61,9 @@ fn default_off_process() {
 fn webtransport_sessions_keep_the_connection_trace() {
   let directory = TestDirectory::new();
   run(Some(&directory.0), |address, certificate| async move {
-    let mut roots = rustls::RootCertStore::empty();
-    roots.add(certificate).unwrap();
-    let mut tls = rustls::ClientConfig::builder_with_provider(
-      rustls::crypto::aws_lc_rs::default_provider().into(),
-    )
-    .with_safe_default_protocol_versions()
-    .unwrap()
-    .with_root_certificates(roots)
-    .with_no_client_auth();
-    tls.alpn_protocols = vec![b"h3".to_vec()];
     let config = wtransport::ClientConfig::builder()
       .with_bind_address("127.0.0.1:0".parse().unwrap())
-      .with_custom_tls(tls)
+      .with_custom_tls(tls::client(certificate, b"h3"))
       .build();
     let endpoint = wtransport::Endpoint::client(config).unwrap();
     let connection = endpoint
@@ -136,7 +126,7 @@ fn a_destination_failure_does_not_interrupt_http3() {
 
 /// Starts a server whose qlog directory is `path`, and stops it again if it started.
 fn start_with_qlog_dir(path: &Path) -> Result<(), ServerError> {
-  let (_, tls) = identity();
+  let (_, tls) = tls::identity();
   tokio::runtime::Runtime::new().unwrap().block_on(async {
     let server = server::builder()
       .h3_qlog_dir(path)
@@ -164,22 +154,12 @@ async fn request(mut client: h3::Client) {
   client.close().await;
 }
 
-fn identity() -> (CertificateDer<'static>, TlsCert) {
-  let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
-  let identity =
-    rcgen::generate_simple_self_signed(vec!["localhost".into(), "127.0.0.1".into()]).unwrap();
-  let certificate = identity.cert.der().clone();
-  let key = rustls::pki_types::PrivatePkcs8KeyDer::from(identity.signing_key.serialize_der());
-  let tls = TlsCert::der(vec![certificate.clone()], key.into());
-  (certificate, tls)
-}
-
 fn run<F, Fut>(directory: Option<&Path>, test: F)
 where
   F: FnOnce(SocketAddr, CertificateDer<'static>) -> Fut + Send + 'static,
   Fut: Future<Output = ()> + Send + 'static,
 {
-  let (certificate, tls) = identity();
+  let (certificate, tls) = tls::identity();
   let mut builder =
     server::builder().config(tako_rs_server::ServerConfig::default().h3_use_retry(true));
   if let Some(directory) = directory {

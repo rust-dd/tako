@@ -10,9 +10,6 @@ use tako_rs_server::Http1;
 use tako_rs_server::ServerConfig;
 use tako_rs_server::ServerConfigError;
 
-#[path = "support/server.rs"]
-mod server;
-
 #[derive(Clone)]
 struct StartupPlugin(Arc<AtomicBool>);
 
@@ -33,7 +30,7 @@ async fn invalid_configuration_does_not_initialize_plugins() {
   let initialized = Arc::new(AtomicBool::new(false));
   let mut router = Router::new();
   router.plugin(StartupPlugin(initialized.clone()));
-  let error = server::builder()
+  let error = crate::builder()
     .config(ServerConfig::default().max_connections(Some(0)))
     .listen(Http1, "127.0.0.1:0")
     .start(router)
