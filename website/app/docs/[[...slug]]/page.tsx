@@ -7,7 +7,7 @@ import {
   source,
 } from '@/lib/source';
 import { repoUrl, siteName, siteUrl } from '@/lib/site';
-import { stableVersion } from '@/lib/versions';
+import { defaultVersion } from '@/lib/versions';
 import {
   DocsPage,
   DocsBody,
@@ -98,7 +98,7 @@ export async function generateMetadata(props: {
   const image = pageImage(page).url;
   const version = pageVersion(page);
   const title =
-    version === stableVersion ? page.data.title : `${page.data.title} (${version.title}, ${version.label})`;
+    version === defaultVersion ? page.data.title : `${page.data.title} (${version.title}, ${version.label})`;
 
   return {
     title,

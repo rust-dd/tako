@@ -7,7 +7,7 @@
 Tako (*octopus* in Japanese) is a Rust web framework. It serves HTTP/1.1, HTTP/2, HTTP/3, WebSocket, SSE, gRPC and
 WebTransport from one router, on Tokio or Compio. The same server can listen for raw TCP, UDP, QUIC and Unix sockets.
 
-📖 **Full documentation → [tako.rust-dd.com](https://tako.rust-dd.com)** &nbsp;·&nbsp; [API docs (docs.rs)](https://docs.rs/tako-rs/latest/tako/) &nbsp;·&nbsp; [Release notes](https://github.com/rust-dd/tako/releases) &nbsp;·&nbsp; [llms.txt](https://tako.rust-dd.com/llms.txt) for AI assistants
+📖 **Full documentation → [tako.rust-dd.com](https://tako.rust-dd.com)** &nbsp;·&nbsp; [API docs (docs.rs)](https://docs.rs/tako-rs/3.0.0-rc.1/tako/) &nbsp;·&nbsp; [Release notes](https://github.com/rust-dd/tako/releases) &nbsp;·&nbsp; [llms.txt](https://tako.rust-dd.com/llms.txt) for AI assistants
 
 ## Why Tako
 
@@ -26,8 +26,10 @@ Add it to your `Cargo.toml`:
 
 ```toml
 [dependencies]
-tako-rs = "3.0"
+tako-rs = "3.0.0-rc.1"
 ```
+
+3.0 is a release candidate. The stable release is 2.8.1, with [docs of its own](https://tako.rust-dd.com/docs/v2).
 
 Then create `src/main.rs`. The package is `tako-rs`; the Rust import is `tako`.
 

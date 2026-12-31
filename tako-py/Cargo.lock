@@ -996,7 +996,7 @@ dependencies = [
 
 [[package]]
 name = "tako-rs-core"
-version = "3.0.0"
+version = "3.0.0-rc.1"
 dependencies = [
  "ahash",
  "anyhow",
@@ -1029,7 +1029,7 @@ dependencies = [
 
 [[package]]
 name = "tako-rs-io"
-version = "3.0.0"
+version = "3.0.0-rc.1"
 dependencies = [
  "bytes",
  "futures-util",
@@ -1049,7 +1049,7 @@ dependencies = [
 
 [[package]]
 name = "tako-rs-proto"
-version = "3.0.0"
+version = "3.0.0-rc.1"
 dependencies = [
  "bytes",
  "http",
@@ -1058,7 +1058,7 @@ dependencies = [
 
 [[package]]
 name = "tako-rs-server"
-version = "3.0.0"
+version = "3.0.0-rc.1"
 dependencies = [
  "anyhow",
  "arc-swap",

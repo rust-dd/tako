@@ -68,10 +68,10 @@ fn main() -> Result<(), ServerError> {
 
 A handler takes up to 12 arguments, which are extracted from left to right. All but
 the last implement
-[`FromRequestParts`](https://docs.rs/tako-rs/latest/tako/extractors/trait.FromRequestParts.html)
+[`FromRequestParts`](https://docs.rs/tako-rs/3.0.0-rc.1/tako/extractors/trait.FromRequestParts.html)
 and read the head of the request: method, URI, headers and extensions. The last one
 implements
-[`FromRequest`](https://docs.rs/tako-rs/latest/tako/extractors/trait.FromRequest.html),
+[`FromRequest`](https://docs.rs/tako-rs/3.0.0-rc.1/tako/extractors/trait.FromRequest.html),
 which gets the body too. The body can be read once, so an extractor of the body comes
 last and there is only one.
 

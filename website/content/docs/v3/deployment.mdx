@@ -289,7 +289,7 @@ Export `held()`, `limit()` and `refused()` as metrics too. `held()` includes the
 windows of QUIC connections, and `refused()` does not count a window that could
 not grow. For a policy of your own, such as a share for each tenant, implement
 `tako::budget::Budget`; its
-[documentation](https://docs.rs/tako-rs/latest/tako/budget/trait.Budget.html)
+[documentation](https://docs.rs/tako-rs/3.0.0-rc.1/tako/budget/trait.Budget.html)
 shows one that draws on the process pool. It decides about bodies and messages;
 QUIC windows always count in the process pool. The body limits and the pace that
 clients must keep are described under

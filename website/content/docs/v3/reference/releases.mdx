@@ -42,6 +42,14 @@ incompatible version only with a major release of Tako. The crates behind a Carg
 such as `rustls`, `prost`, `validator` or `opentelemetry`, can do so in a minor release,
 and the release notes say it.
 
+## Release candidates
+
+A release candidate such as `3.0.0-rc.1` is for trying a release before it is final. Its API can
+still change, and the notes of the next candidate say how.
+
+Cargo picks one only if you ask for it by its full version. `tako-rs = "3.0.0-rc.1"` also takes
+later candidates and then 3.0.0, when you run `cargo update`. Write `"=3.0.0-rc.1"` to stay on one.
+
 ## Rust version
 
 Tako 3.0 needs Rust 1.95. A minor release may need a newer one, which is then at least six

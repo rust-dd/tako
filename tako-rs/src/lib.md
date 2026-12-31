@@ -9,8 +9,10 @@ separate `tako` crate on crates.io is an unrelated project.
 
 ```toml
 [dependencies]
-tako-rs = "3.0"
+tako-rs = "3.0.0-rc.1"
 ```
+
+3.0 is a release candidate, which Cargo picks only by its full version.
 
 ```rust,no_run
 use tako::{router::Router, server::Http, Backend, Server, ServerError};

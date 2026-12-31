@@ -1,5 +1,5 @@
 import type { BaseLayoutProps, LinkItemType } from 'fumadocs-ui/layouts/shared';
-import { docsVersions, stableDocsUrl } from '@/lib/versions';
+import { docsVersions, defaultDocsUrl } from '@/lib/versions';
 
 const externalLinks: LinkItemType[] = [
   {
@@ -30,7 +30,7 @@ export const baseOptions: BaseLayoutProps = {
   links: [
     {
       text: 'Documentation',
-      url: stableDocsUrl,
+      url: defaultDocsUrl,
       active: 'nested-url',
     },
     ...externalLinks,
