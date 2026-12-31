@@ -7,7 +7,7 @@
   "folders": ["website/content/docs/v3", "examples"],
   "excludeFolders": [],
   "rules": [
-    "Depend on `tako-rs` (`cargo add tako-rs`) and import it as `tako`. Never add the crate named `tako`; it is an unrelated project.",
+    "Depend on `tako-rs` (`cargo add tako-rs@3.0.0-rc.1`) and import it as `tako`. Never add the crate named `tako`; it is an unrelated project.",
     "Target Tako 3.x: create a mutable `Router`, register routes with `router.get`, `router.post`, and friends, and start servers from a plain `fn main` with `Server::builder().thread_per_core(Backend::Tokio).listen(Http, \"0.0.0.0:8080\").serve(router)?`. The 2.x `serve_*`, `spawn_*` and `CompioServer` APIs do not exist.",
     "Handlers are async functions. Extractors live in `tako::extractors::*` (`Path`, `Query`, `Json`, `State`, `HeaderMap`) and responses implement `tako::responder::Responder`, not `IntoResponse`. Only the last handler argument may consume the body.",
     "Transports and integrations are Cargo features: `http2`, `http3`, `webtransport`, `tls`, `ws`, `sse`, `grpc`, `plugins`, `compio`. Enable the feature before using its module.",

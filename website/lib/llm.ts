@@ -3,19 +3,19 @@ import { join } from 'node:path';
 import type { Node } from 'fumadocs-core/page-tree';
 import { repoUrl, siteDescription, siteUrl } from '@/lib/site';
 import { type DocsPageData, markdownUrl, pageVersion, source, versionTree } from '@/lib/source';
-import { type DocsVersion, docsVersions, stableVersion } from '@/lib/versions';
-import { exampleRoot } from '@/lib/workspace';
+import { type DocsVersion, docsVersions, defaultVersion } from '@/lib/versions';
+import { cargoAdd, crateRequirement, exampleRoot } from '@/lib/workspace';
 
 const rustExample = /<RustExample\s+path="([^"]+)"\s*\/>/g;
 
 const keyFacts: Record<string, string[]> = {
   v2: [
-    '- Depend on `tako-rs = "2.8"`, the previous release. Tako requires Rust 1.95 or newer and edition 2024.',
+    '- Depend on `tako-rs = "2.8"`, the stable release. Tako requires Rust 1.95 or newer and edition 2024.',
     '- Default features give Tokio with HTTP/1.1, raw TCP, Unix sockets, static files, and the core extractors and middleware. HTTP/2, HTTP/3, TLS, WebSocket (`ws`), SSE (`sse`), UDP, gRPC, and the bundled plugins are opt-in Cargo features.',
     '- Start servers with `Server::builder().build().try_spawn_http(listener, router)?`. The former `serve_*` free functions have been removed. With the `compio` feature, use `CompioServer` and Compio listeners. HTTP/1–3 and HTTP/3 WebTransport sessions support both runtimes; the raw QUIC API is Tokio-only.',
   ],
   v3: [
-    '- Install with `cargo add tako-rs` (`tako-rs = "3.0"`). Tako requires Rust 1.95 or newer and edition 2024.',
+    `- Install with \`${cargoAdd}\` (\`tako-rs = "${crateRequirement}"\`). Tako requires Rust 1.95 or newer and edition 2024.`,
     '- Default features give Tokio with HTTP/1.1, raw TCP, Unix sockets, static files, and the core extractors and middleware. HTTP/2, HTTP/3, TLS, WebSocket (`ws`), SSE (`sse`), UDP, gRPC, and the bundled plugins are opt-in Cargo features.',
     '- Start every server from a plain `fn main` with one builder: `Server::builder().thread_per_core(Backend::Tokio).listen(Http, "0.0.0.0:8080").serve(router)?`. Listener protocols (`Http`, `Http1`, `H2c`, `Tls`, `H3`, `Proxy`, `Tcp`, `Udp`, `RawUnix`, `Quic`) live in `tako::server`. Inside `#[tokio::main]`, use `.multi_threaded(Backend::Tokio).on_current_runtime()` and `.serve(router).await`.',
     '- The `compio` feature adds Compio next to Tokio: use `Backend::Compio` with `thread_per_core`. The 2.x `serve_*`/`spawn_*` methods, `CompioServer`, and the `per-thread` features are gone.',
@@ -40,9 +40,9 @@ export function llmsHeader(version: DocsVersion) {
   ].join('\n');
 }
 
-/** The URL of a version's `llms.txt` or `llms-full.txt`; the stable version also owns the root ones. */
+/** The URL of a version's `llms.txt` or `llms-full.txt`; the default version also owns the root ones. */
 export function llmsUrl(version: DocsVersion, file: 'llms.txt' | 'llms-full.txt') {
-  return version === stableVersion ? `${siteUrl}/${file}` : `${siteUrl}/${version.slug}/${file}`;
+  return version === defaultVersion ? `${siteUrl}/${file}` : `${siteUrl}/${version.slug}/${file}`;
 }
 
 export function llmsIndex(version: DocsVersion) {
@@ -53,7 +53,7 @@ export function llmsIndex(version: DocsVersion) {
     '## Optional',
     '',
     `- [Full documentation](${llmsUrl(version, 'llms-full.txt')}): every page above in one Markdown file`,
-    `- [API reference](https://docs.rs/tako-rs/${version === stableVersion ? 'latest' : `~${version.release}`}/tako/): rustdoc for the \`tako\` crate`,
+    `- [API reference](https://docs.rs/tako-rs/${version.rustdoc}/tako/): rustdoc for the \`tako\` crate`,
     `- [Examples](${repoUrl}/tree/${version.gitRef}/examples): runnable example crates for every transport`,
     `- [Releases](${repoUrl}/releases): changelog and migration notes`,
     ...docsVersions

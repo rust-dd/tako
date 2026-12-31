@@ -1,7 +1,7 @@
 import { docs } from '@/.source/server';
 import { type InferPageType, loader } from 'fumadocs-core/source';
 import type { Folder } from 'fumadocs-core/page-tree';
-import { type DocsVersion, docsVersion, docsVersions, stableVersion } from '@/lib/versions';
+import { type DocsVersion, docsVersion, docsVersions, defaultVersion } from '@/lib/versions';
 
 export const source = loader({
   baseUrl: '/docs',
@@ -20,7 +20,7 @@ export function pageImage(page: DocsPageData) {
 }
 
 export function pageVersion(page: DocsPageData): DocsVersion {
-  return docsVersion(page.slugs[0]) ?? stableVersion;
+  return docsVersion(page.slugs[0]) ?? defaultVersion;
 }
 
 /** The page at the same path in `version`, if it has one. */

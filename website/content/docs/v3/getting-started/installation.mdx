@@ -16,9 +16,15 @@ crates of the workspace, so it is the only one to depend on.
 
 ```toml
 [dependencies]
-tako-rs = "3.0"
+tako-rs = "3.0.0-rc.1"
 anyhow = "1"
 ```
+
+<Callout type="info">
+Tako 3.0 is a release candidate. A plain `cargo add tako-rs` picks the stable release, 2.8.1, and
+its docs are [here](/docs/v2). See
+[Release candidates](/docs/v3/reference/releases#release-candidates).
+</Callout>
 
 Tako does not need `anyhow`; the examples use `anyhow::Result` for `main`.
 The server starts its own runtimes, so a plain `fn main` serves without a `tokio`
@@ -61,7 +67,7 @@ To serve on Compio:
 
 ```toml
 [dependencies]
-tako-rs = { version = "3.0", features = ["compio"] }
+tako-rs = { version = "3.0.0-rc.1", features = ["compio"] }
 ```
 
 On Linux, Compio uses io_uring, which Docker refuses by default; see
@@ -93,7 +99,7 @@ Several at once:
 
 ```toml
 [dependencies]
-tako-rs = { version = "3.0", features = ["http2", "tls", "simd", "plugins"] }
+tako-rs = { version = "3.0.0-rc.1", features = ["http2", "tls", "simd", "plugins"] }
 ```
 
 The [feature reference](/docs/v3/reference/features) has the full list, with metrics,

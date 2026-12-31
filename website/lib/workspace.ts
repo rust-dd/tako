@@ -18,4 +18,10 @@ function readCrateVersion() {
 
 export const crateVersion = readCrateVersion();
 
-export const crateMinorVersion = crateVersion.split('.').slice(0, 2).join('.');
+/** Cargo picks a release candidate only for a requirement that names one. */
+const candidate = crateVersion.includes('-');
+
+/** What a `Cargo.toml` asks for: `3.0`, or a release candidate in full. */
+export const crateRequirement = candidate ? crateVersion : crateVersion.split('.').slice(0, 2).join('.');
+
+export const cargoAdd = candidate ? `cargo add tako-rs@${crateVersion}` : 'cargo add tako-rs';

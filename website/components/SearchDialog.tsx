@@ -17,13 +17,13 @@ import {
 import type { SharedProps } from 'fumadocs-ui/contexts/search';
 import { usePathname } from 'next/navigation';
 import { useState } from 'react';
-import { type DocsVersion, docsVersion, docsVersions, stableVersion } from '@/lib/versions';
+import { type DocsVersion, docsVersion, docsVersions, defaultVersion } from '@/lib/versions';
 
 /** Searches the docs version of the current page, or the stable one outside the docs. */
 export default function SearchDialog(props: SharedProps) {
   const pathname = usePathname();
   const [, root, slug] = pathname.split('/');
-  const version = (root === 'docs' && docsVersion(slug)) || stableVersion;
+  const version = (root === 'docs' && docsVersion(slug)) || defaultVersion;
 
   return <VersionedSearch {...props} key={version.slug} version={version} />;
 }

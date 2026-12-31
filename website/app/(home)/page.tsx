@@ -3,15 +3,15 @@ import type { Metadata } from 'next';
 import { ServerCodeBlock } from 'fumadocs-ui/components/codeblock.rsc';
 import { JsonLd } from '@/components/JsonLd';
 import { repoUrl, siteDescription, siteName, siteUrl } from '@/lib/site';
-import { crateMinorVersion, crateVersion } from '@/lib/workspace';
-import { stableDocsUrl } from '@/lib/versions';
+import { cargoAdd, crateRequirement, crateVersion } from '@/lib/workspace';
+import { defaultDocsUrl } from '@/lib/versions';
 
 export const metadata: Metadata = {
   alternates: { canonical: '/' },
 };
 
 const cargoToml = `[dependencies]
-tako-rs = "${crateMinorVersion}"`;
+tako-rs = "${crateRequirement}"`;
 
 const mainRs = `use tako::{router::Router, server::Http1, Backend, Server, ServerError};
 
@@ -37,19 +37,19 @@ const faqs: { question: string; answer: string; link?: { href: string; label: st
     question: 'How does Tako compare to Axum and Actix Web?',
     answer:
       'Axum and Actix Web are older and have larger ecosystems. Tako adds HTTP/3, WebTransport, gRPC and raw sockets to HTTP and WebSocket, and includes auth, sessions, rate limiting and metrics.',
-    link: { href: `${stableDocsUrl}/concepts/comparison`, label: 'Read the comparison' },
+    link: { href: `${defaultDocsUrl}/concepts/comparison`, label: 'Read the comparison' },
   },
   {
     question: 'Which async runtimes does Tako support?',
     answer:
       'Tokio by default, and Compio (io_uring on Linux, IOCP on Windows, kqueue on macOS) through the compio feature. Every transport but vsock runs on both.',
-    link: { href: `${stableDocsUrl}/concepts/runtimes`, label: 'Runtime compatibility' },
+    link: { href: `${defaultDocsUrl}/concepts/runtimes`, label: 'Runtime compatibility' },
   },
   {
     question: 'Does Tako have a thread-per-core mode?',
     answer:
       'Yes. Server::builder().thread_per_core(Backend::Tokio) runs one current-thread runtime per core and evens out the connections between the workers.',
-    link: { href: `${stableDocsUrl}/deployment#thread-per-core`, label: 'Thread-per-core deployment' },
+    link: { href: `${defaultDocsUrl}/deployment#thread-per-core`, label: 'Thread-per-core deployment' },
   },
   {
     question: 'Which Rust version does Tako need?',
@@ -59,7 +59,7 @@ const faqs: { question: string; answer: string; link?: { href: string; label: st
     question: 'Is there an LLM-friendly version of the docs?',
     answer:
       'Yes. /llms.txt indexes every page, /llms-full.txt holds the whole guide in one Markdown file, and any docs page is available as Markdown by appending .mdx to its URL.',
-    link: { href: `${stableDocsUrl}/getting-started/ai-assistants`, label: 'Using Tako with AI assistants' },
+    link: { href: `${defaultDocsUrl}/getting-started/ai-assistants`, label: 'Using Tako with AI assistants' },
   },
 ];
 
@@ -116,13 +116,13 @@ export default function HomePage() {
 
         <div className="mt-10 flex flex-wrap items-center justify-center gap-4">
           <Link
-            href={stableDocsUrl}
+            href={defaultDocsUrl}
             className="rounded-lg bg-fd-primary px-5 py-3 text-sm font-medium text-fd-primary-foreground shadow hover:opacity-90"
           >
             Read the docs
           </Link>
           <Link
-            href={`${stableDocsUrl}/getting-started/quickstart`}
+            href={`${defaultDocsUrl}/getting-started/quickstart`}
             className="rounded-lg border border-fd-border px-5 py-3 text-sm font-medium hover:bg-fd-muted"
           >
             Quickstart
@@ -140,7 +140,7 @@ export default function HomePage() {
         <h2 className="text-2xl font-semibold">Hello, Tako</h2>
         <p className="mt-2 text-fd-muted-foreground">
           The package is <code>tako-rs</code>; the Rust import is <code>tako</code>.
-          Add it with <code>cargo add tako-rs</code> or in <code>Cargo.toml</code>:
+          Add it with <code>{cargoAdd}</code> or in <code>Cargo.toml</code>:
         </p>
         <div className="mt-4 flex flex-col gap-4">
           <ServerCodeBlock code={cargoToml} lang="toml" themes={codeThemes} codeblock={{ title: 'Cargo.toml' }} />
@@ -148,7 +148,7 @@ export default function HomePage() {
         </div>
         <p className="mt-4 text-sm text-fd-muted-foreground">
           Run it with <code>cargo run</code>, then <code>curl http://127.0.0.1:8080/</code>.{' '}
-          <Link href={`${stableDocsUrl}/getting-started/quickstart`} className="underline">
+          <Link href={`${defaultDocsUrl}/getting-started/quickstart`} className="underline">
             Continue with the Quickstart
           </Link>
           .
@@ -191,7 +191,7 @@ export default function HomePage() {
         </p>
         <p className="mt-4 text-sm text-fd-muted-foreground">
           Measured on an Apple M4 Max with one worker and no TLS.{' '}
-          <Link href={`${stableDocsUrl}/benchmarks`} className="underline">
+          <Link href={`${defaultDocsUrl}/benchmarks`} className="underline">
             All results and the method
           </Link>
           .
