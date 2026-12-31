@@ -184,7 +184,6 @@ fn setup_routes(router: &mut Router) {
       OpenApiRequestBody::new("application/json")
         .description("User data")
         .required(true)
-        .property(RequestBodyProperty::new("id", "integer").description("Unique user identifier"))
         .property(RequestBodyProperty::new("name", "string").description("User's full name"))
         .property(RequestBodyProperty::new("email", "string").description("User's email address")),
     )
@@ -202,8 +201,7 @@ fn setup_routes(router: &mut Router) {
       OpenApiParameter::new("id", ParameterLocation::Path).description("User ID to delete"),
     )
     .response(204, "User deleted successfully")
-    .response(404, "User not found")
-    .security("bearerAuth");
+    .response(404, "User not found");
 }
 
 fn main() -> Result<()> {
