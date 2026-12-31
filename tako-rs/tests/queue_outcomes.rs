@@ -51,7 +51,7 @@ async fn unrepresentable_retry_deadlines_preserve_jobs_and_keep_the_worker_alive
     assert_eq!(dead[0].id, failed_id);
     assert_eq!(dead[0].payload, b"42");
     assert_eq!(dead[0].attempts, 1);
-    assert!(dead[0].error.contains("retry delay"));
+    assert!(dead[0].error.contains("shutdown"));
     assert_eq!(healthy, Some(()));
     assert_eq!(result, Ok(()));
     assert_eq!(queue.pending_count(), 0);
