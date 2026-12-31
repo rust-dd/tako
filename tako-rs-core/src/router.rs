@@ -60,8 +60,6 @@ pub use escapes::canonical_path;
 pub(crate) use fast_path::Dispatch;
 pub(crate) use guarded::Guard;
 pub(crate) use guarded::Guarded;
-pub use layers::ErrorHandler;
-pub use layers::ErrorHandlerWithParts;
 pub use locality::Locality;
 #[doc(hidden)]
 pub use mode::AnyRouter;

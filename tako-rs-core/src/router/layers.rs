@@ -20,11 +20,9 @@ use crate::responder::Responder;
 use crate::types::Request;
 use crate::types::Response;
 
-/// Response rewriter set by [`Router::error_handler`] and [`Router::client_error_handler`].
-pub type ErrorHandler = Arc<dyn Fn(Response) -> Response + Send + Sync + 'static>;
+pub(super) type ErrorHandler = Arc<dyn Fn(Response) -> Response + Send + Sync + 'static>;
 
-/// Error formatter with access to request metadata, invoked for 4xx and 5xx.
-pub type ErrorHandlerWithParts =
+pub(super) type ErrorHandlerWithParts =
   Arc<dyn Fn(&http::request::Parts, Response) -> Response + Send + Sync>;
 
 impl<M: Mode> Router<M> {

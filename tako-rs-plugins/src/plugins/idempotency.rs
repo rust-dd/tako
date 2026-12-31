@@ -13,7 +13,6 @@ mod plugin;
 mod response;
 mod store;
 
-pub use config::Config;
 pub use config::IdempotencyBuilder;
 pub use config::Scope;
 pub use identity::IdempotencyIdentity;

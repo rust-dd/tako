@@ -5,6 +5,7 @@ use tako_rs_core::types::Request;
 use super::identity::IdempotencyIdentity;
 use super::identity::IdentitySource;
 use super::plugin::IdempotencyPlugin;
+use crate::stores::memory::MemoryIdempotencyStore;
 
 /// Request attributes added to the authenticated identity's idempotency scope.
 #[derive(Clone, Copy)]
@@ -17,28 +18,17 @@ pub enum Scope {
 }
 
 #[derive(Clone)]
-#[non_exhaustive]
-pub struct Config {
-  /// Default: `Idempotency-Key`.
-  pub header: HeaderName,
-  /// Methods to protect. Default: `[POST]`.
-  pub methods: Vec<Method>,
-  /// Time-to-live for cached results (seconds). Default: 86400 (24h).
-  pub ttl_secs: u64,
-  /// Include method+path in the cache key. Default: `MethodAndPath`.
-  pub scope: Scope,
-  /// If true, concurrent calls with same key wait for the first to finish. Default: true.
-  pub coalesce_inflight: bool,
-  /// Optional timeout for waiting on in-flight (milliseconds). Default: None (wait indefinitely).
-  pub inflight_wait_timeout_ms: Option<u64>,
-  /// Maximum response body size to cache (bytes). Default: 1 MiB.
-  pub max_cached_body_bytes: usize,
-  /// Maximum request body size to hash (bytes); larger requests get 413. Default: 1 MiB.
-  pub max_request_body_bytes: usize,
-  /// Reusing a key with another payload gets 409; otherwise only the key is compared.
-  pub verify_payload: bool,
-  /// If true, also cache non-success statuses. Default: true.
-  pub cache_error_statuses: bool,
+pub(super) struct Config {
+  pub(super) header: HeaderName,
+  pub(super) methods: Vec<Method>,
+  pub(super) ttl_secs: u64,
+  pub(super) scope: Scope,
+  pub(super) coalesce_inflight: bool,
+  pub(super) inflight_wait_timeout_ms: Option<u64>,
+  pub(super) max_cached_body_bytes: usize,
+  pub(super) max_request_body_bytes: usize,
+  pub(super) verify_payload: bool,
+  pub(super) cache_error_statuses: bool,
 }
 
 impl Default for Config {
@@ -97,42 +87,52 @@ impl IdempotencyBuilder {
     self.1 = Some(std::sync::Arc::new(store));
     self
   }
+  /// The request header with the key, `Idempotency-Key` by default.
   pub fn header(mut self, h: HeaderName) -> Self {
     self.0.header = h;
     self
   }
+  /// The methods to protect, `POST` by default.
   pub fn methods(mut self, m: &[Method]) -> Self {
     self.0.methods = m.to_vec();
     self
   }
+  /// How long a response can be replayed, 86,400 seconds by default.
   pub fn ttl_secs(mut self, s: u64) -> Self {
     self.0.ttl_secs = s;
     self
   }
+  /// What belongs to the key, [`Scope::MethodAndPath`] by default.
   pub fn scope(mut self, s: Scope) -> Self {
     self.0.scope = s;
     self
   }
+  /// Whether a request waits for a running one with the same key, `true` by default.
   pub fn coalesce_inflight(mut self, yes: bool) -> Self {
     self.0.coalesce_inflight = yes;
     self
   }
+  /// The longest such wait in milliseconds; `None`, the default, waits for the end.
   pub fn inflight_wait_timeout_ms(mut self, ms: Option<u64>) -> Self {
     self.0.inflight_wait_timeout_ms = ms;
     self
   }
+  /// The largest response that is kept, 1 MiB by default.
   pub fn max_cached_body_bytes(mut self, n: usize) -> Self {
     self.0.max_cached_body_bytes = n;
     self
   }
+  /// The largest request that is hashed, 1 MiB by default; a larger one gets `413`.
   pub fn max_request_body_bytes(mut self, n: usize) -> Self {
     self.0.max_request_body_bytes = n;
     self
   }
+  /// Whether a key with another payload gets `409`, `true` by default.
   pub fn verify_payload(mut self, yes: bool) -> Self {
     self.0.verify_payload = yes;
     self
   }
+  /// Whether responses other than 2xx are kept too, `true` by default.
   pub fn cache_error_statuses(mut self, yes: bool) -> Self {
     self.0.cache_error_statuses = yes;
     self
@@ -140,11 +140,7 @@ impl IdempotencyBuilder {
   /// Panics on a zero lifetime, with which no response could be replayed.
   #[track_caller]
   pub fn build(self) -> IdempotencyPlugin {
-    let mut plugin = IdempotencyPlugin::new(self.0);
-    plugin.identity_source = self.2;
-    if let Some(store) = self.1 {
-      plugin.store = store;
-    }
-    plugin
+    let store = (self.1).unwrap_or_else(|| std::sync::Arc::new(MemoryIdempotencyStore::new()));
+    IdempotencyPlugin::new(self.0, self.2, store)
   }
 }

@@ -36,8 +36,7 @@ use super::api_key_auth::constant_time_contains;
 use super::api_key_auth::unauthorized;
 use crate::check;
 
-/// Custom verification closure for [`BearerAuth`].
-pub type BearerAuthVerifyFn = Box<dyn Fn(&str) -> bool + Send + Sync + 'static>;
+type VerifyFn = Box<dyn Fn(&str) -> bool + Send + Sync + 'static>;
 
 /// Rejects a missing or unknown token with 401 and a `WWW-Authenticate: Bearer` challenge.
 ///
@@ -47,7 +46,7 @@ pub type BearerAuthVerifyFn = Box<dyn Fn(&str) -> bool + Send + Sync + 'static>;
 /// ```
 pub struct BearerAuth {
   tokens: Vec<Vec<u8>>,
-  verify: Option<BearerAuthVerifyFn>,
+  verify: Option<VerifyFn>,
 }
 
 impl BearerAuth {

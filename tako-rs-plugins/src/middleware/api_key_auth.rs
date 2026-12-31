@@ -78,8 +78,7 @@ impl Default for ApiKeyLocation {
   }
 }
 
-/// Custom verification closure for [`ApiKeyAuth`].
-pub type ApiKeyVerifyFn = Box<dyn Fn(&str) -> bool + Send + Sync + 'static>;
+type VerifyFn = Box<dyn Fn(&str) -> bool + Send + Sync + 'static>;
 
 /// Rejects a missing or unknown key with 401 and `WWW-Authenticate: ApiKey`.
 ///
@@ -103,7 +102,7 @@ pub type ApiKeyVerifyFn = Box<dyn Fn(&str) -> bool + Send + Sync + 'static>;
 /// ```
 pub struct ApiKeyAuth {
   keys: Vec<Vec<u8>>,
-  verify: Option<ApiKeyVerifyFn>,
+  verify: Option<VerifyFn>,
   /// Looked in first.
   header: Option<HeaderName>,
   query: Option<&'static str>,
@@ -151,7 +150,7 @@ impl ApiKeyAuth {
     }
   }
 
-  fn build(keys: Vec<Vec<u8>>, verify: Option<ApiKeyVerifyFn>) -> Self {
+  fn build(keys: Vec<Vec<u8>>, verify: Option<VerifyFn>) -> Self {
     let auth = Self {
       keys,
       verify,

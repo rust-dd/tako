@@ -43,8 +43,7 @@ use tako_rs_core::types::Response;
 use super::api_key_auth::unauthorized;
 use super::bearer_auth::credentials;
 
-/// Custom verification closure for [`BasicAuth`].
-pub type BasicAuthVerifyFn = Box<dyn Fn(&str, &str) -> bool + Send + Sync + 'static>;
+type VerifyFn = Box<dyn Fn(&str, &str) -> bool + Send + Sync + 'static>;
 
 /// Credentials pass when a static pair matches or the verify callback accepts them.
 ///
@@ -54,7 +53,7 @@ pub type BasicAuthVerifyFn = Box<dyn Fn(&str, &str) -> bool + Send + Sync + 'sta
 /// ```
 pub struct BasicAuth {
   users: HashMap<String, String, BuildHasher>,
-  verify: Option<BasicAuthVerifyFn>,
+  verify: Option<VerifyFn>,
   challenge: HeaderValue,
 }
 

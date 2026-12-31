@@ -6,11 +6,12 @@ use std::sync::OnceLock;
 use std::sync::Weak;
 use std::time::Duration;
 
-use super::ErrorHandler;
 use super::Mode;
 use super::Shared;
 use super::chain::PerThread;
 use super::chain::Steps;
+use super::layers::ErrorHandler;
+use super::layers::ErrorHandlerWithParts;
 use super::method_map::MethodMap;
 use crate::handler::BoxHandler;
 #[cfg(feature = "plugins")]
@@ -69,7 +70,7 @@ pub struct Router<M: Mode = Shared> {
   pub(crate) timeout_fallback: Option<BoxHandler<M>>,
   /// Runs on 5xx responses.
   pub(crate) error_handler: Option<ErrorHandler>,
-  pub(crate) error_handler_with_parts: Option<super::ErrorHandlerWithParts>,
+  pub(crate) error_handler_with_parts: Option<ErrorHandlerWithParts>,
   /// Runs on 4xx responses.
   pub(crate) client_error_handler: Option<ErrorHandler>,
   /// Shared with each request as an extension so `State<T>` can read it.
