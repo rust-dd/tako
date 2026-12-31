@@ -266,7 +266,7 @@ pub async fn receive_graphql_batch(
         async_graphql::ParseRequestError::InvalidRequest(Box::new(error)).to_string(),
       )
     }),
-    BodyFormat::Raw => String::from_utf8(body.to_vec())
+    BodyFormat::Raw => String::from_utf8(body.into())
       .map(|query| GqlBatchRequest::Single(async_graphql::Request::new(query)))
       .map_err(|error| GraphQLError::Parse(format!("GraphQL query must be UTF-8: {error}"))),
     BodyFormat::Multipart => {
