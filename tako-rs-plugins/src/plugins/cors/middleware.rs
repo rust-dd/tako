@@ -107,7 +107,7 @@ impl CorsLayer {
 
   /// Allows `origin`; `false` when it is refused, whose response gets no CORS headers.
   fn allow(&self, origin: Origin, headers: &mut HeaderMap) -> bool {
-    // `Config::validate` keeps `*` away from credentials.
+    // `Config::prepared` keeps `*` away from credentials.
     if let Origin::Any = origin {
       headers.insert(ACCESS_CONTROL_ALLOW_ORIGIN, HeaderValue::from_static("*"));
       return true;

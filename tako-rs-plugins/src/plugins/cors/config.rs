@@ -8,39 +8,17 @@ use super::origin;
 use super::origin::OriginMatcher;
 
 /// With no origins or matchers, every origin is allowed and `*` is sent.
-///
-/// # Examples
-///
-/// ```rust
-/// use tako::plugins::cors::Config;
-/// use http::{Method, HeaderName};
-///
-/// let mut config = Config::default();
-/// config.origins = vec!["https://app.example.com".to_string()];
-/// config.methods = vec![Method::GET, Method::POST];
-/// config.headers = vec![HeaderName::from_static("x-api-key")];
-/// config.allow_credentials = true;
-/// assert!(config.validate().is_ok());
-/// ```
 #[derive(Clone)]
-#[non_exhaustive]
-pub struct Config {
+pub(crate) struct Config {
   /// Such as `https://app.example.com`; `null` is the origin of sandboxed documents.
-  pub origins: Vec<String>,
-  /// Checked in addition to `origins`.
-  pub origin_matchers: Vec<OriginMatcher>,
-  pub methods: Vec<Method>,
-  /// Empty sends `*`, or with credentials reflects the requested headers.
-  pub headers: Vec<HeaderName>,
-  /// Response headers that scripts may read.
-  pub exposed: Vec<HeaderName>,
-  /// Requires an explicit origin; see [`Self::validate`].
-  pub allow_credentials: bool,
-  /// Preflight cache lifetime.
-  pub max_age_secs: Option<u32>,
-  /// Answers a preflight's `Access-Control-Request-Private-Network: true`, which Chrome
-  /// requires before public pages may call private-network hosts.
-  pub allow_private_network: bool,
+  pub(crate) origins: Vec<String>,
+  pub(crate) origin_matchers: Vec<OriginMatcher>,
+  pub(crate) methods: Vec<Method>,
+  pub(crate) headers: Vec<HeaderName>,
+  pub(crate) exposed: Vec<HeaderName>,
+  pub(crate) allow_credentials: bool,
+  pub(crate) max_age_secs: Option<u32>,
+  pub(crate) allow_private_network: bool,
 }
 
 impl Default for Config {
@@ -66,13 +44,8 @@ impl Default for Config {
 }
 
 impl Config {
-  /// Rejects origins that no request can have, and header combinations browsers refuse, such
-  /// as credentials with a `*` origin.
-  pub fn validate(&self) -> Result<(), CorsConfigError> {
-    self.clone().prepared().map(drop)
-  }
-
-  /// The configuration with every origin in the form in which browsers send it.
+  /// The configuration with every origin in the form in which browsers send it, unless no request
+  /// can have it. Browsers also refuse credentials together with a `*` origin.
   pub(crate) fn prepared(mut self) -> Result<Self, CorsConfigError> {
     if self.allow_credentials && self.origins.is_empty() && self.origin_matchers.is_empty() {
       return Err(CorsConfigError::CredentialsWithWildcardOrigin);

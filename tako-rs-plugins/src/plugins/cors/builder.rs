@@ -113,14 +113,15 @@ impl CorsBuilder {
     self
   }
 
-  /// Enables Private Network Access (Chrome PNA) preflight handling.
+  /// Answers a preflight's `Access-Control-Request-Private-Network: true`, which Chrome requires
+  /// before public pages may call private-network hosts.
   #[inline]
   pub fn allow_private_network(mut self, yes: bool) -> Self {
     self.0.allow_private_network = yes;
     self
   }
 
-  /// Panics when [`Config::validate`] fails; [`Self::try_build`] returns the error instead.
+  /// Panics on settings that can never work; [`Self::try_build`] returns the error instead.
   #[track_caller]
   pub fn build(self) -> CorsPlugin {
     match self.try_build() {
