@@ -6,26 +6,20 @@ use tako::plugins::compression::CompressionBuilder;
 use tako::responder::Responder;
 use tako::router::Router;
 use tako::server::Http1;
-use tako::types::Request;
 
-use crate::text::TEXT;
-
-mod text;
-
-pub async fn compression(mut _req: Request) -> impl Responder {
-  TEXT.into_response()
+async fn text() -> impl Responder {
+  "This line is compressed while it is sent.\n".repeat(20_000)
 }
 
 fn main() -> Result<()> {
   let mut router = Router::new();
-  router.route(Method::GET, "/", compression);
+  router.route(Method::GET, "/", text);
 
   router.plugin(
     CompressionBuilder::new()
       .enable_gzip(true)
       .enable_brotli(true)
       .enable_stream(true)
-      //.enable_zstd(true)
       .min_size(1024)
       .brotli_level(9)
       .build(),
