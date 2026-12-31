@@ -15,13 +15,16 @@ use tako_rs_core::extractors::Ready;
 use tako_rs_core::responder::Responder;
 use tako_rs_core::types::Request;
 
+use crate::ipaddr::peer_ip;
+use crate::ipaddr::trusts;
+
 /// Proxies whose forwarding headers `Host` and `Scheme` honor; read from a request extension,
-/// else from `Router::with_state`.
+/// else from `Router::with_state`. The default trusts nothing.
 #[derive(Debug, Clone, Default)]
 #[non_exhaustive]
 pub struct UriPartsConfig {
-  /// Direct-peer IPs; empty trusts no forwarding headers.
   pub trusted_proxies: Vec<IpAddr>,
+  pub trusted_networks: Vec<ipnet::IpNet>,
 }
 
 impl UriPartsConfig {
@@ -29,16 +32,19 @@ impl UriPartsConfig {
     self.trusted_proxies.push(ip);
     self
   }
+
+  pub fn trust_network(mut self, network: ipnet::IpNet) -> Self {
+    self.trusted_networks.push(network);
+    self
+  }
 }
 
 fn peer_is_trusted(ext: &http::Extensions) -> bool {
-  let peer = ext.get::<tako_rs_core::conn_info::ConnInfo>();
-  let Some(tako_rs_core::conn_info::PeerAddr::Ip(peer)) = peer.map(|info| &info.peer) else {
+  let Some(peer) = peer_ip(ext) else {
     return false;
   };
   tako_rs_core::state::configured(ext, |cfg: &UriPartsConfig| {
-    let peer = peer.ip().to_canonical();
-    (cfg.trusted_proxies.iter()).any(|proxy| proxy.to_canonical() == peer)
+    trusts(&cfg.trusted_proxies, &cfg.trusted_networks, peer)
   })
   .unwrap_or(false)
 }
