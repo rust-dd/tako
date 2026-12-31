@@ -60,7 +60,6 @@ enum Work {
 /// The `ServerConfig` fields a driver reads.
 pub(super) struct Settings {
   pub(super) grace: Duration,
-  pub(super) drain_timeout: Duration,
   pub(super) retry: bool,
   pub(super) windows: Windows,
 }
@@ -109,7 +108,7 @@ pub(super) struct Driver<A: App, S, St, L: Locality> {
   drained: Drain,
 }
 
-impl<A: App, S: Socket, St: Future, L: Locality> Driver<A, S, St, L> {
+impl<A: App, S: Socket, St: Future<Output = Instant>, L: Locality> Driver<A, S, St, L> {
   pub(super) fn new(
     socket: S,
     seat: Seat,
@@ -155,8 +154,10 @@ impl<A: App, S: Socket, St: Future, L: Locality> Driver<A, S, St, L> {
   pub(super) fn poll(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
     self.ready.register(cx.waker());
     self.app.begin();
-    if self.shutdown.is_none() && self.stop.as_mut().poll(cx).is_ready() {
-      self.begin_shutdown(Instant::now());
+    if self.shutdown.is_none()
+      && let Poll::Ready(deadline) = self.stop.as_mut().poll(cx)
+    {
+      self.begin_shutdown(Instant::now(), deadline);
     }
     for _ in 0..POLL_BUDGET {
       let now = Instant::now();
