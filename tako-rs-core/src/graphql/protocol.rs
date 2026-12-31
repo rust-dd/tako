@@ -5,6 +5,7 @@ use http::HeaderMap;
 use http::StatusCode;
 use http::header;
 
+use crate::extractors::Entries;
 use crate::extractors::Ready;
 use crate::responder::Responder;
 use crate::types::Response;
@@ -51,6 +52,7 @@ pub(super) fn negotiate(headers: &HeaderMap) -> Result<GraphQLProtocol, GraphQLP
 crate::head_extractor! {
   impl<'a> GraphQLProtocol {
     type Error = GraphQLProtocolRejection;
+    const ENTRIES: Entries = Entries::NONE;
     const READY: Ready = Ready::Always;
     |head| negotiate(head.headers)
   }

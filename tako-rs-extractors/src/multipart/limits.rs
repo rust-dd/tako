@@ -13,8 +13,8 @@ pub struct MultipartConfig {
   pub per_part_size_limit: Option<u64>,
   /// Maximum number of parts, 1,000 by default, enforced by both multipart extractors.
   pub max_parts: Option<usize>,
-  /// Allowed content types of parts with a file name, such as `image/png`; `None` or empty
-  /// allows any. Enforced by both multipart extractors.
+  /// The content types that a part may name, such as `image/png`; `None` or empty allows any. A
+  /// file has to name one, a part without a file name need not.
   pub allowed_content_types: Option<Arc<Vec<String>>>,
   /// Size above which `BufferedUploadedFile` spills to disk; `None` keeps uploads in memory.
   /// The typed extractor passes its resolved config to the file reader.
@@ -69,7 +69,7 @@ impl MultipartConfig {
     self
   }
 
-  /// Replace the allow-list of content types, which applies to parts with a file name.
+  /// Replace the content types that a part may name; a file has to name one.
   pub fn allowed_content_types<I, S>(mut self, types: I) -> Self
   where
     I: IntoIterator<Item = S>,

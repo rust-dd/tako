@@ -68,7 +68,9 @@ impl MultipartFields {
       return Poll::Ready(Err(MultipartError::TooManyParts));
     }
     let content_type = head.content_type.as_deref();
-    if head.file_name.is_some() && !self.config.content_type_ok(content_type) {
+    // Browsers send a text field without a type.
+    let checked = head.file_name.is_some() || content_type.is_some();
+    if checked && !self.config.content_type_ok(content_type) {
       return Poll::Ready(Err(MultipartError::DisallowedContentType(
         content_type.unwrap_or_default().to_owned(),
       )));
