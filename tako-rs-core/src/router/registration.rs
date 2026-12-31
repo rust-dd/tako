@@ -77,7 +77,7 @@ impl<M: Mode> Router<M> {
   /// `path` under the prefix of the scopes that are open, in the form that routes are filed under.
   pub(super) fn prefixed(&self, path: &str) -> String {
     let mut path = joined(self.pending_prefix.as_deref().unwrap_or_default(), path);
-    if self.pending_prefix.is_some() && !path.starts_with('/') {
+    if path.is_empty() || (self.pending_prefix.is_some() && !path.starts_with('/')) {
       path.insert(0, '/');
     }
     canonical_path(&path).into_owned()
@@ -174,10 +174,11 @@ impl<M: Mode> Router<M> {
   where
     H: RouteHandler<T, M>,
   {
+    let path = self.prefixed(path);
     assert!(path != "/", "Cannot route with TSR for root path");
 
     let route = Arc::new(Route::new(
-      self.prefixed(path),
+      path,
       method,
       BoxHandler::from_handler::<H, T>(handler),
       Some(true),
