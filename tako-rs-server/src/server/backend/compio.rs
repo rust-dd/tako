@@ -3,6 +3,7 @@
 use std::future::Future;
 use std::io;
 use std::sync::Arc;
+use std::time::Duration;
 use std::time::Instant;
 
 #[cfg(feature = "http3")]
@@ -21,6 +22,9 @@ use crate::server::socket::for_http;
 use crate::server::socket::without_nagle;
 use crate::server::supervisor::Drain;
 use crate::server::supervisor::Supervisor;
+
+/// Windows reports a cancelled operation at once; the rest is margin.
+const CANCELLED: Duration = Duration::from_millis(10);
 
 /// Compio: a completion-based runtime per core, on `io_uring`, IOCP or kqueue.
 #[derive(Debug, Clone, Copy, Default)]
@@ -97,6 +101,11 @@ impl super::sealed::Sealed for Compio {
       }
       upgrades.abort();
       upgrades.join().await;
+      if cfg!(windows) {
+        // A cancelled operation holds its socket until the driver takes this report, and compio
+        // drops the driver without doing so. The socket would then stay open.
+        compio::time::sleep(CANCELLED).await;
+      }
       failure.map_or(Ok(()), Err)
     })
   }
