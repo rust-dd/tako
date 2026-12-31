@@ -82,8 +82,8 @@ pub struct ServerConfig {
   /// Cap on concurrent client-initiated unidirectional QUIC streams; HTTP/3 listeners allow at
   /// least 3, for the client's control and QPACK streams.
   pub h3_max_concurrent_uni_streams: u32,
-  /// Idle timeout without QUIC packets in either direction, 30 s by default; zero disables it
-  /// and `None` also means 30 s.
+  /// How long a QUIC connection may go without packets in either direction (30 s; `None` or zero
+  /// disables it).
   pub h3_max_idle_timeout: Option<Duration>,
   /// Most bytes one QUIC connection holds until the client acknowledges them, 4 MiB by default:
   /// 335 Mbit/s at 100 ms. It gets more than 64 KiB when it needs it and the memory budget allows.

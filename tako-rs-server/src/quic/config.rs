@@ -119,11 +119,8 @@ fn transport(config: &crate::ServerConfig, datagrams: bool) -> TransportConfig {
   tc.max_concurrent_bidi_streams(VarInt::from_u32(config.h3_max_concurrent_bidi_streams));
   tc.max_concurrent_uni_streams(VarInt::from_u32(config.h3_max_concurrent_uni_streams));
   Windows::new(config).first().transport(&mut tc);
-  if let Some(idle) = config.h3_max_idle_timeout
-    && let Ok(idle) = idle.try_into()
-  {
-    tc.max_idle_timeout(Some(idle));
-  }
+  let idle = config.h3_max_idle_timeout;
+  tc.max_idle_timeout(idle.and_then(|idle| idle.try_into().ok()));
   tc.datagram_receive_buffer_size(datagrams.then_some(64 * 1024));
   match config.h3_congestion {
     H3Congestion::Cubic => {
