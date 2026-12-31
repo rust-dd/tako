@@ -68,9 +68,6 @@ webtransport = ["tako-rs/webtransport", "http3"]
 compio = ["tako-rs/compio", "dep:compio", "dep:compio-driver", "dep:rustix", "dep:send_wrapper", "tako-rs-core/compio"]
 # Thread-per-core workers run `Router<Local>`; nightly only.
 local-router = ["tako-rs/local-router", "tako-rs-core/local-router"]
-# Forwarded so cfg-gated PROXY-protocol code can compile when plugins is enabled.
-# Also activates `tako-core/plugins` so `Router::setup_plugins_once` is available
-# in the compio server bootstrap.
 plugins = ["tako-rs/plugins", "tako-rs-core/plugins"]
 tako-tracing = ["tako-rs/tako-tracing", "tako-rs-core/tako-tracing"]
 # Inherit systemd / s6 / catflap inherited file descriptors at startup.

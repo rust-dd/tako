@@ -54,7 +54,7 @@ impl Qlog {
 
   pub(super) fn stream(&self) -> Option<quinn_proto::QlogStream> {
     let mut config = quinn_proto::QlogConfig::default();
-    config.title(Some("Tako HTTP/3 server".into()));
+    config.title(Some("Tako QUIC server".into()));
     config.writer(Box::new(writer::Writer::new(
       self.sender.clone(),
       self.stopped.clone(),
@@ -91,7 +91,7 @@ struct Trace {
 impl Trace {
   fn fail(&self, reason: impl std::fmt::Display) {
     if !self.failed.swap(true, Ordering::AcqRel) {
-      tracing::warn!(file = %self.name, "HTTP/3 qlog trace stopped: {reason}");
+      tracing::warn!(file = %self.name, "qlog trace stopped: {reason}");
     }
   }
 }
