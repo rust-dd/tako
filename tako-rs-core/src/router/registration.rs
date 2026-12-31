@@ -166,7 +166,7 @@ impl<M: Mode> Router<M> {
   /// }
   ///
   /// let mut router = Router::new();
-  /// // Both "/api" and "/api/" will redirect to the canonical form
+  /// // "/api/" redirects to "/api"
   /// router.route_with_tsr(Method::GET, "/api", api_handler);
   /// ```
   #[track_caller]

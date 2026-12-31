@@ -142,7 +142,7 @@ impl<M: Mode> Route<M> {
         method = ?self.method,
         existing = ?self.http_protocol.get().copied(),
         requested = ?version,
-        "Route::version called twice; subsequent calls are ignored (OnceLock first-wins)",
+        "Route::version was called before; this call is ignored",
       );
     }
     self
@@ -173,20 +173,20 @@ impl<M: Mode> Route<M> {
     self.http_protocol.get().copied()
   }
 
-  #[cfg(feature = "signals")]
   /// This route's arbiter; its request start and completion signals are emitted on it.
+  #[cfg(feature = "signals")]
   pub fn signals(&self) -> &SignalArbiter {
     &self.signals
   }
 
-  #[cfg(feature = "signals")]
   /// Returns a clone of this route's signal arbiter for shared usage.
+  #[cfg(feature = "signals")]
   pub fn signal_arbiter(&self) -> SignalArbiter {
     self.signals.clone()
   }
 
-  #[cfg(feature = "signals")]
   /// Registers a handler for a named signal on this route's arbiter.
+  #[cfg(feature = "signals")]
   pub fn on_signal<F, Fut>(&self, id: impl Into<String>, handler: F) -> Registration
   where
     F: Fn(Signal) -> Fut + Send + Sync + 'static,
@@ -195,8 +195,8 @@ impl<M: Mode> Route<M> {
     self.signals.on(id, handler)
   }
 
-  #[cfg(feature = "signals")]
   /// Emits a signal through this route's arbiter.
+  #[cfg(feature = "signals")]
   pub async fn emit_signal(&self, signal: Signal) {
     self.signals.emit(signal).await;
   }
@@ -218,7 +218,7 @@ impl<M: Mode> Route<M> {
         method = ?self.method,
         existing_ms = self.timeout.get().copied().unwrap_or_default().as_millis() as u64,
         requested_ms = duration.as_millis() as u64,
-        "Route::timeout called twice; subsequent calls are ignored (OnceLock first-wins)",
+        "Route::timeout was called before; this call is ignored",
       );
     }
     self
@@ -256,7 +256,7 @@ impl<M: Mode> Route<M> {
         method = ?self.method,
         existing = ?self.simd_json_mode.get().copied(),
         requested = ?mode,
-        "Route::simd_json called twice; subsequent calls are ignored (OnceLock first-wins)",
+        "Route::simd_json was called before; this call is ignored",
       );
     }
     self
