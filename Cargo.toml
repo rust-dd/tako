@@ -124,7 +124,7 @@ url = "2.5.4"
 utoipa = { version = "6.0.0" }
 uuid = { version = "1.17.0", features = ["v4"] }
 validator = { version = "0.21.0", features = ["derive"] }
-vespera_core = { version = "0.4.0" }
+vespera_core = { version = "0.11.1" }
 wtransport = { version = "0.7.2", default-features = false, features = ["aws-lc-rs"] }
 zstd = "0.14.3"
 

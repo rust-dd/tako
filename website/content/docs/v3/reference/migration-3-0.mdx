@@ -717,6 +717,10 @@ error or setting does not break your build. That needs two changes:
 | `FileStream` | `FileStream::new(..)`, `from_path(..)` and the `with_` methods |
 | `ConnInfo`, `TlsInfo`, in a test | `ConnInfo::new(peer, transport)`, `TlsInfo::default()` and their fields |
 
+The types of `tako::openapi::vespera` now come from `vespera_core` 0.11 and have more fields. In a
+literal of `Info`, `Operation` or `Parameter`, end with `..Default::default()`. `MediaType` has no
+default: add `encoding: None`.
+
 ## What is gone
 
 | Removed | Instead |
