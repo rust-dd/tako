@@ -2,6 +2,8 @@
 
 use std::sync::Arc;
 use std::sync::OnceLock;
+use std::sync::atomic::AtomicU8;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use http::Method;
@@ -42,8 +44,8 @@ pub struct Route<M: Mode = Shared> {
   /// Publishes plugin middleware before concurrent requests can proceed.
   #[cfg(feature = "plugins")]
   pub(crate) plugins_initialized: OnceLock<Result<(), String>>,
-  /// Version guard, set once by [`Route::version`] or its `h*` shorthands.
-  pub(crate) http_protocol: OnceLock<http::Version>,
+  /// The HTTP versions it is limited to, as bits; none is no limit.
+  pub(crate) versions: AtomicU8,
   #[cfg(feature = "signals")]
   pub(crate) signals: SignalArbiter,
   #[cfg(any(feature = "utoipa", feature = "vespera"))]
@@ -74,7 +76,7 @@ impl<M: Mode> Route<M> {
       plugins: RwLock::new(Vec::new()),
       #[cfg(feature = "plugins")]
       plugins_initialized: OnceLock::new(),
-      http_protocol: OnceLock::new(),
+      versions: AtomicU8::new(0),
       #[cfg(feature = "signals")]
       signals: SignalArbiter::new(),
       #[cfg(any(feature = "utoipa", feature = "vespera"))]
@@ -126,7 +128,7 @@ impl<M: Mode> Route<M> {
       plugins: RwLock::new(self.plugins.read().clone()),
       #[cfg(feature = "plugins")]
       plugins_initialized: self.plugins_initialized.clone(),
-      http_protocol: self.http_protocol.clone(),
+      versions: AtomicU8::new(self.versions.load(Ordering::Relaxed)),
       // Shared, so handlers registered on the original route still fire.
       #[cfg(feature = "signals")]
       signals: self.signals.clone(),

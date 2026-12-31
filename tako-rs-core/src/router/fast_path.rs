@@ -39,7 +39,7 @@ pub(crate) enum Dispatch<M: Mode = super::Shared> {
   Chain(Started<M>),
   /// The matched route is running, and its response goes through a [`Guarded`](super::Guarded).
   Guarded(Started<M>, Guard<M>),
-  /// The request needs a signal, a protocol guard, a respelled path or the like; finish it with
+  /// The request needs a signal, a version check, a respelled path or the like; finish it with
   /// [`Router::dispatch_full`].
   Full(Request),
 }
@@ -290,7 +290,7 @@ impl<M: Mode> Router<M> {
       return Lane::Full;
     }
     let (scope, timeout) = self.timeout_of(Some(route));
-    if route.protocol_guard().is_some() || (timeout.is_some() && scope.timeout_fallback.is_some()) {
+    if route.limits_versions() || (timeout.is_some() && scope.timeout_fallback.is_some()) {
       Lane::Full
     } else if timeout.is_some()
       || self.error_handler.is_some()

@@ -25,11 +25,10 @@ impl Backend {
 pub(crate) mod sealed {
   use std::sync::Arc;
 
-  use crate::serve::mode::ServeMode;
-  use crate::server::balance::WorkerBalance;
+  use tako_rs_core::server_support::UpgradeRegistry;
+
   use crate::server::error::WorkerError;
   use crate::server::per_core::WorkerListener;
-  use crate::server::run::Context;
   use crate::server::supervisor::Supervisor;
 
   #[allow(
@@ -58,10 +57,10 @@ pub(crate) mod sealed {
     const VSOCK: bool;
 
     /// Runs worker `id` on a runtime of its own until its listeners stop.
-    fn run_worker<M: ServeMode>(
+    fn run_worker(
       id: usize,
-      listeners: Vec<WorkerListener<Self, WorkerBalance>>,
-      ctx: Context<M>,
+      listeners: Vec<WorkerListener<Self>>,
+      upgrades: UpgradeRegistry,
       supervisor: &Arc<Supervisor>,
     ) -> Result<(), WorkerError>
     where

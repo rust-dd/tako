@@ -109,8 +109,8 @@ each.
 
 ## Multiple routers, distinct state
 
-All listeners of a server share its router. Two routers need two servers, for example
-a public API on port 8080 and an internal one on 8081:
+`listen_with` gives a listener a router of its own, for example an internal API on port
+8081 next to the public one on 8080:
 
 ```rust
 let mut public = Router::new();
@@ -121,24 +121,15 @@ let mut admin = Router::new();
 admin.with_state(admin_cfg);
 admin.get("/metrics", scrape_metrics);
 
-let admin_server = Server::builder()
-  .thread_per_core(Backend::Tokio)
-  .workers(1)
-  .listen(Http, "127.0.0.1:8081")
-  .start(admin)?;
-
-// Blocks until Ctrl+C or SIGTERM, then drains the public server.
 Server::builder()
   .thread_per_core(Backend::Tokio)
   .listen(Http, "0.0.0.0:8080")
+  .listen_with(Http, "127.0.0.1:8081", admin)
   .serve(public)?;
-
-admin_server.trigger();
-admin_server.wait()?;
 ```
 
 Here both routers hold an `AppConfig`, with different values. See
-[Server](/docs/v3/server#starting-and-stopping) for `start`, `trigger` and `wait`.
+[Server](/docs/v3/server#a-router-for-one-listener) for what the listeners still share.
 
 ## Nested routers
 

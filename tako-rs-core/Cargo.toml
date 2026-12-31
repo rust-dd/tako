@@ -43,6 +43,7 @@ percent-encoding = { workspace = true }
 pin-project-lite = { workspace = true }
 prost = { workspace = true, optional = true }
 prost-types = { workspace = true, optional = true }
+rmcp = { workspace = true, optional = true }
 rustls = { workspace = true, optional = true }
 scc = { workspace = true }
 send_wrapper = { workspace = true, optional = true }
@@ -80,6 +81,7 @@ file-stream = ["tako-rs/file-stream"]
 http2 = ["tako-rs/http2"]
 # Routers whose handler and middleware futures need not be `Send`; needs a nightly compiler.
 local-router = ["tako-rs/local-router"]
+mcp = ["tako-rs/mcp", "dep:rmcp"]
 plugins = ["tako-rs/plugins"]
 protobuf = ["tako-rs/protobuf", "dep:prost"]
 signals = ["tako-rs/signals"]

@@ -11,8 +11,9 @@ status: stable
 Each transport is either a listener protocol of the
 [server builder](/docs/v3/server) or something a handler answers with, as
 WebSocket and SSE are. You add one `.listen(protocol, address)` call per
-listener. All listeners of a server share its router, its shutdown and its
-`ServerConfig`, which holds the timeouts and limits of every protocol.
+listener. All listeners of a server share its shutdown and its `ServerConfig`, which
+holds the timeouts and limits of every protocol. They also share its router, unless
+[`listen_with`](/docs/v3/server#a-router-for-one-listener) gives a listener its own.
 
 ## Transport matrix
 
@@ -26,6 +27,7 @@ listener. All listeners of a server share its router, its shutdown and its
 | WebTransport | `WebTransport` in a handler on `H3` | yes | yes | `webtransport` |
 | SSE | `Sse` responder | yes | yes | `sse` |
 | gRPC (unary and streaming) | handlers on `H2c`, `Http` or `Tls` | yes | yes | `grpc` + `http2` |
+| MCP (experimental) | `Mcp` as a handler | yes | yes | `mcp` |
 | Raw TCP | `Tcp(handler)` | yes | yes | *default* |
 | Raw UDP | `Udp(handler)` | yes | yes | `udp` |
 | Raw QUIC | `Quic(cert, handler)` | yes | yes | `http3` |
@@ -85,6 +87,8 @@ and every `ServerConfig` field.
   HTTP/3 server, and raw QUIC listeners.
 - [SSE](/docs/v3/transports/sse): Server-Sent Events from any HTTP handler.
 - [gRPC](/docs/v3/transports/grpc): unary and streaming RPCs with protobuf.
+- [MCP](/docs/v3/transports/mcp): tools, prompts and resources for AI clients
+  (experimental).
 - [TCP, UDP and Unix sockets](/docs/v3/transports/tcp-udp-unix): raw listeners, and
   HTTP over a Unix socket.
 - [PROXY protocol](/docs/v3/transports/proxy-protocol): v1 and v2 headers from an L4

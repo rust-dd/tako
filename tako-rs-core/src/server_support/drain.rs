@@ -1,7 +1,9 @@
+use std::future::Future;
+
 use tokio_util::sync::CancellationToken;
 
 /// Tells streams and background tasks that a server drains, once it is given to
-/// [`ServerBuilder::drain_signal`](super::ServerBuilder::drain_signal); clones share one state.
+/// `ServerBuilder::drain_signal`; clones share one state.
 #[derive(Clone, Debug, Default)]
 pub struct DrainSignal(CancellationToken);
 
@@ -20,7 +22,8 @@ impl DrainSignal {
     self.0.is_cancelled()
   }
 
-  pub(super) fn begin(&self) {
+  #[doc(hidden)]
+  pub fn begin(&self) {
     self.0.cancel();
   }
 }
