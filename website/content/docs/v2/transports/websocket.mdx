@@ -155,10 +155,11 @@ detect idle peers.
 
 ## TLS listeners
 
-`examples/websocket-tls` serves wss on a TLS listener. Upgrades negotiate
-HTTP/1.1; HTTP/2 Extended CONNECT (RFC 8441) is not supported. Invalid upgrade
-methods return 405, unsupported WebSocket versions return 426 with
-`Sec-WebSocket-Version: 13`, and malformed handshake headers or keys return 400.
+[`examples/websocket-tls`](https://github.com/rust-dd/tako/tree/v2.8.1/examples/websocket-tls)
+serves wss on a TLS listener. Upgrades negotiate HTTP/1.1; HTTP/2 Extended CONNECT (RFC
+8441) is not supported. Invalid upgrade methods return 405, unsupported WebSocket
+versions return 426 with `Sec-WebSocket-Version: 13`, and malformed handshake headers or
+keys return 400.
 
 ## Related
 

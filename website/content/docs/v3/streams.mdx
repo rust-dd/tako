@@ -159,7 +159,8 @@ async fn invoice() -> Result<impl Responder, StatusCode> {
 It does not look at the headers of the request. For a range, `try_range_response(path,
 start, end)` returns the `206` or the `416`. For a conditional request, call
 `evaluate_conditional(headers, etag, modified)`, which returns the `304` or `412` if there
-is one. `FileStream::new` takes any stream of bytes in place of a file, as here:
+is one. `FileStream::new` takes any stream of bytes in place of a file. This server sends
+one file:
 
 <RustExample path="examples/file-stream/src/main.rs" />
 
@@ -195,7 +196,5 @@ ends without code of your own.
 
 - [`examples/streams`](https://github.com/rust-dd/tako/tree/main/examples/streams): bodies
   from a stream, and Server-Sent Events.
-- [`examples/streams-compio`](https://github.com/rust-dd/tako/tree/main/examples/streams-compio):
-  the same on Compio.
 - [`examples/file-stream`](https://github.com/rust-dd/tako/tree/main/examples/file-stream):
   the file above.

@@ -177,7 +177,7 @@ Reproduce on your own hardware before drawing conclusions.
 ## Reproducing locally
 
 The default server is
-[`examples/hello-world`](https://github.com/rust-dd/tako/tree/main/examples/hello-world):
+[`examples/hello-world`](https://github.com/rust-dd/tako/tree/v2.8.1/examples/hello-world):
 
 ```bash
 cargo run --release --manifest-path examples/hello-world/Cargo.toml
@@ -192,7 +192,7 @@ wrk -t4 -c256 -d15s -s pipeline.lua http://127.0.0.1:8080/
 ```
 
 For the per-thread server, use
-[`examples/bench-pt`](https://github.com/rust-dd/tako/tree/main/examples/bench-pt)
+[`examples/bench-pt`](https://github.com/rust-dd/tako/tree/v2.8.1/examples/bench-pt)
 on Linux. It takes the mode, the address, and the worker count:
 
 ```bash

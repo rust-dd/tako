@@ -318,7 +318,7 @@ router.wrap(progress);
 ```
 
 The callback runs while the body is read, so it must not block. A last call comes at the end
-of the body.
+of the body. If the handler does not read the body, there are no calls.
 
 A handler finds the same numbers in the `ProgressTracker` extension, with `bytes_read()`,
 `total_bytes()` and `percent()`:

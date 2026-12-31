@@ -181,7 +181,7 @@ edges) are supported by `Server::spawn_proxy_protocol` with `proxy-protocol` ena
 TLV-aware and CRC32C-verified, and rewrites `X-Forwarded-*` from the
 parsed header so handlers see the real client address. See the
 [Transports overview](/docs/v2/transports) and
-[`examples/proxy-protocol`](https://github.com/rust-dd/tako/tree/main/examples/proxy-protocol).
+[`examples/proxy-protocol`](https://github.com/rust-dd/tako/tree/v2.8.1/examples/proxy-protocol).
 
 L7 HTTP/2 proxies (Envoy, Nginx) that terminate TLS and forward
 cleartext h2c upstream use `Server::spawn_h2c` — see the same chapter

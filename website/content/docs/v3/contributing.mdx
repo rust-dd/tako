@@ -45,7 +45,7 @@ all, or run one by its package name:
 cd examples
 cargo build --workspace
 cargo run -p hello-world
-cargo run -p hello-world-compio
+cargo run -p websocket-compio
 ```
 
 The Compio examples turn on Tako's `compio` feature, which adds Compio and keeps Tokio, so
@@ -79,8 +79,9 @@ scripts/check-workspace.sh clippy tokio-rich
 scripts/check-workspace.sh clippy all-features
 ```
 
-This covers the libraries, their tests and the examples of the crates. CI runs all three with
-stable and with beta Rust, and only builds the `examples/` workspace.
+This covers the libraries, their tests and the examples of the crates. CI runs all three
+with stable and with beta Rust. The `examples/` workspace is formatted, built and
+checked with Clippy on stable only.
 
 The `local-router` feature needs nightly. CI checks it with the nightly that
 `.github/workflows/ci.yml` pins:

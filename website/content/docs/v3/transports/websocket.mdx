@@ -269,8 +269,7 @@ reads gets the pongs from `recv()` as `Message::Pong` and can ignore them.
 ## TLS listeners
 
 For `wss://`, register the same handler on a router served by a `Tls(cert)`
-listener; `examples/websocket-tls` does that with
-`.listen(Tls(TlsCert::pem_paths("cert.pem", "key.pem")), addr)`.
+listener: `.listen(Tls(TlsCert::pem_paths("cert.pem", "key.pem")), addr)`.
 
 ## Over HTTP/2 and HTTP/3
 

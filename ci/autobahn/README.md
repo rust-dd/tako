@@ -4,7 +4,7 @@ Run on Linux with Cargo and Docker available:
 
 ```sh
 ci/autobahn/run.sh
-ci/autobahn/run.sh autobahn-echo-compio
+ci/autobahn/run.sh compio
 AUTOBAHN_CASES='1.*,2.*' ci/autobahn/run.sh
 ```
 
