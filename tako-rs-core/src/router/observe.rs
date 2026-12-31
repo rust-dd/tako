@@ -10,13 +10,13 @@ use std::time::Instant;
 use arc_swap::ArcSwap;
 use http::Method;
 use http::StatusCode;
+use tako_rs_io::guard;
 
 use super::Mode;
 use super::Router;
 use super::dispatch::is_bodiless;
 use crate::body::BodyEnd;
 use crate::body::TakoBody;
-use crate::server_support::guard;
 use crate::types::Response;
 
 /// How a request ended for its router.

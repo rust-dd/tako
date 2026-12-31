@@ -11,12 +11,12 @@ use http_body::Body;
 use http_body::Frame;
 use http_body_util::BodyExt;
 use http_body_util::combinators::BoxBody;
+use tako_rs_io::conn::DrainSignal;
 use tokio::runtime::Handle;
 
 use super::within::Within;
 use crate::body::TakoBody;
 use crate::responder::Responder;
-use crate::server_support::DrainSignal;
 use crate::types::Response;
 
 /// The SDK's answer as one of tako's: a single message is sent whole, a stream keeps to

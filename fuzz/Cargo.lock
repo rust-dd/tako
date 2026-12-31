@@ -1257,8 +1257,10 @@ dependencies = [
  "serde",
  "tako-rs-core",
  "tako-rs-extractors",
+ "tako-rs-grpc",
  "tako-rs-plugins",
  "tako-rs-server",
+ "tako-rs-ws",
  "tokio",
 ]
 
@@ -1269,14 +1271,12 @@ dependencies = [
  "anyhow",
  "arc-swap",
  "async-trait",
- "base64 0.23.1",
  "bytes",
  "futures-util",
  "http",
  "http-body",
  "http-body-util",
  "httpdate",
- "libc",
  "linkme",
  "matchit",
  "memchr",
@@ -1285,21 +1285,15 @@ dependencies = [
  "parking_lot",
  "percent-encoding",
  "pin-project-lite",
- "prost",
- "prost-types",
- "rustix",
  "scc",
  "serde",
  "serde_json",
- "sha1",
- "simdutf8",
  "smallvec",
+ "tako-rs-io",
  "tako-rs-proto",
  "thread_local",
  "tokio",
- "tokio-util",
  "tracing",
- "url",
 ]
 
 [[package]]
@@ -1327,8 +1321,49 @@ dependencies = [
  "serde_json",
  "sha2 0.11.0",
  "tako-rs-core",
+ "tako-rs-io",
  "tracing",
  "uuid",
+]
+
+[[package]]
+name = "tako-rs-grpc"
+version = "3.0.0-rc.1"
+dependencies = [
+ "base64 0.23.1",
+ "bytes",
+ "futures-util",
+ "http",
+ "http-body",
+ "mime",
+ "parking_lot",
+ "prost",
+ "prost-types",
+ "scc",
+ "tako-rs-core",
+ "tako-rs-io",
+ "tako-rs-proto",
+ "tokio",
+]
+
+[[package]]
+name = "tako-rs-io"
+version = "3.0.0-rc.1"
+dependencies = [
+ "bytes",
+ "futures-util",
+ "http",
+ "http-body",
+ "http-body-util",
+ "httpdate",
+ "libc",
+ "parking_lot",
+ "pin-project-lite",
+ "rustix",
+ "tako-rs-proto",
+ "tokio",
+ "tokio-util",
+ "tracing",
 ]
 
 [[package]]
@@ -1355,6 +1390,7 @@ dependencies = [
  "subtle",
  "tako-rs-core",
  "tako-rs-extractors",
+ "tako-rs-io",
  "thread_local",
  "tokio",
  "tracing",
@@ -1384,10 +1420,29 @@ dependencies = [
  "pin-project-lite",
  "socket2",
  "tako-rs-core",
+ "tako-rs-io",
  "tako-rs-proto",
  "tokio",
  "tokio-util",
  "tracing",
+]
+
+[[package]]
+name = "tako-rs-ws"
+version = "3.0.0-rc.1"
+dependencies = [
+ "base64 0.23.1",
+ "bytes",
+ "futures-util",
+ "http",
+ "sha1",
+ "simdutf8",
+ "smallvec",
+ "tako-rs-core",
+ "tako-rs-io",
+ "tokio",
+ "tracing",
+ "url",
 ]
 
 [[package]]

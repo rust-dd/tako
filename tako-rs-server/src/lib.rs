@@ -3,8 +3,8 @@
 //! The tako server: one builder for HTTP/1.1, h2c, TLS, HTTP/3, WebTransport, raw TCP, UDP and
 //! QUIC, Unix sockets and the PROXY protocol, thread-per-core or multi-threaded; use it through `tako`.
 
-pub use tako_rs_core::server_support::DrainSignal;
-pub use tako_rs_core::server_support::shutdown_signal;
+pub use tako_rs_io::conn::DrainSignal;
+pub use tako_rs_io::conn::shutdown_signal;
 
 mod backoff;
 

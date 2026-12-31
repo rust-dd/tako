@@ -8,8 +8,8 @@ use async_trait::async_trait;
 use parking_lot::RwLock;
 use scc::HashMap as SccHashMap;
 use scc::hash_map::Entry;
-use tako_rs_core::rt::later;
 use tako_rs_core::types::BuildHasher;
+use tako_rs_io::rt::later;
 
 use crate::stores::SessionStore;
 use crate::stores::StoreResult;

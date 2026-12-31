@@ -16,11 +16,11 @@ use std::time::Duration;
 
 use quinn_proto::StreamId;
 use quinn_proto::VarInt;
+use tako_rs_core::connection::Answer;
 use tako_rs_core::router::Mode;
 use tako_rs_core::router::Router;
-use tako_rs_core::server_support::Answer;
-use tako_rs_core::server_support::UpgradeRegistry;
 use tako_rs_core::types::Response;
+use tako_rs_io::conn::UpgradeRegistry;
 use tako_rs_proto::h3::Code;
 use tako_rs_proto::h3::conn::Config;
 

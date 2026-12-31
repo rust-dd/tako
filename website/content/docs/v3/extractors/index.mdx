@@ -82,9 +82,10 @@ field of its JSON did not parse. The router's
 [error handlers](/docs/v3/routing#fallback-and-error-handlers) can rewrite these
 responses, and `use_problem_json()` turns them into problem documents.
 
-`Option<T>` and `Result<T, E>` are not extractors, apart from the two `Option`s in the
-tables. A handler that wants to go on after a failure takes the `Request` and calls
-`T::from_request(&mut request).await` itself.
+`Option<T>` is an extractor only for the types in the tables that say so and for
+[types of your own](#optional-values), and `Result<T, E>` never is. A handler that wants to
+go on after a failure takes the `Request` and calls `T::from_request(&mut request).await`
+itself.
 
 <RustExample path="examples/extractors-multi/src/main.rs" />
 
@@ -256,6 +257,35 @@ impl FromRequestViaParts for RequestId {}
 by hand does without `FromRequestViaParts`. Both traits return a `Send` future, on
 [local routers](/docs/v3/local-router) too; the extracted value itself may be `!Send`
 there.
+
+### Optional values
+
+`OptionalFromRequestParts` makes `Option<T>` an extractor. It returns `None` for a request
+without the value, and can still refuse one that has a bad value:
+
+```rust
+use http::request::Parts;
+use tako::StatusCode;
+use tako::extractors::OptionalFromRequestParts;
+
+struct Coupon(String);
+
+impl<'a> OptionalFromRequestParts<'a> for Coupon {
+  type Error = StatusCode;
+
+  async fn from_request_parts(parts: &'a mut Parts) -> Result<Option<Self>, Self::Error> {
+    let Some(value) = parts.headers.get("x-coupon") else {
+      return Ok(None);
+    };
+    let code = value.to_str().map_err(|_| StatusCode::BAD_REQUEST)?;
+    Ok(Some(Coupon(code.to_owned())))
+  }
+}
+
+async fn price(coupon: Option<Coupon>) -> &'static str {
+  if coupon.is_some() { "90" } else { "100" }
+}
+```
 
 ### Errors
 

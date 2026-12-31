@@ -56,9 +56,11 @@ Crate ownership in 3.0 (drives the `crate:` key and "which page" calls;
 | Crate                | Owns                                                        |
 |----------------------|------------------------------------------------------------|
 | `tako-rs`            | umbrella re-export (`tako::*`)                              |
-| `tako-rs-core`       | routing and router modes, handlers, middleware traits, body/request/response, state, signals, queue, `tako::time`, WebSocket, SSE, file streaming, static files, GraphQL/gRPC/OpenAPI helpers |
+| `tako-rs-core`       | routing and router modes, handlers, middleware traits, state, signals, queue, SSE, file streaming, static files, OpenAPI and MCP helpers |
+| `tako-rs-ws`, `tako-rs-grpc`, `tako-rs-graphql` | WebSocket, gRPC, GraphQL and GraphiQL |
 | `tako-rs-extractors` | concrete request extractors                                |
 | `tako-rs-server`     | the server builder and every listener: HTTP/1.1, HTTP/2, HTTP/3, WebTransport, TLS, raw TCP/UDP/QUIC/Unix, PROXY, on Tokio and Compio |
+| `tako-rs-io`         | body/request/response types, `tako::time`, file reads, HTTP/1.1 and HTTP/2 connections; knows no router (internal) |
 | `tako-rs-proto`      | runtime-independent protocol engines, no I/O (internal)    |
 | `tako-rs-plugins`    | bundled middleware + plugins                               |
 | `tako-rs-macros`     | `#[tako::route]` / `#[tako::get]` family, `#[tako::handler]` |

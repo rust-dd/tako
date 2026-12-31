@@ -13,11 +13,11 @@ use http_body::Frame;
 use quinn_proto::StreamId;
 use quinn_proto::WriteError;
 use tako_rs_core::body::TakoBody;
-use tako_rs_core::server_support::STALLED;
-use tako_rs_core::server_support::guard;
-use tako_rs_core::server_support::http_date;
 use tako_rs_core::types::BoxError;
 use tako_rs_core::types::Response;
+use tako_rs_io::conn::STALLED;
+use tako_rs_io::conn::http_date;
+use tako_rs_io::guard;
 use tako_rs_proto::h3::Code;
 use tako_rs_proto::h3::conn::encode_head;
 use tako_rs_proto::h3::conn::encode_trailers;
@@ -92,7 +92,7 @@ impl Out {
     let (parts, body) = response.into_parts();
     head(parts.status.as_u16(), &parts.headers, buf, date);
     // Once encoded, the map serves a later request or response on this thread.
-    tako_rs_core::server_support::recycle_headers(parts.headers);
+    tako_rs_proto::recycle::recycle_headers(parts.headers);
     let mut out = Self {
       chunks: [Bytes::new(), Bytes::new()],
       queued: 0,

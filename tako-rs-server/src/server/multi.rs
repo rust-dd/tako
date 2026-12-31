@@ -7,8 +7,8 @@ use futures_util::FutureExt;
 use tako_rs_core::router::AnyRouter;
 use tako_rs_core::router::Router;
 use tako_rs_core::router::Shared;
-use tako_rs_core::server_support::UpgradeRegistry;
-use tako_rs_core::server_support::UpgradeSupervisor;
+use tako_rs_io::conn::UpgradeRegistry;
+use tako_rs_io::conn::UpgradeSupervisor;
 
 use super::ServerBuilder;
 use super::backend::Tokio;

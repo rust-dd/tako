@@ -40,15 +40,6 @@ pub mod __private {
 pub use tako_rs_core::body;
 pub use tako_rs_core::budget;
 pub use tako_rs_core::conn_info;
-#[cfg(feature = "graphiql")]
-#[cfg_attr(docsrs, doc(cfg(feature = "graphiql")))]
-pub use tako_rs_core::graphiql;
-#[cfg(feature = "async-graphql")]
-#[cfg_attr(docsrs, doc(cfg(feature = "async-graphql")))]
-pub use tako_rs_core::graphql;
-#[cfg(feature = "grpc")]
-#[cfg_attr(docsrs, doc(cfg(feature = "grpc")))]
-pub use tako_rs_core::grpc;
 pub use tako_rs_core::handler;
 #[cfg(feature = "mcp")]
 #[cfg_attr(docsrs, doc(cfg(feature = "mcp")))]
@@ -77,9 +68,17 @@ pub use tako_rs_core::tls;
 pub use tako_rs_core::tracing;
 pub use tako_rs_core::types;
 pub use tako_rs_core::upgrade;
-#[cfg(feature = "ws")]
-#[cfg_attr(docsrs, doc(cfg(feature = "ws")))]
-pub use tako_rs_core::ws;
+#[cfg(feature = "async-graphql")]
+#[cfg_attr(docsrs, doc(cfg(feature = "async-graphql")))]
+#[doc(inline)]
+pub use tako_rs_graphql as graphql;
+#[cfg(feature = "graphiql")]
+#[cfg_attr(docsrs, doc(cfg(feature = "graphiql")))]
+pub use tako_rs_graphql::graphiql;
+#[cfg(feature = "grpc")]
+#[cfg_attr(docsrs, doc(cfg(feature = "grpc")))]
+#[doc(inline)]
+pub use tako_rs_grpc as grpc;
 pub use tako_rs_server::Backend;
 #[cfg(feature = "tls")]
 pub use tako_rs_server::ClientAuth;
@@ -101,6 +100,10 @@ pub use tako_rs_server::proxy_protocol;
 pub use tako_rs_server::shutdown_signal;
 #[cfg(feature = "socket-activation")]
 pub use tako_rs_server::socket_activation;
+#[cfg(feature = "ws")]
+#[cfg_attr(docsrs, doc(cfg(feature = "ws")))]
+#[doc(inline)]
+pub use tako_rs_ws as ws;
 
 /// The server builder: worker models, runtimes, listener protocols and addresses.
 pub mod server {
@@ -189,6 +192,7 @@ pub mod extractors {
   pub use tako_rs_core::extractors::FromRequest;
   pub use tako_rs_core::extractors::FromRequestParts;
   pub use tako_rs_core::extractors::FromRequestViaParts;
+  pub use tako_rs_core::extractors::OptionalFromRequestParts;
   pub use tako_rs_core::extractors::Ready;
   pub use tako_rs_core::extractors::body;
   pub use tako_rs_core::extractors::json;

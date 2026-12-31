@@ -1,0 +1,52 @@
+[package]
+name = "tako-rs-io"
+description = "Internal bodies, timers and HTTP connections on Tokio and Compio for tako-rs. Use the `tako-rs` umbrella crate instead."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+documentation = "https://docs.rs/tako-rs-io"
+homepage.workspace = true
+readme = "../README.md"
+
+[lib]
+name = "tako_rs_io"
+path = "src/lib.rs"
+
+[dependencies]
+bytes = { workspace = true }
+compio = { workspace = true, optional = true }
+futures-util = { workspace = true }
+http = { workspace = true }
+http-body = { workspace = true }
+http-body-util = { workspace = true }
+httpdate = { workspace = true }
+parking_lot = { workspace = true }
+pin-project-lite = { workspace = true }
+send_wrapper = { workspace = true, optional = true }
+tako-rs-proto = { workspace = true }
+tokio = { workspace = true }
+tokio-util = { workspace = true, features = ["io"] }
+tracing = { workspace = true }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = { workspace = true }
+rustix = { workspace = true, features = ["fs", "param", "process"] }
+
+[features]
+default = []
+compio = ["tako-rs/compio", "dep:compio", "dep:send_wrapper"]
+http2 = ["tako-rs/http2"]
+
+[package.metadata.docs.rs]
+all-features = true
+rustdoc-args = ["--cfg", "docsrs"]
+
+[dev-dependencies]
+tako-rs = { workspace = true }
+tokio = { workspace = true, features = ["test-util"] }
+
+[lints]
+workspace = true

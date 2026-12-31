@@ -10,7 +10,7 @@ use std::sync::PoisonError;
 use std::time::Duration;
 use std::time::Instant;
 
-use tako_rs_core::server_support::DrainSignal;
+use tako_rs_io::conn::DrainSignal;
 use tokio_util::sync::CancellationToken;
 
 use super::error::WorkerError;

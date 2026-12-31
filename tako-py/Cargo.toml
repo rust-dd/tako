@@ -22,7 +22,7 @@ http-body = "1"
 matchit = "0.9"
 parking_lot = "0.13"
 pyo3 = "0.30"
-tako-rs-core = { path = "../tako-rs-core", features = ["ahash", "http2", "http3", "tls"] }
+tako-rs-core = { path = "../tako-rs-core", features = ["ahash", "http3", "tls"] }
 tako-rs-server = { path = "../tako-rs-server", features = ["http2", "http3", "tls"] }
 tokio = { version = "1", features = ["macros", "rt", "sync", "time"] }
 

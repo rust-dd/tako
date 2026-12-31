@@ -1,0 +1,49 @@
+[package]
+name = "tako-rs-graphql"
+description = "Internal GraphQL implementation for tako-rs. Use the `tako-rs` umbrella crate instead."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+documentation = "https://docs.rs/tako-rs-graphql"
+homepage.workspace = true
+readme = "../README.md"
+exclude = ["tests/"]
+
+[lib]
+name = "tako_rs_graphql"
+path = "src/lib.rs"
+
+[dependencies]
+async-graphql = { workspace = true }
+async-trait = { workspace = true }
+bytes = { workspace = true }
+futures-util = { workspace = true }
+http = { workspace = true }
+mime = { workspace = true }
+parking_lot = { workspace = true }
+percent-encoding = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+tako-rs-core = { workspace = true }
+tako-rs-ws = { workspace = true, optional = true }
+
+[features]
+default = []
+compio = ["tako-rs/compio", "tako-rs-core/compio", "tako-rs-ws?/compio"]
+graphiql = ["tako-rs/graphiql", "async-graphql/graphiql"]
+ws = ["tako-rs/ws", "dep:tako-rs-ws"]
+
+[package.metadata.docs.rs]
+all-features = true
+rustdoc-args = ["--cfg", "docsrs"]
+
+[dev-dependencies]
+http-body-util = { workspace = true }
+tako-rs = { workspace = true, features = ["async-graphql"] }
+tokio = { workspace = true }
+
+[lints]
+workspace = true

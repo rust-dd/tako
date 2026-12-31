@@ -4,10 +4,11 @@
 use std::future::Future;
 use std::mem::MaybeUninit;
 
+use tako_rs_io::guard;
+
 use crate::extractors::Entries;
 use crate::router::Mode;
 use crate::router::Shared;
-use crate::server_support::guard;
 use crate::types::Request;
 use crate::types::Response;
 

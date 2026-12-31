@@ -3,5 +3,5 @@
 use libfuzzer_sys::fuzz_target;
 
 fuzz_target!(|data: &[u8]| {
-  tako_rs_core::ws::fuzz_decode(data);
+  tako_rs_ws::fuzz_decode(data);
 });

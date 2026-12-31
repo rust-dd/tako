@@ -16,11 +16,11 @@ use futures_util::FutureExt;
 use futures_util::StreamExt;
 use futures_util::stream::FuturesUnordered;
 use tako_rs_core::router::Mode;
-use tako_rs_core::server_support::Leased;
-use tako_rs_core::server_support::Stage;
 #[cfg(feature = "signals")]
 use tako_rs_core::signals::transport as signal_tx;
 use tako_rs_core::types::BoxError;
+use tako_rs_io::conn::Leased;
+use tako_rs_io::conn::Stage;
 
 use super::HttpServing;
 use super::Peer;

@@ -3,9 +3,7 @@
 use std::time::Duration;
 
 #[cfg(any(feature = "http2", feature = "http3"))]
-use tako_rs_core::server_support::UpgradeRegistry;
-#[cfg(any(feature = "http2", feature = "http3"))]
-use tako_rs_core::server_support::WEBSOCKETS;
+use tako_rs_io::conn::UpgradeRegistry;
 
 mod setters;
 mod unused;
@@ -149,6 +147,6 @@ impl Default for ServerConfig {
 impl ServerConfig {
   /// Where a WebSocket on a stream registers, if clients are offered that.
   pub(crate) fn websockets(&self, upgrades: UpgradeRegistry) -> Option<UpgradeRegistry> {
-    (self.websocket_streams && WEBSOCKETS).then_some(upgrades)
+    (self.websocket_streams && cfg!(feature = "ws")).then_some(upgrades)
   }
 }

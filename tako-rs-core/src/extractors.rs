@@ -313,6 +313,70 @@ pub trait FromRequestParts<'a>: Sized {
   ) -> impl core::future::Future<Output = core::result::Result<Self, Self::Error>> + Send + 'a;
 }
 
+/// Makes `Option<Self>` an extractor, which is `None` when the request does not carry the value.
+///
+/// ```rust
+/// use http::request::Parts;
+/// use tako::extractors::OptionalFromRequestParts;
+///
+/// struct Coupon(String);
+///
+/// impl<'a> OptionalFromRequestParts<'a> for Coupon {
+///     type Error = http::StatusCode;
+///
+///     async fn from_request_parts(parts: &'a mut Parts) -> Result<Option<Self>, Self::Error> {
+///         let Some(value) = parts.headers.get("x-coupon") else {
+///             return Ok(None);
+///         };
+///         let code = value.to_str().map_err(|_| http::StatusCode::BAD_REQUEST)?;
+///         Ok(Some(Coupon(code.to_owned())))
+///     }
+/// }
+///
+/// async fn price(coupon: Option<Coupon>) -> &'static str {
+///     if coupon.is_some() { "90" } else { "100" }
+/// }
+///
+/// tako::router::Router::new().get("/price", price);
+/// ```
+#[diagnostic::on_unimplemented(
+  message = "`Option<{Self}>` is not an extractor",
+  label = "`{Self}` has no optional form",
+  note = "a handler takes `Option<{Self}>` once `{Self}` implements `OptionalFromRequestParts`"
+)]
+pub trait OptionalFromRequestParts<'a>: Sized {
+  /// Sent as the response, instead of calling the handler, when extraction fails.
+  type Error: crate::responder::Responder;
+
+  /// As [`FromRequestParts::ENTRIES`].
+  const ENTRIES: Entries = Entries::ALL;
+
+  /// As [`FromRequestParts::STATE`].
+  const STATE: &'static [StateType] = &[];
+
+  /// As [`FromRequestParts::READY`].
+  const READY: Ready = Ready::Never;
+
+  fn from_request_parts(
+    parts: &'a mut Parts,
+  ) -> impl core::future::Future<Output = core::result::Result<Option<Self>, Self::Error>> + Send + 'a;
+}
+
+impl<'a, T: OptionalFromRequestParts<'a>> FromRequestParts<'a> for Option<T> {
+  type Error = T::Error;
+  const ENTRIES: Entries = T::ENTRIES;
+  const STATE: &'static [StateType] = T::STATE;
+  const READY: Ready = T::READY;
+
+  fn from_request_parts(
+    parts: &'a mut Parts,
+  ) -> impl core::future::Future<Output = core::result::Result<Self, Self::Error>> + Send + 'a {
+    T::from_request_parts(parts)
+  }
+}
+
+impl<T> FromRequestViaParts for Option<T> {}
+
 /// Opts a [`FromRequestParts`] extractor into [`FromRequest`], so it can also be a handler's
 /// last argument.
 ///

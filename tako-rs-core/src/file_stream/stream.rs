@@ -13,9 +13,9 @@ use http_body::Frame;
 use percent_encoding::AsciiSet;
 use percent_encoding::NON_ALPHANUMERIC;
 use percent_encoding::utf8_percent_encode;
+use tako_rs_io::file::FileByteStream;
 
 use crate::body::TakoBody;
-use crate::file_io::FileByteStream;
 use crate::file_io::OpenFile;
 use crate::file_io::Stamp;
 use crate::file_io::date::format_http_date;

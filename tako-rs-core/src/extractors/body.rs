@@ -262,13 +262,11 @@ impl Parts {
   }
 
   /// How much of the declared length has not arrived.
-  #[cfg(feature = "grpc")]
-  pub(crate) fn missing(&self) -> usize {
+  pub fn missing(&self) -> usize {
     self.declared - self.len
   }
 
-  #[cfg(feature = "grpc")]
-  pub(crate) fn held(&self) -> usize {
+  pub fn held(&self) -> usize {
     self.held
   }
 

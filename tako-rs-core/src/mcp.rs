@@ -45,6 +45,7 @@ use rmcp::transport::streamable_http_server::StreamableHttpServerConfig;
 use rmcp::transport::streamable_http_server::StreamableHttpService;
 use rmcp::transport::streamable_http_server::session::local::LocalSessionManager;
 use rmcp::transport::streamable_http_server::session::never::NeverSessionManager;
+use tako_rs_io::conn::DrainSignal;
 use tokio::runtime::Handle;
 
 use self::within::Within;
@@ -52,7 +53,6 @@ use crate::extractors::body::collect_body;
 use crate::handler::Handler;
 use crate::responder::Responder;
 use crate::router::MaybeSend;
-use crate::server_support::DrainSignal;
 use crate::types::Request;
 use crate::types::Response;
 

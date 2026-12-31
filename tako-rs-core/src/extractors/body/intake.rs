@@ -74,8 +74,8 @@ impl Terms {
   }
 
   /// The same budget at any pace.
-  #[cfg(feature = "grpc")]
-  pub(crate) fn unpaced(self) -> Self {
+  #[must_use]
+  pub fn unpaced(self) -> Self {
     Self {
       pace: BodyPace::UNLIMITED,
       ..self
