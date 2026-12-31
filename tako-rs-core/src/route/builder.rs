@@ -85,7 +85,7 @@ impl<M: Mode> Route<M> {
   #[cfg_attr(docsrs, doc(cfg(feature = "plugins")))]
   pub fn plugin<P>(&self, plugin: P) -> &Self
   where
-    P: TakoPlugin<M> + Clone + Send + Sync + 'static,
+    P: TakoPlugin<M>,
   {
     self.plugins.write().push(Arc::new(plugin));
     self
