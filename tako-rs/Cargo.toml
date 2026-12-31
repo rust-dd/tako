@@ -68,12 +68,13 @@ zero-copy-extractors = ["tako-rs-extractors/zero-copy-extractors"]
 ahash = ["tako-rs-core/ahash", "tako-rs-extractors/ahash", "tako-rs-plugins/ahash"]
 jwt-simple = ["tako-rs-plugins/jwt-simple"]
 
-# Metrics / OpenAPI / docs / GraphQL / gRPC
+# Metrics / OpenAPI / docs / GraphQL / gRPC / MCP
 metrics-prometheus = ["tako-rs-plugins/metrics-prometheus", "plugins", "signals"]
 metrics-opentelemetry = ["tako-rs-plugins/metrics-opentelemetry", "plugins", "signals"]
 async-graphql = ["tako-rs-core/async-graphql"]
 graphiql = ["tako-rs-core/graphiql"]
 grpc = ["tako-rs-core/grpc"]
+mcp = ["tako-rs-core/mcp"]
 utoipa = ["tako-rs-core/utoipa"]
 utoipa-yaml = ["utoipa", "tako-rs-core/utoipa-yaml"]
 vespera = ["tako-rs-core/vespera"]

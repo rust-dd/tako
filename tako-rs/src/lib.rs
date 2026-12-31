@@ -50,6 +50,9 @@ pub use tako_rs_core::graphql;
 #[cfg_attr(docsrs, doc(cfg(feature = "grpc")))]
 pub use tako_rs_core::grpc;
 pub use tako_rs_core::handler;
+#[cfg(feature = "mcp")]
+#[cfg_attr(docsrs, doc(cfg(feature = "mcp")))]
+pub use tako_rs_core::mcp;
 #[cfg(any(feature = "utoipa", feature = "vespera"))]
 #[cfg_attr(docsrs, doc(cfg(any(feature = "utoipa", feature = "vespera"))))]
 pub use tako_rs_core::openapi;

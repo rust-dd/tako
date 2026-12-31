@@ -69,7 +69,7 @@ applications.
 | Transports | HTTP/1.1, HTTP/2, HTTP/3, WebSocket, WebTransport, SSE, TCP, UDP, Unix sockets, PROXY protocol |
 | Extractors | JSON, form, query, path, headers, cookies, JWT claims, state, multipart, protobuf |
 | Middleware | Authentication, CSRF, sessions, security headers, request IDs, body limits, rate limiting, CORS, idempotency, compression |
-| Integrations | GraphQL, gRPC (unary and streaming), OpenAPI, Prometheus, OpenTelemetry, signals |
+| Integrations | GraphQL, gRPC (unary and streaming), MCP (experimental), OpenAPI, Prometheus, OpenTelemetry, signals |
 | Background jobs | Queues with retries, deduplication and a store of your own, cron schedules with time zones |
 
 The default setup uses Tokio and includes HTTP/1.1. Enable additional protocols
