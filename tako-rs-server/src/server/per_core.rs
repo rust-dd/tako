@@ -3,7 +3,6 @@
 use std::io;
 use std::sync::Arc;
 
-use tako_rs_core::router::AnyRouter;
 use tako_rs_core::router::Mode as RouterMode;
 use tako_rs_core::router::Router;
 
@@ -17,10 +16,9 @@ use super::error::WorkerError;
 use super::error::WorkerErrorKind;
 use super::handle::ServerError;
 use super::handle::ServerHandle;
-use super::listen::Address;
-use super::listen::Spec;
+use super::listen::Entry;
+use super::run::AnyContext;
 use super::supervisor::Supervisor;
-use crate::serve::mode::ServeMode;
 
 /// Thread-per-core settings and listeners on runtime `B`.
 pub struct ThreadPerCore<B: Runtime> {
@@ -30,7 +28,7 @@ pub struct ThreadPerCore<B: Runtime> {
   pin_to_core: bool,
   balance_connections: bool,
   backlog: i32,
-  listeners: Vec<(Spec<B>, Address)>,
+  listeners: Vec<Entry<B>>,
 }
 
 impl<B: Runtime> ThreadPerCore<B> {
@@ -64,13 +62,31 @@ impl<B: Runtime> ThreadPerCore<B> {
       (0..self.workers).map(|_| None).collect()
     }
   }
+
+  /// Regroups the sockets of each listener into one list of listeners per worker.
+  fn split(&self, bound: Vec<(Bound<B>, AnyContext)>) -> Vec<Vec<WorkerListener<B>>> {
+    let mut per_worker = (0..self.workers).map(|_| Vec::new()).collect::<Vec<_>>();
+    for (listener, ctx) in bound {
+      let balancers = self.balancers(&listener);
+      let sockets = listener.sockets.into_iter().zip(balancers);
+      for (worker, (socket, balance)) in per_worker.iter_mut().zip(sockets) {
+        worker.push(WorkerListener {
+          serve: listener.serve.clone(),
+          socket,
+          ctx: ctx.clone(),
+          balance,
+        });
+      }
+    }
+    per_worker
+  }
 }
 
 impl<B: Runtime> super::mode::Sealed for ThreadPerCore<B> {
   type Runtime = B;
   type Locality = tako_rs_core::router::Local;
 
-  fn listeners(&mut self) -> &mut Vec<(Spec<B>, Address)> {
+  fn listeners(&mut self) -> &mut Vec<Entry<B>> {
     &mut self.listeners
   }
 }
@@ -104,22 +120,6 @@ impl<B: Runtime> ServerBuilder<ThreadPerCore<B>> {
     self
   }
 
-  /// Splits the server into its parts, validating the worker settings.
-  fn into_parts<M: ServeMode>(
-    self,
-    router: Router<M>,
-  ) -> Result<(ThreadPerCore<B>, super::Prepared<B, M>), ServerError> {
-    let Self { mut mode, common } = self;
-    if mode.workers == 0 {
-      let error = io::Error::new(io::ErrorKind::InvalidInput, "workers must be positive");
-      return Err(error.into());
-    }
-    let listeners = std::mem::take(&mut mode.listeners);
-    let workers = mode.workers;
-    let prepared = super::prepare(common, listeners, workers, workers, mode.backlog, router)?;
-    Ok((mode, prepared))
-  }
-
   /// Binds every listener, starts the workers, and returns once they run; a local router's
   /// futures stay on the worker that started them.
   ///
@@ -127,11 +127,47 @@ impl<B: Runtime> ServerBuilder<ThreadPerCore<B>> {
   ///
   /// An invalid configuration, a router setup failure, or a socket that could not bind.
   pub fn start<M: RouterMode>(self, router: Router<M>) -> Result<ServerHandle, ServerError> {
-    match M::into_any(router) {
-      AnyRouter::Shared(router) => self.start_with(router),
-      #[cfg(local_router)]
-      AnyRouter::Local(router) => self.start_with(router),
+    let Self { mut mode, common } = self;
+    if mode.workers == 0 {
+      let error = io::Error::new(io::ErrorKind::InvalidInput, "workers must be positive");
+      return Err(error.into());
     }
+    let listen = std::mem::take(&mut mode.listeners);
+    let router = M::into_any(Arc::new(router));
+    let super::Prepared {
+      config,
+      upgrades,
+      bound,
+      listeners,
+      notices,
+    } = super::prepare(
+      common,
+      listen,
+      mode.workers,
+      mode.workers,
+      mode.backlog,
+      router,
+    )?;
+    if mode.workers > 1 && !mode.balances() {
+      super::socket::warn_reuseport_platform_once();
+    }
+    let supervisor = Supervisor::new(mode.workers, notices, config.drain_timeout);
+    let mut threads = Vec::with_capacity(mode.workers);
+    for (id, listeners) in mode.split(bound).into_iter().enumerate() {
+      let (upgrades, worker_supervisor) = (upgrades.clone(), Arc::clone(&supervisor));
+      let pin = mode.pin_to_core;
+      let run = move || {
+        if pin {
+          super::affinity::pin_to_core(id);
+        }
+        B::run_worker(id, listeners, upgrades, &worker_supervisor)
+      };
+      threads.extend(spawn_worker(id, run, &supervisor));
+    }
+    let handle = ServerHandle::new(supervisor, listeners, &config, threads).started()?;
+    let on = format_args!("{} {} workers, thread-per-core", mode.workers, B::NAME);
+    super::listener::announce(handle.listeners(), on);
+    Ok(handle)
   }
 
   /// [`Self::start`], then blocks until Ctrl+C, SIGTERM or a worker failure, and drains.
@@ -142,59 +178,14 @@ impl<B: Runtime> ServerBuilder<ThreadPerCore<B>> {
   pub fn serve<M: RouterMode>(self, router: Router<M>) -> Result<(), ServerError> {
     super::serve_until_signal(self.start(router)?)
   }
-
-  fn start_with<M: ServeMode>(self, router: Router<M>) -> Result<ServerHandle, ServerError> {
-    let (
-      mode,
-      super::Prepared {
-        ctx,
-        bound,
-        listeners,
-        notices,
-      },
-    ) = self.into_parts(router)?;
-    if mode.workers > 1 && !mode.balances() {
-      super::socket::warn_reuseport_platform_once();
-    }
-    let mut workers = split(bound, mode.workers, |bound| mode.balancers(bound));
-    let supervisor = Supervisor::new(mode.workers, notices, ctx.config.drain_timeout);
-    let config = Arc::clone(&ctx.config);
-    let mut threads = Vec::with_capacity(mode.workers);
-    for (id, sockets) in workers.drain(..).enumerate() {
-      let (ctx, worker_supervisor) = (ctx.clone(), Arc::clone(&supervisor));
-      let pin = mode.pin_to_core;
-      let run = move || {
-        if pin {
-          super::affinity::pin_to_core(id);
-        }
-        B::run_worker(id, sockets, ctx, &worker_supervisor)
-      };
-      threads.extend(spawn_worker(id, run, &supervisor));
-    }
-    let handle = ServerHandle::new(supervisor, listeners, &config, threads).started()?;
-    let on = format_args!("{} {} workers, thread-per-core", mode.workers, B::NAME);
-    super::listener::announce(handle.listeners(), on);
-    Ok(handle)
-  }
 }
 
-pub(crate) type WorkerListener<B, X> = (super::bind::Serve<B>, super::bind::Socket, Option<X>);
-
-/// Regroups listener-major sockets into one list per worker; `extra` adds per-worker state.
-fn split<B: Runtime, X>(
-  bound: Vec<Bound<B>>,
-  workers: usize,
-  extra: impl Fn(&Bound<B>) -> Vec<Option<X>>,
-) -> Vec<Vec<WorkerListener<B, X>>> {
-  let mut per_worker = (0..workers).map(|_| Vec::new()).collect::<Vec<_>>();
-  for listener in bound {
-    let extras = extra(&listener);
-    let Bound { serve, sockets } = listener;
-    for ((worker, socket), extra) in sockets.into_iter().enumerate().zip(extras) {
-      per_worker[worker].push((serve.clone(), socket, extra));
-    }
-  }
-  per_worker
+/// One worker's part of a listener.
+pub(crate) struct WorkerListener<B: Runtime> {
+  pub(crate) serve: super::bind::Serve<B>,
+  pub(crate) socket: super::bind::Socket,
+  pub(crate) ctx: AnyContext,
+  pub(crate) balance: Option<WorkerBalance>,
 }
 
 /// Starts worker `id`'s thread; a panic is reported as that worker's failure, and so is a thread

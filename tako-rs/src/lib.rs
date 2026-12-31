@@ -120,6 +120,7 @@ pub mod server {
   pub use tako_rs_server::Http1;
   pub use tako_rs_server::IntoAddress;
   pub use tako_rs_server::Listen;
+  pub use tako_rs_server::ListenHttp;
   pub use tako_rs_server::Listener;
   pub use tako_rs_server::Mode;
   pub use tako_rs_server::MultiThreaded;
@@ -135,6 +136,7 @@ pub mod server {
   pub use tako_rs_server::RawUnix;
   #[cfg(feature = "http3")]
   pub use tako_rs_server::RecvStream;
+  pub use tako_rs_server::RunsOn;
   pub use tako_rs_server::Runtime;
   #[cfg(feature = "http3")]
   pub use tako_rs_server::SendStream;

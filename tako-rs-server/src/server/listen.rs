@@ -6,6 +6,11 @@ use std::net::ToSocketAddrs;
 #[cfg(unix)]
 use std::path::PathBuf;
 
+use tako_rs_core::router::AnyRouter;
+#[cfg(local_router)]
+use tako_rs_core::router::Local;
+use tako_rs_core::router::Shared;
+
 use super::Mode;
 use super::backend::Runtime;
 #[cfg(feature = "http3")]
@@ -18,6 +23,14 @@ use super::handler::UnixHandler;
 #[cfg(feature = "tls")]
 use crate::TlsCert;
 use crate::serve::Protocol;
+
+/// A `listen` call: what to speak, where, and the listener's own router if it has one.
+#[doc(hidden)]
+pub struct Entry<B: Runtime> {
+  pub(crate) spec: Spec<B>,
+  pub(crate) address: Address,
+  pub(crate) router: Option<AnyRouter>,
+}
 
 /// HTTP/1.1, with WebSocket and other upgrades.
 #[derive(Debug, Clone, Copy)]
@@ -71,6 +84,25 @@ pub struct Quic<F>(pub TlsCert, pub F);
 /// a multi-threaded server; thread-per-core, it need not be and stays on the accepting worker.
 pub trait Listen<M: Mode>: sealed::IntoSpec<M> {}
 
+/// A protocol whose requests go to a router: any but the raw ones, which have a handler instead.
+#[diagnostic::on_unimplemented(
+  message = "a listener of `{Self}` has no router",
+  note = "a raw handler takes its connections itself; add it with `listen`"
+)]
+pub trait ListenHttp<M: Mode>: Listen<M> {}
+
+/// A router mode that a server of worker model `M` runs.
+#[diagnostic::on_unimplemented(
+  message = "this server does not run a router of mode `{Self}`",
+  note = "a local router needs a thread-per-core server"
+)]
+pub trait RunsOn<M: Mode>: tako_rs_core::router::Mode {}
+
+impl<M: Mode> RunsOn<M> for Shared {}
+
+#[cfg(local_router)]
+impl<B: Runtime> RunsOn<super::ThreadPerCore<B>> for Local {}
+
 mod raw;
 
 pub(crate) mod sealed {
@@ -111,6 +143,7 @@ macro_rules! listen_on_every_mode {
       }
     }
     impl<M: Mode> Listen<M> for $ty {}
+    impl<M: Mode> ListenHttp<M> for $ty {}
   };
 }
 
