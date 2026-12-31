@@ -34,8 +34,8 @@ What it costs:
 ## One builder for every server
 
 `Server::builder()` starts every server, whatever the runtime, worker model or protocol.
-All its listeners share one router, one `ServerConfig` and one shutdown, so one drain
-covers HTTP/1.1, HTTP/3 and raw sockets.
+All its listeners share one `ServerConfig` and one shutdown, so one drain covers
+HTTP/1.1, HTTP/3 and raw sockets. They serve one router, or a router of their own.
 
 `start` does everything that can fail before it accepts a connection. It loads the
 certificates, binds each socket for every worker, sets up the plugins and checks the
@@ -43,8 +43,8 @@ routers' state. A port in use or a bad certificate is an error from `start` or `
 
 What it costs:
 
-- Listeners that need different routers or settings go into separate servers. One process
-  can run several.
+- Listeners that need different settings go into separate servers. One process can run
+  several.
 - The builder has a different type for each runtime and worker model, so a program that
   picks one at run time has [a branch for each](/docs/v3/concepts/runtimes#feature-checks-in-your-own-code).
 

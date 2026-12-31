@@ -116,6 +116,7 @@ starts every server from one builder. Every application changes the code that
 | `MemoryIdempotencyStore` | keeps every response for its whole lifetime | up to 64 MiB of them, then the oldest go first; `with_max_bytes` sets it |
 | `timeout_status` and `timeout_fallback` of a nested router | count only if it sets `timeout` too | count always |
 | `http_to_https_router` over HTTP/2 | `400` | redirects |
+| `.h2().h3()` on a route | HTTP/2 only; the second call is ignored | both versions |
 | Violations a `JsonSchema` answer lists | all | up to 32, or the first one for a body over 64 KiB |
 | Features of the `cookie` crate that tako turns on | `private` and `signed` | `signed`; turn on `private` yourself to call `CookieJar::private` |
 | `TakoMultipart`, `TakoTypedMultipart<T, F>` | a lifetime parameter; read with `from_request` | no lifetime; handler arguments |
@@ -232,6 +233,9 @@ others and is what `ServerHandle::result` returns.
 A shutdown ends five seconds after its deadline even if a handler
 [blocks its thread](/docs/v3/server#blocking-code-at-shutdown), and `serve` then
 returns an error.
+
+A listener with other routes, such as an admin port or the redirect on port 80, no longer
+needs a server of its own: `.listen_with(protocol, address, router)` gives it a router.
 
 With an `H3` listener, the server's TLS listeners add
 `Alt-Svc: h3=":<port>"; ma=86400` to their responses, so the
