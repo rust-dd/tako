@@ -1,7 +1,8 @@
 //! Turns `listen` calls into sockets bound for every worker, before any worker starts.
 
-#[cfg(any(feature = "http3", feature = "udp"))]
 use std::io;
+#[cfg(unix)]
+use std::path::Path;
 #[cfg(unix)]
 use std::path::PathBuf;
 #[cfg(feature = "http3")]
@@ -202,13 +203,17 @@ fn stream_sockets<B: Runtime>(
   workers: usize,
   backlog: i32,
 ) -> Result<Vec<Socket>, ServerError> {
-  #[cfg_attr(not(unix), allow(unused_variables))]
   let tcp_only = match serve {
     Serve::Tcp(_) => Some("raw TCP handlers"),
     #[cfg(feature = "proxy-protocol")]
     Serve::Http(Protocol::ProxyHttp1) => Some("PROXY protocol listeners"),
     _ => None,
   };
+  if let Some(what) = tcp_only
+    && !matches!(place, Where::Socket(_) | Where::Listener(_))
+  {
+    return Err(format!("{what} need a TCP address").into());
+  }
   #[cfg(unix)]
   if matches!(serve, Serve::RawUnix(_)) && !matches!(place, Where::Unix(_) | Where::UnixListener(_))
   {
@@ -228,85 +233,66 @@ fn stream_sockets<B: Runtime>(
     }
     Where::Listener(listener) => {
       listener.set_nonblocking(true)?;
-      let mut sockets = Vec::with_capacity(workers);
-      for _ in 1..workers {
-        sockets.push(Socket::Tcp(listener.try_clone()?));
-      }
-      sockets.insert(0, Socket::Tcp(listener));
-      sockets
+      let listeners = share(listener, workers, std::net::TcpListener::try_clone)?;
+      listeners.into_iter().map(Socket::Tcp).collect()
     }
     #[cfg(unix)]
     Where::Unix(path) => {
-      if let Some(what) = tcp_only {
-        return Err(format!("{what} need a TCP address").into());
-      }
       let (listener, file) = crate::unix_path::bind_listener(&path)
         .map_err(|error| socket::cannot_listen(path.display(), &error))?;
-      listener.set_nonblocking(true)?;
-      let mut sockets = Vec::with_capacity(workers);
-      for _ in 1..workers {
-        sockets.push(Socket::Unix {
-          file: None,
-          listener: listener.try_clone()?,
-          path: path.clone(),
-        });
-      }
-      sockets.insert(
-        0,
-        Socket::Unix {
-          file,
-          listener,
-          path,
-        },
-      );
-      sockets
+      unix_sockets(file, listener, &path, workers)?
     }
     #[cfg(unix)]
     Where::UnixListener(listener) => {
-      if let Some(what) = tcp_only {
-        return Err(format!("{what} need a TCP address").into());
-      }
-      listener.set_nonblocking(true)?;
-      let path = listener
-        .local_addr()?
-        .as_pathname()
-        .map_or_else(|| PathBuf::from("unix"), std::path::Path::to_path_buf);
-      let mut sockets = Vec::with_capacity(workers);
-      for _ in 1..workers {
-        sockets.push(Socket::Unix {
-          file: None,
-          listener: listener.try_clone()?,
-          path: path.clone(),
-        });
-      }
-      sockets.insert(
-        0,
-        Socket::Unix {
-          file: None,
-          listener,
-          path,
-        },
-      );
-      sockets
+      let addr = listener.local_addr()?;
+      let path = addr.as_pathname().unwrap_or(Path::new("unix"));
+      unix_sockets(None, listener, path, workers)?
     }
     #[cfg(any(feature = "http3", feature = "udp"))]
     Where::UdpSocket(_) => return Err("HTTP, TCP and Unix listeners need a stream socket".into()),
     #[cfg(all(target_os = "linux", feature = "vsock"))]
     Where::Vsock { cid, port } => {
-      if let Some(what) = tcp_only {
-        return Err(format!("{what} need a TCP address").into());
-      }
       if !B::VSOCK {
         return Err("compio has no vsock sockets; `Vsock` listens on `Backend::Tokio` only".into());
       }
       if workers != 1 {
-        return Err("vsock listeners need the multi-threaded server".into());
+        return Err("a vsock listener has one socket: use one worker or `multi_threaded`".into());
       }
       let listener = socket::bind_vsock(cid, port, backlog)
         .map_err(|error| socket::cannot_listen(format_args!("vsock {cid}:{port}"), &error))?;
       vec![Socket::Vsock(listener)]
     }
   })
+}
+
+#[cfg(unix)]
+fn unix_sockets(
+  mut file: Option<SocketFile>,
+  listener: std::os::unix::net::UnixListener,
+  path: &Path,
+  workers: usize,
+) -> io::Result<Vec<Socket>> {
+  listener.set_nonblocking(true)?;
+  let listeners = share(
+    listener,
+    workers,
+    std::os::unix::net::UnixListener::try_clone,
+  )?;
+  let sockets = listeners.into_iter().map(|listener| Socket::Unix {
+    file: file.take(),
+    listener,
+    path: path.to_path_buf(),
+  });
+  Ok(sockets.collect())
+}
+
+/// `socket` and copies of it, one for each of `workers`.
+fn share<S>(socket: S, workers: usize, copy: impl Fn(&S) -> io::Result<S>) -> io::Result<Vec<S>> {
+  let mut sockets = (1..workers)
+    .map(|_| copy(&socket))
+    .collect::<io::Result<Vec<_>>>()?;
+  sockets.push(socket);
+  Ok(sockets)
 }
 
 /// A socket for each QUIC driver, with the driver's seat among them; `one_server` if they share
@@ -353,10 +339,6 @@ fn datagram_sockets(
     }
   };
   udp.set_nonblocking(true)?;
-  let mut sockets = Vec::with_capacity(workers);
-  for _ in 1..if shareable { workers } else { 1 } {
-    sockets.push(udp.try_clone()?);
-  }
-  sockets.insert(0, udp);
-  Ok(sockets)
+  let copies = if shareable { workers } else { 1 };
+  Ok(share(udp, copies, std::net::UdpSocket::try_clone)?)
 }

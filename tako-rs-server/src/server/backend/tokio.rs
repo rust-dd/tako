@@ -83,7 +83,7 @@ impl super::WorkStealing for Tokio {}
 
 /// Waits for every listener task, stopping the others at the first failure; dropping them
 /// once the shutdown deadline passed.
-async fn drive(
+pub(crate) async fn drive(
   id: usize,
   tasks: &mut tokio::task::JoinSet<Result<Drain, BoxError>>,
   supervisor: &Arc<Supervisor>,

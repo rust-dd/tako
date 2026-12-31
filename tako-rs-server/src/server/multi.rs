@@ -260,28 +260,8 @@ async fn run(
       ));
     }
   }
-  let mut failure = None;
-  let mut aborted = std::pin::pin!(supervisor.aborted());
-  loop {
-    tokio::select! {
-      joined = tasks.join_next() => match joined {
-        None => break,
-        Some(Ok(Ok(drain))) => supervisor.drained(drain),
-        Some(Ok(Err(error))) => {
-          failure.get_or_insert_with(|| WorkerError::new(0, WorkerErrorKind::Io, io::Error::other(error)));
-          supervisor.stop_all();
-        }
-        Some(Err(error)) if error.is_panic() => std::panic::resume_unwind(error.into_panic()),
-        Some(Err(_)) => {}
-      },
-      () = &mut aborted => {
-        tasks.abort_all();
-        while tasks.join_next().await.is_some() {}
-        break;
-      }
-    }
-  }
+  let outcome = super::backend::tokio::drive(0, &mut tasks, &supervisor).await;
   upgrades.abort();
   upgrades.join().await;
-  failure.map_or(Ok(()), Err)
+  outcome
 }
