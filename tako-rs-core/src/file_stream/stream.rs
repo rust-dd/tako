@@ -34,6 +34,7 @@ const EXTENDED: &AsciiSet = &NON_ALPHANUMERIC
 /// A byte stream response with optional download metadata. With `compio`, poll and drop a
 /// disk-backed stream on the thread that opened the file.
 #[doc(alias = "file_stream")]
+#[non_exhaustive]
 pub struct FileStream<S = FileByteStream> {
   pub stream: S,
   /// Sent as `Content-Disposition: attachment`, with control characters replaced.

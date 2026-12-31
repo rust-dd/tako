@@ -7,10 +7,9 @@ pub enum RetryPolicy {
   /// Failed jobs go straight to the dead letter queue.
   #[default]
   None,
-  Fixed {
-    max_retries: u32,
-    delay: Duration,
-  },
+  #[non_exhaustive]
+  Fixed { max_retries: u32, delay: Duration },
+  #[non_exhaustive]
   Exponential {
     max_retries: u32,
     /// Doubled on each retry.
