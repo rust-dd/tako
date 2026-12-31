@@ -104,8 +104,7 @@ tokio::join!(public_h.join(), admin_h.join());
 ```
 
 Both routers carry an `AppConfig`, but the values differ. With
-`GLOBAL_STATE` this required a newtype wrapper per router; with
-`with_state` it just works.
+`GLOBAL_STATE` this required a newtype wrapper per router.
 
 ## Process-global state
 

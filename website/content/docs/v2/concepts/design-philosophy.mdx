@@ -39,14 +39,11 @@ coverage on each.
 ## Application primitives included
 
 Middleware, auth, metrics, signals, queues, graceful shutdown, and streaming
-are part of the framework story, not an afterthought you assemble yourself. The
-bundled middleware covers JWT / Basic / Bearer / API-key auth, CSRF, sessions,
+are part of the framework. The bundled middleware covers JWT / Basic / Bearer / API-key auth, CSRF, sessions,
 body limits, request IDs, security headers, rate limiting, CORS, idempotency,
-and compression. Beyond request handling, an in-process signal bus, a background
-job queue, and first-class graceful shutdown ship in the box. This is what makes
-Tako a strong fit for protocol-heavy infrastructure — gateways, internal
-platforms, telemetry collectors, and control planes — where coordinating these
-concerns by hand is the bulk of the work.
+and compression. An in-process signal bus and a background job queue are
+included too. This suits gateways, internal platforms, telemetry collectors,
+and control planes, which otherwise assemble these parts by hand.
 
 ## Performance knobs when they matter
 
