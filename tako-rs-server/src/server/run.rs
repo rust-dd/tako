@@ -1,9 +1,13 @@
-//! What every listener of a server shares, and a bound listener cloned for each worker.
+//! What a listener serves with, cloned for each worker.
 
 use std::sync::Arc;
 
+use tako_rs_core::router::AnyRouter;
+#[cfg(local_router)]
+use tako_rs_core::router::Local;
 use tako_rs_core::router::Mode;
 use tako_rs_core::router::Router;
+use tako_rs_core::router::Shared;
 use tako_rs_core::server_support::UpgradeRegistry;
 use tako_rs_core::server_support::UpgradeSupervisor;
 use tako_rs_core::types::BoxError;
@@ -12,12 +16,12 @@ use super::backend::Runtime;
 use super::bind::Serve;
 use crate::ServerConfig;
 
-/// What every listener of one server shares.
+/// What one listener serves with; the configuration and the upgrades are the server's.
 pub(crate) struct Context<M: Mode> {
   pub(crate) router: Arc<Router<M>>,
   pub(crate) config: Arc<ServerConfig>,
   pub(crate) upgrades: UpgradeRegistry,
-  /// `h3=":port"` of the server's first HTTP/3 listener, sent by its TLS listeners.
+  /// `h3=":port"` of the first HTTP/3 listener with this router, sent by a TLS listener.
   pub(crate) alt_svc: Option<http::HeaderValue>,
 }
 
@@ -39,6 +43,48 @@ impl<M: Mode> Context<M> {
       protocol,
       alt_svc: self.alt_svc.clone(),
       upgrades: UpgradeSupervisor::new(self.upgrades.clone()),
+    }
+  }
+}
+
+/// The context of a listener whose router has either mode.
+#[derive(Clone)]
+pub(crate) enum AnyContext {
+  Shared(Context<Shared>),
+  #[cfg(local_router)]
+  Local(Context<Local>),
+}
+
+impl AnyContext {
+  pub(super) fn new(
+    router: AnyRouter,
+    config: Arc<ServerConfig>,
+    upgrades: UpgradeRegistry,
+    alt_svc: Option<http::HeaderValue>,
+  ) -> Self {
+    match router {
+      AnyRouter::Shared(router) => Self::Shared(Context {
+        router,
+        config,
+        upgrades,
+        alt_svc,
+      }),
+      #[cfg(local_router)]
+      AnyRouter::Local(router) => Self::Local(Context {
+        router,
+        config,
+        upgrades,
+        alt_svc,
+      }),
+    }
+  }
+
+  /// The context on a multi-threaded server, where [`super::RunsOn`] keeps local routers out.
+  pub(super) fn shared(self) -> Context<Shared> {
+    match self {
+      Self::Shared(ctx) => ctx,
+      #[cfg(local_router)]
+      Self::Local(_) => unreachable!("a local router on a multi-threaded server"),
     }
   }
 }

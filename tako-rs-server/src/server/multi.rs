@@ -4,8 +4,11 @@ use std::io;
 use std::sync::Arc;
 
 use futures_util::FutureExt;
+use tako_rs_core::router::AnyRouter;
 use tako_rs_core::router::Router;
 use tako_rs_core::router::Shared;
+use tako_rs_core::server_support::UpgradeRegistry;
+use tako_rs_core::server_support::UpgradeSupervisor;
 
 use super::ServerBuilder;
 use super::backend::Tokio;
@@ -15,9 +18,8 @@ use super::error::WorkerError;
 use super::error::WorkerErrorKind;
 use super::handle::ServerError;
 use super::handle::ServerHandle;
-use super::listen::Address;
-use super::listen::Spec;
-use super::run::Context;
+use super::listen::Entry;
+use super::run::AnyContext;
 use super::supervisor::Supervisor;
 use super::supervisor::WorkerRuntime;
 
@@ -27,7 +29,7 @@ pub struct MultiThreaded<B: WorkStealing> {
   backend: B,
   worker_threads: Option<usize>,
   backlog: i32,
-  listeners: Vec<(Spec<B>, Address)>,
+  listeners: Vec<Entry<B>>,
 }
 
 /// Multi-threaded listeners that run on the caller's Tokio runtime.
@@ -50,7 +52,7 @@ impl<B: WorkStealing> super::mode::Sealed for MultiThreaded<B> {
   type Runtime = B;
   type Locality = Shared;
 
-  fn listeners(&mut self) -> &mut Vec<(Spec<B>, Address)> {
+  fn listeners(&mut self) -> &mut Vec<Entry<B>> {
     &mut self.listeners
   }
 }
@@ -61,7 +63,7 @@ impl<B: WorkStealing> super::mode::Sealed for CurrentRuntime<B> {
   type Runtime = B;
   type Locality = Shared;
 
-  fn listeners(&mut self) -> &mut Vec<(Spec<B>, Address)> {
+  fn listeners(&mut self) -> &mut Vec<Entry<B>> {
     &mut self.inner.listeners
   }
 }
@@ -112,10 +114,11 @@ impl ServerBuilder<MultiThreaded<Tokio>> {
       1,
       quic_drivers(threads),
       mode.backlog,
-      router,
+      AnyRouter::Shared(Arc::new(router)),
     );
     let super::Prepared {
-      ctx,
+      config,
+      upgrades,
       bound,
       listeners,
       notices,
@@ -127,14 +130,13 @@ impl ServerBuilder<MultiThreaded<Tokio>> {
         return Err(error);
       }
     };
-    let supervisor = Supervisor::new(1, notices, ctx.config.drain_timeout);
+    let supervisor = Supervisor::new(1, notices, config.drain_timeout);
     let runtime = WorkerRuntime::new(runtime, &supervisor);
-    let config = Arc::clone(&ctx.config);
     let reporter = Arc::clone(&supervisor);
     let thread = std::thread::Builder::new()
       .name("tako-server".to_owned())
       .spawn(move || {
-        let served = std::panic::AssertUnwindSafe(run(bound, ctx, Arc::clone(&reporter)));
+        let served = std::panic::AssertUnwindSafe(run(bound, upgrades, Arc::clone(&reporter)));
         let outcome = runtime
           .block_on(served.catch_unwind())
           .unwrap_or_else(|payload| Err(WorkerError::panic(0, payload.as_ref())));
@@ -170,17 +172,18 @@ impl ServerBuilder<CurrentRuntime<Tokio>> {
     let Self { mut mode, common } = self;
     let listen = std::mem::take(&mut mode.inner.listeners);
     let threads = quic_drivers(runtime.metrics().num_workers());
+    let router = AnyRouter::Shared(Arc::new(router));
     let super::Prepared {
-      ctx,
+      config,
+      upgrades,
       bound,
       listeners,
       notices,
     } = super::prepare(common, listen, 1, threads, mode.inner.backlog, router)?;
-    let supervisor = Supervisor::new(1, notices, ctx.config.drain_timeout);
-    let config = Arc::clone(&ctx.config);
+    let supervisor = Supervisor::new(1, notices, config.drain_timeout);
     super::listener::announce(&listeners, format_args!("on the current Tokio runtime"));
     let mut report = Report(Some(Arc::clone(&supervisor)));
-    let served = std::panic::AssertUnwindSafe(run(bound, ctx, Arc::clone(&supervisor)));
+    let served = std::panic::AssertUnwindSafe(run(bound, upgrades, Arc::clone(&supervisor)));
     runtime.spawn(async move {
       let outcome = served.catch_unwind().await;
       report.send(outcome.unwrap_or_else(|payload| Err(WorkerError::panic(0, payload.as_ref()))));
@@ -239,18 +242,19 @@ fn quic_drivers(threads: usize) -> usize {
 /// Runs one task per listener socket on the current multi-thread runtime until they all
 /// stopped.
 async fn run(
-  bound: Vec<Bound<Tokio>>,
-  ctx: Context<Shared>,
+  bound: Vec<(Bound<Tokio>, AnyContext)>,
+  upgrades: UpgradeRegistry,
   supervisor: Arc<Supervisor>,
 ) -> Result<(), WorkerError> {
   supervisor.running(0);
-  let upgrades = tako_rs_core::server_support::UpgradeSupervisor::new(ctx.upgrades.clone());
+  let upgrades = UpgradeSupervisor::new(upgrades);
   let mut tasks = tokio::task::JoinSet::new();
-  for Bound { serve, sockets } in bound {
-    for socket in sockets {
+  for (listener, ctx) in bound {
+    let ctx = ctx.shared();
+    for socket in listener.sockets {
       let stop = supervisor.stopping();
       tasks.spawn(super::backend::tokio::serve_socket::<_, Shared>(
-        serve.clone(),
+        listener.serve.clone(),
         socket,
         ctx.clone(),
         stop,

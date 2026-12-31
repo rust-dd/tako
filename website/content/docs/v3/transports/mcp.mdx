@@ -1,0 +1,217 @@
+---
+title: MCP
+description: Serve tools, prompts and resources to AI clients over the Model Context Protocol, from a route of the same router.
+category: transport
+since: 3.0.0
+status: experimental
+crate: tako-rs-core
+runtime: both
+features: [mcp]
+---
+
+# MCP
+
+The [Model Context Protocol](https://modelcontextprotocol.io) (MCP) lets AI clients such as
+Claude, ChatGPT or an editor call functions of your application, which it names tools.
+`tako::mcp::Mcp` is the handler of an MCP endpoint. You write the server with
+[`rmcp`](https://docs.rs/rmcp), the official Rust SDK; Tako gives it a route, with the
+middleware, limits and shutdown that your other routes have.
+
+```toml
+[dependencies]
+tako-rs = { version = "3.0", features = ["mcp"] }
+rmcp = "3"
+serde = { version = "1", features = ["derive"] }
+```
+
+<Callout type="warn">
+This feature is experimental. `rmcp` had three major versions in 2026, and its types are part
+of this API, so a minor version of Tako may move to a new major version of `rmcp`.
+</Callout>
+
+## A server with tools
+
+This server saves and searches notes. The doc comments and types of the arguments become the
+JSON Schema that the client reads, and the descriptions tell the model when to call a tool:
+
+<RustExample path="examples/mcp/src/main.rs" />
+
+Clients connect to the URL of the route. For Claude Code:
+
+```sh
+claude mcp add --transport http notes http://127.0.0.1:8080/mcp
+```
+
+`Mcp::new` takes any `rmcp::ServerHandler` that is `Clone` and answers each request with a
+clone. `Mcp::from_fn(|| Ok(server))` makes a server for each request instead. Prompts and
+resources are methods of `ServerHandler`; see the `rmcp` documentation.
+
+A small set of tools that each finish a task helps a model more than one tool for every route
+of an API.
+
+## State and the caller
+
+A tool argument `Extract<T>` runs a Tako extractor on the HTTP request, such as `State`, a
+header, or the claims that a middleware verified. The extractor must not read the body or
+wait for anything.
+
+```rust
+use rmcp::tool;
+use tako::extractors::jwt::JwtClaimsVerified;
+use tako::mcp::{Extract, Mcp};
+use tako::middleware::jwt_auth::{JwtAuth, JwtVerifier};
+use tako::router::Router;
+
+#[derive(Clone)]
+struct Claims {
+  sub: String,
+}
+
+#[derive(Clone)]
+struct Tools;
+
+#[rmcp::tool_router(server_handler)]
+impl Tools {
+  #[tool(description = "Names the user who is signed in")]
+  async fn whoami(
+    &self,
+    Extract(JwtClaimsVerified(claims)): Extract<JwtClaimsVerified<Claims>>,
+  ) -> String {
+    claims.sub
+  }
+}
+
+fn app(verifier: impl JwtVerifier<Claims = Claims>) -> Router {
+  let mut router = Router::new();
+  router.post("/mcp", Mcp::new(Tools)).wrap(JwtAuth::new(verifier));
+  router
+}
+```
+
+A call whose extractor fails gets a JSON-RPC error. The type of a missing state is in the log,
+not in the answer. The check at startup does not cover the state that tools take.
+
+<Callout type="info">
+Clients can be given a token in their configuration. The discovery of an authorization server,
+which lets a client sign its user in by itself, is not built in: serve the
+`/.well-known/oauth-protected-resource` document from a route and name it in the
+`WWW-Authenticate` header of your `401`.
+</Callout>
+
+## Hosts and origins
+
+A page in a browser could reach an MCP server on the visitor's own machine. `Mcp` therefore
+answers `403` to every `Host` other than `localhost`, `127.0.0.1` and `::1`, and to every
+request with an `Origin` header. Name yours for a public server:
+
+```rust
+use tako::mcp::Mcp;
+
+let mcp = Mcp::new(Tools)
+  .hosts(["api.example.com"])
+  .origins(["https://app.example.com"]);
+```
+
+A host without a port allows every port. Clients outside a browser send no `Origin`, so most
+servers need `hosts` only. Behind a proxy, name the host that the proxy sends on.
+
+## Progress and cancellation
+
+A tool that takes `context: RequestContext<RoleServer>` can report progress with
+`context.peer.notify_progress(..)`. An answer with nothing before the result is plain JSON; one
+with notifications before it becomes an event stream.
+
+`context.ct` is cancelled when the client leaves. `rmcp` does not stop the tool by itself, so
+long work should watch it:
+
+```rust
+use std::time::Duration;
+
+use rmcp::service::RequestContext;
+use rmcp::{RoleServer, tool};
+
+#[derive(Clone)]
+struct Reports;
+
+#[rmcp::tool_router(server_handler)]
+impl Reports {
+  #[tool(description = "Builds the yearly report")]
+  async fn yearly_report(&self, context: RequestContext<RoleServer>) -> String {
+    tokio::select! {
+      () = tokio::time::sleep(Duration::from_secs(20)) => "The report".into(),
+      () = context.ct.cancelled() => "Cancelled".into(),
+    }
+  }
+}
+```
+
+Over HTTP/1.1 a client that left is noticed after
+[`half_close_timeout`](/docs/v3/transports/http#clients-that-leave), 30 seconds by default;
+over HTTP/2 at once.
+
+The arguments of a call may take up to the router's body limit, 2 MiB by default, and a
+timeout of the route covers the tool.
+
+## Several replicas and older clients
+
+Each request stands alone, so any replica can answer it and a `POST` route is enough. That
+holds for revision 2026-07-28 of the protocol and for clients of the older ones back to
+2024-11-05, as long as they only call tools and read prompts and resources.
+
+An older client that should also receive messages outside its requests, or be asked something
+during one, needs a session. `sessions()` keeps them in memory, and the path takes two more
+methods:
+
+```rust
+use tako::mcp::Mcp;
+use tako::router::Router;
+
+let mcp = Mcp::new(Tools).sessions();
+let mut router = Router::new();
+router.post("/mcp", mcp.clone());
+router.get("/mcp", mcp.clone());
+router.delete("/mcp", mcp);
+```
+
+A client then has to reach the same process every time. A session ends after five minutes
+without use. `session_manager(manager)` takes a store of your own.
+
+## Shutdown
+
+A shutdown waits for tools that run, up to `drain_timeout`. A client that listens for
+notifications keeps a stream open, which would hold the shutdown for that whole time. Give
+`Mcp` the [`DrainSignal`](/docs/v3/server#starting-and-stopping) of the server, and those
+streams end when it stops accepting:
+
+```rust
+use tako::mcp::Mcp;
+use tako::router::Router;
+use tako::server::{DrainSignal, Http1};
+use tako::{Backend, Server, ServerError};
+
+fn main() -> Result<(), ServerError> {
+  let drain = DrainSignal::new();
+  let mut router = Router::new();
+  router.post("/mcp", Mcp::new(Tools).drain_signal(drain.clone()));
+
+  Server::builder()
+    .thread_per_core(Backend::Tokio)
+    .drain_signal(drain)
+    .listen(Http1, "127.0.0.1:8080")
+    .serve(router)
+}
+```
+
+## On Compio
+
+`rmcp` needs Tokio. On a Compio server the connections stay on Compio, and the tools run on a
+Tokio runtime that starts with the first request to an MCP endpoint and that all endpoints of
+the process share. Inside a tool use Tokio's I/O, not Compio's; `tako::time` works in both.
+
+`.runtime(handle)` runs the tools on a Tokio runtime of your own. That also works on a Tokio
+server, for instance to keep heavy tools away from the threads that serve connections.
+
+## Other settings
+
+`.config(|config| ..)` changes the `StreamableHttpServerConfig` of `rmcp`, such as the interval
+of the keep-alive comments in event streams.
