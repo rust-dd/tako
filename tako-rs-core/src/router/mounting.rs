@@ -170,8 +170,8 @@ impl<M: Mode> Router<M> {
   /// main_router.merge(api_router);
   /// ```
   #[track_caller]
-  pub fn merge(&mut self, other: Router<M>) {
-    self.nest("", other);
+  pub fn merge(&mut self, other: Router<M>) -> &mut Self {
+    self.nest("", other)
   }
 }
 
