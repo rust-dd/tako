@@ -2,6 +2,7 @@
 
 pub(crate) mod buffers;
 mod date;
+mod drain;
 mod graceful;
 pub mod guard;
 mod h1;
@@ -19,6 +20,7 @@ mod wire;
 use std::sync::Arc;
 
 pub use date::http_date;
+pub use drain::DrainSignal;
 #[cfg(feature = "http2")]
 use futures_util::future::Either;
 pub use graceful::Graceful;

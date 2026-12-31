@@ -242,7 +242,7 @@ impl<M: Mode> Router<M> {
     if route.setup_plugins_once().is_err() {
       return Started::ready(empty_status_response(StatusCode::INTERNAL_SERVER_ERROR));
     }
-    if (route.protocol_guard()).is_some_and(|guard| guard != req.version()) {
+    if !route.allows(req.version()) {
       return Started::ready(empty_status_response(
         StatusCode::HTTP_VERSION_NOT_SUPPORTED,
       ));

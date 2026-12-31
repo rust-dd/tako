@@ -8,6 +8,7 @@
     "webtransport",
     "sse",
     "grpc",
+    "mcp",
     "tcp-udp-unix",
     "proxy-protocol"
   ]
