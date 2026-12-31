@@ -18,11 +18,11 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use tako_rs_core::router::AnyRouter;
 use tako_rs_core::router::Router;
 use tako_rs_core::server_support::UpgradeRegistry;
 
 use crate::ServerConfig;
-use crate::serve::mode::ServeMode;
 
 mod affinity;
 pub(crate) mod backend;
@@ -60,12 +60,14 @@ pub use listen::Http;
 pub use listen::Http1;
 pub use listen::IntoAddress;
 pub use listen::Listen;
+pub use listen::ListenHttp;
 #[cfg(feature = "proxy-protocol")]
 pub use listen::Proxy;
 #[cfg(feature = "http3")]
 pub use listen::Quic;
 #[cfg(unix)]
 pub use listen::RawUnix;
+pub use listen::RunsOn;
 pub use listen::Tcp;
 #[cfg(feature = "tls")]
 pub use listen::Tls;
@@ -84,8 +86,8 @@ pub use supervisor::WorkerState;
 pub use tako_rs_core::conn_info::UnixPeerAddr;
 
 use self::bind::Bound;
-use self::listen::Spec;
-use self::run::Context;
+use self::listen::Entry;
+use self::run::AnyContext;
 
 /// Builds servers: `Server::builder()`, then a worker model, then listeners.
 #[derive(Debug, Clone, Copy)]
@@ -130,7 +132,7 @@ mod mode {
     #[doc(hidden)]
     type Locality: tako_rs_core::router::Locality;
     #[doc(hidden)]
-    fn listeners(&mut self) -> &mut Vec<(super::Spec<Self::Runtime>, super::listen::Address)>;
+    fn listeners(&mut self) -> &mut Vec<super::Entry<Self::Runtime>>;
   }
 }
 
@@ -185,28 +187,52 @@ impl<M> ServerBuilder<M> {
 }
 
 impl<M: Mode> ServerBuilder<M> {
-  /// Adds a listener that speaks `protocol` on `address`. Every listener shares the router and
-  /// the shutdown.
-  pub fn listen<P: Listen<M>>(mut self, protocol: P, address: impl IntoAddress) -> Self {
-    let entry = (
-      listen::sealed::IntoSpec::into_spec(protocol),
-      address.into_address(),
-    );
-    mode::Sealed::listeners(&mut self.mode).push(entry);
+  /// Adds a listener that speaks `protocol` on `address` and serves the router of `start` or
+  /// `serve`. All listeners share the configuration and the shutdown.
+  pub fn listen<P: Listen<M>>(self, protocol: P, address: impl IntoAddress) -> Self {
+    self.entry(protocol, address, None)
+  }
+
+  /// [`Self::listen`] for a listener with a router of its own, such as an internal port. Several
+  /// listeners can serve clones of one `Arc<Router>`.
+  pub fn listen_with<P, R>(
+    self,
+    protocol: P,
+    address: impl IntoAddress,
+    router: impl Into<Arc<Router<R>>>,
+  ) -> Self
+  where
+    P: ListenHttp<M>,
+    R: RunsOn<M>,
+  {
+    self.entry(protocol, address, Some(R::into_any(router.into())))
+  }
+
+  fn entry<P: Listen<M>>(
+    mut self,
+    protocol: P,
+    address: impl IntoAddress,
+    router: Option<AnyRouter>,
+  ) -> Self {
+    mode::Sealed::listeners(&mut self.mode).push(Entry {
+      spec: listen::sealed::IntoSpec::into_spec(protocol),
+      address: address.into_address(),
+      router,
+    });
     self
   }
 }
 
-/// Validates the configuration, sets up the router, and binds every listener for `workers`,
+/// Validates the configuration, sets up the routers, and binds every listener for `workers`,
 /// an HTTP/3 or QUIC listener for `quic_drivers`.
-fn prepare<B: Runtime, M: ServeMode>(
+fn prepare<B: Runtime>(
   common: Common,
-  listeners: Vec<(Spec<B>, listen::Address)>,
+  listeners: Vec<Entry<B>>,
   workers: usize,
   quic_drivers: usize,
   backlog: i32,
-  router: Router<M>,
-) -> Result<Prepared<B, M>, ServerError> {
+  router: AnyRouter,
+) -> Result<Prepared<B>, ServerError> {
   common.config.validate()?;
   if backlog <= 0 {
     let error = std::io::Error::new(std::io::ErrorKind::InvalidInput, "backlog must be positive");
@@ -214,11 +240,17 @@ fn prepare<B: Runtime, M: ServeMode>(
   }
   #[cfg(feature = "tako-tracing")]
   tako_rs_core::tracing::init_tracing();
-  #[cfg(feature = "plugins")]
-  router.setup_plugins_once()?;
-  router.check_state()?;
+  let own = (listeners.iter()).filter_map(|listener| listener.router.as_ref());
+  for router in std::iter::once(&router).chain(own) {
+    match router {
+      AnyRouter::Shared(router) => set_up(router)?,
+      #[cfg(local_router)]
+      AnyRouter::Local(router) => set_up(router)?,
+    }
+  }
   let bound = bind::bind(
     listeners,
+    &router,
     workers,
     quic_drivers,
     backlog,
@@ -226,34 +258,46 @@ fn prepare<B: Runtime, M: ServeMode>(
     #[cfg(feature = "http3-qlog")]
     common.qlog_dir.as_deref(),
   )?;
-  let ctx = Context {
-    router: Arc::new(router),
-    config: Arc::new(common.config),
-    upgrades: UpgradeRegistry::default(),
-    alt_svc: alt_svc(&bound),
-  };
-  tracing::debug!(config = ?ctx.config, "server configuration");
+  let config = Arc::new(common.config);
+  tracing::debug!(?config, "server configuration");
   #[cfg(feature = "http3-qlog")]
   let qlog = common.qlog_dir.is_some();
   #[cfg(not(feature = "http3-qlog"))]
   let qlog = false;
-  listener::check_settings(&bound, &ctx.config, qlog);
-  listener::check_file_limit(&bound, ctx.config.max_connections);
+  listener::check_settings(&bound, &config, qlog);
+  listener::check_file_limit(&bound, config.max_connections);
   let listeners = (bound.iter())
     .map(|bound| Listener::new(&bound.serve, bound.sockets.first()))
     .collect();
+  let upgrades = UpgradeRegistry::default();
+  let contexts = (bound.iter())
+    .map(|listener| {
+      let (config, upgrades) = (Arc::clone(&config), upgrades.clone());
+      let alt_svc = alt_svc(&bound, &listener.router);
+      AnyContext::new(listener.router.clone(), config, upgrades, alt_svc)
+    })
+    .collect::<Vec<_>>();
   Ok(Prepared {
-    ctx,
-    bound,
+    config,
+    upgrades,
+    bound: bound.into_iter().zip(contexts).collect(),
     listeners,
     notices: common.notices,
   })
 }
 
-/// The `Alt-Svc` value that points clients at the first HTTP/3 listener, if there is one.
-fn alt_svc<B: Runtime>(bound: &[Bound<B>]) -> Option<http::HeaderValue> {
+/// Runs the plugins of a router and checks that its handlers have their state.
+fn set_up<M: tako_rs_core::router::Mode>(router: &Router<M>) -> Result<(), ServerError> {
+  #[cfg(feature = "plugins")]
+  router.setup_plugins_once()?;
+  router.check_state()?;
+  Ok(())
+}
+
+/// The `Alt-Svc` value that points the clients of `router` at its first HTTP/3 listener.
+fn alt_svc<B: Runtime>(bound: &[Bound<B>], router: &AnyRouter) -> Option<http::HeaderValue> {
   #[cfg(feature = "http3")]
-  for listener in bound {
+  for listener in (bound.iter()).filter(|listener| listener.router.is(router)) {
     if let (bind::Serve::H3(_), Some(bind::Socket::Quic(socket, _))) =
       (&listener.serve, listener.sockets.first())
     {
@@ -261,14 +305,15 @@ fn alt_svc<B: Runtime>(bound: &[Bound<B>]) -> Option<http::HeaderValue> {
       return http::HeaderValue::try_from(format!("h3=\":{port}\"; ma=86400")).ok();
     }
   }
-  let _ = bound;
+  let _ = (bound, router);
   None
 }
 
-/// A server ready to start: its shared context and bound listeners, and what they are.
-struct Prepared<B: Runtime, M: tako_rs_core::router::Mode> {
-  ctx: Context<M>,
-  bound: Vec<Bound<B>>,
+/// A server ready to start: its bound listeners with what they serve, and what they are.
+struct Prepared<B: Runtime> {
+  config: Arc<ServerConfig>,
+  upgrades: UpgradeRegistry,
+  bound: Vec<(Bound<B>, AnyContext)>,
   listeners: Vec<Listener>,
   notices: supervisor::Notices,
 }

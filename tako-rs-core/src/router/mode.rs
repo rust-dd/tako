@@ -61,7 +61,7 @@ pub trait Mode: sealed::Sealed + Sized + Send + Sync + 'static {
 
   /// This router, as the one of its mode.
   #[doc(hidden)]
-  fn into_any(router: Router<Self>) -> AnyRouter;
+  fn into_any(router: Arc<Router<Self>>) -> AnyRouter;
 }
 
 /// The default mode: futures are `Send`, so any server, multi-threaded included, can run them.
@@ -74,10 +74,26 @@ pub enum Local {}
 
 /// A router of either mode.
 #[doc(hidden)]
+#[derive(Clone)]
 pub enum AnyRouter {
-  Shared(Router<Shared>),
+  Shared(Arc<Router<Shared>>),
   #[cfg(local_router)]
-  Local(Router<Local>),
+  Local(Arc<Router<Local>>),
+}
+
+impl AnyRouter {
+  /// Whether both are the same router, not only equal ones.
+  pub fn is(&self, other: &Self) -> bool {
+    self.address() == other.address()
+  }
+
+  fn address(&self) -> *const () {
+    match self {
+      Self::Shared(router) => Arc::as_ptr(router).cast(),
+      #[cfg(local_router)]
+      Self::Local(router) => Arc::as_ptr(router).cast(),
+    }
+  }
 }
 
 /// `Send` for shared routers' futures; any type under `local-router`, where the router's mode
@@ -163,7 +179,7 @@ macro_rules! impl_mode {
         })
       }
 
-      fn into_any(router: Router<Self>) -> AnyRouter {
+      fn into_any(router: Arc<Router<Self>>) -> AnyRouter {
         AnyRouter::$mode(router)
       }
     }

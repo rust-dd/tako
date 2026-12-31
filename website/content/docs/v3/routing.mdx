@@ -46,9 +46,18 @@ Each of them returns an `Arc<Route>`. `.middleware(closure)` or
 the router add *global* middleware, which runs on every request. See
 [Middleware](/docs/v3/middleware).
 
-`.version(http::Version::HTTP_2)`, or `.h2()` for short beside `.h10()`, `.h11()` and
-`.h3()`, limits a route to one
-HTTP version. Requests of another version get `505 HTTP Version Not Supported`.
+A route answers every HTTP version that a listener speaks. `.h10()`, `.h11()`, `.h2()` and
+`.h3()` limit it to the versions you name, and any other gets
+`505 HTTP Version Not Supported`:
+
+```rust
+router.get("/upload", upload).h2();
+router.get("/feed", feed).h2().h3();
+```
+
+`.versions([Version::HTTP_2, Version::HTTP_3])` takes them as a list of `http::Version`.
+The limit holds on every port. For a route that exists on one port only, give that
+listener [its own router](/docs/v3/server#a-router-for-one-listener).
 
 `router.routes()` lists the registered routes with their full paths.
 
@@ -267,8 +276,20 @@ async fn old_page() -> Redirect {
 
 `redirect::http_to_https_router_with_allowed_hosts(443, ["example.com"])` returns a
 router that sends every request to HTTPS with a `308`, and answers `421` to a host
-outside the list. All listeners of a server share one router, so start a second server
-with this one on port 80. `http_to_https_router(443)` accepts every host, so a cache in
+outside the list. Serve it on port 80 beside your application:
+
+```rust
+use tako::redirect::http_to_https_router_with_allowed_hosts;
+
+let redirect = http_to_https_router_with_allowed_hosts(443, ["example.com"]);
+Server::builder()
+  .thread_per_core(Backend::Tokio)
+  .listen(Tls(cert), "0.0.0.0:443")
+  .listen_with(Http, "0.0.0.0:80", redirect)
+  .serve(router)?;
+```
+
+`http_to_https_router(443)` accepts every host, so a cache in
 front of it could store a redirect to a host that an attacker chose.
 
 ## Fallback and error handlers

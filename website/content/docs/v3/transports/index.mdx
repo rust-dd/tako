@@ -11,8 +11,9 @@ status: stable
 Each transport is either a listener protocol of the
 [server builder](/docs/v3/server) or something a handler answers with, as
 WebSocket and SSE are. You add one `.listen(protocol, address)` call per
-listener. All listeners of a server share its router, its shutdown and its
-`ServerConfig`, which holds the timeouts and limits of every protocol.
+listener. All listeners of a server share its shutdown and its `ServerConfig`, which
+holds the timeouts and limits of every protocol. They also share its router, unless
+[`listen_with`](/docs/v3/server#a-router-for-one-listener) gives a listener its own.
 
 ## Transport matrix
 
