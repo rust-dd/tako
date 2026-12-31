@@ -160,12 +160,12 @@ async fn serve_socket<M: ServeMode>(
     (
       Serve::Http(protocol),
       Socket::Unix {
+        file,
         listener,
         path,
-        owner,
       },
     ) => {
-      let listener = UnixSocket::from_std(listener, path, owner)?;
+      let listener = UnixSocket::from_std(file, listener, path)?;
       accept_loop(listener, http(protocol), config, stop).await
     }
     #[cfg(feature = "http3")]
@@ -193,12 +193,12 @@ async fn serve_socket<M: ServeMode>(
     (
       Serve::RawUnix(handler),
       Socket::Unix {
+        file,
         listener,
         path,
-        owner,
       },
     ) => {
-      let listener = UnixSocket::from_std(listener, path, owner)?;
+      let listener = UnixSocket::from_std(file, listener, path)?;
       accept_loop(listener, RawUnix(handler), config, stop).await
     }
     #[cfg(feature = "udp")]

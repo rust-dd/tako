@@ -150,12 +150,12 @@ pub(crate) async fn serve_socket<M: ServeMode, L: Locality>(
     (
       Serve::Http(protocol),
       Socket::Unix {
+        file,
         listener,
         path,
-        owner,
       },
     ) => {
-      let listener = UnixSocket::from_std(listener, path, owner)?;
+      let listener = UnixSocket::from_std(file, listener, path)?;
       accept_loop::<L, _, _>(listener, http(protocol), config, stop).await
     }
     #[cfg(all(target_os = "linux", feature = "vsock"))]
@@ -188,12 +188,12 @@ pub(crate) async fn serve_socket<M: ServeMode, L: Locality>(
     (
       Serve::RawUnix(handler),
       Socket::Unix {
+        file,
         listener,
         path,
-        owner,
       },
     ) => {
-      let listener = UnixSocket::from_std(listener, path, owner)?;
+      let listener = UnixSocket::from_std(file, listener, path)?;
       accept_loop::<L, _, _>(listener, RawUnix(handler), config, stop).await
     }
     #[cfg(feature = "udp")]

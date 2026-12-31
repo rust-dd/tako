@@ -23,6 +23,8 @@ use super::listen::Where;
 use super::socket;
 use crate::config::Spoken;
 use crate::serve::Protocol;
+#[cfg(unix)]
+use crate::unix_path::SocketFile;
 
 /// What a bound listener serves.
 pub(crate) enum Serve<B: Runtime> {
@@ -83,10 +85,10 @@ pub(crate) enum Socket {
   Tcp(std::net::TcpListener),
   #[cfg(unix)]
   Unix {
+    /// One worker holds the file of a socket that this server bound.
+    file: Option<SocketFile>,
     listener: std::os::unix::net::UnixListener,
     path: PathBuf,
-    /// Removes the socket file after shutdown; only one worker's copy does.
-    owner: bool,
   },
   #[cfg(all(target_os = "linux", feature = "vsock"))]
   Vsock(std::os::fd::OwnedFd),
@@ -238,23 +240,23 @@ fn stream_sockets<B: Runtime>(
       if let Some(what) = tcp_only {
         return Err(format!("{what} need a TCP address").into());
       }
-      let listener = crate::unix_path::bind_listener(&path)
+      let (listener, file) = crate::unix_path::bind_listener(&path)
         .map_err(|error| socket::cannot_listen(path.display(), &error))?;
       listener.set_nonblocking(true)?;
       let mut sockets = Vec::with_capacity(workers);
       for _ in 1..workers {
         sockets.push(Socket::Unix {
+          file: None,
           listener: listener.try_clone()?,
           path: path.clone(),
-          owner: false,
         });
       }
       sockets.insert(
         0,
         Socket::Unix {
+          file,
           listener,
           path,
-          owner: true,
         },
       );
       sockets
@@ -272,17 +274,17 @@ fn stream_sockets<B: Runtime>(
       let mut sockets = Vec::with_capacity(workers);
       for _ in 1..workers {
         sockets.push(Socket::Unix {
+          file: None,
           listener: listener.try_clone()?,
           path: path.clone(),
-          owner: false,
         });
       }
       sockets.insert(
         0,
         Socket::Unix {
+          file: None,
           listener,
           path,
-          owner: false,
         },
       );
       sockets
