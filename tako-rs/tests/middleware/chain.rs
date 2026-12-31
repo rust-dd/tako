@@ -26,7 +26,7 @@ async fn middleware_chain_order() {
 }
 
 #[tokio::test]
-async fn timeout_returns_503_when_exceeded() {
+async fn timeout_returns_504_when_exceeded() {
   use std::time::Duration;
 
   use tako::middleware::timeout::Timeout;
@@ -40,7 +40,7 @@ async fn timeout_returns_503_when_exceeded() {
 
   let client = TestClient::new(router);
   let resp = client.get("/slow").send().await;
-  assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
+  assert_eq!(resp.status(), StatusCode::GATEWAY_TIMEOUT);
 }
 
 #[tokio::test]
