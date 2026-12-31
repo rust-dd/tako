@@ -7,7 +7,7 @@ use crate::types::Response;
 ///
 /// # Examples
 ///
-/// ```rust,ignore
+/// ```rust,no_run
 /// use tako::openapi::ui::Redoc;
 ///
 /// async fn redoc_handler(_: tako::types::Request) -> Redoc {

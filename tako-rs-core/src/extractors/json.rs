@@ -37,20 +37,16 @@ pub(crate) mod write;
 ///
 /// # Examples
 ///
-/// ```rust,ignore
-/// use tako::extractors::json::SimdJsonMode;
+/// ```rust,no_run
+/// use tako::extractors::json::{Json, SimdJsonMode};
+/// use tako::router::Router;
 ///
-/// // Always use SIMD on a heavy-payload route
-/// router.route(Method::POST, "/api/ingest", ingest_handler)
-///     .simd_json(SimdJsonMode::Always);
+/// async fn ingest(Json(points): Json<Vec<f64>>) -> String {
+///     points.len().to_string()
+/// }
 ///
-/// // Never use SIMD where payloads are tiny
-/// router.route(Method::POST, "/api/ping", ping_handler)
-///     .simd_json(SimdJsonMode::Never);
-///
-/// // Custom threshold (SIMD above 4 KB)
-/// router.route(Method::POST, "/api/batch", batch_handler)
-///     .simd_json(SimdJsonMode::Threshold(4096));
+/// let mut router = Router::new();
+/// router.post("/ingest", ingest).simd_json(SimdJsonMode::Threshold(4096));
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]

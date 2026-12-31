@@ -16,9 +16,12 @@ use crate::per_thread::PerThreadValue;
 /// Per-request nonce inserted into request extensions by [`SecurityHeaders::csp_with_nonce`]
 /// and [`SecurityHeaders::csp_report_only`].
 ///
-/// ```rust,ignore
+/// ```rust,no_run
+/// # use tako::middleware::security_headers::CspNonce;
+/// # fn page(req: &tako::types::Request) -> String {
 /// let nonce = req.extensions().get::<CspNonce>().expect("CSP middleware mounted").0.clone();
-/// let html = format!(r#"<script nonce="{nonce}">…</script>"#);
+/// format!(r#"<script nonce="{nonce}">start()</script>"#)
+/// # }
 /// ```
 #[derive(Debug, Clone)]
 pub struct CspNonce(pub String);

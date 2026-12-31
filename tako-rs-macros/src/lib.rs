@@ -16,7 +16,7 @@ use crate::parse::RouteArgs;
 /// Registers the handler for `Router::mount_all`; typed placeholders such as `{id: u64}` also
 /// generate a `TypedParams` struct named `<Handler>Params` unless `name = "..."` overrides it.
 ///
-/// ```ignore
+/// ```rust,ignore
 /// use tako::{get, route};
 /// use tako::extractors::typed_params::TypedParams;
 /// use tako::responder::Responder;
@@ -91,7 +91,7 @@ pub fn options(attr: TokenStream, item: TokenStream) -> TokenStream {
 /// The route attributes do the same. `#[handler(local)]` leaves out that the future is `Send`,
 /// for a local router.
 ///
-/// ```ignore
+/// ```rust,ignore
 /// #[tako::handler]
 /// async fn create(user: Json<User>, id: Path<u64>) {}
 /// //                    ^^^^^^^^^^ not a `FromRequestParts` extractor
@@ -107,7 +107,7 @@ pub fn handler(attr: TokenStream, item: TokenStream) -> TokenStream {
 /// Registers `#[utoipa::path]` handlers under their documented methods and path, and returns
 /// an `OpenApi` holding their operations and schemas; use it as `tako::openapi::utoipa::routes!`.
 ///
-/// ```ignore
+/// ```rust,ignore
 /// let api = tako::openapi::utoipa::routes!(&mut router, list, create, get);
 /// let mut spec = ApiDoc::openapi();
 /// spec.merge(api);

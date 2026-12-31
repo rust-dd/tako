@@ -209,7 +209,7 @@ fn route_openapi_to_operation(route: &super::RouteOpenApi) -> Operation {
 ///
 /// # Examples
 ///
-/// ```rust,ignore
+/// ```rust,no_run
 /// use tako::openapi::vespera::{generate_openapi_from_routes, Info};
 /// use tako::router::Router;
 ///

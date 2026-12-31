@@ -140,14 +140,19 @@ fn path_parameter(api: &openapi::OpenApi, parameter: &RefOr<Parameter>) -> Optio
 ///
 /// # Examples
 ///
-/// ```rust,ignore
+/// ```rust,no_run
 /// use tako::openapi::utoipa::{OpenApi, OpenApiJson};
 ///
+/// #[utoipa::path(get, path = "/health", responses((status = 200)))]
+/// async fn health() -> &'static str {
+///     "ok"
+/// }
+///
 /// #[derive(OpenApi)]
-/// #[openapi(paths(health), components(schemas(HealthResponse)))]
+/// #[openapi(paths(health))]
 /// struct ApiDoc;
 ///
-/// async fn openapi_handler(_req: tako::types::Request) -> OpenApiJson {
+/// async fn openapi() -> OpenApiJson {
 ///     OpenApiJson(ApiDoc::openapi())
 /// }
 /// ```

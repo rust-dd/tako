@@ -92,21 +92,6 @@ impl<M: Mode> Router<M> {
   }
 
   /// `(method, path, metadata)` for every route that has `OpenAPI` metadata attached.
-  ///
-  /// # Examples
-  ///
-  /// ```rust,ignore
-  /// use tako::{router::Router, Method};
-  ///
-  /// let mut router = Router::new();
-  /// router.route(Method::GET, "/users", list_users)
-  ///     .summary("List users")
-  ///     .tag("users");
-  ///
-  /// for (method, path, openapi) in router.collect_openapi_routes() {
-  ///     println!("{} {} - {:?}", method, path, openapi.summary);
-  /// }
-  /// ```
   #[cfg(any(feature = "utoipa", feature = "vespera"))]
   #[cfg_attr(docsrs, doc(cfg(any(feature = "utoipa", feature = "vespera"))))]
   pub fn collect_openapi_routes(&self) -> Vec<(Method, String, crate::openapi::RouteOpenApi)> {

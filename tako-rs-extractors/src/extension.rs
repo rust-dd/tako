@@ -2,7 +2,7 @@
 //!
 //! # Examples
 //!
-//! ```rust,ignore
+//! ```rust,no_run
 //! use tako::extractors::extension::Extension;
 //!
 //! #[derive(Clone)]

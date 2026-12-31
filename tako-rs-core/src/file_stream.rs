@@ -2,7 +2,7 @@
 //!
 //! # Examples
 //!
-//! ```rust,ignore
+//! ```rust,no_run
 //! use tako::file_stream::FileStream;
 //! use tako::responder::Responder;
 //!

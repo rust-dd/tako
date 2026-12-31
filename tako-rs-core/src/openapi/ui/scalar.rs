@@ -7,7 +7,7 @@ use crate::types::Response;
 ///
 /// # Examples
 ///
-/// ```rust,ignore
+/// ```rust,no_run
 /// use tako::openapi::ui::{Scalar, ScalarTheme};
 ///
 /// async fn scalar_handler(_: tako::types::Request) -> Scalar {

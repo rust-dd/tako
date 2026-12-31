@@ -15,7 +15,9 @@ use super::super::jobs::Queues;
 ///
 /// # Examples
 ///
-/// ```rust,ignore
+/// ```rust,no_run
+/// # use tako::plugins::metrics::OtelQueueMetrics;
+/// # let queue = tako::queue::Queue::new();
 /// let meter = opentelemetry::global::meter("tako");
 /// OtelQueueMetrics::new(&meter).observe("emails", &queue);
 /// ```

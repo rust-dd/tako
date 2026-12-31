@@ -184,15 +184,6 @@ impl<M: Mode> Route<M> {
   }
 
   /// Overrides the router's timeout for this route; only the first call takes effect.
-  ///
-  /// # Examples
-  ///
-  /// ```rust,ignore
-  /// use std::time::Duration;
-  ///
-  /// router.route(Method::POST, "/upload", upload_handler)
-  ///     .timeout(Duration::from_secs(60));
-  /// ```
   pub fn timeout(&self, duration: Duration) -> &Self {
     if let Err(_existing) = self.timeout.set(duration) {
       tracing::warn!(
@@ -213,24 +204,6 @@ impl<M: Mode> Route<M> {
 
   /// When `Json<T>` parses with `sonic-rs` on this route (default: bodies of 2 MiB or more);
   /// needs the `simd-sonic` feature, and only the first call takes effect.
-  ///
-  /// # Examples
-  ///
-  /// ```rust,ignore
-  /// use tako::extractors::json::SimdJsonMode;
-  ///
-  /// // Always use SIMD for a heavy ingest endpoint
-  /// router.route(Method::POST, "/api/ingest", ingest)
-  ///     .simd_json(SimdJsonMode::Always);
-  ///
-  /// // Use SIMD only above 4 KB
-  /// router.route(Method::POST, "/api/batch", batch)
-  ///     .simd_json(SimdJsonMode::Threshold(4096));
-  ///
-  /// // Disable SIMD for a latency-sensitive tiny-payload route
-  /// router.route(Method::POST, "/api/ping", ping)
-  ///     .simd_json(SimdJsonMode::Never);
-  /// ```
   pub fn simd_json(&self, mode: SimdJsonMode) -> &Self {
     if let Err(_existing) = self.simd_json_mode.set(mode) {
       tracing::warn!(
