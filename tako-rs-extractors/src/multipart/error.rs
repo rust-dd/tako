@@ -185,11 +185,13 @@ impl TypedMultipartError {
 fn is_server_error(error: &(dyn std::error::Error + 'static)) -> bool {
   use std::io::ErrorKind::InvalidData;
   use std::io::ErrorKind::UnexpectedEof;
-  error.downcast_ref::<std::io::Error>().is_some_and(|error| {
-    let wrapped = error.get_ref();
-    !matches!(error.kind(), InvalidData | UnexpectedEof)
-      && !wrapped.is_some_and(|error| error.is::<MultipartError>())
-  })
+  let Some(error) = error.downcast_ref::<std::io::Error>() else {
+    return false;
+  };
+  match error.get_ref() {
+    Some(wrapped) if wrapped.is::<MultipartError>() => false,
+    _ => !matches!(error.kind(), InvalidData | UnexpectedEof),
+  }
 }
 
 impl std::fmt::Display for TypedMultipartError {

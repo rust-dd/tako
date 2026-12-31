@@ -147,7 +147,11 @@ impl<M: Mode> Middleware<M> for JsonSchema {
           && let Err(error) = self.validator.validate(&value)
         {
           // Without the value itself, which may be a secret.
-          tracing::error!(at = %error.instance_path(), error = %error.masked(), "a response breaks its JSON schema");
+          tracing::error!(
+            at = %error.instance_path(),
+            error = %error.masked(),
+            "a response breaks its JSON schema"
+          );
           return StatusCode::INTERNAL_SERVER_ERROR.into_response();
         }
         let body = match trailers {
