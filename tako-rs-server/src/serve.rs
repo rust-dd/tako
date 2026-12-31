@@ -216,11 +216,13 @@ impl Peer {
     Self::Tcp(tako_rs_core::conn_info::canonical(address))
   }
 
-  /// The address lifecycle signals carry; only TCP peers emit them.
+  /// The client address lifecycle signals carry; only TCP peers emit them.
   #[cfg(feature = "signals")]
   pub(crate) fn signal_addr(&self) -> Option<SocketAddr> {
     match self {
       Self::Tcp(addr) => Some(*addr),
+      #[cfg(feature = "proxy-protocol")]
+      Self::Proxy { header, proxy } => Some(header.source.unwrap_or(*proxy)),
       _ => None,
     }
   }
