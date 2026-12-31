@@ -24,8 +24,7 @@
 //! ```
 
 use http::HeaderValue;
-use http::header;
-use tako_rs_core::body::TakoBody;
+use http::header::AUTHORIZATION;
 use tako_rs_core::extractors::Entries;
 use tako_rs_core::middleware::After;
 use tako_rs_core::middleware::Hook;
@@ -105,10 +104,13 @@ impl BearerAuth {
   }
 }
 
-/// The credentials a request sent for `scheme`, whose name is case-insensitive (RFC 7235 §2.1).
-pub(super) fn credentials<'a>(req: &'a Request, scheme: &str) -> Option<&'a str> {
-  let value = req.headers().get(header::AUTHORIZATION)?.to_str().ok()?;
-  let (sent, credentials) = value.trim_start().split_once(' ')?;
+/// The challenge of a 401 that asks for a bearer token.
+pub(super) const BEARER: HeaderValue = HeaderValue::from_static("Bearer");
+
+/// The credentials an `Authorization` header has for `scheme`, whose name is case-insensitive
+/// (RFC 7235 §2.1).
+pub(super) fn credentials<'a>(header: Option<&'a HeaderValue>, scheme: &str) -> Option<&'a str> {
+  let (sent, credentials) = header?.to_str().ok()?.trim_start().split_once(' ')?;
   (sent.eq_ignore_ascii_case(scheme)).then(|| credentials.trim())
 }
 
@@ -118,13 +120,12 @@ impl<M: Mode> Hook<M> for BearerAuth {
   const ENTRIES: Entries = Entries::NONE;
 
   fn before(&self, req: &mut Request) -> Result<(), Response> {
-    let body = match credentials(req, "Bearer") {
-      None => TakoBody::from("Token is missing"),
-      Some(token) if self.accepts(token) => return Ok(()),
-      Some(_) => TakoBody::empty(),
-    };
-    // RFC 6750 §3: a missing credential gets a challenge too, so the client can retry.
-    Err(unauthorized(HeaderValue::from_static("Bearer"), body))
+    match credentials(req.headers().get(AUTHORIZATION), "Bearer") {
+      Some(token) if self.accepts(token) => Ok(()),
+      Some(_) => Err(unauthorized(BEARER, ())),
+      // RFC 6750 §3: a missing credential gets a challenge too, so the client can retry.
+      None => Err(unauthorized(BEARER, "Token is missing")),
+    }
   }
 
   fn after(&self, (): (), response: Response) -> After<M> {
