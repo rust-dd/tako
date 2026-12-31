@@ -28,9 +28,6 @@ use http::header::HeaderValue;
 use crate::body::TakoBody;
 use crate::types::Response;
 
-/// Plain-text 404 response, e.g. for `router.fallback(|_| async { NOT_FOUND })`.
-pub const NOT_FOUND: (StatusCode, &str) = (StatusCode::NOT_FOUND, "Not Found");
-
 /// Converts a handler's return value into a response.
 ///
 /// # Examples
