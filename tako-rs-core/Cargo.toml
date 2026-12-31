@@ -26,7 +26,6 @@ base64 = { workspace = true, optional = true }
 bytes = { workspace = true }
 compio = { workspace = true, optional = true }
 croner = { workspace = true, optional = true }
-envy = { workspace = true }
 futures-util = { workspace = true }
 garde = { workspace = true, optional = true }
 http = { workspace = true }

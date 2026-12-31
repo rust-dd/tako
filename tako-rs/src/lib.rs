@@ -41,7 +41,6 @@ pub mod __private {
 
 pub use tako_rs_core::body;
 pub use tako_rs_core::budget;
-pub use tako_rs_core::config;
 pub use tako_rs_core::conn_info;
 #[cfg(feature = "graphiql")]
 #[cfg_attr(docsrs, doc(cfg(feature = "graphiql")))]

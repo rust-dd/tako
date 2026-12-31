@@ -9,7 +9,6 @@
 
 pub mod body;
 pub mod budget;
-pub mod config;
 pub mod conn_info;
 pub mod extractors;
 pub mod handler;
