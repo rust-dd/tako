@@ -22,12 +22,13 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      # rustfmt.toml uses `imports_granularity` and `group_imports`, both
-      # nightly-only options — fmt has to run on nightly.
+      # Two options of rustfmt.toml need nightly.
       - uses: dtolnay/rust-toolchain@nightly
         with:
           components: rustfmt
       - run: cargo fmt --all -- --check
+      - run: cargo fmt --all -- --check
+        working-directory: examples
 
   clippy:
     name: clippy (${{ matrix.toolchain }} / ${{ matrix.label }})
@@ -46,11 +47,6 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: clippy-${{ matrix.toolchain }}-${{ matrix.label }}
-      # `--tests --examples` extends the lint sweep to the integration test
-      # crate (`tako-rs/tests/*.rs`) and every example. Workspace-level
-      # `pedantic = warn` opts those in too, so `-D warnings` catches
-      # regressions like the ones surfaced by the v2 release audit (items
-      # after statements, ignored unit patterns, map_unwrap_or).
       - run: scripts/check-workspace.sh clippy "${{ matrix.label }}"
 
   local-router:
@@ -98,21 +94,15 @@ jobs:
           - os: windows-latest
             toolchain: stable
             label: compio
-          # Beta toolchain — early-warning for nightly→stable regressions
-          # picked up by upstream crates.
           - os: ubuntu-latest
             toolchain: beta
             label: default
-          # MSRV pin — make sure the declared `rust-version = "1.95"` actually
-          # builds AND passes tests. The plain `msrv` job below only builds;
-          # this one runs the rich feature set under the floor toolchain.
+          # The `msrv` job below only builds.
           - os: ubuntu-latest
             toolchain: "1.95"
             label: msrv-rich
             features: --features "ws,sse,proxy-protocol,udp,tls,http2,plugins,signals,multipart,simd,protobuf,jwt-simple,typed-header,zero-copy-extractors,file-stream"
     env:
-      # Tests don't need to break on every clippy nit; only enforce build-warnings
-      # in build/clippy/doc jobs.
       RUSTFLAGS: ""
     steps:
       - uses: actions/checkout@v7
@@ -151,9 +141,6 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: msrv-1.95
-      # Plain `cargo build` on the declared MSRV — paired with the
-      # `toolchain: 1.95` row of the test matrix above so we catch both
-      # compilation errors and behaviour drift at the floor toolchain.
       - run: cargo build --workspace --all-features
 
   doc:
@@ -165,10 +152,6 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: doc
-      # `--all-features` catches broken intra-doc links that only appear on
-      # feature-gated modules (timeout middleware, webtransport, compio
-      # adapters). `RUSTDOCFLAGS: -D rustdoc::broken-intra-doc-links` from the
-      # workflow `env` then turns those into hard failures.
       - run: cargo doc --no-deps --workspace --all-features
       - name: Standalone crate doctests
         run: |
@@ -213,6 +196,8 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
       - uses: Swatinem/rust-cache@v2
         with:
           key: examples
@@ -220,6 +205,9 @@ jobs:
       - name: Build the examples workspace
         working-directory: examples
         run: cargo build --workspace
+      - name: Lint the examples workspace
+        working-directory: examples
+        run: cargo clippy --workspace -- -D warnings
       - name: Build bench-ntex
         run: cargo build --manifest-path examples/bench-ntex/Cargo.toml
 
@@ -237,6 +225,7 @@ jobs:
       # Compile benchmark harnesses; timing comparisons run locally.
       - run: cargo bench --no-run -p tako-rs-core --features grpc
       - run: cargo bench --no-run -p tako-rs-server --features http2,http3
+      - run: cargo bench --no-run -p tako-rs-plugins --features plugins
 
   python:
     name: python package
@@ -356,10 +345,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: miri
-      # Miri can't see most async I/O — keep the run scoped to the pure-Rust
-      # subset that fits its execution model. The body extractor / params
-      # deserializer / problem responder / signals registry suite is the
-      # critical-correctness slice we want UB-checked.
+      # Miri has no async I/O, so the features leave out the servers.
       - run: |
           cargo +nightly miri test \
             -p tako-rs-core \
