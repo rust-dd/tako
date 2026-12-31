@@ -49,7 +49,6 @@
 //! ```
 
 pub mod health;
-pub mod interceptor;
 pub mod metadata;
 pub mod reflection;
 pub mod web;
