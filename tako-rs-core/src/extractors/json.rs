@@ -232,7 +232,7 @@ where
         res.headers_mut().insert(http::header::CONTENT_TYPE, JSON);
         res
       }
-      Err(err) => (StatusCode::INTERNAL_SERVER_ERROR, err.to_string()).into_response(),
+      Err(err) => anyhow::Error::new(err).into_response(),
     }
   }
 }
