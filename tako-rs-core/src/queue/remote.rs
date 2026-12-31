@@ -6,6 +6,7 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 use std::time::Instant;
+use std::time::SystemTime;
 
 use bytes::Bytes;
 use futures_util::future::Either;
@@ -195,11 +196,11 @@ fn dead_job(job: &ReservedJob, attempts: u32, error: &str) -> DeadJob {
   DeadJob {
     id: job.lease.id,
     name: job.queue.clone(),
-    payload: job.payload.to_vec(),
+    payload: job.payload.clone(),
     headers: job.headers.clone(),
     attempts,
     error: error.to_owned(),
-    failed_at: Instant::now(),
+    failed_at: SystemTime::now(),
   }
 }
 

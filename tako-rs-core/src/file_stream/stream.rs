@@ -10,10 +10,14 @@ use futures_util::TryStreamExt;
 use http::StatusCode;
 use http::header;
 use http_body::Frame;
+use percent_encoding::AsciiSet;
+use percent_encoding::NON_ALPHANUMERIC;
+use percent_encoding::utf8_percent_encode;
 
 use crate::body::TakoBody;
 use crate::file_io::FileByteStream;
 use crate::file_io::OpenFile;
+use crate::file_io::Stamp;
 use crate::file_io::date::format_http_date;
 use crate::file_io::etag::weak_etag_from_metadata;
 use crate::file_io::range::unsatisfiable;
@@ -21,12 +25,20 @@ use crate::responder::Responder;
 use crate::types::BoxError;
 use crate::types::Response;
 
+/// Encodes all that RFC 8187 does not allow in an extended value, and a little more.
+const EXTENDED: &AsciiSet = &NON_ALPHANUMERIC
+  .remove(b'-')
+  .remove(b'.')
+  .remove(b'_')
+  .remove(b'~');
+
 /// A byte stream response with optional download metadata. With `compio`, poll and drop a
 /// disk-backed stream on the thread that opened the file.
 #[doc(alias = "file_stream")]
+#[non_exhaustive]
 pub struct FileStream<S = FileByteStream> {
   pub stream: S,
-  /// Sent as `Content-Disposition: attachment`.
+  /// Sent as `Content-Disposition: attachment`, with control characters replaced.
   pub file_name: Option<String>,
   /// Sent as `Content-Length`.
   pub content_size: Option<u64>,
@@ -101,11 +113,7 @@ where
       builder = builder.header(header::CONTENT_LENGTH, size);
     }
     if let Some(name) = self.file_name {
-      let escaped = name.replace('\\', "\\\\").replace('"', "\\\"");
-      builder = builder.header(
-        header::CONTENT_DISPOSITION,
-        format!("attachment; filename=\"{escaped}\""),
-      );
+      builder = builder.header(header::CONTENT_DISPOSITION, attachment(&name));
     }
     if let Some(etag) = self.etag {
       builder = builder.header(header::ETAG, etag);
@@ -136,24 +144,25 @@ where
 impl FileStream<FileByteStream> {
   /// Streams a regular file with a weak `ETag` and a content type guessed from its extension.
   pub async fn from_path(path: impl AsRef<Path>) -> Result<Self> {
-    let file = OpenFile::open(path.as_ref()).await?;
+    let path = path.as_ref();
+    let file = OpenFile::open(path).await?;
     let size = file.stamp.len;
-    let modified = file.stamp.modified;
+    let name = path.file_name().and_then(|name| name.to_str());
     Ok(Self {
-      stream: file.into_stream(0, size)?,
-      file_name: path
-        .as_ref()
-        .file_name()
-        .and_then(|name| name.to_str())
-        .map(str::to_owned),
-      content_size: Some(size),
-      etag: modified.map(|ts| weak_etag_from_metadata(size, ts)),
+      file_name: name.map(str::to_owned),
+      ..Self::part(file, path, 0, size)?
+    })
+  }
+
+  /// `length` bytes from `start` on, with the validators and the content type of the whole file.
+  fn part(file: OpenFile, path: &Path, start: u64, length: u64) -> Result<Self> {
+    let Stamp { len, modified, .. } = file.stamp;
+    let content_type = mime_guess::from_path(path).first_or_octet_stream();
+    Ok(Self {
+      etag: modified.map(|time| weak_etag_from_metadata(len, time)),
       last_modified: modified,
-      content_type: Some(
-        mime_guess::from_path(path)
-          .first_or_octet_stream()
-          .to_string(),
-      ),
+      content_type: Some(content_type.to_string()),
+      ..Self::new(file.into_stream(start, length)?, None, Some(length))
     })
   }
 
@@ -164,27 +173,29 @@ impl FileStream<FileByteStream> {
     start: u64,
     end: u64,
   ) -> Result<Response> {
-    let file = OpenFile::open(path.as_ref()).await?;
+    let path = path.as_ref();
+    let file = OpenFile::open(path).await?;
     let size = file.stamp.len;
     if size == 0 || start >= size || start > end {
       return Ok(unsatisfiable(size));
     }
     let end = end.min(size - 1);
-    let modified = file.stamp.modified;
-    let stream = Self {
-      stream: file.into_stream(start, end - start + 1)?,
-      file_name: None,
-      content_size: None,
-      etag: modified.map(|ts| weak_etag_from_metadata(size, ts)),
-      last_modified: modified,
-      content_type: Some(
-        mime_guess::from_path(path)
-          .first_or_octet_stream()
-          .to_string(),
-      ),
-    };
+    let stream = Self::part(file, path, start, end - start + 1)?;
     Ok(stream.into_range_response(start, end, size))
   }
+}
+
+/// RFC 6266: `filename` in plain ASCII, then the whole name in `filename*` where they differ.
+fn attachment(name: &str) -> String {
+  let name = name.replace(char::is_control, "_");
+  // Quoted pairs and `%` are read in different ways, so the plain form has none.
+  let plain = |c: char| matches!(c, ' '..='~') && !matches!(c, '"' | '%' | '\\');
+  let ascii = name.replace(|c| !plain(c), "_");
+  if ascii == name {
+    return format!("attachment; filename=\"{ascii}\"");
+  }
+  let name = utf8_percent_encode(&name, EXTENDED);
+  format!("attachment; filename=\"{ascii}\"; filename*=UTF-8''{name}")
 }
 
 impl<S> Responder for FileStream<S>

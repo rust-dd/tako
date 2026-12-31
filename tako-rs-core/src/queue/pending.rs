@@ -6,6 +6,7 @@ use std::collections::VecDeque;
 use std::sync::Arc;
 use std::time::Duration;
 use std::time::Instant;
+use std::time::SystemTime;
 
 use bytes::Bytes;
 
@@ -42,11 +43,11 @@ impl PendingJob {
     DeadJob {
       id: self.id,
       name: self.name,
-      payload: self.payload.into(),
+      payload: self.payload,
       headers: self.headers,
       attempts,
       error,
-      failed_at: Instant::now(),
+      failed_at: SystemTime::now(),
     }
   }
 }

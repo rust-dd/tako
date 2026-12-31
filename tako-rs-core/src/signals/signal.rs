@@ -1,9 +1,7 @@
-use std::any::Any;
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use futures_util::future::BoxFuture;
 use tokio::sync::mpsc;
 
 use crate::types::BuildHasher;
@@ -17,8 +15,6 @@ pub mod ids {
   pub const CONNECTION_CLOSED: &str = "connection.closed";
   pub const REQUEST_STARTED: &str = "request.started";
   pub const REQUEST_COMPLETED: &str = "request.completed";
-  /// Reserved for explicit application emission; router changes do not emit this event.
-  pub const ROUTER_HOT_RELOAD: &str = "router.hot_reload";
   pub const ROUTE_REQUEST_STARTED: &str = "route.request.started";
   pub const ROUTE_REQUEST_COMPLETED: &str = "route.request.completed";
 }
@@ -65,46 +61,36 @@ impl Signal {
 
   #[inline]
   #[must_use]
-  pub fn with_metadata(
+  pub fn with_metadata<K, V>(
     id: impl Into<Cow<'static, str>>,
-    metadata: HashMap<String, String, BuildHasher>,
-  ) -> Self {
+    metadata: impl IntoIterator<Item = (K, V)>,
+  ) -> Self
+  where
+    K: Into<Cow<'static, str>>,
+    V: Into<String>,
+  {
+    let metadata = (metadata.into_iter())
+      .map(|(key, value)| (key.into(), value.into()))
+      .collect::<Metadata>();
     Self {
       id: id.into(),
-      metadata: Arc::new(owned(metadata)),
+      metadata: Arc::new(metadata),
     }
   }
 
   #[inline]
   #[must_use]
   pub fn from_payload<P: SignalPayload>(payload: &P) -> Self {
-    Self {
-      id: Cow::Borrowed(payload.id()),
-      metadata: Arc::new(owned(payload.to_metadata())),
-    }
+    Self::with_metadata(payload.id(), payload.to_metadata())
   }
-}
-
-fn owned(metadata: HashMap<String, String, BuildHasher>) -> Metadata {
-  metadata
-    .into_iter()
-    .map(|(key, value)| (Cow::Owned(key), value))
-    .collect()
 }
 
 /// A typed event, turned into a [`Signal`] by [`Signal::from_payload`].
 pub trait SignalPayload {
   fn id(&self) -> &'static str;
 
-  fn to_metadata(&self) -> HashMap<String, String, BuildHasher>;
+  fn to_metadata(&self) -> Vec<(Cow<'static, str>, String)>;
 }
-
-/// Type-erased RPC handler; request and response are downcast at call time.
-pub type RpcHandler = Arc<
-  dyn Fn(Arc<dyn Any + Send + Sync>) -> BoxFuture<'static, Arc<dyn Any + Send + Sync>>
-    + Send
-    + Sync,
->;
 
 /// Filtered subscription holding up to [`FILTERED_SUBSCRIPTION_BUFFER`] signals; new ones
 /// are dropped while it is full.

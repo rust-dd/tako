@@ -1,3 +1,5 @@
+use std::borrow::Cow;
+
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use http::HeaderMap;
@@ -66,7 +68,7 @@ fn check_version(headers: &HeaderMap) -> Result<(), StatusCode> {
 }
 
 /// The `101` for a request that [`open`] took; HTTP/2 and HTTP/3 send it as a `200`.
-pub(crate) fn switching(accept: Option<String>, protocol: Option<&'static str>) -> Response {
+pub(crate) fn switching(accept: Option<String>, protocol: Option<&str>) -> Response {
   let mut response = Response::new(TakoBody::empty());
   *response.status_mut() = StatusCode::SWITCHING_PROTOCOLS;
   let headers = response.headers_mut();
@@ -77,7 +79,7 @@ pub(crate) fn switching(accept: Option<String>, protocol: Option<&'static str>) 
     headers.insert(header::SEC_WEBSOCKET_ACCEPT, accept);
   }
   if let Some(protocol) = protocol {
-    let protocol = HeaderValue::from_static(protocol);
+    let protocol = HeaderValue::from_str(protocol).expect("the client sent it in a header");
     headers.insert(header::SEC_WEBSOCKET_PROTOCOL, protocol);
   }
   response
@@ -98,10 +100,10 @@ pub(crate) fn rejection(status: StatusCode) -> Response {
 }
 
 /// The first of the server's `protocols` that the client offers.
-pub(crate) fn negotiate_subprotocol(
+pub(crate) fn negotiate_subprotocol<'a>(
   headers: &HeaderMap,
-  protocols: &[&'static str],
-) -> Option<&'static str> {
+  protocols: &'a [Cow<'static, str>],
+) -> Option<&'a Cow<'static, str>> {
   if protocols.is_empty() {
     return None;
   }
@@ -114,8 +116,7 @@ pub(crate) fn negotiate_subprotocol(
     .collect();
   protocols
     .iter()
-    .copied()
-    .find(|protocol| offered.contains(protocol))
+    .find(|protocol| offered.contains(&&***protocol))
 }
 
 /// Whether the request's `Origin` is on the allow-list; without a list every origin passes.
@@ -149,19 +150,14 @@ fn normalize_origin(raw: &str) -> String {
   if !url.username().is_empty() || url.password().is_some() {
     return String::new();
   }
-  let scheme = url.scheme().to_ascii_lowercase();
   let Some(host) = url.host_str() else {
     return String::new();
   };
-  let host = host.to_ascii_lowercase();
-  let port = url.port();
-  let default = matches!(
-    (scheme.as_str(), port),
-    ("http" | "ws", Some(80)) | ("https" | "wss", Some(443))
-  );
-  match port {
-    Some(port) if !default => format!("{scheme}://{host}:{port}"),
-    _ => format!("{scheme}://{host}"),
+  // `Url` leaves the host as it is for schemes it does not know.
+  let (scheme, host) = (url.scheme(), host.to_ascii_lowercase());
+  match url.port() {
+    Some(port) => format!("{scheme}://{host}:{port}"),
+    None => format!("{scheme}://{host}"),
   }
 }
 
@@ -182,6 +178,8 @@ fn has_token(headers: &HeaderMap, name: header::HeaderName, token: &str) -> bool
 
 #[cfg(test)]
 mod tests {
+  use std::borrow::Cow;
+
   use http::HeaderMap;
   use http::HeaderValue;
   use http::Method;
@@ -190,7 +188,6 @@ mod tests {
   use http::header;
 
   use super::accept;
-  use super::negotiate_subprotocol;
   use super::normalize_origin;
   use super::origin_allowed;
   use super::rejection;
@@ -271,6 +268,19 @@ mod tests {
     *request.method_mut() = Method::GET;
     *request.version_mut() = Version::HTTP_2;
     assert_eq!(accept(&request).unwrap_err(), StatusCode::BAD_REQUEST);
+  }
+
+  fn negotiate_subprotocol(
+    headers: &HeaderMap,
+    protocols: &[&'static str],
+  ) -> Option<&'static str> {
+    let protocols = (protocols.iter().copied())
+      .map(Cow::Borrowed)
+      .collect::<Vec<_>>();
+    match super::negotiate_subprotocol(headers, &protocols)? {
+      Cow::Borrowed(protocol) => Some(protocol),
+      Cow::Owned(_) => None,
+    }
   }
 
   #[test]

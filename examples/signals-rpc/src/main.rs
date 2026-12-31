@@ -1,9 +1,7 @@
-use std::collections::HashMap;
 use std::sync::Arc;
 
 use tako::signals::Signal;
 use tako::signals::SignalArbiter;
-use tako::types::BuildHasher;
 
 struct AddRequest {
   a: i32,
@@ -29,14 +27,13 @@ async fn main() {
     println!("[signals-rpc] 2 + 40 = {}", res.sum);
   }
 
-  let mut meta = HashMap::<_, _, BuildHasher>::default();
-  meta.insert("message".to_string(), "hello from signals-rpc".to_string());
+  let event = Signal::new("custom.event").meta("message", "hello from signals-rpc");
 
   // `once` listens from its first poll on, so it has to be polled before the signal is sent.
   let (received, ()) = tokio::join!(
     biased;
     arbiter.once("custom.event"),
-    arbiter.emit(Signal::with_metadata("custom.event", meta)),
+    arbiter.emit(event),
   );
   if let Some(signal) = received {
     println!("[signals-rpc] received custom.event: {:?}", signal.metadata);

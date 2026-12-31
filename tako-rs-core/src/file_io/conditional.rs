@@ -87,7 +87,7 @@ fn date(headers: &HeaderMap, name: header::HeaderName) -> Option<u64> {
   parse_http_date(headers.get(name)?.to_str().ok()?)
 }
 
-pub(crate) fn etag_match(mut list: &str, value: &str, strong: bool) -> bool {
+fn etag_match(mut list: &str, value: &str, strong: bool) -> bool {
   if strong && value.starts_with("W/") {
     return false;
   }

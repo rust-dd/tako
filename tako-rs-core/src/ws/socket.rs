@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::fmt;
 use std::future::poll_fn;
 use std::io;
@@ -468,12 +469,28 @@ impl Core {
 /// A [`Local`](crate::router::Local) socket is `!Send` and stays on its worker.
 pub struct WebSocket<L: Locality = Shared> {
   shared: L::Cell<Core>,
+  protocol: Option<Cow<'static, str>>,
 }
 
 impl<L: Locality> WebSocket<L> {
   pub(crate) fn new(shared: L::Cell<Core>) -> Self {
     L::lock(&shared).handles += 1;
-    Self { shared }
+    Self {
+      shared,
+      protocol: None,
+    }
+  }
+
+  pub(super) fn speaking(mut self, protocol: Option<Cow<'static, str>>) -> Self {
+    self.protocol = protocol;
+    self
+  }
+
+  /// The subprotocol the client and [`WebSocketUpgrade::protocols`] have in common, if any.
+  ///
+  /// [`WebSocketUpgrade::protocols`]: super::WebSocketUpgrade::protocols
+  pub fn protocol(&self) -> Option<&str> {
+    self.protocol.as_deref()
   }
 
   /// The next message; `None` once the connection is closed. Cancel-safe.

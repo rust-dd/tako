@@ -1,7 +1,6 @@
 use http::HeaderMap;
 use http::header;
 
-use super::conditional::etag_match;
 use crate::body::TakoBody;
 use crate::extractors::range::byte_ranges;
 use crate::extractors::range::parse_one;
@@ -13,24 +12,13 @@ pub(crate) enum RequestedRange {
   Unsatisfiable,
 }
 
-pub(crate) fn requested_range(
-  headers: &HeaderMap,
-  size: u64,
-  etag: Option<&str>,
-) -> RequestedRange {
+pub(crate) fn requested_range(headers: &HeaderMap, size: u64) -> RequestedRange {
   use RequestedRange::Full;
   use RequestedRange::Partial;
   use RequestedRange::Unsatisfiable;
-  if let Some(value) = headers.get(header::IF_RANGE) {
-    // File timestamps alone cannot establish the strong validation If-Range requires.
-    let matched = value
-      .to_str()
-      .ok()
-      .zip(etag)
-      .is_some_and(|(value, etag)| etag_match(value, etag, true));
-    if !matched {
-      return Full;
-    }
+  // It takes a strong validator, and size and time of a file make only a weak one.
+  if headers.contains_key(header::IF_RANGE) {
+    return Full;
   }
   let mut values = headers.get_all(header::RANGE).iter();
   let (Some(value), None) = (values.next(), values.next()) else {

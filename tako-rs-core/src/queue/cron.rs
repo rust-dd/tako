@@ -104,7 +104,7 @@ impl CronScheduler {
       .sloppy_ranges(true)
       .fixed_time_rule(FixedTimeRule::NoWildcard)
       .build()
-      .parse(&abbreviate_names(expression))
+      .parse(expression)
       .map_err(CronParseError)?;
     Ok(Self {
       schedule,
@@ -259,49 +259,4 @@ fn fnv1a(bytes: &[u8]) -> u64 {
   bytes.iter().fold(0xcbf2_9ce4_8422_2325, |hash, byte| {
     (hash ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3)
   })
-}
-
-const FULL_NAMES: [(&str, &str); 20] = [
-  ("sunday", "SUN"),
-  ("monday", "MON"),
-  ("tuesday", "TUE"),
-  ("tues", "TUE"),
-  ("wednesday", "WED"),
-  ("thursday", "THU"),
-  ("thurs", "THU"),
-  ("friday", "FRI"),
-  ("saturday", "SAT"),
-  ("january", "JAN"),
-  ("february", "FEB"),
-  ("march", "MAR"),
-  ("april", "APR"),
-  ("june", "JUN"),
-  ("july", "JUL"),
-  ("august", "AUG"),
-  ("september", "SEP"),
-  ("october", "OCT"),
-  ("november", "NOV"),
-  ("december", "DEC"),
-];
-
-// croner only accepts three-letter names; 2.7 and earlier also took these spellings.
-fn abbreviate_names(expression: &str) -> String {
-  let mut out = String::with_capacity(expression.len());
-  let mut rest = expression;
-  while let Some(start) = rest.find(|c: char| c.is_ascii_alphabetic()) {
-    out.push_str(&rest[..start]);
-    rest = &rest[start..];
-    let end = rest
-      .find(|c: char| !c.is_ascii_alphabetic())
-      .unwrap_or(rest.len());
-    let word = &rest[..end];
-    let short = FULL_NAMES
-      .iter()
-      .find(|(long, _)| word.eq_ignore_ascii_case(long))
-      .map_or(word, |(_, short)| short);
-    out.push_str(short);
-    rest = &rest[end..];
-  }
-  out.push_str(rest);
-  out
 }

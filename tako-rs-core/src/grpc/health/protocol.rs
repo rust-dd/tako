@@ -9,20 +9,17 @@ pub struct HealthCheckRequest {
 
 #[derive(Clone, Copy, PartialEq, prost::Message)]
 pub struct HealthCheckResponse {
-  #[prost(enumeration = "health_check_response::ServingStatus", tag = "1")]
+  #[prost(enumeration = "ServingStatus", tag = "1")]
   pub status: i32,
 }
 
-pub mod health_check_response {
-  /// The wire default is `Unknown`; the registry's convenience enum defaults to `Serving`.
-  #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, prost::Enumeration)]
-  #[repr(i32)]
-  pub enum ServingStatus {
-    Unknown = 0,
-    Serving = 1,
-    NotServing = 2,
-    ServiceUnknown = 3,
-  }
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, prost::Enumeration)]
+#[repr(i32)]
+pub enum ServingStatus {
+  Unknown = 0,
+  Serving = 1,
+  NotServing = 2,
+  ServiceUnknown = 3,
 }
 
 #[derive(Clone, Copy, PartialEq, prost::Message)]

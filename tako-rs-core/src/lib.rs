@@ -27,6 +27,8 @@ pub mod time;
 pub mod types;
 pub mod upgrade;
 
+#[doc(hidden)]
+pub mod accept_encoding;
 mod cache;
 mod file_io;
 mod local_arc;
