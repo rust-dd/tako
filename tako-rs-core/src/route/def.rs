@@ -60,7 +60,10 @@ pub struct Route<M: Mode = Shared> {
   /// Route-level SIMD JSON dispatch mode (set once at registration, lock-free reads).
   pub(crate) simd_json_mode: OnceLock<SimdJsonMode>,
   pub(crate) scoped_state: Option<Arc<crate::router_state::RouterState>>,
-  pub(crate) scoped_timeout: Option<Arc<crate::router::Router<M>>>,
+  /// The timeout of the innermost nested router that has one.
+  pub(crate) scoped_timeout: Option<Duration>,
+  /// The innermost nested router that says how a late request is answered.
+  pub(crate) timeout_scope: Option<Arc<crate::router::Router<M>>>,
   pub(crate) buffering: crate::router::Buffering,
 }
 
@@ -94,6 +97,7 @@ impl<M: Mode> Route<M> {
       simd_json_mode: OnceLock::new(),
       scoped_state: None,
       scoped_timeout: None,
+      timeout_scope: None,
       buffering: crate::router::Buffering::default(),
     }
   }
@@ -124,7 +128,8 @@ impl<M: Mode> Route<M> {
       path: new_path.into(),
       names: ThreadLocal::new(),
       scoped_state: self.scoped_state.clone(),
-      scoped_timeout: self.scoped_timeout.clone(),
+      scoped_timeout: self.scoped_timeout,
+      timeout_scope: self.timeout_scope.clone(),
       buffering: self.buffering.clone(),
       method: self.method.clone(),
       handler: self.handler.clone(),

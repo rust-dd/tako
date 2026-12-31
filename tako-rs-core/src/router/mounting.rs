@@ -114,8 +114,9 @@ impl<M: Mode> Router<M> {
             .unwrap_or_else(|| child.router_state.clone()),
           self.router_state.clone(),
         )));
-        if configured.scoped_timeout.is_none() && child.timeout.is_some() {
-          configured.scoped_timeout = Some(child.clone());
+        configured.scoped_timeout = configured.scoped_timeout.or(child.timeout);
+        if configured.timeout_scope.is_none() && child.answers_timeouts() {
+          configured.timeout_scope = Some(child.clone());
         }
         configured.buffering = configured.buffering.within(&child.buffering);
 

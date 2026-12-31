@@ -67,7 +67,7 @@ impl<M: Mode> Router<M> {
 
   /// Status for timed-out requests when no [`Router::timeout_fallback`] is set (default: 504).
   pub fn timeout_status(&mut self, status: http::StatusCode) -> &mut Self {
-    self.timeout_status = status;
+    self.timeout_status = Some(status);
     self
   }
 
