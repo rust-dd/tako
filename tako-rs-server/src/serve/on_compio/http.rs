@@ -161,17 +161,7 @@ impl<M: Mode> HttpServing<M> {
           }
         };
         let peer = Peer::Proxy { header, proxy };
-        let io = Leased::new(Socket::new(stream)?, lease);
-        serve_http(
-          io,
-          None,
-          Wire::Http1,
-          peer,
-          None,
-          Arc::clone(&self.router),
-          &self.settings,
-        )
-        .await
+        self.plain(stream, Wire::Http1, peer, lease).await
       }
     }
   }

@@ -45,10 +45,6 @@ pub(crate) const PRIORITY_FLAG: u8 = 0x20;
 pub enum Frame {
   Data(Data),
   Headers(Headers),
-  Priority {
-    stream_id: u32,
-    priority: Priority,
-  },
   RstStream {
     stream_id: u32,
     reason: Reason,
@@ -61,11 +57,6 @@ pub enum Frame {
     ack: bool,
     payload: [u8; 8],
   },
-  GoAway {
-    last_stream_id: u32,
-    reason: Reason,
-    debug: Bytes,
-  },
   WindowUpdate {
     stream_id: u32,
     increment: u32,
@@ -75,11 +66,8 @@ pub enum Frame {
     block: Bytes,
     end_headers: bool,
   },
-  /// A frame type RFC 9113 says to ignore.
-  Unknown {
-    kind: u8,
-    stream_id: u32,
-  },
+  /// A valid PRIORITY or GOAWAY, which the server has no use for, or an unknown type.
+  Ignored,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -98,15 +86,6 @@ pub struct Headers {
   pub block: Bytes,
   pub end_stream: bool,
   pub end_headers: bool,
-  pub priority: Option<Priority>,
-}
-
-/// Priority signal; RFC 9113 deprecates it, so it is parsed only to validate and skip.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Priority {
-  pub dependency: u32,
-  pub exclusive: bool,
-  pub weight: u8,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

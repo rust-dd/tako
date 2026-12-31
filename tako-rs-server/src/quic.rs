@@ -24,6 +24,7 @@ use std::hash::BuildHasherDefault;
 use std::hash::Hasher;
 use std::pin::Pin;
 use std::sync::Arc;
+use std::time::Instant;
 
 pub(crate) use app::App;
 pub(crate) use app::Conn;
@@ -127,23 +128,22 @@ impl Hasher for IdHasher {
   }
 }
 
-/// Serves `app` on `socket` until `stop`, then gives connections the app's grace period and the
-/// drain timeout; the driver's tasks have locality `L`.
+/// Serves `app` on `socket` until `stop` resolves with the end of the shutdown, before which
+/// connections get the app's grace period; the driver's tasks have locality `L`.
 pub(crate) async fn serve<A: App, S: Socket, L: Locality>(
   socket: S,
   seat: Seat,
   listener: Arc<ConnectionConfig>,
   app: A,
   config: &ServerConfig,
-  stop: impl Future,
+  stop: impl Future<Output = Instant>,
 ) -> Result<Drain, BoxError> {
   let addr = socket.local_addr()?.to_string();
   #[cfg(feature = "signals")]
   signal_tx::emit_server_started(&addr, "quic", true).await;
   tracing::debug!("Tako {} listening on {addr}", A::NAME);
   let settings = driver::Settings {
-    grace: app.grace().min(config.drain_timeout),
-    drain_timeout: config.drain_timeout,
+    grace: app.grace(),
     retry: config.h3_use_retry,
     windows: flow::Windows::new(config),
   };
@@ -154,7 +154,7 @@ pub(crate) async fn serve<A: App, S: Socket, L: Locality>(
   drop(driver);
   #[cfg(feature = "http3-qlog")]
   if let Some(deadline) = deadline {
-    let left = deadline.saturating_duration_since(std::time::Instant::now());
+    let left = deadline.saturating_duration_since(Instant::now());
     let _ = tako_rs_core::rt::timeout(left, listener.finish()).await;
   }
   #[cfg(not(feature = "http3-qlog"))]

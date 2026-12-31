@@ -240,7 +240,6 @@ where
           }
         }
         Event::Reset { stream_id, .. } => self.forget(stream_id),
-        Event::GoAway { .. } => {}
       }
     }
     // A refused burst keeps none of the room it took, so stalled peers stay cheap.

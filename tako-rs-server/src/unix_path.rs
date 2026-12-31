@@ -5,11 +5,23 @@ use std::fs::TryLockError;
 use std::io;
 use std::os::unix::net::UnixListener;
 use std::path::Path;
+use std::path::PathBuf;
 
-/// Binds under a cross-process lock so stale cleanup cannot unlink a new listener.
-pub(crate) fn bind_listener(path: &Path) -> io::Result<UnixListener> {
+/// The file of a bound Unix socket, which its drop removes. Drop it before the listener: another
+/// server may take the path as soon as that is closed.
+pub(crate) struct SocketFile(PathBuf);
+
+impl Drop for SocketFile {
+  fn drop(&mut self) {
+    let _ = std::fs::remove_file(&self.0);
+  }
+}
+
+/// Binds under a cross-process lock so stale cleanup cannot unlink a new listener; an abstract
+/// socket has no file.
+pub(crate) fn bind_listener(path: &Path) -> io::Result<(UnixListener, Option<SocketFile>)> {
   if is_abstract_path(path) {
-    return bind_abstract(path);
+    return Ok((bind_abstract(path)?, None));
   }
 
   let mut lock_path = path.as_os_str().to_os_string();
@@ -27,12 +39,12 @@ pub(crate) fn bind_listener(path: &Path) -> io::Result<UnixListener> {
     Err(TryLockError::Error(error)) => return Err(error),
   }
   cleanup_stale_socket(path)?;
-  UnixListener::bind(path)
+  let listener = UnixListener::bind(path)?;
+  Ok((listener, Some(SocketFile(path.to_path_buf()))))
 }
 
 /// An `@` prefix marks a Linux abstract-namespace socket.
-#[inline]
-pub(crate) fn is_abstract_path(path: &Path) -> bool {
+fn is_abstract_path(path: &Path) -> bool {
   path.to_str().is_some_and(|s| s.starts_with('@'))
 }
 

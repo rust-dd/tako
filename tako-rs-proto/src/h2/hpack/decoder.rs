@@ -63,14 +63,6 @@ impl Decoder {
     }
   }
 
-  /// Applies a new `SETTINGS_HEADER_TABLE_SIZE` once the peer has acknowledged it.
-  pub fn set_max_table_size(&mut self, size: usize) {
-    self.max_table_size = size;
-    if self.table.max_size() > size {
-      self.table.resize(size);
-    }
-  }
-
   /// Decodes one complete field block into `section`.
   ///
   /// Returns `Ok(false)` when the fields exceed the header list limit. The block is still

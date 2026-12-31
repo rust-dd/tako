@@ -165,17 +165,7 @@ impl<M: Mode> HttpServing<M> {
         match header {
           Ok(Ok(header)) => {
             let peer = Peer::Proxy { header, proxy };
-            let settings = &self.settings;
-            serve_http(
-              io,
-              send_file(),
-              Wire::Http1,
-              peer,
-              None,
-              self.router(),
-              settings,
-            )
-            .await
+            self.plain(io, Wire::Http1, peer).await
           }
           Ok(Err(err)) => {
             tracing::warn!("invalid PROXY protocol header from {proxy}: {err}");

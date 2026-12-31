@@ -1,6 +1,5 @@
 use std::time::Duration;
 
-use super::AcceptBackoff;
 use super::H3Congestion;
 use super::ServerConfig;
 
@@ -39,12 +38,10 @@ setters! {
   h3_receive_window: usize,
   h3_stream_receive_window: usize,
   h3_congestion: H3Congestion,
-  h3_enable_datagrams: bool,
   h3_use_retry: bool,
   h3_goaway_grace: Duration,
   h3_socket_buffer: impl Into<Option<usize>>,
   max_connections: impl Into<Option<usize>>,
   proxy_read_timeout: Duration,
   tls_handshake_timeout: Duration,
-  accept_backoff: AcceptBackoff,
 }

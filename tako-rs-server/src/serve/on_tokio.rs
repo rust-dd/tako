@@ -19,11 +19,14 @@ use tokio::task::JoinSet;
 use super::Peer;
 use super::stop::Stop;
 use crate::ServerConfig;
+use crate::backoff::Backoff;
 use crate::server::backend::Tokio;
 use crate::server::handler::TcpHandler;
 #[cfg(unix)]
 use crate::server::handler::UnixHandler;
 use crate::server::supervisor::Drain;
+#[cfg(unix)]
+use crate::unix_path::SocketFile;
 
 mod http;
 mod socket;
@@ -45,9 +48,6 @@ pub(crate) trait Listener: Send + 'static {
   fn accept(
     &mut self,
   ) -> impl Future<Output = io::Result<(Self::Stream, Peer, Self::Guard)>> + Send;
-
-  /// Runs once the listener stops, before it is closed.
-  fn finish(&self) {}
 }
 
 impl Listener for TcpListener {
@@ -72,27 +72,26 @@ impl Listener for TcpListener {
   }
 }
 
-/// A bound Unix socket plus the path it removes after shutdown.
+/// A bound Unix socket and its path.
 #[cfg(unix)]
 pub(crate) struct UnixSocket {
+  _file: Option<SocketFile>,
   inner: tokio::net::UnixListener,
   path: PathBuf,
-  /// Whether this copy removes the socket file after shutdown.
-  owner: bool,
 }
 
 #[cfg(unix)]
 impl UnixSocket {
   /// Takes a bound, non-blocking listener; must run inside a Tokio runtime.
   pub(crate) fn from_std(
+    file: Option<SocketFile>,
     listener: std::os::unix::net::UnixListener,
     path: PathBuf,
-    owner: bool,
   ) -> io::Result<Self> {
     Ok(Self {
+      _file: file,
       inner: tokio::net::UnixListener::from_std(listener)?,
       path,
-      owner,
     })
   }
 }
@@ -116,12 +115,6 @@ impl Listener for UnixSocket {
       path: addr.as_pathname().map(std::path::Path::to_path_buf),
     };
     Ok((stream, Peer::Unix(peer), ()))
-  }
-
-  fn finish(&self) {
-    if self.owner && !crate::unix_path::is_abstract_path(&self.path) {
-      let _ = std::fs::remove_file(&self.path);
-    }
   }
 }
 
@@ -261,7 +254,7 @@ where
   let semaphore = config
     .max_connections
     .map(|n| Arc::new(tokio::sync::Semaphore::new(n)));
-  let mut backoff = config.accept_backoff;
+  let mut backoff = Backoff::new();
   let mut connections = JoinSet::new();
   let stop = std::pin::pin!(stop);
   let mut stop = Stop::new(stop);
@@ -274,7 +267,7 @@ where
       }
       Err(err) => {
         tracing::warn!("accept on {label} failed: {err}; backing off");
-        match stop.or(backoff.sleep_and_grow()).await {
+        match stop.or(backoff.sleep()).await {
           Some(()) => continue,
           None => break,
         }
@@ -296,7 +289,6 @@ where
   }
 
   tracing::debug!("{label}: shutting down, draining connections");
-  listener.finish();
   drop(listener);
   let drained = tokio::time::timeout(config.drain_timeout, async {
     let ended = async { while connections.join_next().await.is_some() {} };
