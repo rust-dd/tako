@@ -12,6 +12,7 @@ use super::dir::ServeDir;
 use super::entry::Entry;
 use super::entry::Located;
 use super::entry::Slot;
+use crate::accept_encoding::codings;
 use crate::file_io::OpenFile;
 use crate::file_io::page_cache;
 use crate::file_io::response;
@@ -25,7 +26,7 @@ use crate::types::Response;
 const FALLBACK: &str = ".";
 
 /// The sidecar encodings a client takes, most preferred first.
-type Preferred = [(&'static str, f32); 2];
+type Preferred = [(&'static str, u16); 2];
 
 enum Loaded {
   /// With the file to answer from, if it is open already.
@@ -218,7 +219,7 @@ impl ServeDir {
       ("br", self.config.precompressed.brotli),
       ("gzip", self.config.precompressed.gzip),
     ]
-    .map(|(name, enabled)| (name, if enabled { quality(headers, name) } else { 0.0 }));
+    .map(|(name, enabled)| (name, if enabled { quality(headers, name) } else { 0 }));
     if encodings[1].1 > encodings[0].1 {
       encodings.swap(0, 1);
     }
@@ -256,35 +257,16 @@ fn single_slashes(path: &str) -> Cow<'_, str> {
   )
 }
 
-fn quality(headers: &HeaderMap, encoding: &str) -> f32 {
-  let mut wildcard = 0.0;
+fn quality(headers: &HeaderMap, encoding: &str) -> u16 {
+  let mut wildcard = 0;
   let mut explicit = None;
-  for value in headers
-    .get_all(header::ACCEPT_ENCODING)
-    .iter()
-    .filter_map(|value| value.to_str().ok())
-  {
-    for entry in value.split(',') {
-      let mut parts = entry.split(';');
-      let name = parts.next().unwrap_or("").trim();
-      let mut quality = 1.0;
-      for parameter in parts {
-        if let Some((name, value)) = parameter.trim().split_once('=')
-          && name.eq_ignore_ascii_case("q")
-        {
-          quality = value
-            .trim()
-            .parse::<f32>()
-            .ok()
-            .filter(|q| (0.0..=1.0).contains(q))
-            .unwrap_or(0.0);
-        }
-      }
-      if name.eq_ignore_ascii_case(encoding) {
-        explicit = Some(quality);
-      } else if name == "*" {
-        wildcard = quality;
-      }
+  let fields = (headers.get_all(header::ACCEPT_ENCODING).iter()).filter_map(|v| v.to_str().ok());
+  for (coding, quality) in fields.flat_map(codings) {
+    let quality = quality.unwrap_or(0);
+    if coding.eq_ignore_ascii_case(encoding) {
+      explicit = Some(quality);
+    } else if coding == "*" {
+      wildcard = quality;
     }
   }
   explicit.unwrap_or(wildcard)
