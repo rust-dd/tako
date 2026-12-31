@@ -5,7 +5,7 @@ import { versionedDocsPath } from '@/lib/versions';
 const docsMarkdown = rewritePath('/docs{/*path}', '/llms.mdx/docs{/*path}');
 
 export default function proxy(request: NextRequest) {
-  // Temporary: unversioned URLs follow the stable release, which changes when 3.0 ships.
+  // A temporary redirect: these URLs move on with the stable release.
   const versioned = versionedDocsPath(request.nextUrl.pathname);
   if (versioned) {
     const url = request.nextUrl.clone();

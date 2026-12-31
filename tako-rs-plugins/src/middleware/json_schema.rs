@@ -1,5 +1,5 @@
-//! Validates JSON request or response bodies against a schema compiled once; violations become
-//! `application/problem+json`. Bodies are buffered, so mount it only where needed.
+//! Validates JSON request or response bodies against a schema compiled once; a request that breaks
+//! it gets `application/problem+json`. Bodies are buffered, so mount it only where needed.
 
 use std::sync::Arc;
 
@@ -14,6 +14,7 @@ use tako_rs_core::body::TakoBody;
 use tako_rs_core::extractors::body::buffer_body;
 use tako_rs_core::middleware::Middleware;
 use tako_rs_core::middleware::Next;
+use tako_rs_core::problem::Problem;
 use tako_rs_core::responder::Responder;
 use tako_rs_core::router::Mode;
 use tako_rs_core::types::Request;
@@ -40,7 +41,8 @@ impl JsonSchema {
     Self::new(schema, ValidateTarget::Request)
   }
 
-  /// Non-conforming JSON responses become 500; unparsable ones pass through unchanged.
+  /// Non-conforming JSON responses are logged and become a 500 without a body; unparsable ones
+  /// pass through unchanged.
   pub fn for_response(schema: Value) -> Result<Self, ValidationError<'static>> {
     Self::new(schema, ValidateTarget::Response)
   }
@@ -100,24 +102,9 @@ fn message(error: &ValidationError<'_>) -> String {
   text
 }
 
-fn problem(status: StatusCode, errors: &[String]) -> Response {
-  let body = serde_json::json!({
-    "type": "about:blank",
-    "title": status.canonical_reason().unwrap_or("Bad Request"),
-    "status": status.as_u16(),
-    "errors": errors,
-  });
-  let mut resp = http::Response::builder()
-    .status(status)
-    .body(TakoBody::from(
-      serde_json::to_vec(&body).unwrap_or_default(),
-    ))
-    .expect("valid problem response");
-  resp.headers_mut().insert(
-    CONTENT_TYPE,
-    HeaderValue::from_static("application/problem+json"),
-  );
-  resp
+fn refusal(errors: Vec<String>) -> Response {
+  let problem = Problem::from_status(StatusCode::BAD_REQUEST);
+  problem.with_extension("errors", errors).into_response()
 }
 
 impl<M: Mode> Middleware<M> for JsonSchema {
@@ -135,12 +122,12 @@ impl<M: Mode> Middleware<M> for JsonSchema {
           Ok(value) => {
             let errors = violations(&self.validator, &value, collected.len());
             if !errors.is_empty() {
-              return problem(StatusCode::BAD_REQUEST, &errors);
+              return refusal(errors);
             }
             drop(collected);
             next.run(req).await
           }
-          Err(e) => problem(StatusCode::BAD_REQUEST, &[e.to_string()]),
+          Err(error) => refusal(vec![error.to_string()]),
         }
       }
       ValidateTarget::Response => {
@@ -156,11 +143,16 @@ impl<M: Mode> Middleware<M> for JsonSchema {
         };
         let trailers = collected.trailers().cloned();
         let bytes = collected.to_bytes();
-        if let Ok(value) = serde_json::from_slice::<Value>(&bytes) {
-          let errors = violations(&self.validator, &value, bytes.len());
-          if !errors.is_empty() {
-            return problem(StatusCode::INTERNAL_SERVER_ERROR, &errors);
-          }
+        if let Ok(value) = serde_json::from_slice::<Value>(&bytes)
+          && let Err(error) = self.validator.validate(&value)
+        {
+          // Without the value itself, which may be a secret.
+          tracing::error!(
+            at = %error.instance_path(),
+            error = %error.masked(),
+            "a response breaks its JSON schema"
+          );
+          return StatusCode::INTERNAL_SERVER_ERROR.into_response();
         }
         let body = match trailers {
           Some(trailers) => TakoBody::with_trailers(bytes, trailers),

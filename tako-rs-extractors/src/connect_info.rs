@@ -4,15 +4,11 @@
 use std::net::SocketAddr;
 
 use http::StatusCode;
-use http::request::Parts;
 use tako_rs_core::conn_info::ConnInfo;
 use tako_rs_core::conn_info::PeerAddr;
 use tako_rs_core::extractors::Entries;
-use tako_rs_core::extractors::FromRequest;
-use tako_rs_core::extractors::FromRequestParts;
 use tako_rs_core::extractors::Ready;
 use tako_rs_core::responder::Responder;
-use tako_rs_core::types::Request;
 
 /// A view that `ConnectInfo<T>` can build from the connection's `ConnInfo`.
 pub trait FromConnInfo: Sized {
@@ -72,32 +68,11 @@ fn extract<T: FromConnInfo>(ext: &http::Extensions) -> Result<T, ConnectInfoMiss
   T::from_conn_info(info).ok_or(ConnectInfoMissing)
 }
 
-impl<'a, T> FromRequest<'a> for ConnectInfo<T>
-where
-  T: FromConnInfo + Send + 'a,
-{
-  type Error = ConnectInfoMissing;
-  const ENTRIES: Entries = Entries::CONN;
-  const READY: Ready = Ready::Always;
-
-  fn from_request(
-    req: &'a mut Request,
-  ) -> impl core::future::Future<Output = core::result::Result<Self, Self::Error>> + Send + 'a {
-    futures_util::future::ready(extract::<T>(req.extensions()).map(ConnectInfo))
-  }
-}
-
-impl<'a, T> FromRequestParts<'a> for ConnectInfo<T>
-where
-  T: FromConnInfo + Send + 'a,
-{
-  type Error = ConnectInfoMissing;
-  const ENTRIES: Entries = Entries::CONN;
-  const READY: Ready = Ready::Always;
-
-  fn from_request_parts(
-    parts: &'a mut Parts,
-  ) -> impl core::future::Future<Output = core::result::Result<Self, Self::Error>> + Send + 'a {
-    futures_util::future::ready(extract::<T>(&parts.extensions).map(ConnectInfo))
+tako_rs_core::head_extractor! {
+  impl<'a, T> ConnectInfo<T> where [T: FromConnInfo + Send + 'a] {
+    type Error = ConnectInfoMissing;
+    const ENTRIES: Entries = Entries::CONN;
+    const READY: Ready = Ready::Always;
+    |head| extract::<T>(head.extensions).map(ConnectInfo)
   }
 }

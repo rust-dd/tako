@@ -28,17 +28,10 @@ async fn assert_filter_released(emit_rejected_event: bool) {
     arbiter.emit(Signal::new("updates")).await;
   }
   drop(receiver);
-  let finished = std::pin::pin!(finished);
-  let deadline = std::pin::pin!(async {
-    #[cfg(not(feature = "compio"))]
-    tokio::time::sleep(Duration::from_millis(200)).await;
-    #[cfg(feature = "compio")]
-    compio::time::sleep(Duration::from_millis(200)).await;
-  });
-  match futures_util::future::select(finished, deadline).await {
-    futures_util::future::Either::Left((result, _)) => result.unwrap(),
-    futures_util::future::Either::Right(_) => panic!("dropped receiver retained its filter task"),
-  }
+  tako_rs_core::time::timeout(Duration::from_millis(200), finished)
+    .await
+    .expect("dropped receiver retained its filter task")
+    .unwrap();
 }
 
 #[cfg_attr(feature = "compio", compio::test)]

@@ -48,7 +48,6 @@ async fn exercise(address: SocketAddr, health: HealthRegistry, dropped: Arc<Atom
   reflection::alpha(address).await;
 }
 
-#[cfg(not(feature = "compio"))]
 #[tokio::test]
 async fn standard_grpc_services_on_tokio() {
   let health = HealthRegistry::new();

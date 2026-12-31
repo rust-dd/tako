@@ -53,9 +53,7 @@ export function llmsIndex(version: DocsVersion) {
     '## Optional',
     '',
     `- [Full documentation](${llmsUrl(version, 'llms-full.txt')}): every page above in one Markdown file`,
-    version.released
-      ? `- [API reference](https://docs.rs/tako-rs/${version === stableVersion ? 'latest' : `~${version.release}`}/tako/): rustdoc for the \`tako\` crate`
-      : `- API reference: run \`cargo doc --open\` on the \`${version.gitRef}\` branch; docs.rs has the released crate only`,
+    `- [API reference](https://docs.rs/tako-rs/${version === stableVersion ? 'latest' : `~${version.release}`}/tako/): rustdoc for the \`tako\` crate`,
     `- [Examples](${repoUrl}/tree/${version.gitRef}/examples): runnable example crates for every transport`,
     `- [Releases](${repoUrl}/releases): changelog and migration notes`,
     ...docsVersions

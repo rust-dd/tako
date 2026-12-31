@@ -7,18 +7,11 @@ export function VersionBanner({ page }: { page: DocsPageData }) {
 
   return (
     <Callout
-      type={version.released ? 'info' : 'warn'}
+      type="info"
       title={`${version.title} docs, ${version.label}`}
       data-docs-version={version.slug}
     >
-      {version.released ? (
-        <>This page documents tako-rs {version.release}.x.</>
-      ) : (
-        <>
-          This page documents the unreleased <code>{version.gitRef}</code> branch. Its APIs can
-          still change before {version.release} ships.
-        </>
-      )}
+      This page documents tako-rs {version.release}.x.
       {otherVersions(page).map((other) => {
         const same = counterpart(page, other);
         return (

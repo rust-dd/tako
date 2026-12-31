@@ -72,15 +72,10 @@ async fn buffered_compression_leaves_open_ended_streams_readable() {
       });
       router.plugin(CompressionBuilder::new().build());
       router.setup_plugins_once().unwrap();
-      let dispatch = std::pin::pin!(router.dispatch(request(encoding)));
-      #[cfg(not(feature = "compio"))]
-      let timeout = std::pin::pin!(tokio::time::sleep(Duration::from_secs(1)));
-      #[cfg(feature = "compio")]
-      let timeout = std::pin::pin!(compio::time::sleep(Duration::from_secs(1)));
-      let mut response = match futures_util::future::select(dispatch, timeout).await {
-        futures_util::future::Either::Left((response, _)) => response,
-        futures_util::future::Either::Right(_) => panic!("compression buffered an open stream"),
-      };
+      let dispatch = router.dispatch(request(encoding));
+      let mut response = tako::time::timeout(Duration::from_secs(1), dispatch)
+        .await
+        .expect("compression buffered an open stream");
       assert!(!response.headers().contains_key("content-encoding"));
       assert_eq!(
         response

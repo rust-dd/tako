@@ -70,20 +70,20 @@ impl<M: Mode> Router<M> {
     }
   }
 
-  #[cfg(feature = "signals")]
   /// This router's arbiter; request start and completion signals are emitted on it.
+  #[cfg(feature = "signals")]
   pub fn signals(&self) -> &SignalArbiter {
     &self.signals
   }
 
-  #[cfg(feature = "signals")]
   /// Returns a clone of the signal arbiter, useful for sharing through state.
+  #[cfg(feature = "signals")]
   pub fn signal_arbiter(&self) -> SignalArbiter {
     self.signals.clone()
   }
 
-  #[cfg(feature = "signals")]
   /// Registers a handler for a named signal on this router's arbiter.
+  #[cfg(feature = "signals")]
   pub fn on_signal<F, Fut>(&self, id: impl Into<String>, handler: F) -> Registration
   where
     F: Fn(Signal) -> Fut + Send + Sync + 'static,
@@ -92,8 +92,8 @@ impl<M: Mode> Router<M> {
     self.signals.on(id, handler)
   }
 
-  #[cfg(feature = "signals")]
   /// Emits a signal through this router's arbiter.
+  #[cfg(feature = "signals")]
   pub async fn emit_signal(&self, signal: Signal) {
     self.signals.emit(signal).await;
   }

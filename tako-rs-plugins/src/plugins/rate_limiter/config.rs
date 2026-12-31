@@ -24,22 +24,15 @@ pub enum UnkeyedBehavior {
 }
 
 #[derive(Clone)]
-#[non_exhaustive]
-pub struct Config {
-  /// Burst capacity.
-  pub max_requests: u32,
-  /// With `refill_interval_ms`, sets the sustained rate of both algorithms.
-  pub refill_rate: u32,
-  pub refill_interval_ms: u64,
-  /// Default: 429.
-  pub status_on_limit: StatusCode,
-  pub algorithm: Algorithm,
-  /// Default: `Allow`.
-  pub on_unkeyed: UnkeyedBehavior,
-  /// Resolve trusted forwarding headers through the router's `IpAddrConfig`.
-  pub client_ip: bool,
-  /// IPv6 bucket prefix length. Defaults to 128; use 64 to group a subnet.
-  pub ipv6_prefix: u8,
+pub(crate) struct Config {
+  pub(crate) max_requests: u32,
+  pub(crate) refill_rate: u32,
+  pub(crate) refill_interval_ms: u64,
+  pub(crate) status_on_limit: StatusCode,
+  pub(crate) algorithm: Algorithm,
+  pub(crate) on_unkeyed: UnkeyedBehavior,
+  pub(crate) client_ip: bool,
+  pub(crate) ipv6_prefix: u8,
 }
 
 impl Default for Config {
@@ -57,6 +50,4 @@ impl Default for Config {
   }
 }
 
-/// Custom key function: maps a request to a rate-limit bucket id. Returning
-/// `None` defers to [`Config::on_unkeyed`].
-pub type KeyFn = Arc<dyn Fn(&Request) -> Option<String> + Send + Sync + 'static>;
+pub(crate) type KeyFn = Arc<dyn Fn(&Request) -> Option<String> + Send + Sync + 'static>;

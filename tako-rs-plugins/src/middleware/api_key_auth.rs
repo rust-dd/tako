@@ -37,7 +37,6 @@ use http::StatusCode;
 use http::header;
 use subtle::Choice;
 use subtle::ConstantTimeEq;
-use tako_rs_core::body::TakoBody;
 use tako_rs_core::extractors::Entries;
 use tako_rs_core::middleware::After;
 use tako_rs_core::middleware::Hook;
@@ -58,9 +57,9 @@ pub(super) fn constant_time_contains(input: &[u8], candidates: &[Vec<u8>]) -> bo
 }
 
 /// A 401 that names how to authenticate.
-pub(super) fn unauthorized(challenge: HeaderValue, body: impl Into<TakoBody>) -> Response {
+pub(super) fn unauthorized(challenge: HeaderValue, body: impl Responder) -> Response {
   let headers = [(header::WWW_AUTHENTICATE, challenge)];
-  (StatusCode::UNAUTHORIZED, headers, body.into()).into_response()
+  (StatusCode::UNAUTHORIZED, headers, body).into_response()
 }
 
 /// Defaults to the `X-API-Key` header.
@@ -79,8 +78,7 @@ impl Default for ApiKeyLocation {
   }
 }
 
-/// Custom verification closure for [`ApiKeyAuth`].
-pub type ApiKeyVerifyFn = Box<dyn Fn(&str) -> bool + Send + Sync + 'static>;
+type VerifyFn = Box<dyn Fn(&str) -> bool + Send + Sync + 'static>;
 
 /// Rejects a missing or unknown key with 401 and `WWW-Authenticate: ApiKey`.
 ///
@@ -104,7 +102,7 @@ pub type ApiKeyVerifyFn = Box<dyn Fn(&str) -> bool + Send + Sync + 'static>;
 /// ```
 pub struct ApiKeyAuth {
   keys: Vec<Vec<u8>>,
-  verify: Option<ApiKeyVerifyFn>,
+  verify: Option<VerifyFn>,
   /// Looked in first.
   header: Option<HeaderName>,
   query: Option<&'static str>,
@@ -152,7 +150,7 @@ impl ApiKeyAuth {
     }
   }
 
-  fn build(keys: Vec<Vec<u8>>, verify: Option<ApiKeyVerifyFn>) -> Self {
+  fn build(keys: Vec<Vec<u8>>, verify: Option<VerifyFn>) -> Self {
     let auth = Self {
       keys,
       verify,

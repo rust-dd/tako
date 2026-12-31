@@ -32,12 +32,12 @@ async fn echo(wt: WebTransport) -> Response {
     let datagrams = tokio::spawn({
       let session = session.clone();
       async move {
-        while let Ok(Some(datagram)) = session.read_datagram().await {
+        while let Ok(datagram) = session.read_datagram().await {
           let _ = session.send_datagram(datagram);
         }
       }
     });
-    while let Ok(Some(stream)) = session.accept_bi().await {
+    while let Ok(stream) = session.accept_bi().await {
       tokio::spawn(async move {
         let (mut send, mut recv) = stream.split();
         let _ = tokio::io::copy(&mut recv, &mut send).await;

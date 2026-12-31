@@ -1,7 +1,6 @@
 //! Global middleware, fallbacks, timeouts, and error-handler wiring.
 
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use super::Mode;
@@ -21,11 +20,9 @@ use crate::responder::Responder;
 use crate::types::Request;
 use crate::types::Response;
 
-/// Response rewriter set by [`Router::error_handler`] and [`Router::client_error_handler`].
-pub type ErrorHandler = Arc<dyn Fn(Response) -> Response + Send + Sync + 'static>;
+pub(super) type ErrorHandler = Arc<dyn Fn(Response) -> Response + Send + Sync + 'static>;
 
-/// Error formatter with access to request metadata, invoked for 4xx and 5xx.
-pub type ErrorHandlerWithParts =
+pub(super) type ErrorHandlerWithParts =
   Arc<dyn Fn(&http::request::Parts, Response) -> Response + Send + Sync>;
 
 impl<M: Mode> Router<M> {
@@ -67,22 +64,11 @@ impl<M: Mode> Router<M> {
 
   /// Status for timed-out requests when no [`Router::timeout_fallback`] is set (default: 504).
   pub fn timeout_status(&mut self, status: http::StatusCode) -> &mut Self {
-    self.timeout_status = status;
-    self
-  }
-
-  /// Adds middleware with a mutable receiver for chaining builder methods.
-  pub fn layer<F, R>(&mut self, f: F) -> &mut Self
-  where
-    F: AsyncFn(Request, Next<M>) -> R + ModeCall<M, (Request, Next<M>)> + Send + Sync + 'static,
-    R: Responder,
-  {
-    self.middleware(f);
+    self.timeout_status = Some(status);
     self
   }
 
   /// Adds middleware that runs, in registration order, before every route's own middleware.
-  /// Takes `&self` so plugins can register it during setup; [`Router::layer`] chains instead.
   ///
   /// # Examples
   ///
@@ -127,16 +113,8 @@ impl<M: Mode> Router<M> {
     self.push_middleware(Step::hook(hook))
   }
 
-  fn push_middleware(&self, mw: Step<M>) -> &Self {
-    // `rcu` retries on a concurrent update, so no registration is lost.
-    self.middlewares.rcu(move |current| {
-      let mut next = Vec::with_capacity(current.len() + 1);
-      next.extend(current.iter().cloned());
-      next.push(mw.clone());
-      Arc::new(next)
-    });
-    self.middleware_version.bump();
-    self.has_global_middleware.store(true, Ordering::Release);
+  fn push_middleware(&self, step: Step<M>) -> &Self {
+    self.middleware.push(&step);
     self
   }
 

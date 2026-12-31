@@ -2,7 +2,6 @@
 //! rotated session invalidates its token; trusted origins are the fallback check.
 
 mod config;
-mod cookie;
 mod layer;
 mod stored;
 mod token;

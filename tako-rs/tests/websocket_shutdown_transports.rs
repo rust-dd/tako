@@ -83,11 +83,9 @@ fn start(
 }
 
 async fn within<F: Future>(future: F) -> F::Output {
-  #[cfg(not(feature = "compio"))]
-  let result = tokio::time::timeout(DEADLINE, future).await;
-  #[cfg(feature = "compio")]
-  let result = compio::time::timeout(DEADLINE, future).await;
-  result.expect("WebSocket shutdown did not finish within the deadline")
+  tako::time::timeout(DEADLINE, future)
+    .await
+    .expect("WebSocket shutdown did not finish within the deadline")
 }
 
 async fn check_shutdown<C, S>(

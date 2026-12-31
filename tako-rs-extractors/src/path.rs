@@ -52,27 +52,12 @@ use tako_rs_core::types::Request;
 #[doc(alias = "raw-path")]
 pub struct RawPath(pub String);
 
-impl<'a> FromRequest<'a> for RawPath {
-  type Error = Infallible;
-  const ENTRIES: Entries = Entries::NONE;
-  const READY: Ready = Ready::Always;
-
-  fn from_request(
-    req: &'a mut Request,
-  ) -> impl core::future::Future<Output = core::result::Result<Self, Self::Error>> + Send + 'a {
-    futures_util::future::ready(Ok(RawPath(req.uri().path().to_string())))
-  }
-}
-
-impl<'a> FromRequestParts<'a> for RawPath {
-  type Error = Infallible;
-  const ENTRIES: Entries = Entries::NONE;
-  const READY: Ready = Ready::Always;
-
-  fn from_request_parts(
-    parts: &'a mut Parts,
-  ) -> impl core::future::Future<Output = core::result::Result<Self, Self::Error>> + Send + 'a {
-    futures_util::future::ready(Ok(RawPath(parts.uri.path().to_string())))
+tako_rs_core::head_extractor! {
+  impl<'a> RawPath {
+    type Error = Infallible;
+    const ENTRIES: Entries = Entries::NONE;
+    const READY: Ready = Ready::Always;
+    |head| Ok(Self(head.uri.path().to_string()))
   }
 }
 

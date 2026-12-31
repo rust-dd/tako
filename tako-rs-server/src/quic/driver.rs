@@ -32,6 +32,7 @@ use super::udp::Socket;
 use super::udp::Udp;
 use super::wake::Key;
 use super::wake::Ready;
+use crate::backoff::Backoff;
 use crate::server::supervisor::Drain;
 
 mod shutdown;
@@ -60,7 +61,6 @@ enum Work {
 /// The `ServerConfig` fields a driver reads.
 pub(super) struct Settings {
   pub(super) grace: Duration,
-  pub(super) drain_timeout: Duration,
   pub(super) retry: bool,
   pub(super) windows: Windows,
 }
@@ -83,6 +83,9 @@ struct Slot<C> {
 pub(super) struct Driver<A: App, S, St, L: Locality> {
   socket: S,
   udp: Udp,
+  /// After a receive error, the time before which the driver does not try again.
+  paused: Option<Instant>,
+  backoff: Backoff,
   endpoint: quinn_proto::Endpoint,
   listener: Arc<ConnectionConfig>,
   settings: Settings,
@@ -109,7 +112,7 @@ pub(super) struct Driver<A: App, S, St, L: Locality> {
   drained: Drain,
 }
 
-impl<A: App, S: Socket, St: Future, L: Locality> Driver<A, S, St, L> {
+impl<A: App, S: Socket, St: Future<Output = Instant>, L: Locality> Driver<A, S, St, L> {
   pub(super) fn new(
     socket: S,
     seat: Seat,
@@ -128,6 +131,8 @@ impl<A: App, S: Socket, St: Future, L: Locality> Driver<A, S, St, L> {
     Ok(Self {
       socket,
       udp,
+      paused: None,
+      backoff: Backoff::new(),
       endpoint,
       listener,
       settings,
@@ -155,8 +160,10 @@ impl<A: App, S: Socket, St: Future, L: Locality> Driver<A, S, St, L> {
   pub(super) fn poll(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
     self.ready.register(cx.waker());
     self.app.begin();
-    if self.shutdown.is_none() && self.stop.as_mut().poll(cx).is_ready() {
-      self.begin_shutdown(Instant::now());
+    if self.shutdown.is_none()
+      && let Poll::Ready(deadline) = self.stop.as_mut().poll(cx)
+    {
+      self.begin_shutdown(Instant::now(), deadline);
     }
     for _ in 0..POLL_BUDGET {
       let now = Instant::now();
@@ -202,13 +209,11 @@ impl<A: App, S: Socket, St: Future, L: Locality> Driver<A, S, St, L> {
   fn receive(&mut self, now: Instant, cx: &mut Context<'_>) -> io::Result<bool> {
     let mut busy = false;
     for _ in 0..RECV_BATCHES {
-      match self.udp.recv(&self.socket, cx, &mut self.datagrams) {
+      match self.poll_recv(now, cx)? {
         // `wake_streams` left some that came through another worker.
         Poll::Pending if !self.datagrams.is_empty() => {}
         Poll::Pending => break,
-        Poll::Ready(Err(error)) if error.kind() == io::ErrorKind::ConnectionReset => continue,
-        Poll::Ready(Err(error)) => return Err(error),
-        Poll::Ready(Ok(())) => busy = true,
+        Poll::Ready(()) => busy = true,
       }
       let mut datagrams = std::mem::take(&mut self.datagrams);
       if let Some(router) = &mut self.router {
@@ -220,6 +225,27 @@ impl<A: App, S: Socket, St: Future, L: Locality> Driver<A, S, St, L> {
       self.datagrams = datagrams;
     }
     Ok(busy)
+  }
+
+  /// Receives one batch; an error that leaves the socket open only pauses this.
+  fn poll_recv(&mut self, now: Instant, cx: &mut Context<'_>) -> io::Result<Poll<()>> {
+    if self.paused.is_some_and(|until| now < until) {
+      return Ok(Poll::Pending);
+    }
+    match self.udp.recv(&self.socket, cx, &mut self.datagrams) {
+      Poll::Pending => return Ok(Poll::Pending),
+      Poll::Ready(Ok(())) => self.backoff.reset(),
+      // Windows reports with it that an earlier datagram found no socket.
+      Poll::Ready(Err(error)) if error.kind() == io::ErrorKind::ConnectionReset => {}
+      // ENOBUFS and EBADF share an `ErrorKind`; only a socket that is gone loses its address.
+      Poll::Ready(Err(error)) if self.socket.local_addr().is_err() => return Err(error),
+      Poll::Ready(Err(error)) => {
+        tracing::warn!("{} receive failed: {error}; backing off", A::NAME);
+        self.paused = Some(now + self.backoff.grow());
+        return Ok(Poll::Pending);
+      }
+    }
+    Ok(Poll::Ready(()))
   }
 
   fn datagram(&mut self, now: Instant, datagram: Datagram, cx: &mut Context<'_>) {
@@ -526,7 +552,8 @@ impl<A: App, S: Socket, St: Future, L: Locality> Driver<A, S, St, L> {
       .as_ref()
       .map(|s| s.grace.unwrap_or(s.drain).min(s.drain));
     let next = self.next_timer().map(|(at, _)| at);
-    let Some(next) = next.into_iter().chain(shutdown).min() else {
+    let paused = self.paused.filter(|&until| now < until);
+    let Some(next) = next.into_iter().chain(shutdown).chain(paused).min() else {
       return false;
     };
     if next <= now {

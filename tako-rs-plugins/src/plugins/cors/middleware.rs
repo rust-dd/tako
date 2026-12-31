@@ -7,6 +7,7 @@ use http::header::ACCESS_CONTROL_ALLOW_CREDENTIALS;
 use http::header::ACCESS_CONTROL_ALLOW_HEADERS;
 use http::header::ACCESS_CONTROL_ALLOW_METHODS;
 use http::header::ACCESS_CONTROL_ALLOW_ORIGIN;
+use http::header::ACCESS_CONTROL_EXPOSE_HEADERS;
 use http::header::ACCESS_CONTROL_MAX_AGE;
 use http::header::ACCESS_CONTROL_REQUEST_HEADERS;
 use http::header::ACCESS_CONTROL_REQUEST_METHOD;
@@ -36,6 +37,7 @@ pub struct CorsLayer {
   methods: Option<HeaderValue>,
   /// `None` reflects the headers a preflight asks for.
   headers: Option<HeaderValue>,
+  exposed: Option<PerThreadValue>,
   max_age: Option<HeaderValue>,
 }
 
@@ -74,6 +76,10 @@ impl CorsLayer {
         .then(|| joined(cfg.methods.iter().map(Method::as_str)))
         .flatten(),
       headers,
+      exposed: (!cfg.exposed.is_empty())
+        .then(|| joined(cfg.exposed.iter().map(HeaderName::as_str)))
+        .flatten()
+        .map(PerThreadValue::new),
       max_age: cfg.max_age_secs.map(HeaderValue::from),
       cfg,
     }
@@ -101,7 +107,7 @@ impl CorsLayer {
 
   /// Allows `origin`; `false` when it is refused, whose response gets no CORS headers.
   fn allow(&self, origin: Origin, headers: &mut HeaderMap) -> bool {
-    // `Config::validate` keeps `*` away from credentials.
+    // `Config::prepared` keeps `*` away from credentials.
     if let Origin::Any = origin {
       headers.insert(ACCESS_CONTROL_ALLOW_ORIGIN, HeaderValue::from_static("*"));
       return true;
@@ -175,6 +181,9 @@ impl<M: Mode> Hook<M> for CorsLayer {
     let headers = response.headers_mut();
     if self.allow(origin, headers) {
       self.allow_credentials(headers);
+      if let Some(exposed) = &self.exposed {
+        headers.insert(ACCESS_CONTROL_EXPOSE_HEADERS, exposed.get());
+      }
     }
     After::Ready(response)
   }

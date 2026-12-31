@@ -35,14 +35,10 @@
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use http::StatusCode;
-use http::request::Parts;
 use serde::de::DeserializeOwned;
 use tako_rs_core::extractors::Entries;
-use tako_rs_core::extractors::FromRequest;
-use tako_rs_core::extractors::FromRequestParts;
 use tako_rs_core::extractors::Ready;
 use tako_rs_core::responder::Responder;
-use tako_rs_core::types::Request;
 
 /// The bearer token, neither parsed nor verified.
 #[doc(alias = "jwt")]
@@ -64,7 +60,7 @@ pub enum JwtError {
   MissingAuthHeader,
   /// The header value is not visible ASCII.
   InvalidAuthHeader,
-  /// The value does not start with `Bearer ` (case-sensitive).
+  /// The value does not start with `Bearer `, in any case.
   InvalidBearerFormat,
   EmptyToken,
   /// The token is not three non-empty dot-separated parts.
@@ -264,56 +260,20 @@ where
   }
 }
 
-impl<'a> FromRequest<'a> for Jwt {
-  type Error = JwtError;
-  const ENTRIES: Entries = Entries::NONE;
-  const READY: Ready = Ready::Always;
-
-  fn from_request(
-    req: &'a mut Request,
-  ) -> impl Future<Output = Result<Self, Self::Error>> + Send + 'a {
-    futures_util::future::ready(Self::extract_from_headers(req.headers()))
+tako_rs_core::head_extractor! {
+  impl<'a> Jwt {
+    type Error = JwtError;
+    const ENTRIES: Entries = Entries::NONE;
+    const READY: Ready = Ready::Always;
+    |head| Self::extract_from_headers(head.headers)
   }
 }
 
-impl<'a> FromRequestParts<'a> for Jwt {
-  type Error = JwtError;
-  const ENTRIES: Entries = Entries::NONE;
-  const READY: Ready = Ready::Always;
-
-  fn from_request_parts(
-    parts: &'a mut Parts,
-  ) -> impl Future<Output = Result<Self, Self::Error>> + Send + 'a {
-    futures_util::future::ready(Self::extract_from_headers(&parts.headers))
-  }
-}
-
-impl<'a, T> FromRequest<'a> for JwtClaimsUnverified<T>
-where
-  T: DeserializeOwned + Send + 'a,
-{
-  type Error = JwtError;
-  const ENTRIES: Entries = Entries::NONE;
-  const READY: Ready = Ready::Always;
-
-  fn from_request(
-    req: &'a mut Request,
-  ) -> impl Future<Output = Result<Self, Self::Error>> + Send + 'a {
-    futures_util::future::ready(Self::extract_from_headers(req.headers()))
-  }
-}
-
-impl<'a, T> FromRequestParts<'a> for JwtClaimsUnverified<T>
-where
-  T: DeserializeOwned + Send + 'a,
-{
-  type Error = JwtError;
-  const ENTRIES: Entries = Entries::NONE;
-  const READY: Ready = Ready::Always;
-
-  fn from_request_parts(
-    parts: &'a mut Parts,
-  ) -> impl Future<Output = Result<Self, Self::Error>> + Send + 'a {
-    futures_util::future::ready(Self::extract_from_headers(&parts.headers))
+tako_rs_core::head_extractor! {
+  impl<'a, T> JwtClaimsUnverified<T> where [T: DeserializeOwned + Send + 'a] {
+    type Error = JwtError;
+    const ENTRIES: Entries = Entries::NONE;
+    const READY: Ready = Ready::Always;
+    |head| Self::extract_from_headers(head.headers)
   }
 }

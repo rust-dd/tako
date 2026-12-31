@@ -1,7 +1,7 @@
-use crate::body::TakoBody;
 use crate::openapi::ui::escape::html_escape;
 use crate::openapi::ui::escape::js_string;
 use crate::responder::Responder;
+use crate::responder::html;
 use crate::types::Response;
 
 /// Serves Swagger UI for the spec at `spec_url`.
@@ -39,7 +39,7 @@ impl SwaggerUi {
 impl Responder for SwaggerUi {
   fn into_response(self) -> Response {
     // `spec_url` lands in a script, where HTML entities are not decoded.
-    let html = format!(
+    html(format!(
       r#"<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -55,12 +55,7 @@ impl Responder for SwaggerUi {
         window.onload = () => {{
             SwaggerUIBundle({{
                 url: {spec_url},
-                dom_id: '#swagger-ui',
-                presets: [
-                    SwaggerUIBundle.presets.apis,
-                    SwaggerUIBundle.SwaggerUIStandalonePreset
-                ],
-                layout: "StandaloneLayout"
+                dom_id: '#swagger-ui'
             }});
         }};
     </script>
@@ -68,13 +63,6 @@ impl Responder for SwaggerUi {
 </html>"#,
       title = html_escape(&self.title),
       spec_url = js_string(&self.spec_url)
-    );
-
-    let mut res = Response::new(TakoBody::from(html));
-    res.headers_mut().insert(
-      http::header::CONTENT_TYPE,
-      http::HeaderValue::from_static("text/html; charset=utf-8"),
-    );
-    res
+    ))
   }
 }

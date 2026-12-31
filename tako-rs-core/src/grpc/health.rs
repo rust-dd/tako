@@ -20,16 +20,6 @@ pub use protocol::*;
 /// Encoded health schema for reflection registration.
 pub const FILE_DESCRIPTOR_SET: &[u8] = include_bytes!("proto/health.bin");
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-#[repr(i32)]
-pub enum ServingStatus {
-  Unknown = 0,
-  #[default]
-  Serving = 1,
-  NotServing = 2,
-  ServiceUnknown = 3,
-}
-
 /// Service statuses; clones share one map.
 #[derive(Clone)]
 pub struct HealthRegistry {

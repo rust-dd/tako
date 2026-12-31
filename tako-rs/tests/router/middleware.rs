@@ -1,3 +1,6 @@
+use std::sync::Arc;
+use std::sync::Mutex;
+
 use super::*;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -61,11 +64,12 @@ async fn global_and_route_middlewares_preserve_order_and_extensions() {
     }
   });
 
-  let resp = router.dispatch(make_req(Method::GET, "/hello")).await;
+  let client = TestClient::new(router);
+  let resp = client.get("/hello").send().await;
   assert_eq!(resp.status(), StatusCode::OK);
   assert_eq!(resp.headers().get("x-global").unwrap(), "applied");
   assert_eq!(resp.headers().get("x-route").unwrap(), "applied");
-  assert_eq!(body_str(resp).await, "ok");
+  assert_eq!(resp.text().await, "ok");
   assert_eq!(
     events.lock().unwrap().as_slice(),
     &[
@@ -90,10 +94,11 @@ async fn global_middleware_wraps_fallback() {
   });
   router.fallback(|_req: Request| async { (StatusCode::NOT_FOUND, "missing") });
 
-  let resp = router.dispatch(make_req(Method::GET, "/missing")).await;
+  let client = TestClient::new(router);
+  let resp = client.get("/missing").send().await;
   assert_eq!(resp.status(), StatusCode::NOT_FOUND);
   assert_eq!(resp.headers().get("x-global-fallback").unwrap(), "applied");
-  assert_eq!(body_str(resp).await, "missing");
+  assert_eq!(resp.text().await, "missing");
 }
 
 #[tokio::test]
@@ -108,7 +113,8 @@ async fn global_middleware_wraps_tsr_redirect() {
   });
   router.route_with_tsr(Method::GET, "/api", |_req: Request| async { "API" });
 
-  let resp = router.dispatch(make_req(Method::GET, "/api/")).await;
+  let client = TestClient::new(router);
+  let resp = client.get("/api/").send().await;
   assert_eq!(resp.status(), StatusCode::TEMPORARY_REDIRECT);
   assert_eq!(resp.headers().get("location").unwrap(), "/api");
   assert_eq!(resp.headers().get("x-global-tsr").unwrap(), "applied");
@@ -176,12 +182,13 @@ async fn merge_preserves_middleware_order_on_merged_routes() {
   });
   main.merge(sub);
 
-  let resp = main.dispatch(make_req(Method::GET, "/sub")).await;
+  let client = TestClient::new(main);
+  let resp = client.get("/sub").send().await;
   assert_eq!(resp.status(), StatusCode::OK);
   assert_eq!(resp.headers().get("x-main-global").unwrap(), "applied");
   assert_eq!(resp.headers().get("x-sub-global").unwrap(), "applied");
   assert_eq!(resp.headers().get("x-route").unwrap(), "applied");
-  assert_eq!(body_str(resp).await, "sub");
+  assert_eq!(resp.text().await, "sub");
   assert_eq!(
     events.lock().unwrap().as_slice(),
     &[

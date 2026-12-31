@@ -9,6 +9,4 @@ bytes = { workspace = true }
 futures-util = { workspace = true }
 http = { workspace = true }
 http-body = { workspace = true }
-hyper = { workspace = true }
 tako-rs = { workspace = true, features = ["sse"] }
-tokio = { workspace = true }

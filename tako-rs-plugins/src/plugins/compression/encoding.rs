@@ -1,12 +1,10 @@
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[non_exhaustive]
 pub enum Encoding {
   Gzip,
   Brotli,
   /// The HTTP `deflate` coding, which is zlib-wrapped.
   Deflate,
   #[cfg(feature = "zstd")]
-  #[cfg_attr(docsrs, doc(cfg(feature = "zstd")))]
   Zstd,
 }
 

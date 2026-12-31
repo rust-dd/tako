@@ -135,7 +135,7 @@ async fn serve_socket<M: ServeMode>(
   stop: impl Future<Output = Instant> + 'static,
   balance: Option<WorkerBalance>,
 ) -> Result<Drain, BoxError> {
-  use crate::serve::on_compio::HttpServing;
+  use crate::serve::HttpServing;
   use crate::serve::on_compio::RawTcp;
   #[cfg(unix)]
   use crate::serve::on_compio::RawUnix;
@@ -145,7 +145,7 @@ async fn serve_socket<M: ServeMode>(
   use crate::server::balance::on_compio::Balanced;
 
   let config = &ctx.config;
-  let http = |protocol| std::rc::Rc::new(HttpServing::new(ctx.service(protocol), config));
+  let http = |protocol| std::rc::Rc::new(HttpServing::new(ctx.service(protocol), config, true));
   match (serve, socket) {
     (Serve::Http(protocol), Socket::Tcp(listener)) => {
       let listener = for_http(listener);
@@ -160,12 +160,12 @@ async fn serve_socket<M: ServeMode>(
     (
       Serve::Http(protocol),
       Socket::Unix {
+        file,
         listener,
         path,
-        owner,
       },
     ) => {
-      let listener = UnixSocket::from_std(listener, path, owner)?;
+      let listener = UnixSocket::from_std(file, listener, path)?;
       accept_loop(listener, http(protocol), config, stop).await
     }
     #[cfg(feature = "http3")]
@@ -193,18 +193,18 @@ async fn serve_socket<M: ServeMode>(
     (
       Serve::RawUnix(handler),
       Socket::Unix {
+        file,
         listener,
         path,
-        owner,
       },
     ) => {
-      let listener = UnixSocket::from_std(listener, path, owner)?;
+      let listener = UnixSocket::from_std(file, listener, path)?;
       accept_loop(listener, RawUnix(handler), config, stop).await
     }
     #[cfg(feature = "udp")]
     (Serve::Udp(handler), Socket::Udp(socket)) => {
       let socket = compio::net::UdpSocket::from_std(socket)?;
-      Ok(crate::server_udp::run_socket_compio(socket, handler, stop, (**config).clone()).await?)
+      Ok(crate::server_udp::run_socket_compio(socket, handler, stop, config).await?)
     }
     #[allow(
       unreachable_patterns,

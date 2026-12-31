@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::future::Future;
 use std::marker::PhantomData;
 use std::time::Duration;
@@ -33,7 +34,7 @@ mod tests;
 pub struct WebSocketUpgrade<H, Fut, L = Shared> {
   request: Request,
   handler: H,
-  protocols: Vec<&'static str>,
+  protocols: Vec<Cow<'static, str>>,
   allowed_origins: Option<Vec<String>>,
   config: Config,
   upgrade_timeout: Option<Duration>,
@@ -97,11 +98,12 @@ impl<H, Fut, L> WebSocketUpgrade<H, Fut, L> {
     }
   }
 
-  /// Subprotocols the server speaks, in order of preference.
+  /// Subprotocols the server speaks, in order of preference; [`WebSocket::protocol`] tells
+  /// which one the client took.
   pub fn protocols<I, S>(mut self, list: I) -> Self
   where
     I: IntoIterator<Item = S>,
-    S: Into<&'static str>,
+    S: Into<Cow<'static, str>>,
   {
     self.protocols = list.into_iter().map(Into::into).collect();
     self
@@ -182,8 +184,9 @@ impl<H, Fut, L> WebSocketUpgrade<H, Fut, L> {
         .expect("valid forbidden response");
       return (forbidden, None);
     }
-    let protocol = handshake::negotiate_subprotocol(self.request.headers(), &self.protocols);
-    let response = handshake::switching(accept, protocol);
+    let protocol =
+      handshake::negotiate_subprotocol(self.request.headers(), &self.protocols).cloned();
+    let response = handshake::switching(accept, protocol.as_deref());
     let Self {
       mut request,
       handler,
@@ -192,42 +195,57 @@ impl<H, Fut, L> WebSocketUpgrade<H, Fut, L> {
       max_lifetime,
       ..
     } = self;
-    let terms = Terms::of(request.extensions());
-    let session = crate::upgrade::on(&mut request)
-      .map(|on_upgrade| {
-        let lease = match request.extensions().get::<UpgradeRegistry>() {
-          Some(registry) => Some(registry.register().ok_or(())?),
-          None => None,
-        };
-
-        Ok::<_, ()>(Session {
-          on_upgrade,
-          handler,
-          config,
-          terms,
-          upgrade_timeout,
-          max_lifetime,
-          lease,
-          _locality: PhantomData,
-        })
-      })
-      .transpose();
-    let Ok(session) = session else {
-      return (handshake::rejection(StatusCode::SERVICE_UNAVAILABLE), None);
+    let session = match Handover::take(&mut request) {
+      Ok(handover) => handover.map(|handover| Session {
+        handover,
+        handler,
+        protocol,
+        config,
+        upgrade_timeout,
+        max_lifetime,
+        _locality: PhantomData,
+      }),
+      Err(status) => return (handshake::rejection(status), None),
     };
 
     (response, session)
   }
 }
 
-pub(super) struct Session<H, L> {
+/// What a session takes over from the request that opens it.
+pub(crate) struct Handover {
   on_upgrade: OnUpgrade,
-  handler: H,
-  config: Config,
   terms: Terms,
+  /// The entry in the server's list of sessions, which a stopping server closes.
+  lease: Option<UpgradeSession>,
+}
+
+impl Handover {
+  /// `None` for a connection that cannot be upgraded; the status is the one of a server that
+  /// stops.
+  pub(crate) fn take(request: &mut Request) -> Result<Option<Self>, StatusCode> {
+    let Some(on_upgrade) = crate::upgrade::on(request) else {
+      return Ok(None);
+    };
+    let extensions = request.extensions();
+    let lease = (extensions.get::<UpgradeRegistry>())
+      .map(|registry| registry.register().ok_or(StatusCode::SERVICE_UNAVAILABLE))
+      .transpose()?;
+    Ok(Some(Self {
+      on_upgrade,
+      terms: Terms::of(extensions),
+      lease,
+    }))
+  }
+}
+
+pub(super) struct Session<H, L> {
+  handover: Handover,
+  handler: H,
+  protocol: Option<Cow<'static, str>>,
+  config: Config,
   upgrade_timeout: Option<Duration>,
   max_lifetime: Option<Duration>,
-  lease: Option<UpgradeSession>,
   _locality: PhantomData<fn() -> L>,
 }
 
@@ -237,7 +255,7 @@ impl<H, L: Locality> Session<H, L> {
     H: FnOnce(WebSocket<L>) -> Fut,
     Fut: Future<Output = ()>,
   {
-    let lease = self.lease.take();
+    let lease = self.handover.lease.take();
     let stopping = lease.as_ref().map(UpgradeSession::stopping);
     let run = self.run_socket(stopping);
 
@@ -253,7 +271,10 @@ impl<H, L: Locality> Session<H, L> {
     Fut: Future<Output = ()>,
   {
     let upgraded = {
-      let upgrade = std::pin::pin!(Self::upgrade(self.on_upgrade, self.upgrade_timeout));
+      let upgrade = std::pin::pin!(Self::upgrade(
+        self.handover.on_upgrade,
+        self.upgrade_timeout
+      ));
       match &mut stopping {
         Some(stopping) => match futures_util::future::select(upgrade, stopping).await {
           Either::Left((upgraded, _)) => upgraded,
@@ -264,8 +285,8 @@ impl<H, L: Locality> Session<H, L> {
     };
     let Some(upgraded) = upgraded else { return };
 
-    let core = L::cell(Core::new(upgraded, self.config).under(self.terms));
-    let socket = WebSocket::new(core.clone());
+    let core = L::cell(Core::new(upgraded, self.config).under(self.handover.terms));
+    let socket = WebSocket::new(core.clone()).speaking(self.protocol);
     let handler = async move { (self.handler)(socket).await };
     Driver::<L, _>::new(core, handler, self.max_lifetime)
       .with_shutdown(stopping)
@@ -292,23 +313,18 @@ impl<H, L: Locality> Session<H, L> {
 
 /// Runs `handler` on the connection once the server hands it over, with default settings.
 #[cfg(feature = "async-graphql")]
-pub(crate) fn spawn_session<H, Fut>(
-  on_upgrade: OnUpgrade,
-  lease: Option<UpgradeSession>,
-  terms: Terms,
-  handler: H,
-) where
+pub(crate) fn spawn_session<H, Fut>(handover: Handover, handler: H)
+where
   H: FnOnce(WebSocket) -> Fut + Send + 'static,
   Fut: Future<Output = ()> + Send + 'static,
 {
   let session = Session::<H, Shared> {
-    on_upgrade,
+    handover,
     handler,
+    protocol: None,
     config: Config::default(),
-    terms,
     upgrade_timeout: None,
     max_lifetime: None,
-    lease,
     _locality: PhantomData,
   };
   crate::rt::spawn(session.run());

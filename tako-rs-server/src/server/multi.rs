@@ -179,14 +179,11 @@ impl ServerBuilder<CurrentRuntime<Tokio>> {
     let supervisor = Supervisor::new(1, notices, ctx.config.drain_timeout);
     let config = Arc::clone(&ctx.config);
     super::listener::announce(&listeners, format_args!("on the current Tokio runtime"));
-    let reporter = Arc::clone(&supervisor);
+    let mut report = Report(Some(Arc::clone(&supervisor)));
+    let served = std::panic::AssertUnwindSafe(run(bound, ctx, Arc::clone(&supervisor)));
     runtime.spawn(async move {
-      let served = std::panic::AssertUnwindSafe(run(bound, ctx, Arc::clone(&reporter)));
-      let outcome = served
-        .catch_unwind()
-        .await
-        .unwrap_or_else(|payload| Err(WorkerError::panic(0, payload.as_ref())));
-      reporter.finished(0, outcome);
+      let outcome = served.catch_unwind().await;
+      report.send(outcome.unwrap_or_else(|payload| Err(WorkerError::panic(0, payload.as_ref()))));
     });
     Ok(ServerHandle::new(
       supervisor,
@@ -203,6 +200,29 @@ impl ServerBuilder<CurrentRuntime<Tokio>> {
   /// A startup error, a signal handler that could not install, or the first listener failure.
   pub async fn serve(self, router: Router) -> Result<(), ServerError> {
     self.start(router)?.shutdown_on_signal().await
+  }
+}
+
+/// Tells the supervisor how a server on the caller's runtime ended; the drop does if that runtime
+/// drops the server's task.
+struct Report(Option<Arc<Supervisor>>);
+
+impl Report {
+  fn send(&mut self, outcome: Result<(), WorkerError>) {
+    if let Some(supervisor) = self.0.take() {
+      supervisor.finished(0, outcome);
+    }
+  }
+}
+
+impl Drop for Report {
+  fn drop(&mut self) {
+    let dropped = io::Error::other("the runtime of the server was dropped");
+    self.send(Err(WorkerError::new(
+      0,
+      WorkerErrorKind::UnexpectedExit,
+      dropped,
+    )));
   }
 }
 
@@ -238,28 +258,8 @@ async fn run(
       ));
     }
   }
-  let mut failure = None;
-  let mut aborted = std::pin::pin!(supervisor.aborted());
-  loop {
-    tokio::select! {
-      joined = tasks.join_next() => match joined {
-        None => break,
-        Some(Ok(Ok(drain))) => supervisor.drained(drain),
-        Some(Ok(Err(error))) => {
-          failure.get_or_insert_with(|| WorkerError::new(0, WorkerErrorKind::Io, io::Error::other(error)));
-          supervisor.stop_all();
-        }
-        Some(Err(error)) if error.is_panic() => std::panic::resume_unwind(error.into_panic()),
-        Some(Err(_)) => {}
-      },
-      () = &mut aborted => {
-        tasks.abort_all();
-        while tasks.join_next().await.is_some() {}
-        break;
-      }
-    }
-  }
+  let outcome = super::backend::tokio::drive(0, &mut tasks, &supervisor).await;
   upgrades.abort();
   upgrades.join().await;
-  failure.map_or(Ok(()), Err)
+  outcome
 }

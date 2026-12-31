@@ -14,6 +14,7 @@ use send_wrapper::SendWrapper;
 use tokio::io::ReadBuf;
 
 use super::Stream;
+use crate::serve::Connection;
 use crate::serve::ResetOnDrop;
 
 #[cfg(unix)]
@@ -62,6 +63,8 @@ impl<S: Stream> ResetOnDrop for Socket<S> {
     self.0.writer.reset_on_drop();
   }
 }
+
+impl<S: Stream> Connection for Socket<S> {}
 
 struct Reader<R> {
   half: Option<R>,

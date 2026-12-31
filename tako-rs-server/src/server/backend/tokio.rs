@@ -83,7 +83,7 @@ impl super::WorkStealing for Tokio {}
 
 /// Waits for every listener task, stopping the others at the first failure; dropping them
 /// once the shutdown deadline passed.
-async fn drive(
+pub(crate) async fn drive(
   id: usize,
   tasks: &mut tokio::task::JoinSet<Result<Drain, BoxError>>,
   supervisor: &Arc<Supervisor>,
@@ -125,7 +125,7 @@ pub(crate) async fn serve_socket<M: ServeMode, L: Locality>(
   stop: impl Future<Output = Instant> + Send + 'static,
   balance: Option<WorkerBalance>,
 ) -> Result<Drain, BoxError> {
-  use crate::serve::on_tokio::HttpServing;
+  use crate::serve::HttpServing;
   use crate::serve::on_tokio::RawTcp;
   #[cfg(unix)]
   use crate::serve::on_tokio::RawUnix;
@@ -150,12 +150,12 @@ pub(crate) async fn serve_socket<M: ServeMode, L: Locality>(
     (
       Serve::Http(protocol),
       Socket::Unix {
+        file,
         listener,
         path,
-        owner,
       },
     ) => {
-      let listener = UnixSocket::from_std(listener, path, owner)?;
+      let listener = UnixSocket::from_std(file, listener, path)?;
       accept_loop::<L, _, _>(listener, http(protocol), config, stop).await
     }
     #[cfg(all(target_os = "linux", feature = "vsock"))]
@@ -188,18 +188,18 @@ pub(crate) async fn serve_socket<M: ServeMode, L: Locality>(
     (
       Serve::RawUnix(handler),
       Socket::Unix {
+        file,
         listener,
         path,
-        owner,
       },
     ) => {
-      let listener = UnixSocket::from_std(listener, path, owner)?;
+      let listener = UnixSocket::from_std(file, listener, path)?;
       accept_loop::<L, _, _>(listener, RawUnix(handler), config, stop).await
     }
     #[cfg(feature = "udp")]
     (Serve::Udp(handler), Socket::Udp(socket)) => {
       let socket = tokio::net::UdpSocket::from_std(socket)?;
-      Ok(crate::server_udp::run_socket(socket, handler, stop, (**config).clone()).await?)
+      Ok(crate::server_udp::run_socket(socket, handler, stop, config).await?)
     }
     #[allow(
       unreachable_patterns,

@@ -22,13 +22,12 @@ use tako_rs_core::router::Mode;
 use tako_rs_core::types::Request;
 use tako_rs_core::types::Response;
 
-/// Per-request override closure for [`Timeout`].
-pub type TimeoutDynamicFn = Arc<dyn Fn(&Request) -> Option<Duration> + Send + Sync + 'static>;
+type LimitFn = Arc<dyn Fn(&Request) -> Option<Duration> + Send + Sync + 'static>;
 
 pub struct Timeout {
   duration: Duration,
   status: StatusCode,
-  dynamic: Option<TimeoutDynamicFn>,
+  dynamic: Option<LimitFn>,
 }
 
 impl Timeout {

@@ -7,10 +7,9 @@ pub enum RetryPolicy {
   /// Failed jobs go straight to the dead letter queue.
   #[default]
   None,
-  Fixed {
-    max_retries: u32,
-    delay: Duration,
-  },
+  #[non_exhaustive]
+  Fixed { max_retries: u32, delay: Duration },
+  #[non_exhaustive]
   Exponential {
     max_retries: u32,
     /// Doubled on each retry.
@@ -42,10 +41,7 @@ impl RetryPolicy {
       Self::None => Duration::ZERO,
       Self::Fixed { delay, .. } => *delay,
       Self::Exponential { base_delay, .. } => {
-        // A delay that overflows `Duration` waits one day; the job is as good as dead by then.
-        base_delay
-          .checked_mul(2u32.saturating_pow(attempt))
-          .unwrap_or(Duration::from_secs(86_400))
+        base_delay.saturating_mul(2u32.saturating_pow(attempt))
       }
     }
   }

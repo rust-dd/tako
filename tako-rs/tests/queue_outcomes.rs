@@ -1,24 +1,13 @@
-use std::future::Future;
 use std::time::Duration;
 
+use support::bounded;
 use tako::queue::Queue;
 use tako::queue::QueueError;
 use tako::queue::RetryPolicy;
 use tokio::sync::mpsc;
 
-async fn bounded<T>(future: impl Future<Output = T>) -> T {
-  let future = std::pin::pin!(future);
-  let deadline = std::pin::pin!(async {
-    #[cfg(not(feature = "compio"))]
-    tokio::time::sleep(Duration::from_secs(1)).await;
-    #[cfg(feature = "compio")]
-    compio::time::sleep(Duration::from_secs(1)).await;
-  });
-  match futures_util::future::select(future, deadline).await {
-    futures_util::future::Either::Left((result, _)) => result,
-    futures_util::future::Either::Right(_) => panic!("queue outcome was not recorded"),
-  }
-}
+#[path = "support/time.rs"]
+mod support;
 
 #[cfg_attr(feature = "compio", compio::test)]
 #[cfg_attr(not(feature = "compio"), tokio::test)]
@@ -49,9 +38,9 @@ async fn unrepresentable_retry_deadlines_preserve_jobs_and_keep_the_worker_alive
     let dead = queue.dead_letters();
     assert_eq!(dead.len(), 1);
     assert_eq!(dead[0].id, failed_id);
-    assert_eq!(dead[0].payload, b"42");
+    assert_eq!(dead[0].payload.as_ref(), b"42");
     assert_eq!(dead[0].attempts, 1);
-    assert!(dead[0].error.contains("retry delay"));
+    assert!(dead[0].error.contains("shutdown"));
     assert_eq!(healthy, Some(()));
     assert_eq!(result, Ok(()));
     assert_eq!(queue.pending_count(), 0);

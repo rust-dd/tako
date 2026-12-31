@@ -12,7 +12,6 @@ use tako_rs_core::router::Mode;
 use tako_rs_proto::h3::Code;
 use tako_rs_proto::h3::conn::Connection as Engine;
 use tako_rs_proto::h3::conn::Error;
-use tako_rs_proto::h3::conn::UniEvent;
 use tako_rs_proto::h3::conn::UniKind;
 
 use super::conn::Conn;
@@ -43,11 +42,11 @@ impl<M: Mode> Conn<M> {
             let mut input = chunk.bytes;
             loop {
               match uni.recv(h3, &mut input) {
-                Ok(Some(UniEvent::Opened(UniKind::Unknown(_)))) => {
+                Ok(Some(UniKind::Unknown)) => {
                   stop = Some(Code::H3_STREAM_CREATION_ERROR);
                 }
                 #[cfg(feature = "webtransport")]
-                Ok(Some(UniEvent::Opened(UniKind::WebTransport { session_id }))) => {
+                Ok(Some(UniKind::WebTransport { session_id })) => {
                   let rest = std::mem::take(&mut input);
                   handoff = Some(super::wt::Handoff { session_id, rest });
                 }

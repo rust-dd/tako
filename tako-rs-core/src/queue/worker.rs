@@ -12,6 +12,7 @@ use super::QueueError;
 #[cfg(feature = "signals")]
 use super::emit_queue_signal;
 use super::pending::PendingJob;
+use super::pending::after;
 use super::runtime::Handler;
 use super::runtime::QueueInner;
 #[cfg(feature = "signals")]
@@ -171,16 +172,10 @@ async fn run(inner: &QueueInner, job: PendingJob) {
   );
   #[cfg(feature = "signals")]
   emit_queue_signal(Event::JobRetrying, name, id, next_attempt).await;
-  let Some(run_after) = Instant::now().checked_add(delay) else {
-    #[cfg(feature = "signals")]
-    emit_queue_signal(Event::JobDeadLetter, name, id, next_attempt).await;
-    let error = format!("retry delay cannot be represented: {error}");
-    return inflight.dead_letter(next_attempt, error);
-  };
 
   let mut job = inflight.take();
   job.attempt = next_attempt;
-  job.run_after = Some(run_after);
+  job.run_after = Some(after(delay));
   let dead = {
     let mut pending = inner.pending.lock();
     if inner.shutdown.load(Ordering::SeqCst) {

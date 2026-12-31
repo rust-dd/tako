@@ -1,6 +1,6 @@
-use crate::body::TakoBody;
 use crate::openapi::ui::escape::html_escape;
 use crate::responder::Responder;
+use crate::responder::html;
 use crate::types::Response;
 
 /// Serves the `Redoc` page for the spec at `spec_url`.
@@ -37,7 +37,7 @@ impl Redoc {
 
 impl Responder for Redoc {
   fn into_response(self) -> Response {
-    let html = format!(
+    html(format!(
       r#"<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -56,13 +56,6 @@ impl Responder for Redoc {
 </html>"#,
       title = html_escape(&self.title),
       spec_url = html_escape(&self.spec_url)
-    );
-
-    let mut res = Response::new(TakoBody::from(html));
-    res.headers_mut().insert(
-      http::header::CONTENT_TYPE,
-      http::HeaderValue::from_static("text/html; charset=utf-8"),
-    );
-    res
+    ))
   }
 }

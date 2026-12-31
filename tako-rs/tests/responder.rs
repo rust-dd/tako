@@ -2,7 +2,6 @@ use http::StatusCode;
 use http_body_util::BodyExt;
 use tako::body::TakoBody;
 use tako::responder::Responder;
-use tako::responder::StaticHeaders;
 
 async fn body_str(resp: tako::types::Response) -> String {
   let bytes = resp.into_body().collect().await.unwrap().to_bytes();
@@ -36,10 +35,14 @@ async fn anyhow_err_response() {
 }
 
 #[tokio::test]
-async fn static_headers_response() {
+async fn header_array_response() {
   let resp = (
     StatusCode::NO_CONTENT,
-    StaticHeaders([(http::header::CACHE_CONTROL, "no-store")]),
+    [(
+      http::header::CACHE_CONTROL,
+      http::HeaderValue::from_static("no-store"),
+    )],
+    (),
   )
     .into_response();
   assert_eq!(resp.status(), StatusCode::NO_CONTENT);

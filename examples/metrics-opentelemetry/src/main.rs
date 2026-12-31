@@ -1,8 +1,5 @@
-//! Metrics with OpenTelemetry OTLP exporter example.
-//!
-//! This example demonstrates how to use Tako's metrics plugin with
-//! OpenTelemetry OTLP exporter to send metrics to collectors like
-//! Prometheus, Jaeger, or the OpenTelemetry Collector.
+//! Sends tako's metrics over OTLP to a collector, such as the OpenTelemetry Collector or
+//! Prometheus.
 //!
 //! Run this example with:
 //! ```sh

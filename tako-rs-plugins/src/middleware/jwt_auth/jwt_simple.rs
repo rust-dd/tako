@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::collections::HashSet;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
@@ -86,8 +87,8 @@ struct KeysByKid {
 /// Selects the key by a known header `kid`, else by algorithm; [`Self::rotate_key`] swaps kid
 /// keys at runtime without a restart.
 pub struct MultiKeyVerifier<C> {
-  allowed_algorithms: Arc<std::collections::HashSet<&'static str>>,
-  keys_by_alg: HashMap<&'static str, AnyVerifyKey, BuildHasher>,
+  allowed_algorithms: Arc<HashSet<String>>,
+  keys_by_alg: HashMap<String, AnyVerifyKey, BuildHasher>,
   keys_by_kid: Arc<KeysByKid>,
   constraints: Arc<super::VerifyConstraints>,
   _phantom: std::marker::PhantomData<C>,
@@ -106,10 +107,14 @@ impl<C> Clone for MultiKeyVerifier<C> {
 }
 
 impl<C> MultiKeyVerifier<C> {
-  pub fn new(keys: HashMap<&'static str, AnyVerifyKey, BuildHasher>) -> Self {
+  /// Takes each key with the algorithm it verifies, such as `HS256`.
+  pub fn new<K: Into<String>>(keys: impl IntoIterator<Item = (K, AnyVerifyKey)>) -> Self {
+    let keys_by_alg = (keys.into_iter())
+      .map(|(alg, key)| (alg.into(), key))
+      .collect::<HashMap<_, _, _>>();
     Self {
-      allowed_algorithms: Arc::new(keys.keys().copied().collect()),
-      keys_by_alg: keys,
+      allowed_algorithms: Arc::new(keys_by_alg.keys().cloned().collect()),
+      keys_by_alg,
       keys_by_kid: Arc::default(),
       constraints: Arc::new(super::VerifyConstraints::default()),
       _phantom: std::marker::PhantomData,
@@ -118,7 +123,7 @@ impl<C> MultiKeyVerifier<C> {
 
   /// Allow these algorithms for externally supplied keys. Defaults to the static key algorithms.
   pub fn allowed_algorithms(mut self, algorithms: impl IntoIterator<Item = &'static str>) -> Self {
-    self.allowed_algorithms = Arc::new(algorithms.into_iter().collect());
+    self.allowed_algorithms = Arc::new(algorithms.into_iter().map(str::to_owned).collect());
     self
   }
 

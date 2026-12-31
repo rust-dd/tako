@@ -12,6 +12,7 @@ use http_body::Body;
 use http_body::Frame;
 use tako_rs_core::body::TakoBody;
 use tako_rs_core::extractors::Entries;
+use tako_rs_core::extractors::body::declared_length;
 use tako_rs_core::middleware::After;
 use tako_rs_core::middleware::Hook;
 use tako_rs_core::plugins::TakoPlugin;
@@ -149,7 +150,7 @@ fn plan(
     vary_by_accept_encoding(resp);
   }
   let encoding = chosen?;
-  let declared = len.or_else(|| declared_len(resp));
+  let declared = len.or_else(|| declared_length(resp.headers()));
   if declared.is_some_and(|len| len < cfg.min_size as u64) {
     return None;
   }
@@ -158,11 +159,6 @@ fn plan(
     len,
     event_stream: verdict.event_stream,
   })
-}
-
-fn declared_len(resp: &Response) -> Option<u64> {
-  let value = resp.headers().get(CONTENT_LENGTH)?;
-  value.to_str().ok()?.parse::<u64>().ok()
 }
 
 fn compress_in_memory<B>(mut resp: Response, data: B, enc: Encoding, cfg: &Config) -> Response

@@ -9,15 +9,10 @@ use tako_rs_server::ServerConfigError;
 use tako_rs_server::ServerError;
 use tako_rs_server::ServerHandle;
 
-#[cfg(not(feature = "compio"))]
-const BACKEND: tako_rs_server::Tokio = Backend::Tokio;
-#[cfg(feature = "compio")]
-const BACKEND: tako_rs_server::Compio = Backend::Compio;
-
 /// Starts an HTTP/1 server on its own worker thread, so no runtime is needed.
 fn start(config: ServerConfig) -> Result<ServerHandle, ServerError> {
   Server::builder()
-    .thread_per_core(BACKEND)
+    .thread_per_core(Backend::Tokio)
     .workers(1)
     .config(config)
     .listen(Http1, "127.0.0.1:0")
@@ -46,7 +41,7 @@ fn startup_reports_the_invalid_field_without_a_runtime() {
 #[test]
 fn raw_startup_returns_typed_validation_errors_before_binding() {
   let error = Server::builder()
-    .thread_per_core(BACKEND)
+    .thread_per_core(Backend::Tokio)
     .config(ServerConfig::default().max_connections(Some(0)))
     .listen(
       tako_rs_server::Tcp(|_, _| async { Ok(()) }),
@@ -98,7 +93,7 @@ fn explicit_protocol_throttling_policies_remain_valid() {
 
 #[cfg(target_pointer_width = "64")]
 #[test]
-fn oversized_http2_send_buffer_is_rejected_before_hyper_can_panic() {
+fn oversized_http2_send_buffer_is_rejected() {
   let error = ServerConfig::default()
     .h2_max_send_buf_size(u32::MAX as usize + 1)
     .validate()
@@ -111,12 +106,20 @@ fn oversized_http2_send_buffer_is_rejected_before_hyper_can_panic() {
 fn overflowing_deadlines_are_rejected_with_the_field_name() {
   let cases = [
     (
+      "drain_timeout",
+      ServerConfig::default().drain_timeout(Duration::MAX),
+    ),
+    (
       "header_read_timeout",
       ServerConfig::default().header_read_timeout(Some(Duration::MAX)),
     ),
     (
       "h2_keep_alive_interval",
       ServerConfig::default().h2_keep_alive_interval(Some(Duration::MAX)),
+    ),
+    (
+      "h3_max_idle_timeout",
+      ServerConfig::default().h3_max_idle_timeout(Some(Duration::MAX)),
     ),
     (
       "h3_goaway_grace",

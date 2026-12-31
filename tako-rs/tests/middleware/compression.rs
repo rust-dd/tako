@@ -1,8 +1,5 @@
-#![cfg(feature = "plugins")]
-
 use super::*;
 
-#[cfg(feature = "plugins")]
 #[tokio::test]
 async fn compression_skips_when_request_authenticated() {
   use tako::plugins::TakoPlugin;
@@ -23,21 +20,19 @@ async fn compression_skips_when_request_authenticated() {
     .setup(&router)
     .unwrap();
 
-  let mut req = make_req(Method::GET, "/");
-  req
-    .headers_mut()
-    .insert("accept-encoding", "gzip".parse().unwrap());
-  req
-    .headers_mut()
-    .insert("authorization", "Bearer secret".parse().unwrap());
-  let resp = router.dispatch(req).await;
+  let client = TestClient::new(router);
+  let resp = client
+    .get("/")
+    .header("accept-encoding", "gzip")
+    .header("authorization", "Bearer secret")
+    .send()
+    .await;
   assert!(
     !resp.headers().contains_key("content-encoding"),
     "authenticated request must not produce compressed response (CRIME mitigation)"
   );
 }
 
-#[cfg(feature = "plugins")]
 #[tokio::test]
 async fn compression_skips_when_response_sets_cookie() {
   use tako::plugins::TakoPlugin;
@@ -59,18 +54,18 @@ async fn compression_skips_when_response_sets_cookie() {
     .setup(&router)
     .unwrap();
 
-  let mut req = make_req(Method::GET, "/");
-  req
-    .headers_mut()
-    .insert("accept-encoding", "gzip".parse().unwrap());
-  let resp = router.dispatch(req).await;
+  let client = TestClient::new(router);
+  let resp = client
+    .get("/")
+    .header("accept-encoding", "gzip")
+    .send()
+    .await;
   assert!(
     !resp.headers().contains_key("content-encoding"),
     "Set-Cookie response must not be compressed (CRIME mitigation)"
   );
 }
 
-#[cfg(feature = "plugins")]
 #[tokio::test]
 async fn compression_opt_out_of_crime_mitigation() {
   use tako::plugins::TakoPlugin;
@@ -92,14 +87,13 @@ async fn compression_opt_out_of_crime_mitigation() {
     .setup(&router)
     .unwrap();
 
-  let mut req = make_req(Method::GET, "/");
-  req
-    .headers_mut()
-    .insert("accept-encoding", "gzip".parse().unwrap());
-  req
-    .headers_mut()
-    .insert("authorization", "Bearer secret".parse().unwrap());
-  let resp = router.dispatch(req).await;
+  let client = TestClient::new(router);
+  let resp = client
+    .get("/")
+    .header("accept-encoding", "gzip")
+    .header("authorization", "Bearer secret")
+    .send()
+    .await;
   assert_eq!(
     resp
       .headers()

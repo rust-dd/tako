@@ -68,7 +68,6 @@ async fn serialization_errors_do_not_consume_capacity() {
   assert_eq!(queue.outstanding_payload_bytes(), 1);
 }
 
-#[cfg(not(feature = "compio"))]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn concurrent_producers_cannot_oversubscribe_capacity() {
   let queue = Queue::builder()

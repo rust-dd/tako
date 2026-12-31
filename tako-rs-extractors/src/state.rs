@@ -15,16 +15,12 @@
 //! router.route(Method::GET, "/", handler);
 //! ```
 
-use http::request::Parts;
 use tako_rs_core::extractors::Entries;
-use tako_rs_core::extractors::FromRequest;
-use tako_rs_core::extractors::FromRequestParts;
 use tako_rs_core::extractors::Ready;
 use tako_rs_core::responder::Responder;
 use tako_rs_core::router_state::StateType;
 use tako_rs_core::state::StateRef;
 use tako_rs_core::state::lookup;
-use tako_rs_core::types::Request;
 
 /// Rejects with 500 when neither the route's router nor one it is nested in holds a `T`.
 pub struct State<T>(pub StateRef<T>);
@@ -80,34 +76,12 @@ fn found<T: Send + Sync + 'static>(
   (lookup::<T>(extensions).map(State)).ok_or_else(MissingState::of::<T>)
 }
 
-impl<'a, T> FromRequest<'a> for State<T>
-where
-  T: Send + Sync + 'static,
-{
-  type Error = MissingState;
-  const ENTRIES: Entries = Entries::STATE;
-  const STATE: &'static [StateType] = &[StateType::of::<T>()];
-  const READY: Ready = Ready::Always;
-
-  fn from_request(
-    req: &'a mut Request,
-  ) -> impl core::future::Future<Output = core::result::Result<Self, Self::Error>> + Send + 'a {
-    futures_util::future::ready(found(req.extensions()))
-  }
-}
-
-impl<'a, T> FromRequestParts<'a> for State<T>
-where
-  T: Send + Sync + 'static,
-{
-  type Error = MissingState;
-  const ENTRIES: Entries = Entries::STATE;
-  const STATE: &'static [StateType] = &[StateType::of::<T>()];
-  const READY: Ready = Ready::Always;
-
-  fn from_request_parts(
-    parts: &'a mut Parts,
-  ) -> impl core::future::Future<Output = core::result::Result<Self, Self::Error>> + Send + 'a {
-    futures_util::future::ready(found(&parts.extensions))
+tako_rs_core::head_extractor! {
+  impl<'a, T> State<T> where [T: Send + Sync + 'static] {
+    type Error = MissingState;
+    const ENTRIES: Entries = Entries::STATE;
+    const STATE: &'static [StateType] = &[StateType::of::<T>()];
+    const READY: Ready = Ready::Always;
+    |head| found(head.extensions)
   }
 }

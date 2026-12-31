@@ -1,114 +1,104 @@
-use anyhow::Result;
+use std::collections::HashMap;
+
 use http::Method;
 use http::StatusCode;
 use tako::Backend;
 use tako::Server;
-use tako::extractors::FromRequest;
 use tako::extractors::multipart::InMemoryFile;
+use tako::extractors::multipart::MultipartError;
 use tako::extractors::multipart::TakoMultipart;
 use tako::extractors::multipart::TakoTypedMultipart;
 use tako::extractors::multipart::UploadedFile;
 use tako::responder::Responder;
 use tako::router::Router;
 use tako::server::Http1;
-use tako::types::Request;
 
-async fn upload_file(mut req: Request) -> impl Responder {
-  #[derive(serde::Deserialize)]
-  struct Form {
-    description: String,
-    file: UploadedFile,
-  }
+#[derive(serde::Deserialize)]
+struct FileForm {
+  description: String,
+  file: UploadedFile,
+}
 
-  let TakoTypedMultipart::<Form, UploadedFile> { data, .. } =
-    TakoTypedMultipart::from_request(&mut req).await.unwrap();
-
+async fn upload_file(
+  TakoTypedMultipart { data, .. }: TakoTypedMultipart<FileForm, UploadedFile>,
+) -> impl Responder {
   println!(
     "uploaded {:?} ({} bytes) — description: {}",
     data.file.file_name, data.file.size, data.description,
   );
-  (StatusCode::OK, "File uploaded successfully")
+  "File uploaded successfully"
 }
 
-async fn upload_mem(mut req: Request) -> impl Responder {
-  #[derive(serde::Deserialize)]
-  struct ImgForm {
-    title: String,
-    image: InMemoryFile,
-  }
+#[derive(serde::Deserialize)]
+struct ImageForm {
+  title: String,
+  image: InMemoryFile,
+}
 
-  let TakoTypedMultipart::<ImgForm, InMemoryFile> { data, .. } =
-    TakoTypedMultipart::from_request(&mut req).await.unwrap();
-
+async fn upload_mem(
+  TakoTypedMultipart { data, .. }: TakoTypedMultipart<ImageForm, InMemoryFile>,
+) -> impl Responder {
   println!(
     "image '{}' received ({} bytes in memory)",
     data.title,
     data.image.data.len(),
   );
-  (StatusCode::OK, "Image uploaded successfully")
+  "Image uploaded successfully"
 }
 
-async fn raw_with_file(mut req: Request) -> impl Responder {
-  let TakoMultipart(mut mp) = TakoMultipart::from_request(&mut req).await.unwrap();
-
+async fn raw_with_file(
+  TakoMultipart(mut form): TakoMultipart,
+) -> Result<impl Responder, MultipartError> {
   let mut total_files = 0usize;
-  while let Some(mut field) = mp.next_field().await.unwrap() {
-    if field.file_name().is_some() {
-      let fname = field
-        .file_name()
-        .map(|s| s.to_owned())
-        .unwrap_or_else(|| "<unnamed>".into());
-
+  while let Some(mut field) = form.next_field().await? {
+    if let Some(fname) = field.file_name().map(str::to_owned) {
       total_files += 1;
       let mut size = 0usize;
-      while let Some(chunk) = field.chunk().await.unwrap() {
+      while let Some(chunk) = field.chunk().await? {
         size += chunk.len();
       }
       println!("received {fname} ({size} bytes)");
     }
   }
 
-  (StatusCode::OK, format!("processed {total_files} file(s)"))
+  Ok(format!("processed {total_files} file(s)"))
 }
 
-async fn raw_text(mut req: Request) -> impl Responder {
-  use std::collections::HashMap;
-
-  use tako::types::BuildHasher;
-
-  let TakoMultipart(mut mp) = TakoMultipart::from_request(&mut req).await.unwrap();
-  let mut map: HashMap<String, String, BuildHasher> = HashMap::with_hasher(BuildHasher::default());
-
-  while let Some(field) = mp.next_field().await.unwrap() {
+async fn raw_text(
+  TakoMultipart(mut form): TakoMultipart,
+) -> Result<impl Responder, MultipartError> {
+  let mut fields = HashMap::new();
+  while let Some(field) = form.next_field().await? {
     if field.file_name().is_some() {
-      return (StatusCode::BAD_REQUEST, "file not accepted");
+      return Ok((StatusCode::BAD_REQUEST, "file not accepted".to_owned()));
     }
     let name = field.name().unwrap_or("noname").to_owned();
-    let text = field.text().await.unwrap();
-    map.insert(name, text);
+    fields.insert(name, field.text().await?);
   }
-  (StatusCode::OK, "text form processed")
+  Ok((
+    StatusCode::OK,
+    format!("processed {} text field(s)", fields.len()),
+  ))
 }
 
-async fn typed_text(mut req: Request) -> impl Responder {
-  #[derive(serde::Deserialize)]
-  struct LoginForm {
-    username: String,
-    password: String,
-  }
+#[derive(serde::Deserialize)]
+struct LoginForm {
+  username: String,
+  password: String,
+}
 
-  let TakoTypedMultipart::<LoginForm, UploadedFile> { data, .. } =
-    TakoTypedMultipart::from_request(&mut req).await.unwrap();
-
+async fn typed_text(
+  TakoTypedMultipart { data, .. }: TakoTypedMultipart<LoginForm, UploadedFile>,
+) -> impl Responder {
   println!(
     "login attempt: username='{}' (password length: {})",
     data.username,
     data.password.len(),
   );
-  (StatusCode::OK, "typed text processed")
+  "typed text processed"
 }
 
-fn main() -> Result<()> {
+fn main() -> anyhow::Result<()> {
   let mut router = Router::new();
   router.route(Method::POST, "/upload_file", upload_file);
   router.route(Method::POST, "/upload_mem", upload_mem);

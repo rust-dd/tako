@@ -96,7 +96,7 @@ impl Section {
       return;
     }
     if *name == CONTENT_LENGTH {
-      let length = parse_length(value.as_bytes());
+      let length = content_length(value.as_bytes());
       let same = |length| self.length.is_none_or(|seen| seen == length);
       self.not_request |= !length.is_some_and(same);
       self.length = length;
@@ -219,7 +219,9 @@ fn set<T>(slot: &mut Option<T>, value: T) -> bool {
   slot.replace(value).is_none()
 }
 
-fn parse_length(value: &[u8]) -> Option<u64> {
+/// A `Content-Length`, which may repeat the same number as a list; an empty value or element is
+/// invalid, unlike in other lists.
+pub(crate) fn content_length(value: &[u8]) -> Option<u64> {
   let mut seen = None;
   for part in value.split(|&b| b == b',') {
     let part = part.trim_ascii();

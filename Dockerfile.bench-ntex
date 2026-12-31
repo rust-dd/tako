@@ -3,7 +3,7 @@ FROM rust:1.95-slim-bookworm AS builder
 WORKDIR /work
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    pkg-config libssl-dev cmake build-essential ca-certificates \
+    cmake build-essential ca-certificates \
     && rm -rf /var/lib/apt/lists/*
 
 COPY examples/bench-ntex /work/bench-ntex
@@ -17,7 +17,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 
 COPY --from=builder /work/bench-ntex/target/release/bench-ntex /usr/local/bin/bench-ntex
-COPY Dockerfile.bench-ntex.runner /usr/local/bin/bench-runner.sh
+COPY Dockerfile.bench.runner /usr/local/bin/bench-runner.sh
 RUN chmod +x /usr/local/bin/bench-runner.sh
 
-ENTRYPOINT ["/usr/local/bin/bench-runner.sh"]
+ENTRYPOINT ["/usr/local/bin/bench-runner.sh", "bench-ntex"]
+CMD ["default"]

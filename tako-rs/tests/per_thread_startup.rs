@@ -1,4 +1,4 @@
-#![cfg(all(feature = "plugins", not(feature = "compio")))]
+#![cfg(feature = "plugins")]
 
 use std::sync::Arc;
 use std::sync::Condvar;

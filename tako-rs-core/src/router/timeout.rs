@@ -7,6 +7,8 @@ use std::task::Context;
 use std::task::Poll;
 use std::time::Duration;
 
+use http::StatusCode;
+
 use super::Mode;
 use super::Router;
 use super::dispatch::empty_status_response;
@@ -50,13 +52,22 @@ impl<M: Mode> Router<M> {
     route: Option<&'a Route<M>>,
   ) -> (&'a Self, Option<Duration>) {
     let scope = route
-      .and_then(|route| route.scoped_timeout.as_deref())
+      .and_then(|route| route.timeout_scope.as_deref())
       .unwrap_or(self);
     let timeout = route
-      .and_then(Route::get_timeout)
-      .or(scope.timeout)
+      .and_then(|route| route.get_timeout().or(route.scoped_timeout))
       .or(self.timeout);
     (scope, timeout)
+  }
+
+  /// Whether this router says how a late request is answered.
+  pub(super) fn answers_timeouts(&self) -> bool {
+    self.timeout_status.is_some() || self.timeout_fallback.is_some()
+  }
+
+  /// The answer to a late request without a [`Router::timeout_fallback`].
+  pub(super) fn timed_out(&self) -> Response {
+    empty_status_response(self.timeout_status.unwrap_or(StatusCode::GATEWAY_TIMEOUT))
   }
 
   pub(super) fn snapshot_for_timeout(&self, req: &Request) -> Option<Request> {
@@ -75,7 +86,7 @@ impl<M: Mode> Router<M> {
     if let Some(handler) = &self.timeout_fallback {
       handler.call(request.unwrap_or_default()).await
     } else {
-      empty_status_response(self.timeout_status)
+      self.timed_out()
     }
   }
 }

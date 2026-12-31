@@ -1,26 +1,20 @@
 use anyhow::Result;
 use tako::Backend;
+use tako::Bytes;
 use tako::Method;
 use tako::Server;
+use tako::extractors::extension::Extension;
 use tako::middleware::upload_progress::ProgressTracker;
 use tako::middleware::upload_progress::UploadProgress;
-use tako::responder::Responder;
 use tako::router::Router;
 use tako::server::Http1;
-use tako::types::Request;
 
-async fn upload_handler(req: Request) -> impl Responder {
-  // Access the progress tracker from request extensions
-  req
-    .extensions()
-    .get::<ProgressTracker>()
-    .map(|tracker| {
-      let bytes = tracker.bytes_read();
-      let total = tracker.total_bytes();
-      let pct = tracker.percent().unwrap_or(0);
-      format!("Upload complete: {bytes} bytes received (total: {total:?}, {pct}%)")
-    })
-    .unwrap_or_else(|| "No progress tracker found".to_string())
+/// The bytes are counted while the body is read, which `Bytes` does before the handler runs.
+async fn upload_handler(Extension(tracker): Extension<ProgressTracker>, _body: Bytes) -> String {
+  let bytes = tracker.bytes_read();
+  let total = tracker.total_bytes();
+  let pct = tracker.percent().unwrap_or(0);
+  format!("Upload complete: {bytes} bytes received (total: {total:?}, {pct}%)\n")
 }
 
 fn main() -> Result<()> {
@@ -44,12 +38,13 @@ fn main() -> Result<()> {
     .min_notify_interval_bytes(1024); // Notify at most every 1KB
 
   let mut router = Router::new();
+  router.body_limit(100 << 20);
   router
     .route(Method::POST, "/upload", upload_handler)
     .wrap(progress);
 
   println!("Upload progress server on http://127.0.0.1:8080");
-  println!("Test with: curl -X POST -d @somefile http://127.0.0.1:8080/upload");
+  println!("Test with: curl --data-binary @somefile http://127.0.0.1:8080/upload");
 
   Server::builder()
     .thread_per_core(Backend::Tokio)

@@ -4,6 +4,7 @@ use std::future::Future;
 use std::sync::Arc;
 
 use crate::ServerConfig;
+use crate::backoff::Backoff;
 use crate::server::handler::UdpHandler;
 use crate::server::supervisor::Drain;
 
@@ -12,13 +13,11 @@ pub(crate) async fn run_socket<S>(
   socket: tokio::net::UdpSocket,
   handler: UdpHandler<crate::Tokio>,
   signal: S,
-  config: ServerConfig,
+  config: &ServerConfig,
 ) -> std::io::Result<Drain>
 where
   S: Future + Send + 'static,
 {
-  config.validate()?;
-
   let socket = Arc::new(socket);
   let mut tasks = tokio::task::JoinSet::new();
   let local = socket.local_addr()?;
@@ -33,7 +32,7 @@ where
   .await;
 
   let mut buf = vec![0u8; 65535];
-  let mut backoff = config.accept_backoff;
+  let mut backoff = Backoff::new();
 
   tokio::pin!(signal);
 
@@ -51,6 +50,8 @@ where
             backoff.reset();
             received
           }
+          // Windows reports with it that an earlier reply found no socket.
+          Err(err) if err.kind() == std::io::ErrorKind::ConnectionReset => continue,
           // ENOBUFS and EBADF share an `ErrorKind`; only a socket that is gone loses its address.
           Err(err) if socket.local_addr().is_err() => return Err(err),
           Err(err) => {
@@ -58,7 +59,7 @@ where
             tokio::select! {
               biased;
               _ = &mut signal => break,
-              () = backoff.sleep_and_grow() => continue,
+              () = backoff.sleep() => continue,
             }
           }
         };
@@ -103,15 +104,13 @@ pub(crate) async fn run_socket_compio<S>(
   socket: compio::net::UdpSocket,
   handler: UdpHandler<crate::Compio>,
   signal: S,
-  config: ServerConfig,
+  config: &ServerConfig,
 ) -> std::io::Result<Drain>
 where
   S: Future + 'static,
 {
   use futures_util::FutureExt;
   use futures_util::StreamExt;
-
-  config.validate()?;
 
   // compio is thread-per-core; the Arc<UdpSocket> never crosses threads.
   #[allow(clippy::arc_with_non_send_sync)]
@@ -131,7 +130,7 @@ where
 
   let signal = std::pin::pin!(signal);
   let mut signal = signal;
-  let mut backoff = config.accept_backoff;
+  let mut backoff = Backoff::new();
   let mut buf = Vec::with_capacity(65535);
 
   loop {
@@ -148,11 +147,13 @@ where
             backoff.reset();
             received
           }
+          // Windows reports with it that an earlier reply found no socket.
+          Err(err) if err.kind() == std::io::ErrorKind::ConnectionReset => continue,
           // ENOBUFS and EBADF share an `ErrorKind`; only a socket that is gone loses its address.
           Err(err) if socket.local_addr().is_err() => return Err(err),
           Err(err) => {
             tracing::warn!("UDP receive on {local} failed: {err}; backing off");
-            let sleep = std::pin::pin!(backoff.sleep_and_grow());
+            let sleep = std::pin::pin!(backoff.sleep());
             match futures_util::future::select(sleep, &mut signal).await {
               futures_util::future::Either::Left(_) => continue,
               futures_util::future::Either::Right(_) => break,

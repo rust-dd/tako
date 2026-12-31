@@ -1,5 +1,7 @@
 use std::sync::Arc;
 
+use crate::media_type;
+
 /// Multipart limits, read from a request extension, else from `Router::with_state`.
 #[derive(Debug, Clone)]
 #[non_exhaustive]
@@ -9,10 +11,10 @@ pub struct MultipartConfig {
   pub total_size_limit: Option<u64>,
   /// Per-part body cap in bytes; the 1 MiB default bounds text fields, which are buffered whole.
   pub per_part_size_limit: Option<u64>,
-  /// Maximum number of parts, enforced by both multipart extractors.
+  /// Maximum number of parts, 1,000 by default, enforced by both multipart extractors.
   pub max_parts: Option<usize>,
-  /// Allowed part content types, such as `image/png`; `None` or empty allows any.
-  /// Enforced by both multipart extractors.
+  /// The content types that a part may name, such as `image/png`; `None` or empty allows any. A
+  /// file has to name one, a part without a file name need not.
   pub allowed_content_types: Option<Arc<Vec<String>>>,
   /// Size above which `BufferedUploadedFile` spills to disk; `None` keeps uploads in memory.
   /// The typed extractor passes its resolved config to the file reader.
@@ -28,7 +30,8 @@ impl Default for MultipartConfig {
       total_size_limit: None,
       // Bounds per-part allocation so an unconfigured app cannot be exhausted by one upload.
       per_part_size_limit: Some(1024 * 1024),
-      max_parts: None,
+      // Each file is a temp file, however small it is.
+      max_parts: Some(1000),
       allowed_content_types: None,
       disk_spill_threshold: None,
       field_timeout: None,
@@ -37,7 +40,7 @@ impl Default for MultipartConfig {
 }
 
 impl MultipartConfig {
-  /// Same as `Default`: only the 1 MiB per-part cap is set.
+  /// Same as `Default`: at most 1,000 parts of up to 1 MiB each.
   pub fn new() -> Self {
     Self::default()
   }
@@ -54,7 +57,7 @@ impl MultipartConfig {
     self
   }
 
-  /// Set the maximum number of parts.
+  /// Set the maximum number of parts, 1,000 by default.
   pub fn max_parts(mut self, n: usize) -> Self {
     self.max_parts = Some(n);
     self
@@ -66,7 +69,7 @@ impl MultipartConfig {
     self
   }
 
-  /// Replace the allow-list of accepted part content-types.
+  /// Replace the content types that a part may name; a file has to name one.
   pub fn allowed_content_types<I, S>(mut self, types: I) -> Self
   where
     I: IntoIterator<Item = S>,
@@ -93,12 +96,7 @@ impl MultipartConfig {
     if allow.is_empty() {
       return true;
     }
-    let ct = ct.unwrap_or("");
-    // An entry matches with parameters after it too, but `image/png` not `image/pngx`.
-    allow.iter().any(|allowed| {
-      let (start, rest) = ct.as_bytes().split_at(allowed.len().min(ct.len()));
-      start.eq_ignore_ascii_case(allowed.as_bytes())
-        && matches!(rest.first(), None | Some(b';' | b' ' | b'\t'))
-    })
+    let ct = ct.unwrap_or("").as_bytes();
+    (allow.iter()).any(|allowed| media_type::matches(ct, allowed))
   }
 }

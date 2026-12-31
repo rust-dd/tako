@@ -7,6 +7,5 @@ edition = "2024"
 anyhow = { workspace = true }
 http = { workspace = true }
 serde = { workspace = true }
-serde_json = { workspace = true }
 tako-rs = { workspace = true, features = ["utoipa"] }
 utoipa = { workspace = true }

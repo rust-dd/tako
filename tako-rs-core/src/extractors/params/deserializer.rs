@@ -27,8 +27,17 @@ impl<'de> PathParamsDeserializer<'de> {
   }
 }
 
-// A method path would need the visitor type spelled out; the closures infer it.
-#[allow(clippy::redundant_closure_for_method_calls)]
+/// Methods that expect one parameter and leave it to [`ValueDeserializer`].
+macro_rules! single_values {
+  ($($deserialize:ident)*) => {
+    $(
+      fn $deserialize<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
+        self.single(visitor, ValueDeserializer::$deserialize)
+      }
+    )*
+  };
+}
+
 impl<'de> Deserializer<'de> for PathParamsDeserializer<'de> {
   type Error = PathParamsDeError;
 
@@ -106,60 +115,11 @@ impl<'de> Deserializer<'de> for PathParamsDeserializer<'de> {
     }
   }
 
-  fn deserialize_bool<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
-    self.single(visitor, |d, v| d.deserialize_bool(v))
-  }
-
-  fn deserialize_i8<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
-    self.single(visitor, |d, v| d.deserialize_i8(v))
-  }
-
-  fn deserialize_i16<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
-    self.single(visitor, |d, v| d.deserialize_i16(v))
-  }
-
-  fn deserialize_i32<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
-    self.single(visitor, |d, v| d.deserialize_i32(v))
-  }
-
-  fn deserialize_i64<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
-    self.single(visitor, |d, v| d.deserialize_i64(v))
-  }
-
-  fn deserialize_u8<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
-    self.single(visitor, |d, v| d.deserialize_u8(v))
-  }
-
-  fn deserialize_u16<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
-    self.single(visitor, |d, v| d.deserialize_u16(v))
-  }
-
-  fn deserialize_u32<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
-    self.single(visitor, |d, v| d.deserialize_u32(v))
-  }
-
-  fn deserialize_u64<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
-    self.single(visitor, |d, v| d.deserialize_u64(v))
-  }
-
-  fn deserialize_f32<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
-    self.single(visitor, |d, v| d.deserialize_f32(v))
-  }
-
-  fn deserialize_f64<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
-    self.single(visitor, |d, v| d.deserialize_f64(v))
-  }
-
-  fn deserialize_char<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
-    self.single(visitor, |d, v| d.deserialize_char(v))
-  }
-
-  fn deserialize_str<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
-    self.single(visitor, |d, v| d.deserialize_str(v))
-  }
-
-  fn deserialize_string<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
-    self.single(visitor, |d, v| d.deserialize_string(v))
+  single_values! {
+    deserialize_bool deserialize_i8 deserialize_i16 deserialize_i32 deserialize_i64
+    deserialize_i128 deserialize_u8 deserialize_u16 deserialize_u32 deserialize_u64
+    deserialize_u128 deserialize_f32 deserialize_f64 deserialize_char deserialize_str
+    deserialize_string deserialize_identifier
   }
 
   fn deserialize_enum<V: Visitor<'de>>(
@@ -169,10 +129,6 @@ impl<'de> Deserializer<'de> for PathParamsDeserializer<'de> {
     visitor: V,
   ) -> Result<V::Value, Self::Error> {
     self.single(visitor, |d, v| d.deserialize_enum(name, variants, v))
-  }
-
-  fn deserialize_identifier<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
-    self.single(visitor, |d, v| d.deserialize_identifier(v))
   }
 
   serde::forward_to_deserialize_any! {

@@ -115,11 +115,13 @@ impl<T: PartialEq> PartialEq for StateRef<T> {
 }
 
 /// The `T` a request reads from its router's state, counted per thread.
+#[doc(hidden)]
 pub fn lookup<T: Send + Sync + 'static>(extensions: &http::Extensions) -> Option<StateRef<T>> {
   extensions.get::<Arc<RouterState>>()?.get_ref::<T>()
 }
 
 /// Reads the `T` that configures a request: its own extension, else its router's state.
+#[doc(hidden)]
 pub fn configured<T: Send + Sync + 'static, R>(
   extensions: &http::Extensions,
   read: impl FnOnce(&T) -> R,

@@ -40,18 +40,18 @@
 //! api_route.plugin(advanced);
 //! ```
 
-pub mod brotli_stream;
+mod brotli_stream;
 #[cfg(test)]
 mod buffered_tests;
 mod builder;
 mod config;
-pub mod deflate_stream;
+mod deflate_stream;
 mod encoder;
 mod encoding;
 mod fast;
 mod fields;
 mod frames;
-pub mod gzip_stream;
+mod gzip_stream;
 mod negotiate;
 #[cfg(test)]
 mod negotiation_tests;
@@ -61,10 +61,9 @@ mod stream;
 mod tests;
 #[cfg(test)]
 mod trailer_tests;
-pub mod zstd_stream;
+#[cfg(feature = "zstd")]
+mod zstd_stream;
 
 pub use builder::CompressionBuilder;
-pub use config::Config;
 pub use config::ContentTypePolicy;
-pub use encoding::Encoding;
 pub use plugin::CompressionPlugin;

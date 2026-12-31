@@ -16,16 +16,15 @@ async fn tenant_invalid_ids_rejected() {
     http::HeaderName::from_static("x-tenant-id"),
   ));
 
-  for malicious in &["..", "../etc/passwd", "a/b", "with space", ""] {
-    let mut req = make_req(Method::GET, "/");
+  let client = TestClient::new(router);
+  for malicious in ["..", "../etc/passwd", "a/b", "with space", ""] {
+    let mut req = client.get("/");
     if !malicious.is_empty() {
-      req
-        .headers_mut()
-        .insert("x-tenant-id", malicious.parse().unwrap());
+      req = req.header("x-tenant-id", malicious);
     }
-    let resp = router.dispatch(req).await;
+    let resp = req.send().await;
     assert_eq!(
-      body_str(resp).await,
+      resp.text().await,
       "no-tenant",
       "expected rejection for malicious tenant: {malicious:?}"
     );
@@ -42,9 +41,10 @@ async fn healthcheck_live_endpoint() {
   });
   router.wrap(Healthcheck::new());
 
-  let resp = router.dispatch(make_req(Method::GET, "/live")).await;
+  let client = TestClient::new(router);
+  let resp = client.get("/live").send().await;
   assert_eq!(resp.status(), StatusCode::OK);
-  assert!(body_str(resp).await.contains("alive"));
+  assert!(resp.text().await.contains("alive"));
 }
 
 #[tokio::test]
@@ -58,11 +58,12 @@ async fn healthcheck_drain_blocks_ready() {
   router.route(Method::GET, "/api", |_req: Request| async { "ok" });
   router.wrap(mw);
 
-  let resp = router.dispatch(make_req(Method::GET, "/ready")).await;
+  let client = TestClient::new(router);
+  let resp = client.get("/ready").send().await;
   assert_eq!(resp.status(), StatusCode::OK);
 
   handle.drain();
-  let resp = router.dispatch(make_req(Method::GET, "/ready")).await;
+  let resp = client.get("/ready").send().await;
   assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
   assert!(resp.headers().get("retry-after").is_some());
 }
@@ -75,10 +76,11 @@ async fn healthcheck_drain_post_requires_token() {
   router.route(Method::GET, "/api", |_req: Request| async { "ok" });
   router.wrap(Healthcheck::new());
 
-  let resp = router.dispatch(make_req(Method::POST, "/__drain")).await;
+  let client = TestClient::new(router);
+  let resp = client.post("/__drain").send().await;
   assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
 
-  let resp = router.dispatch(make_req(Method::GET, "/__drain")).await;
+  let resp = client.get("/__drain").send().await;
   assert_eq!(resp.status(), StatusCode::OK);
 }
 
@@ -90,21 +92,22 @@ async fn healthcheck_drain_token_required_for_state_change() {
   router.route(Method::GET, "/api", |_req: Request| async { "ok" });
   router.wrap(Healthcheck::new().drain_token("s3cret"));
 
-  let resp = router.dispatch(make_req(Method::POST, "/__drain")).await;
+  let client = TestClient::new(router);
+  let resp = client.post("/__drain").send().await;
   assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
 
-  let mut req = make_req(Method::POST, "/__drain");
-  req
-    .headers_mut()
-    .insert("x-drain-token", "wrong".parse().unwrap());
-  let resp = router.dispatch(req).await;
+  let resp = client
+    .post("/__drain")
+    .header("x-drain-token", "wrong")
+    .send()
+    .await;
   assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
 
-  let mut req = make_req(Method::POST, "/__drain");
-  req
-    .headers_mut()
-    .insert("x-drain-token", "s3cret".parse().unwrap());
-  let resp = router.dispatch(req).await;
+  let resp = client
+    .post("/__drain")
+    .header("x-drain-token", "s3cret")
+    .send()
+    .await;
   assert_eq!(resp.status(), StatusCode::OK);
 }
 
@@ -125,11 +128,12 @@ async fn problem_json_passes_through_json() {
   });
   router.wrap(ProblemJson::new());
 
-  let resp = router.dispatch(make_req(Method::GET, "/x")).await;
+  let client = TestClient::new(router);
+  let resp = client.get("/x").send().await;
   assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
   assert_eq!(
     resp.headers().get("content-type").unwrap(),
     "application/json"
   );
-  assert_eq!(body_str(resp).await, r#"{"foo":"bar"}"#);
+  assert_eq!(resp.text().await, r#"{"foo":"bar"}"#);
 }

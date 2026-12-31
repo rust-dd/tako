@@ -11,6 +11,7 @@ use tako::ServerConfig;
 use tako::plugins::TakoPlugin;
 use tako::router::Router;
 use tako::server::Http1;
+use tako::server::Runtime;
 use tokio::io::AsyncReadExt;
 use tokio::io::AsyncWriteExt;
 
@@ -35,7 +36,17 @@ impl TakoPlugin for StartupPlugin {
 }
 
 #[tokio::test]
-async fn per_thread_initializes_plugins_once_and_drains_idle_connections() {
+async fn plugins_start_once_and_idle_connections_drain_on_tokio() {
+  check(Backend::Tokio).await;
+}
+
+#[cfg(feature = "compio")]
+#[tokio::test]
+async fn plugins_start_once_and_idle_connections_drain_on_compio() {
+  check(Backend::Compio).await;
+}
+
+async fn check(backend: impl Runtime) {
   let calls = Arc::new(AtomicUsize::new(0));
   let state = Arc::new(());
   let mut router = Router::new();
@@ -44,10 +55,6 @@ async fn per_thread_initializes_plugins_once_and_drains_idle_connections() {
   router.plugin(tako::plugins::rate_limiter::RateLimiterBuilder::new().build());
   router.timeout(Duration::from_secs(1));
   router.get("/", || async { "ok" });
-  #[cfg(not(feature = "compio"))]
-  let backend = Backend::Tokio;
-  #[cfg(feature = "compio")]
-  let backend = Backend::Compio;
   let handle = Server::builder()
     .thread_per_core(backend)
     .workers(2)

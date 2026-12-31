@@ -19,13 +19,6 @@ pub const MAX_PUSH_ID: u64 = 0xd;
 /// instead of a length (draft-ietf-webtrans-http3).
 pub const WEBTRANSPORT_STREAM: u64 = 0x41;
 
-/// A type of the form 0x1f * N + 0x21, reserved to exercise the rule that unknown types are
-/// ignored (section 7.2.8); the same space is reserved for settings, stream types and codes.
-#[must_use]
-pub const fn is_reserved(value: u64) -> bool {
-  value >= 0x21 && (value - 0x21).is_multiple_of(0x1f)
-}
-
 /// HTTP/2 frame types with no HTTP/3 counterpart; receiving one is `H3_FRAME_UNEXPECTED`.
 #[must_use]
 pub const fn is_http2_only(ty: u64) -> bool {

@@ -35,7 +35,7 @@ type Classifier = Box<dyn Fn(&Response) -> bool + Send + Sync + 'static>;
 pub struct CircuitBreaker {
   limits: Limits,
   open_status: StatusCode,
-  retry_after_secs: u32,
+  retry_after_secs: Option<u32>,
   key_fn: Option<KeyFn>,
   classifier: Classifier,
 }
@@ -57,7 +57,7 @@ impl CircuitBreaker {
         window: nanos(Duration::from_secs(60)),
       },
       open_status: StatusCode::SERVICE_UNAVAILABLE,
-      retry_after_secs: 30,
+      retry_after_secs: None,
       key_fn: None,
       classifier: Box::new(|response| response.status().is_server_error()),
     }
@@ -95,9 +95,9 @@ impl CircuitBreaker {
     self
   }
 
-  /// `Retry-After` sent with rejections; defaults to 30.
+  /// `Retry-After` sent with rejections; defaults to [`Self::cool_down`].
   pub fn retry_after_secs(mut self, secs: u32) -> Self {
-    self.retry_after_secs = secs;
+    self.retry_after_secs = Some(secs);
     self
   }
 
@@ -121,11 +121,15 @@ impl CircuitBreaker {
   }
 
   fn layer<K>(self, key: K) -> Layer<K> {
+    let cool_down = self
+      .limits
+      .cool_down
+      .div_ceil(nanos(Duration::from_secs(1)));
     Layer {
       key,
       limits: self.limits,
       open_status: self.open_status,
-      retry_after: self.retry_after_secs.into(),
+      retry_after: self.retry_after_secs.map_or(cool_down, u64::from).into(),
       classifier: self.classifier,
       clock: Instant::now(),
       states: HashIndex::default(),

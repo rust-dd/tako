@@ -45,7 +45,5 @@ mod origin;
 mod plugin;
 
 pub use builder::CorsBuilder;
-pub use config::Config;
 pub use config::CorsConfigError;
-pub use origin::OriginMatcher;
 pub use plugin::CorsPlugin;

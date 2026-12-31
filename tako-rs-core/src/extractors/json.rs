@@ -1,35 +1,17 @@
 //! The [`Json`] body extractor and responder.
 //!
-//! # Examples
-//!
 //! ```rust
-//! use tako::extractors::json::Json;
-//! use tako::extractors::FromRequest;
-//! use tako::types::Request;
 //! use serde::{Deserialize, Serialize};
+//! use tako::extractors::json::Json;
 //!
-//! #[derive(Debug, Deserialize, Serialize)]
-//! struct CreateUser {
+//! #[derive(Deserialize, Serialize)]
+//! struct User {
 //!     name: String,
 //!     email: String,
-//!     age: u32,
 //! }
 //!
-//! async fn create_user_handler(mut req: Request) -> Result<String, Box<dyn std::error::Error>> {
-//!     let user_data: Json<CreateUser> = Json::from_request(&mut req).await?;
-//!
-//!     // Access the deserialized data
-//!     println!("Creating user: {} ({})", user_data.0.name, user_data.0.email);
-//!
-//!     Ok(format!("User {} created successfully", user_data.0.name))
-//! }
-//!
-//! // Nested JSON structures work seamlessly
-//! #[derive(Deserialize)]
-//! struct ApiRequest {
-//!     action: String,
-//!     payload: serde_json::Value,
-//!     metadata: Option<std::collections::HashMap<String, String>>,
+//! async fn create(Json(user): Json<User>) -> Json<User> {
+//!     Json(user)
 //! }
 //! ```
 
@@ -75,7 +57,7 @@ pub(crate) mod write;
 pub enum SimdJsonMode {
   /// Always use the SIMD JSON parser, regardless of payload size.
   Always,
-  /// Never use the SIMD JSON parser — always fall back to `serde_json`.
+  /// Always parses with `serde_json`.
   Never,
   /// Use the SIMD parser for bodies of at least this many bytes; the default is 2 MiB.
   Threshold(usize),
@@ -111,7 +93,7 @@ impl std::fmt::Display for JsonError {
       Self::InvalidContentType => {
         write!(f, "invalid content type; expected application/json")
       }
-      Self::BodyReadError(err) => write!(f, "failed to read request body: {err}"),
+      Self::BodyReadError(err) => err.fmt(f),
       Self::DeserializationError(err) => write!(f, "failed to deserialize JSON: {err}"),
     }
   }
@@ -134,7 +116,7 @@ impl Responder for JsonError {
         "Invalid content type; expected application/json",
       )
         .into_response(),
-      JsonError::BodyReadError(err) => err.respond(format!("Failed to read request body: {err}")),
+      JsonError::BodyReadError(err) => err.into_response(),
       JsonError::DeserializationError(err) => (
         StatusCode::BAD_REQUEST,
         format!("Failed to deserialize JSON: {err}"),
@@ -232,7 +214,7 @@ where
         res.headers_mut().insert(http::header::CONTENT_TYPE, JSON);
         res
       }
-      Err(err) => (StatusCode::INTERNAL_SERVER_ERROR, err.to_string()).into_response(),
+      Err(err) => anyhow::Error::new(err).into_response(),
     }
   }
 }

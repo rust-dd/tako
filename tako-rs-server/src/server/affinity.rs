@@ -1,7 +1,6 @@
 //! Pins a worker thread to its core.
 
 /// Pins the calling thread to core `worker_id`, warning and running unpinned when it cannot.
-#[cfg(feature = "affinity")]
 pub(crate) fn pin_to_core(worker_id: usize) {
   let Some(ids) = core_affinity::get_core_ids() else {
     tracing::warn!(
@@ -23,12 +22,5 @@ pub(crate) fn pin_to_core(worker_id: usize) {
       worker_id,
       "pin_to_core: setting affinity failed; running without it"
     );
-  }
-}
-
-#[cfg(not(feature = "affinity"))]
-pub(crate) fn pin_to_core(worker_id: usize) {
-  if worker_id == 0 {
-    tracing::warn!("pin_to_core needs the `affinity` feature; running without affinity");
   }
 }

@@ -18,23 +18,21 @@ use tako_rs_core::types::Response;
 
 use super::config::Config;
 use super::encoding::Encoding;
-use super::negotiate::choose_encoding;
+use super::negotiate::Accepted;
 
 /// The coding the request accepts, and whether it carries credentials that make its response a
 /// CRIME/BREACH target; deliberately broad: any auth header or cookie.
 pub(super) fn request(headers: &HeaderMap, cfg: &Config) -> (Option<Encoding>, bool) {
-  let mut accepted = None;
+  let mut accepted = Accepted::default();
   let mut credentials = false;
   for (name, value) in headers {
     if name == ACCEPT_ENCODING {
-      accepted.get_or_insert(value);
+      accepted.read(value.to_str().unwrap_or_default());
     } else if name == AUTHORIZATION || name == PROXY_AUTHORIZATION || name == COOKIE {
       credentials = true;
     }
   }
-  let chosen = accepted
-    .and_then(|value| value.to_str().ok())
-    .and_then(|value| choose_encoding(value, &cfg.enabled));
+  let chosen = accepted.choose(&cfg.enabled);
   (chosen, cfg.protect_sensitive && credentials)
 }
 

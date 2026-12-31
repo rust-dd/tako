@@ -38,6 +38,8 @@ use tako_rs_core::extractors::body::collect_body;
 use tako_rs_core::responder::Responder;
 use tako_rs_core::types::Request;
 
+use crate::media_type;
+
 /// A message decoded from an `application/x-protobuf` or `application/protobuf` body, whose
 /// memory its `Bytes` fields share; the route's body limit applies.
 #[doc(alias = "protobuf")]
@@ -61,7 +63,7 @@ impl std::fmt::Display for ProtobufError {
       Self::InvalidContentType => {
         f.write_str("Invalid content type; expected application/x-protobuf or application/protobuf")
       }
-      Self::BodyReadError(error) => write!(f, "Failed to read request body: {error}"),
+      Self::BodyReadError(error) => error.fmt(f),
       Self::ProtobufDecodeError(error) => write!(f, "Failed to decode protobuf: {error}"),
     }
   }
@@ -99,18 +101,6 @@ where
   }
 }
 
-fn is_protobuf_content_type(headers: &http::HeaderMap) -> bool {
-  headers
-    .get(http::header::CONTENT_TYPE)
-    .and_then(|v| v.to_str().ok())
-    .is_some_and(|ct| {
-      ct == "application/x-protobuf"
-        || ct == "application/protobuf"
-        || ct.starts_with("application/x-protobuf;")
-        || ct.starts_with("application/protobuf;")
-    })
-}
-
 impl<'a, T> FromRequest<'a> for Protobuf<T>
 where
   T: Message + Default + Send + 'a,
@@ -123,7 +113,10 @@ where
     req: &'a mut Request,
   ) -> impl core::future::Future<Output = core::result::Result<Self, Self::Error>> + Send + 'a {
     async move {
-      if !is_protobuf_content_type(req.headers()) {
+      if !media_type::declared(
+        req.headers(),
+        &["application/x-protobuf", "application/protobuf"],
+      ) {
         return Err(ProtobufError::InvalidContentType);
       }
 

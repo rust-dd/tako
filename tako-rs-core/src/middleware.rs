@@ -5,7 +5,6 @@
 //!
 //! ```rust
 //! use tako::{middleware::Next, types::{Request, Response}};
-//! use std::{pin::Pin, future::Future};
 //!
 //! async fn middleware(req: Request, next: Next) -> Response {
 //!     // Your logic here

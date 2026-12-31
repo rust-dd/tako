@@ -1,7 +1,7 @@
 //! The chainable configuration methods of a registered [`Route`], and the getters dispatch reads.
 
+#[cfg(feature = "plugins")]
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use super::Route;
@@ -44,16 +44,8 @@ impl<M: Mode> Route<M> {
     self.push_middleware(Step::hook(hook))
   }
 
-  fn push_middleware(&self, mw: Step<M>) -> &Self {
-    // `rcu` retries on a concurrent update, so no registration is lost.
-    self.middlewares.rcu(move |current| {
-      let mut next = Vec::with_capacity(current.len() + 1);
-      next.extend(current.iter().cloned());
-      next.push(mw.clone());
-      Arc::new(next)
-    });
-    self.middleware_version.bump();
-    self.has_middleware.store(true, Ordering::Release);
+  fn push_middleware(&self, step: Step<M>) -> &Self {
+    self.middleware.push(&step);
     self
   }
 
@@ -85,7 +77,7 @@ impl<M: Mode> Route<M> {
   #[cfg_attr(docsrs, doc(cfg(feature = "plugins")))]
   pub fn plugin<P>(&self, plugin: P) -> &Self
   where
-    P: TakoPlugin<M> + Clone + Send + Sync + 'static,
+    P: TakoPlugin<M>,
   {
     self.plugins.write().push(Arc::new(plugin));
     self
@@ -118,17 +110,7 @@ impl<M: Mode> Route<M> {
 
         #[cfg(feature = "signals")]
         self.signals.merge_from(&scratch.signals);
-        let plugin_middlewares = scratch.middlewares.load_full();
-        if !plugin_middlewares.is_empty() {
-          self.middlewares.rcu(|existing| {
-            let mut merged = Vec::with_capacity(plugin_middlewares.len() + existing.len());
-            merged.extend(plugin_middlewares.iter().cloned());
-            merged.extend(existing.iter().cloned());
-            Arc::new(merged)
-          });
-          self.middleware_version.bump();
-          self.has_middleware.store(true, Ordering::Release);
-        }
+        self.middleware.prepend(&scratch.middleware.load());
         Ok(())
       })
       .clone()
@@ -142,15 +124,10 @@ impl<M: Mode> Route<M> {
         method = ?self.method,
         existing = ?self.http_protocol.get().copied(),
         requested = ?version,
-        "Route::version called twice; subsequent calls are ignored (OnceLock first-wins)",
+        "Route::version was called before; this call is ignored",
       );
     }
     self
-  }
-
-  /// HTTP/0.9 guard. Shorthand for [`Route::version`] with [`http::Version::HTTP_09`].
-  pub fn h09(&self) -> &Self {
-    self.version(http::Version::HTTP_09)
   }
 
   /// HTTP/1.0 guard. Shorthand for [`Route::version`] with [`http::Version::HTTP_10`].
@@ -168,25 +145,30 @@ impl<M: Mode> Route<M> {
     self.version(http::Version::HTTP_2)
   }
 
+  /// HTTP/3 guard. Shorthand for [`Route::version`] with [`http::Version::HTTP_3`].
+  pub fn h3(&self) -> &Self {
+    self.version(http::Version::HTTP_3)
+  }
+
   #[inline]
   pub(crate) fn protocol_guard(&self) -> Option<http::Version> {
     self.http_protocol.get().copied()
   }
 
-  #[cfg(feature = "signals")]
   /// This route's arbiter; its request start and completion signals are emitted on it.
+  #[cfg(feature = "signals")]
   pub fn signals(&self) -> &SignalArbiter {
     &self.signals
   }
 
-  #[cfg(feature = "signals")]
   /// Returns a clone of this route's signal arbiter for shared usage.
+  #[cfg(feature = "signals")]
   pub fn signal_arbiter(&self) -> SignalArbiter {
     self.signals.clone()
   }
 
-  #[cfg(feature = "signals")]
   /// Registers a handler for a named signal on this route's arbiter.
+  #[cfg(feature = "signals")]
   pub fn on_signal<F, Fut>(&self, id: impl Into<String>, handler: F) -> Registration
   where
     F: Fn(Signal) -> Fut + Send + Sync + 'static,
@@ -195,8 +177,8 @@ impl<M: Mode> Route<M> {
     self.signals.on(id, handler)
   }
 
-  #[cfg(feature = "signals")]
   /// Emits a signal through this route's arbiter.
+  #[cfg(feature = "signals")]
   pub async fn emit_signal(&self, signal: Signal) {
     self.signals.emit(signal).await;
   }
@@ -218,7 +200,7 @@ impl<M: Mode> Route<M> {
         method = ?self.method,
         existing_ms = self.timeout.get().copied().unwrap_or_default().as_millis() as u64,
         requested_ms = duration.as_millis() as u64,
-        "Route::timeout called twice; subsequent calls are ignored (OnceLock first-wins)",
+        "Route::timeout was called before; this call is ignored",
       );
     }
     self
@@ -256,7 +238,7 @@ impl<M: Mode> Route<M> {
         method = ?self.method,
         existing = ?self.simd_json_mode.get().copied(),
         requested = ?mode,
-        "Route::simd_json called twice; subsequent calls are ignored (OnceLock first-wins)",
+        "Route::simd_json was called before; this call is ignored",
       );
     }
     self

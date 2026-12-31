@@ -12,7 +12,7 @@ use serde::Serialize;
 use tako_rs_core::body::TakoBody;
 use tako_rs_core::extractors::FromRequest;
 use tako_rs_core::extractors::json::Json;
-#[cfg(feature = "simd")]
+#[cfg(feature = "simd-sonic")]
 use tako_rs_core::extractors::json::SimdJsonMode;
 
 #[derive(Deserialize, Serialize)]
@@ -64,7 +64,7 @@ fn bench_json(c: &mut Criterion) {
     });
   });
 
-  #[cfg(feature = "simd")]
+  #[cfg(feature = "simd-sonic")]
   group.bench_function("small_force_simd", |b| {
     b.iter(|| {
       runtime.block_on(async {
@@ -84,7 +84,7 @@ fn bench_json(c: &mut Criterion) {
     });
   });
 
-  #[cfg(feature = "simd")]
+  #[cfg(feature = "simd-sonic")]
   group.bench_function("large_force_simd", |b| {
     b.iter(|| {
       runtime.block_on(async {
@@ -95,7 +95,7 @@ fn bench_json(c: &mut Criterion) {
     });
   });
 
-  #[cfg(feature = "simd")]
+  #[cfg(feature = "simd-sonic")]
   group.bench_function("large_force_serde", |b| {
     b.iter(|| {
       runtime.block_on(async {

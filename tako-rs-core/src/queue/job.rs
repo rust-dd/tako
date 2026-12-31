@@ -1,4 +1,4 @@
-use std::time::Instant;
+use std::time::SystemTime;
 
 use bytes::Bytes;
 
@@ -36,12 +36,12 @@ impl Job {
 pub struct DeadJob {
   pub id: JobId,
   pub name: String,
-  pub payload: Vec<u8>,
+  pub payload: Bytes,
   pub headers: JobHeaders,
   pub attempts: u32,
   pub error: String,
   /// When the job entered the dead letter queue.
-  pub failed_at: Instant,
+  pub failed_at: SystemTime,
 }
 
 impl DeadJob {

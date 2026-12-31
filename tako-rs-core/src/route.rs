@@ -10,10 +10,6 @@
 //!   "user profile"
 //! }
 //!
-//! // `Route` is constructed indirectly through the router. The route's
-//! // middleware / plugin / timeout / signal configuration is then chained
-//! // off the returned `&Route` reference. Path matching happens inside the
-//! // router and is not exposed on `Route` directly.
 //! let mut router = Router::new();
 //! router
 //!   .route(Method::GET, "/users/{id}", user_handler)

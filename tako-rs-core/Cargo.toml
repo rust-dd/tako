@@ -26,7 +26,6 @@ base64 = { workspace = true, optional = true }
 bytes = { workspace = true }
 compio = { workspace = true, optional = true }
 croner = { workspace = true, optional = true }
-envy = { workspace = true }
 futures-util = { workspace = true }
 garde = { workspace = true, optional = true }
 http = { workspace = true }
@@ -73,49 +72,38 @@ rustix = { workspace = true, features = ["fs", "param", "process"] }
 [features]
 async-graphql = ["tako-rs/async-graphql", "dep:async-graphql", "dep:sha2"]
 compio = ["tako-rs/compio", "dep:compio", "dep:send_wrapper"]
-metrics-prometheus = ["tako-rs/metrics-prometheus", "plugins", "signals"]
-metrics-opentelemetry = ["tako-rs/metrics-opentelemetry", "plugins", "signals"]
 garde = ["tako-rs/garde", "dep:garde"]
 graphiql = ["tako-rs/graphiql", "dep:async-graphql", "async-graphql/graphiql"]
 default = []
 ws = ["tako-rs/ws", "dep:base64", "dep:sha1", "dep:simdutf8", "dep:url", "futures-util/sink"]
 file-stream = ["tako-rs/file-stream"]
 http2 = ["tako-rs/http2"]
-jemalloc = ["tako-rs/jemalloc"]
 # Routers whose handler and middleware futures need not be `Send`; needs a nightly compiler.
 local-router = ["tako-rs/local-router"]
-multipart = ["tako-rs/multipart"]
 plugins = ["tako-rs/plugins"]
 protobuf = ["tako-rs/protobuf", "dep:prost"]
 signals = ["tako-rs/signals"]
 sse = ["tako-rs/sse", "dep:memchr"]
-# Both SIMD JSON backends; the split features below skip the unused parser.
-simd = ["tako-rs/simd", "simd-sonic", "simd-json-impl"]
 # The `sonic-rs` fast path of `Json<T>`, which otherwise uses `serde_json`.
 simd-sonic = ["tako-rs/simd-sonic", "dep:sonic-rs"]
-simd-json-impl = ["tako-rs/simd-json-impl"]
 tls = ["tako-rs/tls", "dep:rustls"]
 grpc = ["tako-rs/grpc", "protobuf", "dep:base64", "dep:prost-types"]
 queue-cron = ["tako-rs/queue-cron", "dep:croner", "dep:jiff"]
 http3 = ["tako-rs/http3", "dep:rustls"]
-webtransport = ["tako-rs/webtransport", "http3"]
 ahash = ["tako-rs/ahash", "dep:ahash"]
 tako-tracing = ["tako-rs/tako-tracing", "dep:tracing-subscriber"]
 utoipa = ["tako-rs/utoipa", "dep:utoipa", "dep:tako-rs-macros"]
 utoipa-yaml = ["tako-rs/utoipa-yaml", "utoipa", "utoipa/yaml"]
 validator = ["tako-rs/validator", "dep:validator"]
 vespera = ["tako-rs/vespera", "dep:vespera_core"]
-zero-copy-extractors = ["tako-rs/zero-copy-extractors"]
-jwt-simple = ["tako-rs/jwt-simple"]
-zstd = ["tako-rs/zstd", "plugins"]
 
 [package.metadata.docs.rs]
 all-features = true
 rustdoc-args = ["--cfg", "docsrs"]
 
 [dev-dependencies]
+compio = { workspace = true, features = ["macros"] }
 criterion = { workspace = true }
-hyper-util = { workspace = true }
 tako-rs = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "test-util"] }
 

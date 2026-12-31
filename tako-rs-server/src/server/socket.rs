@@ -24,11 +24,8 @@ pub(crate) fn warn_reuseport_platform_once() {
     #[cfg(all(unix, not(target_os = "linux")))]
     {
       tracing::warn!(
-        "tako: SO_REUSEPORT is being used on a non-Linux Unix \
-         platform with `balance_connections` disabled. The kernel typically \
-         sends incoming connections only to the most recent binder, so \
-         multi-worker thread-per-core mode will not load-balance. Enable \
-         `balance_connections`, use a single worker, or run on Linux."
+        "without `balance_connections`, one worker gets every connection: only Linux spreads them \
+         over `SO_REUSEPORT` sockets"
       );
     }
   });

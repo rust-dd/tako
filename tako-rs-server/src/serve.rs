@@ -43,6 +43,7 @@ use crate::proxy_protocol::Forwarding;
 #[cfg(feature = "proxy-protocol")]
 use crate::proxy_protocol::ProxyHeader;
 
+mod connection;
 pub(crate) mod mode;
 #[cfg(feature = "compio")]
 pub(crate) mod on_compio;
@@ -52,6 +53,9 @@ pub(crate) mod sniff;
 mod stop;
 #[cfg(feature = "tls")]
 mod tls;
+
+pub(crate) use connection::Connection;
+pub(crate) use connection::HttpServing;
 
 /// A socket whose drop can reset the connection, which tells the peer that a body was cut off.
 pub(crate) trait ResetOnDrop {
@@ -216,11 +220,13 @@ impl Peer {
     Self::Tcp(tako_rs_core::conn_info::canonical(address))
   }
 
-  /// The address lifecycle signals carry; only TCP peers emit them.
+  /// The client address lifecycle signals carry; only TCP peers emit them.
   #[cfg(feature = "signals")]
   pub(crate) fn signal_addr(&self) -> Option<SocketAddr> {
     match self {
       Self::Tcp(addr) => Some(*addr),
+      #[cfg(feature = "proxy-protocol")]
+      Self::Proxy { header, proxy } => Some(header.source.unwrap_or(*proxy)),
       _ => None,
     }
   }

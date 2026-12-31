@@ -1,24 +1,11 @@
-//! Request, response and middleware type aliases used across the framework.
-//!
-//! # Examples
+//! The request and response types of handlers.
 //!
 //! ```rust
-//! use tako::types::{Request, Response, BoxMiddleware};
-//! use tako::middleware::Next;
-//! use std::sync::Arc;
+//! use tako::types::{Request, Response};
 //!
-//! // Using the Request type in a handler
 //! async fn handler(req: Request) -> Response {
-//!     Response::new(tako::body::TakoBody::from("Hello, World!"))
+//!     Response::new(tako::body::TakoBody::from(req.uri().path().to_owned()))
 //! }
-//!
-//! // Creating middleware using BoxMiddleware
-//! let middleware: BoxMiddleware = Arc::new(|req, next| {
-//!     Box::pin(async move {
-//!         println!("Request to: {}", req.uri());
-//!         next.run(req).await
-//!     })
-//! });
 //! ```
 
 use std::sync::Arc;
@@ -31,10 +18,10 @@ use crate::middleware::Next;
 use crate::router::Mode;
 use crate::router::Shared;
 
-/// HTTP request type with streaming body support (hyper-independent).
+/// A request and its body.
 pub type Request = http::Request<TakoBody>;
 
-/// HTTP response type with Tako's custom body implementation.
+/// A response and its body.
 pub type Response = http::Response<TakoBody>;
 
 /// The boxed form of `TakoBody`: `Send` but not `Sync`, so stream sources need not be `Sync`.
@@ -45,12 +32,14 @@ pub type BoxBody = UnsyncBoxBody<Bytes, BoxError>;
 #[doc(hidden)]
 pub type BoxError = Box<dyn std::error::Error + Send + Sync>;
 
-/// Boxed middleware function type for dynamic middleware composition.
+#[doc(hidden)]
 pub type BoxMiddleware<M = Shared> =
   Arc<dyn Fn(Request, Next<M>) -> <M as Mode>::BoxFuture + Send + Sync>;
 
 #[cfg(feature = "ahash")]
+#[doc(hidden)]
 pub type BuildHasher = ahash::RandomState;
 
 #[cfg(not(feature = "ahash"))]
+#[doc(hidden)]
 pub type BuildHasher = std::collections::hash_map::RandomState;

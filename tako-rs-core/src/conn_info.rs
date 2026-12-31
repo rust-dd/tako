@@ -111,64 +111,24 @@ impl ConnInfo {
     }
   }
 
-  /// Helper for plain TCP HTTP/1 servers.
+  /// HTTP/1 without TLS.
   #[inline]
   pub fn tcp(peer: SocketAddr) -> Self {
-    Self {
-      peer: peer.into(),
-      transport: Transport::Http1,
-      tls: None,
-    }
+    Self::new(peer, Transport::Http1)
   }
 
-  /// Helper for HTTP/2 over TLS connections.
-  #[inline]
-  pub fn h2_tls(peer: SocketAddr, tls: TlsInfo) -> Self {
-    Self {
-      peer: peer.into(),
-      transport: Transport::Http2,
-      tls: Some(tls),
-    }
-  }
-
-  /// Helper for cleartext HTTP/2 (h2c) connections.
-  #[inline]
-  pub fn h2c(peer: SocketAddr) -> Self {
-    Self {
-      peer: peer.into(),
-      transport: Transport::Http2,
-      tls: None,
-    }
-  }
-
-  /// Helper for plain HTTP/1 over TLS connections.
-  #[inline]
-  pub fn h1_tls(peer: SocketAddr, tls: TlsInfo) -> Self {
-    Self {
-      peer: peer.into(),
-      transport: Transport::Http1,
-      tls: Some(tls),
-    }
-  }
-
-  /// Helper for HTTP/3 connections.
+  /// HTTP/3, which always has TLS.
   #[inline]
   pub fn h3(peer: SocketAddr, tls: TlsInfo) -> Self {
     Self {
-      peer: peer.into(),
-      transport: Transport::Http3,
       tls: Some(tls),
+      ..Self::new(peer, Transport::Http3)
     }
   }
 
-  /// Helper for Unix domain socket connections.
   #[inline]
   pub fn unix(path: Option<PathBuf>) -> Self {
-    Self {
-      peer: PeerAddr::Unix(path),
-      transport: Transport::Unix,
-      tls: None,
-    }
+    Self::new(PeerAddr::Unix(path), Transport::Unix)
   }
 }
 

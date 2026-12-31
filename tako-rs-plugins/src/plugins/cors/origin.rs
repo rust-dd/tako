@@ -6,10 +6,7 @@ use super::config::CorsConfigError;
 use crate::origin;
 
 #[derive(Clone)]
-#[non_exhaustive]
-pub enum OriginMatcher {
-  /// What a plain string converts into.
-  Exact(String),
+pub(crate) enum OriginMatcher {
   /// `acme.example.com` matches that host and every one below it, on any scheme and port.
   Suffix(String),
   /// Custom predicate. Receives the verbatim `Origin` header value.
@@ -20,7 +17,6 @@ impl OriginMatcher {
   /// The matcher with its text in the form in which browsers send origins.
   pub(crate) fn prepared(self) -> Result<Self, CorsConfigError> {
     Ok(match self {
-      Self::Exact(origin) => Self::Exact(exact(origin)?),
       Self::Suffix(host) => match Host::parse(&host) {
         Ok(Host::Domain(named)) if !named.starts_with('.') && !named.contains('*') => {
           Self::Suffix(named)
@@ -33,7 +29,6 @@ impl OriginMatcher {
 
   pub(crate) fn matches(&self, origin: &str) -> bool {
     match self {
-      Self::Exact(s) => s == origin,
       Self::Suffix(s) => {
         // `Url` handles IPv6 literals and userinfo that naive splitting gets wrong.
         let Ok(url) = url::Url::parse(origin) else {
@@ -56,10 +51,4 @@ pub(crate) fn exact(setting: String) -> Result<String, CorsConfigError> {
     return Ok(setting);
   }
   origin::named(&setting).ok_or(CorsConfigError::InvalidOrigin(setting))
-}
-
-impl<S: Into<String>> From<S> for OriginMatcher {
-  fn from(value: S) -> Self {
-    Self::Exact(value.into())
-  }
 }

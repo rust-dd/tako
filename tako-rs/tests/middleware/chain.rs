@@ -20,11 +20,11 @@ async fn middleware_chain_order() {
     resp
   });
 
-  let resp = router.dispatch(make_req(Method::GET, "/")).await;
+  let client = TestClient::new(router);
+  let resp = client.get("/").send().await;
   assert_eq!(resp.headers().get("x-order").unwrap(), "first");
 }
 
-#[cfg(not(feature = "compio"))]
 #[tokio::test]
 async fn timeout_returns_503_when_exceeded() {
   use std::time::Duration;
@@ -33,16 +33,16 @@ async fn timeout_returns_503_when_exceeded() {
 
   let mut router = Router::new();
   router.route(Method::GET, "/slow", |_req: Request| async {
-    tokio::time::sleep(Duration::from_millis(50)).await;
+    tako::time::sleep(Duration::from_millis(50)).await;
     "done"
   });
   router.wrap(Timeout::new(Duration::from_millis(5)));
 
-  let resp = router.dispatch(make_req(Method::GET, "/slow")).await;
+  let client = TestClient::new(router);
+  let resp = client.get("/slow").send().await;
   assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
 }
 
-#[cfg(not(feature = "compio"))]
 #[tokio::test]
 async fn timeout_passes_when_within_deadline() {
   use std::time::Duration;
@@ -53,9 +53,10 @@ async fn timeout_passes_when_within_deadline() {
   router.route(Method::GET, "/fast", |_req: Request| async { "done" });
   router.wrap(Timeout::new(Duration::from_secs(1)));
 
-  let resp = router.dispatch(make_req(Method::GET, "/fast")).await;
+  let client = TestClient::new(router);
+  let resp = client.get("/fast").send().await;
   assert_eq!(resp.status(), StatusCode::OK);
-  assert_eq!(body_str(resp).await, "done");
+  assert_eq!(resp.text().await, "done");
 }
 
 #[tokio::test]
@@ -67,7 +68,8 @@ async fn traceparent_generates_when_missing() {
   router.route(Method::GET, "/", |_req: Request| async { "ok" });
   router.wrap(Traceparent::new());
 
-  let resp = router.dispatch(make_req(Method::GET, "/")).await;
+  let client = TestClient::new(router);
+  let resp = client.get("/").send().await;
   let header = resp.headers().get(TRACEPARENT).unwrap().to_str().unwrap();
   assert!(header.starts_with("00-"));
   let parts: Vec<&str> = header.split('-').collect();
@@ -90,17 +92,18 @@ async fn traceparent_propagates_inbound() {
   });
   router.wrap(Traceparent::new());
 
-  let mut req = make_req(Method::GET, "/");
-  req.headers_mut().insert(
-    "traceparent",
-    "00-0123456789abcdef0123456789abcdef-0011223344556677-01"
-      .parse()
-      .unwrap(),
-  );
-  let resp = router.dispatch(req).await;
+  let client = TestClient::new(router);
+  let resp = client
+    .get("/")
+    .header(
+      "traceparent",
+      "00-0123456789abcdef0123456789abcdef-0011223344556677-01",
+    )
+    .send()
+    .await;
   let response_header = resp.headers().get(TRACEPARENT).unwrap().to_str().unwrap();
   assert!(response_header.contains("0123456789abcdef0123456789abcdef"));
-  assert_eq!(body_str(resp).await, "0123456789abcdef0123456789abcdef");
+  assert_eq!(resp.text().await, "0123456789abcdef0123456789abcdef");
 }
 
 #[tokio::test]
@@ -113,13 +116,14 @@ async fn problem_json_rewrites_text_404() {
   });
   router.wrap(ProblemJson::new());
 
-  let resp = router.dispatch(make_req(Method::GET, "/x")).await;
+  let client = TestClient::new(router);
+  let resp = client.get("/x").send().await;
   assert_eq!(resp.status(), StatusCode::NOT_FOUND);
   assert_eq!(
     resp.headers().get("content-type").unwrap(),
     "application/problem+json"
   );
-  let body = body_str(resp).await;
+  let body = resp.text().await;
   assert!(body.contains("\"status\":404"));
 }
 
@@ -141,12 +145,12 @@ async fn etag_if_modified_since_rfc850() {
   });
   router.wrap(ETag::new());
 
-  let mut req = make_req(Method::GET, "/");
-  req.headers_mut().insert(
-    "if-modified-since",
-    "Sunday, 06-Nov-94 08:49:37 GMT".parse().unwrap(),
-  );
-  let resp = router.dispatch(req).await;
+  let client = TestClient::new(router);
+  let resp = client
+    .get("/")
+    .header("if-modified-since", "Sunday, 06-Nov-94 08:49:37 GMT")
+    .send()
+    .await;
   assert_eq!(
     resp.status(),
     StatusCode::NOT_MODIFIED,
@@ -170,10 +174,7 @@ async fn tenant_extracted_from_header() {
     http::HeaderName::from_static("x-tenant-id"),
   ));
 
-  let mut req = make_req(Method::GET, "/");
-  req
-    .headers_mut()
-    .insert("x-tenant-id", "acme".parse().unwrap());
-  let resp = router.dispatch(req).await;
-  assert_eq!(body_str(resp).await, "acme");
+  let client = TestClient::new(router);
+  let resp = client.get("/").header("x-tenant-id", "acme").send().await;
+  assert_eq!(resp.text().await, "acme");
 }
