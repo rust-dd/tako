@@ -41,15 +41,11 @@
 //! ```
 
 use http::StatusCode;
-use http::request::Parts;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use tako_rs_core::extractors::Entries;
-use tako_rs_core::extractors::FromRequest;
-use tako_rs_core::extractors::FromRequestParts;
 use tako_rs_core::extractors::Ready;
 use tako_rs_core::responder::Responder;
-use tako_rs_core::types::Request;
 
 use crate::urlencoded;
 
@@ -107,32 +103,11 @@ pub(crate) fn parse<'de, T: Deserialize<'de>>(query: Option<&'de str>) -> Result
   })
 }
 
-impl<'a, T> FromRequest<'a> for Query<T>
-where
-  T: DeserializeOwned + Send + 'a,
-{
-  type Error = QueryError;
-  const ENTRIES: Entries = Entries::NONE;
-  const READY: Ready = Ready::Always;
-
-  fn from_request(
-    req: &'a mut Request,
-  ) -> impl core::future::Future<Output = core::result::Result<Self, Self::Error>> + Send + 'a {
-    futures_util::future::ready(parse::<T>(req.uri().query()).map(Query))
-  }
-}
-
-impl<'a, T> FromRequestParts<'a> for Query<T>
-where
-  T: DeserializeOwned + Send + 'a,
-{
-  type Error = QueryError;
-  const ENTRIES: Entries = Entries::NONE;
-  const READY: Ready = Ready::Always;
-
-  fn from_request_parts(
-    parts: &'a mut Parts,
-  ) -> impl core::future::Future<Output = core::result::Result<Self, Self::Error>> + Send + 'a {
-    futures_util::future::ready(parse::<T>(parts.uri.query()).map(Query))
+tako_rs_core::head_extractor! {
+  impl<'a, T> Query<T> where [T: DeserializeOwned + Send + 'a] {
+    type Error = QueryError;
+    const ENTRIES: Entries = Entries::NONE;
+    const READY: Ready = Ready::Always;
+    |head| parse::<T>(head.uri.query()).map(Query)
   }
 }

@@ -6,14 +6,10 @@ use std::net::IpAddr;
 
 use http::StatusCode;
 use http::Uri;
-use http::request::Parts;
 use http::uri::Authority;
 use tako_rs_core::extractors::Entries;
-use tako_rs_core::extractors::FromRequest;
-use tako_rs_core::extractors::FromRequestParts;
 use tako_rs_core::extractors::Ready;
 use tako_rs_core::responder::Responder;
-use tako_rs_core::types::Request;
 
 use crate::ipaddr::peer_ip;
 use crate::ipaddr::trusts;
@@ -55,33 +51,14 @@ pub use tako_rs_core::router_state::OriginalUriMarker;
 /// falls back to the request URI when extracted without a router.
 pub struct OriginalUri(pub Uri);
 
-impl<'a> FromRequest<'a> for OriginalUri {
-  type Error = std::convert::Infallible;
-  const READY: Ready = Ready::Always;
-
-  fn from_request(
-    req: &'a mut Request,
-  ) -> impl core::future::Future<Output = core::result::Result<Self, Self::Error>> + Send + 'a {
-    let uri = req
-      .extensions()
-      .get::<OriginalUriMarker>()
-      .map_or_else(|| req.uri().clone(), |m| m.0.clone());
-    futures_util::future::ready(Ok(OriginalUri(uri)))
-  }
-}
-
-impl<'a> FromRequestParts<'a> for OriginalUri {
-  type Error = std::convert::Infallible;
-  const READY: Ready = Ready::Always;
-
-  fn from_request_parts(
-    parts: &'a mut Parts,
-  ) -> impl core::future::Future<Output = core::result::Result<Self, Self::Error>> + Send + 'a {
-    let uri = parts
-      .extensions
-      .get::<OriginalUriMarker>()
-      .map_or_else(|| parts.uri.clone(), |m| m.0.clone());
-    futures_util::future::ready(Ok(OriginalUri(uri)))
+tako_rs_core::head_extractor! {
+  impl<'a> OriginalUri {
+    type Error = std::convert::Infallible;
+    const READY: Ready = Ready::Always;
+    |head| {
+      let saved = head.extensions.get::<OriginalUriMarker>();
+      Ok(Self(saved.map_or(head.uri, |saved| &saved.0).clone()))
+    }
   }
 }
 
@@ -213,37 +190,15 @@ fn valid_authority(value: &str) -> Option<Authority> {
   Some(authority)
 }
 
-impl<'a> FromRequest<'a> for Host {
-  type Error = HostMissing;
-  const ENTRIES: Entries = Entries::CONN.union(Entries::STATE);
-  const READY: Ready = Ready::Always;
-
-  fn from_request(
-    req: &'a mut Request,
-  ) -> impl core::future::Future<Output = core::result::Result<Self, Self::Error>> + Send + 'a {
-    let trust = peer_is_trusted(req.extensions());
-    futures_util::future::ready(
-      extract_host(req.headers(), req.uri(), trust)
-        .map(Host)
-        .ok_or(HostMissing),
-    )
-  }
-}
-
-impl<'a> FromRequestParts<'a> for Host {
-  type Error = HostMissing;
-  const ENTRIES: Entries = Entries::CONN.union(Entries::STATE);
-  const READY: Ready = Ready::Always;
-
-  fn from_request_parts(
-    parts: &'a mut Parts,
-  ) -> impl core::future::Future<Output = core::result::Result<Self, Self::Error>> + Send + 'a {
-    let trust = peer_is_trusted(&parts.extensions);
-    futures_util::future::ready(
-      extract_host(&parts.headers, &parts.uri, trust)
-        .map(Host)
-        .ok_or(HostMissing),
-    )
+tako_rs_core::head_extractor! {
+  impl<'a> Host {
+    type Error = HostMissing;
+    const ENTRIES: Entries = Entries::CONN.union(Entries::STATE);
+    const READY: Ready = Ready::Always;
+    |head| {
+      let trust = peer_is_trusted(head.extensions);
+      (extract_host(head.headers, head.uri, trust).map(Host)).ok_or(HostMissing)
+    }
   }
 }
 
@@ -278,30 +233,14 @@ fn extract_scheme(
   "http".into()
 }
 
-impl<'a> FromRequest<'a> for Scheme {
-  type Error = std::convert::Infallible;
-  const ENTRIES: Entries = Entries::CONN.union(Entries::STATE);
-  const READY: Ready = Ready::Always;
-
-  fn from_request(
-    req: &'a mut Request,
-  ) -> impl core::future::Future<Output = core::result::Result<Self, Self::Error>> + Send + 'a {
-    let trust = peer_is_trusted(req.extensions());
-    let scheme = extract_scheme(req.headers(), req.uri(), req.extensions(), trust);
-    futures_util::future::ready(Ok(Scheme(scheme)))
-  }
-}
-
-impl<'a> FromRequestParts<'a> for Scheme {
-  type Error = std::convert::Infallible;
-  const ENTRIES: Entries = Entries::CONN.union(Entries::STATE);
-  const READY: Ready = Ready::Always;
-
-  fn from_request_parts(
-    parts: &'a mut Parts,
-  ) -> impl core::future::Future<Output = core::result::Result<Self, Self::Error>> + Send + 'a {
-    let trust = peer_is_trusted(&parts.extensions);
-    let scheme = extract_scheme(&parts.headers, &parts.uri, &parts.extensions, trust);
-    futures_util::future::ready(Ok(Scheme(scheme)))
+tako_rs_core::head_extractor! {
+  impl<'a> Scheme {
+    type Error = std::convert::Infallible;
+    const ENTRIES: Entries = Entries::CONN.union(Entries::STATE);
+    const READY: Ready = Ready::Always;
+    |head| {
+      let trust = peer_is_trusted(head.extensions);
+      Ok(Self(extract_scheme(head.headers, head.uri, head.extensions, trust)))
+    }
   }
 }

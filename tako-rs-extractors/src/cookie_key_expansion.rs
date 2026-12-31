@@ -19,14 +19,10 @@
 use cookie::Key;
 use hkdf::Hkdf;
 use http::StatusCode;
-use http::request::Parts;
 use sha2::Sha256;
 use tako_rs_core::extractors::Entries;
-use tako_rs_core::extractors::FromRequest;
-use tako_rs_core::extractors::FromRequestParts;
 use tako_rs_core::extractors::Ready;
 use tako_rs_core::responder::Responder;
-use tako_rs_core::types::Request;
 
 /// The purpose a derived key is bound to.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -177,46 +173,16 @@ impl CookieKeyExpansion {
   pub fn config(&self) -> &KeyExpansionConfig {
     &self.config
   }
-
-  fn extract_from_request(req: &Request) -> Result<Self, CookieKeyExpansionError> {
-    let config = req
-      .extensions()
-      .get::<KeyExpansionConfig>()
-      .ok_or(CookieKeyExpansionError::MissingConfig)?;
-
-    Ok(Self::new(config.clone()))
-  }
-
-  fn extract_from_parts(parts: &Parts) -> Result<Self, CookieKeyExpansionError> {
-    let config = parts
-      .extensions
-      .get::<KeyExpansionConfig>()
-      .ok_or(CookieKeyExpansionError::MissingConfig)?;
-
-    Ok(Self::new(config.clone()))
-  }
 }
 
-impl<'a> FromRequest<'a> for CookieKeyExpansion {
-  type Error = CookieKeyExpansionError;
-  const ENTRIES: Entries = Entries::NONE;
-  const READY: Ready = Ready::Always;
-
-  fn from_request(
-    req: &'a mut Request,
-  ) -> impl core::future::Future<Output = core::result::Result<Self, Self::Error>> + Send + 'a {
-    futures_util::future::ready(Self::extract_from_request(req))
-  }
-}
-
-impl<'a> FromRequestParts<'a> for CookieKeyExpansion {
-  type Error = CookieKeyExpansionError;
-  const ENTRIES: Entries = Entries::NONE;
-  const READY: Ready = Ready::Always;
-
-  fn from_request_parts(
-    parts: &'a mut Parts,
-  ) -> impl core::future::Future<Output = core::result::Result<Self, Self::Error>> + Send + 'a {
-    futures_util::future::ready(Self::extract_from_parts(parts))
+tako_rs_core::head_extractor! {
+  impl<'a> CookieKeyExpansion {
+    type Error = CookieKeyExpansionError;
+    const ENTRIES: Entries = Entries::NONE;
+    const READY: Ready = Ready::Always;
+    |head| match head.extensions.get::<KeyExpansionConfig>() {
+      Some(config) => Ok(Self::new(config.clone())),
+      None => Err(CookieKeyExpansionError::MissingConfig),
+    }
   }
 }

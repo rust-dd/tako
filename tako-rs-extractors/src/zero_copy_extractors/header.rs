@@ -2,9 +2,6 @@
 
 use http::HeaderValue;
 use http::StatusCode;
-use http::request::Parts;
-use tako_rs_core::extractors::FromRequest;
-use tako_rs_core::extractors::FromRequestParts;
 use tako_rs_core::extractors::Ready;
 use tako_rs_core::responder::Responder;
 
@@ -31,64 +28,23 @@ impl Responder for MissingHeader {
 /// The `Authorization` header value; rejects with [`MissingHeader`] when absent.
 pub struct AuthorizationBorrowed<'a>(pub &'a HeaderValue);
 
-impl<'a> FromRequest<'a> for AuthorizationBorrowed<'a> {
-  type Error = MissingHeader;
-  const READY: Ready = Ready::Always;
-
-  fn from_request(
-    req: &'a mut tako_rs_core::types::Request,
-  ) -> impl core::future::Future<Output = core::result::Result<Self, Self::Error>> + Send + 'a {
-    futures_util::future::ready(
-      req
-        .headers()
-        .get(http::header::AUTHORIZATION)
-        .map(AuthorizationBorrowed)
-        .ok_or(MissingHeader("authorization")),
-    )
-  }
-}
-
-impl<'a> FromRequestParts<'a> for AuthorizationBorrowed<'a> {
-  type Error = MissingHeader;
-  const READY: Ready = Ready::Always;
-
-  fn from_request_parts(
-    parts: &'a mut Parts,
-  ) -> impl core::future::Future<Output = core::result::Result<Self, Self::Error>> + Send + 'a {
-    futures_util::future::ready(
-      parts
-        .headers
-        .get(http::header::AUTHORIZATION)
-        .map(AuthorizationBorrowed)
-        .ok_or(MissingHeader("authorization")),
-    )
+tako_rs_core::head_extractor! {
+  impl<'a> AuthorizationBorrowed<'a> {
+    type Error = MissingHeader;
+    const READY: Ready = Ready::Always;
+    |head| match head.headers.get(http::header::AUTHORIZATION) {
+      Some(value) => Ok(Self(value)),
+      None => Err(MissingHeader("authorization")),
+    }
   }
 }
 
 pub struct AuthorizationOptBorrowed<'a>(pub Option<&'a HeaderValue>);
 
-impl<'a> FromRequest<'a> for AuthorizationOptBorrowed<'a> {
-  type Error = std::convert::Infallible;
-  const READY: Ready = Ready::Always;
-
-  fn from_request(
-    req: &'a mut tako_rs_core::types::Request,
-  ) -> impl core::future::Future<Output = core::result::Result<Self, Self::Error>> + Send + 'a {
-    futures_util::future::ready(Ok(AuthorizationOptBorrowed(
-      req.headers().get(http::header::AUTHORIZATION),
-    )))
-  }
-}
-
-impl<'a> FromRequestParts<'a> for AuthorizationOptBorrowed<'a> {
-  type Error = std::convert::Infallible;
-  const READY: Ready = Ready::Always;
-
-  fn from_request_parts(
-    parts: &'a mut Parts,
-  ) -> impl core::future::Future<Output = core::result::Result<Self, Self::Error>> + Send + 'a {
-    futures_util::future::ready(Ok(AuthorizationOptBorrowed(
-      parts.headers.get(http::header::AUTHORIZATION),
-    )))
+tako_rs_core::head_extractor! {
+  impl<'a> AuthorizationOptBorrowed<'a> {
+    type Error = std::convert::Infallible;
+    const READY: Ready = Ready::Always;
+    |head| Ok(Self(head.headers.get(http::header::AUTHORIZATION)))
   }
 }

@@ -5,11 +5,8 @@ use http::HeaderMap;
 use http::StatusCode;
 use http::header;
 
-use crate::extractors::FromRequest;
-use crate::extractors::FromRequestParts;
 use crate::extractors::Ready;
 use crate::responder::Responder;
-use crate::types::Request;
 use crate::types::Response;
 
 /// The first `GraphQL` subprotocol the client offers in `Sec-WebSocket-Protocol`.
@@ -51,24 +48,10 @@ pub(super) fn negotiate(headers: &HeaderMap) -> Result<GraphQLProtocol, GraphQLP
     .ok_or(GraphQLProtocolRejection)
 }
 
-impl<'a> FromRequestParts<'a> for GraphQLProtocol {
-  type Error = GraphQLProtocolRejection;
-  const READY: Ready = Ready::Always;
-
-  fn from_request_parts(
-    parts: &'a mut http::request::Parts,
-  ) -> impl core::future::Future<Output = core::result::Result<Self, Self::Error>> + Send + 'a {
-    futures_util::future::ready(negotiate(&parts.headers))
-  }
-}
-
-impl<'a> FromRequest<'a> for GraphQLProtocol {
-  type Error = GraphQLProtocolRejection;
-  const READY: Ready = Ready::Always;
-
-  fn from_request(
-    req: &'a mut Request,
-  ) -> impl core::future::Future<Output = core::result::Result<Self, Self::Error>> + Send + 'a {
-    futures_util::future::ready(negotiate(req.headers()))
+crate::head_extractor! {
+  impl<'a> GraphQLProtocol {
+    type Error = GraphQLProtocolRejection;
+    const READY: Ready = Ready::Always;
+    |head| negotiate(head.headers)
   }
 }

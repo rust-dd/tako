@@ -26,15 +26,11 @@ use std::net::SocketAddr;
 use std::str::FromStr;
 
 use http::StatusCode;
-use http::request::Parts;
 use tako_rs_core::conn_info::ConnInfo;
 use tako_rs_core::conn_info::PeerAddr;
 use tako_rs_core::extractors::Entries;
-use tako_rs_core::extractors::FromRequest;
-use tako_rs_core::extractors::FromRequestParts;
 use tako_rs_core::extractors::Ready;
 use tako_rs_core::responder::Responder;
-use tako_rs_core::types::Request;
 
 /// The peer IP; for a peer that [`IpAddrConfig`] trusts, the nearest untrusted `Forwarded` or
 /// `X-Forwarded-For` hop, else `X-Real-IP`, `X-Client-IP`, `CF-Connecting-IP`, `True-Client-IP`.
@@ -281,26 +277,11 @@ impl From<IpAddr> for StdIpAddr {
   }
 }
 
-impl<'a> FromRequest<'a> for IpAddr {
-  type Error = IpAddrError;
-  const ENTRIES: Entries = Entries::CONN.union(Entries::STATE);
-  const READY: Ready = Ready::Always;
-
-  fn from_request(
-    req: &'a mut Request,
-  ) -> impl core::future::Future<Output = core::result::Result<Self, Self::Error>> + Send + 'a {
-    futures_util::future::ready(Self::resolve(req.extensions(), req.headers()))
-  }
-}
-
-impl<'a> FromRequestParts<'a> for IpAddr {
-  type Error = IpAddrError;
-  const ENTRIES: Entries = Entries::CONN.union(Entries::STATE);
-  const READY: Ready = Ready::Always;
-
-  fn from_request_parts(
-    parts: &'a mut Parts,
-  ) -> impl core::future::Future<Output = core::result::Result<Self, Self::Error>> + Send + 'a {
-    futures_util::future::ready(Self::resolve(&parts.extensions, &parts.headers))
+tako_rs_core::head_extractor! {
+  impl<'a> IpAddr {
+    type Error = IpAddrError;
+    const ENTRIES: Entries = Entries::CONN.union(Entries::STATE);
+    const READY: Ready = Ready::Always;
+    |head| Self::resolve(head.extensions, head.headers)
   }
 }

@@ -3,14 +3,10 @@
 use std::borrow::Cow;
 
 use http::StatusCode;
-use http::request::Parts;
 use serde::de::DeserializeOwned;
 use tako_rs_core::extractors::Entries;
-use tako_rs_core::extractors::FromRequest;
-use tako_rs_core::extractors::FromRequestParts;
 use tako_rs_core::extractors::Ready;
 use tako_rs_core::responder::Responder;
-use tako_rs_core::types::Request;
 
 use crate::urlencoded;
 
@@ -113,37 +109,15 @@ fn parse<T: DeserializeOwned>(
     .map_err(|e| QueryMultiError::DeserializationError(e.to_string()))
 }
 
-impl<'a, T> FromRequest<'a> for QueryMulti<T>
-where
-  T: DeserializeOwned + Send + 'a,
-{
-  type Error = QueryMultiError;
-  const ENTRIES: Entries = Entries::NONE;
-  const READY: Ready = Ready::Always;
-
-  fn from_request(
-    req: &'a mut Request,
-  ) -> impl core::future::Future<Output = core::result::Result<Self, Self::Error>> + Send + 'a {
-    let query = req.uri().query().unwrap_or("");
-    let options = req.extensions().get::<QueryMultiOptions>();
-    futures_util::future::ready(parse::<T>(query, options).map(QueryMulti))
-  }
-}
-
-impl<'a, T> FromRequestParts<'a> for QueryMulti<T>
-where
-  T: DeserializeOwned + Send + 'a,
-{
-  type Error = QueryMultiError;
-  const ENTRIES: Entries = Entries::NONE;
-  const READY: Ready = Ready::Always;
-
-  fn from_request_parts(
-    parts: &'a mut Parts,
-  ) -> impl core::future::Future<Output = core::result::Result<Self, Self::Error>> + Send + 'a {
-    let query = parts.uri.query().unwrap_or("");
-    let options = parts.extensions.get::<QueryMultiOptions>();
-    futures_util::future::ready(parse::<T>(query, options).map(QueryMulti))
+tako_rs_core::head_extractor! {
+  impl<'a, T> QueryMulti<T> where [T: DeserializeOwned + Send + 'a] {
+    type Error = QueryMultiError;
+    const ENTRIES: Entries = Entries::NONE;
+    const READY: Ready = Ready::Always;
+    |head| {
+      let options = head.extensions.get::<QueryMultiOptions>();
+      parse::<T>(head.uri.query().unwrap_or(""), options).map(QueryMulti)
+    }
   }
 }
 
