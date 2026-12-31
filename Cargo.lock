@@ -140,12 +140,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d3fb67a6e08acf24fdeccbac2cb6ac4305825bd1f117462e0e6f2f193345ad56"
 
 [[package]]
-name = "ascii_utils"
-version = "0.9.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "71938f30533e4d95a6d17aa530939da3842c2ab6f4f84b9dae68447e4129f74a"
-
-[[package]]
 name = "asn1-rs"
 version = "0.7.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -198,7 +192,6 @@ dependencies = [
  "asynk-strim",
  "base64 0.22.1",
  "bytes",
- "fast_chemail",
  "fnv",
  "futures-util",
  "handlebars",
@@ -1490,15 +1483,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "envy"
-version = "0.4.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3f47e0157f2cb54f5ae1bd371b30a2ae4311e1c028f575cd4e81de7353215965"
-dependencies = [
- "serde",
-]
-
-[[package]]
 name = "equivalent"
 version = "1.0.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1532,15 +1516,6 @@ dependencies = [
  "bit-set",
  "regex-automata",
  "regex-syntax",
-]
-
-[[package]]
-name = "fast_chemail"
-version = "0.9.6"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "495a39d30d624c2caabe6312bfead73e7717692b44e0b32df168c275a2e8e9e4"
-dependencies = [
- "ascii_utils",
 ]
 
 [[package]]
@@ -3138,8 +3113,6 @@ dependencies = [
  "portable-atomic",
  "rand 0.9.5",
  "thiserror 2.0.21",
- "tokio",
- "tokio-stream",
 ]
 
 [[package]]
@@ -4794,14 +4767,12 @@ dependencies = [
  "compio",
  "criterion",
  "croner",
- "envy",
  "futures-util",
  "garde",
  "http",
  "http-body",
  "http-body-util",
  "httpdate",
- "hyper-util",
  "jiff",
  "libc",
  "linkme",
@@ -4862,7 +4833,6 @@ dependencies = [
  "memchr",
  "mime",
  "prost",
- "send_wrapper",
  "serde",
  "serde_bytes",
  "serde_html_form",
@@ -4915,7 +4885,6 @@ dependencies = [
  "pin-project-lite",
  "prometheus",
  "scc",
- "send_wrapper",
  "serde",
  "serde_json",
  "sha2 0.11.3",
@@ -5187,7 +5156,6 @@ checksum = "e464cf451ba96ebfc6f9b6542f17ee8b8956e33f1e40d9690624e59d7a7f8a4b"
 dependencies = [
  "bytes",
  "futures-core",
- "futures-io",
  "futures-sink",
  "libc",
  "pin-project-lite",
