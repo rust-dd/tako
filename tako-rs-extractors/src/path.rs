@@ -66,7 +66,7 @@ tako_rs_core::head_extractor! {
 ///
 /// # Examples
 ///
-/// ```rust,ignore
+/// ```rust,no_run
 /// use tako::extractors::path::Path;
 ///
 /// // Single primitive

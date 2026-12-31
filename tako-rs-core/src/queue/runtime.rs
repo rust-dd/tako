@@ -88,7 +88,9 @@ impl Queue {
   ///
   /// # Examples
   ///
-  /// ```rust,ignore
+  /// ```rust,no_run
+  /// # use tako::queue::{Job, Queue};
+  /// # let queue = Queue::new();
   /// queue.register("process_order", |job: Job| async move {
   ///     let order_id = job.deserialize::<u64>()?;
   ///     println!("Processing order {order_id}");

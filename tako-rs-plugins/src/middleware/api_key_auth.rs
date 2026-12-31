@@ -3,7 +3,7 @@
 //!
 //! # Examples
 //!
-//! ```rust,ignore
+//! ```rust,no_run
 //! use tako::middleware::api_key_auth::{ApiKeyAuth, ApiKeyLocation};
 //! use tako::router::Router;
 //!

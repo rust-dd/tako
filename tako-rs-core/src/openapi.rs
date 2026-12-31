@@ -3,7 +3,7 @@
 //!
 //! # Examples
 //!
-//! ```rust,ignore
+//! ```rust,no_run
 //! use tako::openapi::utoipa::{OpenApiJson, routes};
 //! use tako::router::Router;
 //!
@@ -17,17 +17,20 @@
 //! router.get("/openapi.json", move || { let api = api.clone(); async move { OpenApiJson(api) } });
 //! ```
 //!
-//! ```rust,ignore
+//! ```rust,no_run
+//! use tako::openapi::{OpenApiParameter, ParameterLocation};
 //! use tako::openapi::vespera::{Info, generate_openapi_from_routes};
 //! use tako::router::Router;
 //!
 //! let mut router = Router::new();
 //! router
-//!     .get("/users/{id}", get_user)
-//!     .summary("Get user by ID")
+//!     .get("/users", async || "users")
+//!     .operation_id("listUsers")
+//!     .summary("List users")
 //!     .tag("users")
-//!     .response(200, "The user")
-//!     .response(404, "No such user");
+//!     .parameter(OpenApiParameter::new("limit", ParameterLocation::Query))
+//!     .response(200, "The users")
+//!     .security("bearerAuth");
 //! let spec = generate_openapi_from_routes(&router, Info::default());
 //! ```
 

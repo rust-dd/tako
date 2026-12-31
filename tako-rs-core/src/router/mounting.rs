@@ -12,7 +12,7 @@ impl Router {
   ///
   /// # Examples
   ///
-  /// ```ignore
+  /// ```rust,no_run
   /// use tako::{get, router::Router};
   ///
   /// #[get("/health")]
@@ -28,14 +28,8 @@ impl Router {
     self
   }
 
-  /// [`Router::mount_all`] under `prefix`, minus its trailing `/`.
-  ///
-  /// # Examples
-  ///
-  /// ```ignore
-  /// let mut router = Router::new();
-  /// router.mount_all_into("/api"); // /users → /api/users, /health → /api/health
-  /// ```
+  /// [`Router::mount_all`] under `prefix`, minus its trailing `/`: with `/api`, `/users` becomes
+  /// `/api/users`.
   pub fn mount_all_into(&mut self, prefix: &str) -> &mut Self {
     self.scope(prefix, |router| {
       router.mount_all();

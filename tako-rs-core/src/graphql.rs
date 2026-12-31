@@ -1,46 +1,27 @@
 //! `async-graphql` extractors, responders and WebSocket subscriptions.
 //!
-//! # Examples
-//!
-//! Tako does not wrap `DataLoader`; attach one to each request's `Data` to batch resolvers:
-//!
-//! ```rust,ignore
-//! use std::{collections::HashMap, sync::Arc};
-//! use async_graphql::dataloader::{DataLoader, Loader};
-//!
-//! struct UserLoader(/* db handle */);
-//!
-//! impl Loader<u64> for UserLoader {
-//!     type Value = User;
-//!     type Error = Arc<dyn std::error::Error + Send + Sync>;
-//!     async fn load(&self, keys: &[u64]) -> Result<HashMap<u64, User>, Self::Error> {
-//!         // SELECT * FROM users WHERE id IN ($keys)
-//!         # unimplemented!()
-//!     }
-//! }
-//!
-//! // Per-request: attach the loader to Data.
-//! let loader = DataLoader::new(UserLoader(db_handle), tokio::spawn);
-//! let request = async_graphql::Request::new(query).data(loader);
-//! schema.execute(request).await
-//! ```
-//!
-//! ```rust,ignore
-//! use async_graphql::{Context, Object, dataloader::DataLoader};
+//! ```rust
+//! use async_graphql::{EmptyMutation, EmptySubscription, Object, Schema};
+//! use tako::graphql::{GraphQLRequest, GraphQLResponse};
+//! use tako::router::Router;
 //!
 //! struct Query;
 //!
 //! #[Object]
 //! impl Query {
-//!     async fn user(&self, ctx: &Context<'_>, id: u64) -> Option<User> {
-//!         ctx.data_unchecked::<DataLoader<UserLoader>>()
-//!             .load_one(id)
-//!             .await
-//!             .ok()
-//!             .flatten()
+//!     async fn hello(&self) -> &str {
+//!         "Hello"
 //!     }
 //! }
+//!
+//! let schema = Schema::build(Query, EmptyMutation, EmptySubscription).finish();
+//! let mut router = Router::new();
+//! router.post("/graphql", async move |GraphQLRequest(request): GraphQLRequest| {
+//!     GraphQLResponse(schema.execute(request).await)
+//! });
 //! ```
+//!
+//! A `DataLoader` belongs to one request: add it with `request.data(..)` before `execute`.
 
 pub mod apq;
 

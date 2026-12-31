@@ -3,7 +3,7 @@
 //!
 //! # Examples
 //!
-//! ```rust,ignore
+//! ```rust,no_run
 //! use serde::Deserialize;
 //! use validator::Validate;
 //! use tako::extractors::validate::Validated;

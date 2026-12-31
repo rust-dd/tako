@@ -48,11 +48,16 @@ impl Queue {
   ///
   /// # Examples
   ///
-  /// ```rust,ignore
+  /// ```rust,no_run
+  /// # use std::time::Duration;
+  /// # use tako::queue::{EnqueueError, PushOptions, Queue};
+  /// # async fn run(queue: &Queue) -> Result<(), EnqueueError> {
   /// let options = PushOptions::default()
   ///     .dedup_key("user-42")
   ///     .wait(Duration::from_secs(2));
   /// queue.push_with("reindex", &42, options).await?;
+  /// # Ok(())
+  /// # }
   /// ```
   pub async fn push_with(
     &self,

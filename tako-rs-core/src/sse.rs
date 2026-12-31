@@ -3,7 +3,7 @@
 //!
 //! # Examples
 //!
-//! ```rust,ignore
+//! ```rust,no_run
 //! use std::time::Duration;
 //! use tako::sse::{Sse, SseEvent};
 //! use futures_util::stream;

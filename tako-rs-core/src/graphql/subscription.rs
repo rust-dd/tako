@@ -20,12 +20,12 @@ use crate::ws;
 ///
 /// # Examples
 ///
-/// ```ignore
-/// let schema = Schema::build(QueryRoot, MutationRoot, SubscriptionRoot).finish();
-/// router.route(Method::GET, "/ws", move |req: Request| {
-///     let schema = schema.clone();
-///     async move { GraphQLSubscription::new(req, schema) }
-/// });
+/// ```rust,no_run
+/// # use async_graphql::{Executor, futures_util};
+/// # use tako::{graphql::GraphQLSubscription, router::Router, types::Request};
+/// # fn mount(router: &mut Router, schema: impl Executor) {
+/// router.get("/ws", async move |req: Request| GraphQLSubscription::new(req, schema.clone()));
+/// # }
 /// ```
 pub struct GraphQLSubscription<E, OnConnInit = DefaultOnConnInitType, OnPing = DefaultOnPingType>
 where

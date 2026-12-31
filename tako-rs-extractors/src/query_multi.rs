@@ -15,7 +15,7 @@ use crate::urlencoded;
 ///
 /// # Examples
 ///
-/// ```rust,ignore
+/// ```rust,no_run
 /// use serde::Deserialize;
 /// use tako::extractors::query_multi::QueryMulti;
 ///

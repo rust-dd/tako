@@ -56,8 +56,6 @@ impl rustls::client::danger::ServerCertVerifier for SkipServerVerification {
 
 #[tokio::main]
 async fn main() -> Result<()> {
-  let _ = rustls::crypto::ring::default_provider().install_default();
-
   let addr = std::env::args()
     .nth(1)
     .unwrap_or_else(|| "[::1]:4433".to_string());
@@ -67,16 +65,15 @@ async fn main() -> Result<()> {
 
   println!("Connecting to {} path {}", addr, path);
 
-  let mut client_crypto = Arc::new(
-    rustls::ClientConfig::builder()
-      .dangerous()
-      .with_custom_certificate_verifier(Arc::new(SkipServerVerification))
-      .with_no_client_auth(),
-  );
-  Arc::get_mut(&mut client_crypto).unwrap().alpn_protocols = vec![b"h3".to_vec()];
+  let provider = rustls::crypto::aws_lc_rs::default_provider().into();
+  let mut tls = rustls::ClientConfig::builder_with_provider(provider)
+    .with_safe_default_protocol_versions()?
+    .dangerous()
+    .with_custom_certificate_verifier(Arc::new(SkipServerVerification))
+    .with_no_client_auth();
+  tls.alpn_protocols = vec![b"h3".to_vec()];
 
-  let client_config =
-    quinn::ClientConfig::new(Arc::new(QuicClientConfig::try_from(client_crypto)?));
+  let client_config = quinn::ClientConfig::new(Arc::new(QuicClientConfig::try_from(tls)?));
 
   let mut endpoint = quinn::Endpoint::client("[::]:0".parse()?)?;
   endpoint.set_default_client_config(client_config);
