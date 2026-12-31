@@ -19,6 +19,7 @@
 //! ```
 
 use http::StatusCode;
+use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use tako_rs_core::extractors::Entries;
 use tako_rs_core::extractors::FromRequest;
@@ -55,7 +56,7 @@ pub struct Form<T>(pub T);
 
 tako_rs_core::validate_inner!(Form<T>, 0);
 
-/// Rejection of [`Form`]; a body read error keeps its own status, everything else is 400.
+/// Rejection of a form; a body read error keeps its own status, everything else is 400.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum FormError {
@@ -129,6 +130,12 @@ impl Responder for FormError {
   }
 }
 
+/// The form in `body` as a `T`, which may borrow from it.
+pub(crate) fn parse<'de, T: Deserialize<'de>>(body: &'de [u8]) -> Result<T, FormError> {
+  let text = std::str::from_utf8(body).map_err(|_| FormError::InvalidUtf8)?;
+  urlencoded::from_str::<T>(text).map_err(|e| FormError::DeserializationError(e.to_string()))
+}
+
 impl<'a, T> FromRequest<'a> for Form<T>
 where
   T: DeserializeOwned + Send + 'a,
@@ -145,12 +152,8 @@ where
         return Err(FormError::InvalidContentType);
       }
 
-      let body_bytes = collect_body(req).await.map_err(FormError::BodyReadError)?;
-      let body_str = std::str::from_utf8(&body_bytes).map_err(|_| FormError::InvalidUtf8)?;
-      let form_data = urlencoded::from_str::<T>(body_str)
-        .map_err(|e| FormError::DeserializationError(e.to_string()))?;
-
-      Ok(Form(form_data))
+      let body = collect_body(req).await.map_err(FormError::BodyReadError)?;
+      parse::<T>(&body).map(Form)
     }
   }
 }

@@ -42,6 +42,7 @@
 
 use http::StatusCode;
 use http::request::Parts;
+use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use tako_rs_core::extractors::Entries;
 use tako_rs_core::extractors::FromRequest;
@@ -59,7 +60,7 @@ pub struct Query<T>(pub T);
 
 tako_rs_core::validate_inner!(Query<T>, 0);
 
-/// Rejection of [`Query`]; every variant responds 400.
+/// Rejection of a query string; every variant responds 400.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum QueryError {
@@ -98,17 +99,12 @@ impl Responder for QueryError {
   }
 }
 
-impl<T> Query<T>
-where
-  T: DeserializeOwned,
-{
-  fn extract_from_query_string(query_string: Option<&str>) -> Result<Query<T>, QueryError> {
-    match urlencoded::from_str::<T>(query_string.unwrap_or("")) {
-      Ok(query) => Ok(Query(query)),
-      Err(_) if query_string.is_none() => Err(QueryError::MissingQueryString),
-      Err(e) => Err(QueryError::DeserializationError(e.to_string())),
-    }
-  }
+/// The `query` as a `T`, which may borrow from it.
+pub(crate) fn parse<'de, T: Deserialize<'de>>(query: Option<&'de str>) -> Result<T, QueryError> {
+  urlencoded::from_str::<T>(query.unwrap_or("")).map_err(|error| match query {
+    None => QueryError::MissingQueryString,
+    Some(_) => QueryError::DeserializationError(error.to_string()),
+  })
 }
 
 impl<'a, T> FromRequest<'a> for Query<T>
@@ -122,7 +118,7 @@ where
   fn from_request(
     req: &'a mut Request,
   ) -> impl core::future::Future<Output = core::result::Result<Self, Self::Error>> + Send + 'a {
-    futures_util::future::ready(Self::extract_from_query_string(req.uri().query()))
+    futures_util::future::ready(parse::<T>(req.uri().query()).map(Query))
   }
 }
 
@@ -137,6 +133,6 @@ where
   fn from_request_parts(
     parts: &'a mut Parts,
   ) -> impl core::future::Future<Output = core::result::Result<Self, Self::Error>> + Send + 'a {
-    futures_util::future::ready(Self::extract_from_query_string(parts.uri.query()))
+    futures_util::future::ready(parse::<T>(parts.uri.query()).map(Query))
   }
 }
