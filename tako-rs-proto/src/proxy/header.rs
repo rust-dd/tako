@@ -150,6 +150,10 @@ pub(super) fn next_tlv(buf: &[u8]) -> Result<(u8, &[u8], &[u8]), Error> {
   Ok((*kind, value, rest))
 }
 
+fn text(value: &[u8]) -> Option<String> {
+  std::str::from_utf8(value).ok().map(str::to_owned)
+}
+
 /// Walks a PROXY v2 TLV byte stream and applies each entry to `header`.
 pub(crate) fn apply_tlvs(header: &mut ProxyFields, mut buf: &[u8]) -> Result<(), Error> {
   while !buf.is_empty() {
@@ -157,13 +161,13 @@ pub(crate) fn apply_tlvs(header: &mut ProxyFields, mut buf: &[u8]) -> Result<(),
     match kind {
       PP2_TYPE_ALPN => header.alpn = Some(value.to_vec()),
       PP2_TYPE_AUTHORITY => {
-        if let Ok(s) = std::str::from_utf8(value) {
-          header.authority = Some(s.to_string());
+        if let Some(value) = text(value) {
+          header.authority = Some(value);
         }
       }
       PP2_TYPE_AWS_VPC_ENDPOINT_ID => {
-        if let Ok(s) = std::str::from_utf8(value) {
-          header.aws_vpc_endpoint_id = Some(s.to_string());
+        if let Some(value) = text(value) {
+          header.aws_vpc_endpoint_id = Some(value);
         }
       }
       PP2_TYPE_UNIQUE_ID => header.unique_id = Some(value.to_vec()),
@@ -179,21 +183,11 @@ pub(crate) fn apply_tlvs(header: &mut ProxyFields, mut buf: &[u8]) -> Result<(),
           while !sub.is_empty() {
             let (sk, sval, rest) = next_tlv(sub)?;
             match sk {
-              PP2_SUBTYPE_SSL_VERSION => {
-                tls.version = std::str::from_utf8(sval).ok().map(str::to_string);
-              }
-              PP2_SUBTYPE_SSL_CN => {
-                tls.common_name = std::str::from_utf8(sval).ok().map(str::to_string);
-              }
-              PP2_SUBTYPE_SSL_CIPHER => {
-                tls.cipher = std::str::from_utf8(sval).ok().map(str::to_string);
-              }
-              PP2_SUBTYPE_SSL_SIG_ALG => {
-                tls.sig_alg = std::str::from_utf8(sval).ok().map(str::to_string);
-              }
-              PP2_SUBTYPE_SSL_KEY_ALG => {
-                tls.key_alg = std::str::from_utf8(sval).ok().map(str::to_string);
-              }
+              PP2_SUBTYPE_SSL_VERSION => tls.version = text(sval),
+              PP2_SUBTYPE_SSL_CN => tls.common_name = text(sval),
+              PP2_SUBTYPE_SSL_CIPHER => tls.cipher = text(sval),
+              PP2_SUBTYPE_SSL_SIG_ALG => tls.sig_alg = text(sval),
+              PP2_SUBTYPE_SSL_KEY_ALG => tls.key_alg = text(sval),
               _ => {}
             }
             sub = rest;

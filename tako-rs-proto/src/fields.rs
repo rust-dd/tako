@@ -12,6 +12,7 @@ mod section;
 pub(crate) use field::Entry;
 pub(crate) use field::Name;
 pub use section::Section;
+pub(crate) use section::content_length;
 
 /// One request: what its pseudo-header fields say, and its regular fields.
 #[derive(Debug)]
