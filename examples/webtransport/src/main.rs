@@ -13,7 +13,8 @@ use tako::Backend;
 use tako::Method;
 use tako::Server;
 use tako::TlsCert;
-use tako::body::TakoBody;
+use tako::header;
+use tako::header::HeaderValue;
 use tako::router::Router;
 use tako::server::H3;
 use tako::server::Http1;
@@ -63,41 +64,25 @@ fn certificate() -> Result<(TlsCert, Vec<u8>), BoxError> {
   Ok((TlsCert::der(vec![cert.der().clone()], key.into()), hash))
 }
 
-#[tokio::main]
-async fn main() -> Result<(), BoxError> {
+fn main() -> Result<(), BoxError> {
   let (tls, hash) = certificate()?;
   let hash = hash.iter().map(u8::to_string).collect::<Vec<_>>();
   let page = include_str!("index.html").replace("CERT_HASH", &hash.join(","));
 
-  let mut pages = Router::new();
-  pages.get("/", move || {
-    let mut page = Response::new(TakoBody::from(page.clone()));
-    page.headers_mut().insert(
-      tako::header::CONTENT_TYPE,
-      tako::header::HeaderValue::from_static("text/html; charset=utf-8"),
-    );
-    async move { page }
+  let mut router = Router::new();
+  router.get("/", async move || {
+    let html = HeaderValue::from_static("text/html; charset=utf-8");
+    ([(header::CONTENT_TYPE, html)], page.clone())
   });
-  let mut sessions = Router::new();
-  sessions.route(Method::CONNECT, "/echo", echo);
-
-  // Browsers load pages over HTTP/3 only from a trusted certificate, so the
-  // page comes over HTTP/1.1; `127.0.0.1` still counts as a secure context.
-  let page_server = Server::builder()
-    .multi_threaded(Backend::Tokio)
-    .on_current_runtime()
-    .listen(Http1, "127.0.0.1:3000")
-    .start(pages)?;
-  let webtransport = Server::builder()
-    .multi_threaded(Backend::Tokio)
-    .on_current_runtime()
-    .listen(H3(tls), "127.0.0.1:4433")
-    .start(sessions)?;
+  router.route(Method::CONNECT, "/echo", echo);
 
   println!("open http://127.0.0.1:3000");
-  tokio::select! {
-    result = page_server.result() => result?,
-    result = webtransport.result() => result?,
-  }
+  // Browsers load pages over HTTP/3 only from a trusted certificate, so the
+  // page comes over HTTP/1.1; `127.0.0.1` still counts as a secure context.
+  Server::builder()
+    .multi_threaded(Backend::Tokio)
+    .listen(Http1, "127.0.0.1:3000")
+    .listen(H3(tls), "127.0.0.1:4433")
+    .serve(router)?;
   Ok(())
 }
