@@ -23,10 +23,10 @@
 //! ```
 
 use http::StatusCode;
-use http::header::CONTENT_LENGTH;
 use http_body_util::Limited;
 use tako_rs_core::body::TakoBody;
 use tako_rs_core::extractors::Entries;
+use tako_rs_core::extractors::body::declared_length;
 use tako_rs_core::middleware::After;
 use tako_rs_core::middleware::Hook;
 use tako_rs_core::middleware::Step;
@@ -103,10 +103,7 @@ where
       Limit::Static(limit) => *limit,
       Limit::Dynamic(limit) => limit(req),
     };
-    let declared = (req.headers().get(CONTENT_LENGTH))
-      .and_then(|value| value.to_str().ok())
-      .and_then(|value| value.parse::<usize>().ok());
-    if declared.is_some_and(|declared| declared > limit) {
+    if declared_length(req.headers()).is_some_and(|declared| declared > limit as u64) {
       return Err((StatusCode::PAYLOAD_TOO_LARGE, "Body exceeds allowed size").into_response());
     }
     let body = std::mem::take(req.body_mut());
