@@ -131,10 +131,7 @@ fn expand_params(name: &Ident, method: &Ident, path: &str, params: &[PathParam])
           #(
             #field_idents: {
               let __raw = __pp
-                .0
-                .iter()
-                .find(|(__k, _)| __k.as_ref() == #field_names)
-                .map(|(_, __v)| __v.as_str())
+                .get(#field_names)
                 .ok_or(::tako::extractors::typed_params::TypedParamsError::MissingField(
                   #field_names,
                 ))?;

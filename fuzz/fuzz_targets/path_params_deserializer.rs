@@ -6,7 +6,6 @@ use libfuzzer_sys::arbitrary::Arbitrary;
 use libfuzzer_sys::arbitrary::Unstructured;
 use libfuzzer_sys::fuzz_target;
 use serde::Deserialize;
-use smallvec::SmallVec;
 use tako_rs_core::body::TakoBody;
 use tako_rs_core::extractors::FromRequest;
 use tako_rs_core::extractors::params::Params;
@@ -28,13 +27,13 @@ struct Optional {
   name: Option<String>,
 }
 
-fn make_request(slots: SmallVec<[(std::sync::Arc<str>, String); 4]>) -> Request<TakoBody> {
+fn make_request(params: PathParams) -> Request<TakoBody> {
   let mut req = Request::builder()
     .method(Method::GET)
     .uri("/")
     .body(TakoBody::empty())
     .expect("build request");
-  req.extensions_mut().insert(PathParams(slots));
+  req.extensions_mut().insert(params);
   req
 }
 
@@ -45,32 +44,27 @@ fuzz_target!(|raw: &[u8]| {
   runtime.block_on(async {
     let mut u = Unstructured::new(raw);
     let count = u8::arbitrary(&mut u).unwrap_or(0).min(16) as usize;
-    let mut slots: SmallVec<[(std::sync::Arc<str>, String); 4]> = SmallVec::with_capacity(count);
-    for _ in 0..count {
-      let key = String::arbitrary(&mut u).unwrap_or_default();
-      let value = String::arbitrary(&mut u).unwrap_or_default();
-      slots.push((key.into(), value));
-    }
+    let mut text = || String::arbitrary(&mut u).unwrap_or_default();
+    let params = (0..count).map(|_| (text(), text())).collect::<PathParams>();
 
-    // Each shape is exercised in isolation so the slot list survives.
     {
-      let mut req = make_request(slots.clone());
+      let mut req = make_request(params.clone());
       let _ = Params::<Pair>::from_request(&mut req).await;
     }
     {
-      let mut req = make_request(slots.clone());
+      let mut req = make_request(params.clone());
       let _ = Params::<Optional>::from_request(&mut req).await;
     }
     {
-      let mut req = make_request(slots.clone());
+      let mut req = make_request(params.clone());
       let _ = Params::<Vec<String>>::from_request(&mut req).await;
     }
     {
-      let mut req = make_request(slots.clone());
+      let mut req = make_request(params.clone());
       let _ = Params::<(String, String)>::from_request(&mut req).await;
     }
     {
-      let mut req = make_request(slots);
+      let mut req = make_request(params);
       let _ = Params::<u64>::from_request(&mut req).await;
     }
   });

@@ -155,10 +155,8 @@ impl PyRequest {
   fn params<'py>(&self, py: Python<'py>) -> PyResult<&Bound<'py, PyDict>> {
     let params = self.params.get_or_try_init(py, || {
       let params = PyDict::new(py);
-      if let Some(PathParams(found)) = &self.incoming.params {
-        for (name, value) in found {
-          params.set_item(&**name, value)?;
-        }
+      for (name, value) in self.incoming.params.iter().flat_map(PathParams::iter) {
+        params.set_item(name, value)?;
       }
       PyResult::Ok(params.unbind())
     })?;
