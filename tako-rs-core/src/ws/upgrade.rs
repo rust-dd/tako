@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::future::Future;
 use std::marker::PhantomData;
 use std::time::Duration;
@@ -33,7 +34,7 @@ mod tests;
 pub struct WebSocketUpgrade<H, Fut, L = Shared> {
   request: Request,
   handler: H,
-  protocols: Vec<&'static str>,
+  protocols: Vec<Cow<'static, str>>,
   allowed_origins: Option<Vec<String>>,
   config: Config,
   upgrade_timeout: Option<Duration>,
@@ -97,11 +98,12 @@ impl<H, Fut, L> WebSocketUpgrade<H, Fut, L> {
     }
   }
 
-  /// Subprotocols the server speaks, in order of preference.
+  /// Subprotocols the server speaks, in order of preference; [`WebSocket::protocol`] tells
+  /// which one the client took.
   pub fn protocols<I, S>(mut self, list: I) -> Self
   where
     I: IntoIterator<Item = S>,
-    S: Into<&'static str>,
+    S: Into<Cow<'static, str>>,
   {
     self.protocols = list.into_iter().map(Into::into).collect();
     self
@@ -182,8 +184,9 @@ impl<H, Fut, L> WebSocketUpgrade<H, Fut, L> {
         .expect("valid forbidden response");
       return (forbidden, None);
     }
-    let protocol = handshake::negotiate_subprotocol(self.request.headers(), &self.protocols);
-    let response = handshake::switching(accept, protocol);
+    let protocol =
+      handshake::negotiate_subprotocol(self.request.headers(), &self.protocols).cloned();
+    let response = handshake::switching(accept, protocol.as_deref());
     let Self {
       mut request,
       handler,
@@ -203,6 +206,7 @@ impl<H, Fut, L> WebSocketUpgrade<H, Fut, L> {
         Ok::<_, ()>(Session {
           on_upgrade,
           handler,
+          protocol,
           config,
           terms,
           upgrade_timeout,
@@ -223,6 +227,7 @@ impl<H, Fut, L> WebSocketUpgrade<H, Fut, L> {
 pub(super) struct Session<H, L> {
   on_upgrade: OnUpgrade,
   handler: H,
+  protocol: Option<Cow<'static, str>>,
   config: Config,
   terms: Terms,
   upgrade_timeout: Option<Duration>,
@@ -265,7 +270,7 @@ impl<H, L: Locality> Session<H, L> {
     let Some(upgraded) = upgraded else { return };
 
     let core = L::cell(Core::new(upgraded, self.config).under(self.terms));
-    let socket = WebSocket::new(core.clone());
+    let socket = WebSocket::new(core.clone()).speaking(self.protocol);
     let handler = async move { (self.handler)(socket).await };
     Driver::<L, _>::new(core, handler, self.max_lifetime)
       .with_shutdown(stopping)
@@ -304,6 +309,7 @@ pub(crate) fn spawn_session<H, Fut>(
   let session = Session::<H, Shared> {
     on_upgrade,
     handler,
+    protocol: None,
     config: Config::default(),
     terms,
     upgrade_timeout: None,
