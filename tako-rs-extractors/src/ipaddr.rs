@@ -26,15 +26,11 @@ use std::net::SocketAddr;
 use std::str::FromStr;
 
 use http::StatusCode;
-use http::request::Parts;
 use tako_rs_core::conn_info::ConnInfo;
 use tako_rs_core::conn_info::PeerAddr;
 use tako_rs_core::extractors::Entries;
-use tako_rs_core::extractors::FromRequest;
-use tako_rs_core::extractors::FromRequestParts;
 use tako_rs_core::extractors::Ready;
 use tako_rs_core::responder::Responder;
-use tako_rs_core::types::Request;
 
 /// The peer IP; for a peer that [`IpAddrConfig`] trusts, the nearest untrusted `Forwarded` or
 /// `X-Forwarded-For` hop, else `X-Real-IP`, `X-Client-IP`, `CF-Connecting-IP`, `True-Client-IP`.
@@ -80,9 +76,11 @@ impl IpAddrConfig {
 
   /// Whether `ip` is a trusted proxy or inside a trusted network.
   pub fn is_trusted(&self, ip: &StdIpAddr) -> bool {
-    let ip = ip.to_canonical();
-    (self.trusted_proxies.iter()).any(|proxy| proxy.to_canonical() == ip)
-      || (self.trusted_networks.iter()).any(|network| within(network, ip))
+    trusts(
+      &self.trusted_proxies,
+      &self.trusted_networks,
+      ip.to_canonical(),
+    )
   }
 
   /// Replaces `trusted_proxies`; `trusted_networks` stays.
@@ -90,6 +88,12 @@ impl IpAddrConfig {
     self.trusted_proxies = ips;
     self
   }
+}
+
+/// Whether the canonical `ip` is one of `proxies` or inside one of `networks`.
+pub(crate) fn trusts(proxies: &[StdIpAddr], networks: &[ipnet::IpNet], ip: StdIpAddr) -> bool {
+  (proxies.iter()).any(|proxy| proxy.to_canonical() == ip)
+    || (networks.iter()).any(|network| within(network, ip))
 }
 
 /// Whether `network` has the canonical `ip`. An IPv4 network may be written with IPv6 addresses,
@@ -116,7 +120,7 @@ pub enum IpAddrError {
 impl IpAddrError {
   fn message(&self) -> &'static str {
     match self {
-      Self::NoIpFound => "No valid IP address found in request headers",
+      Self::NoIpFound => "the connection has no IP address",
     }
   }
 }
@@ -173,7 +177,7 @@ impl IpAddr {
     extensions: &http::Extensions,
     headers: &http::HeaderMap,
   ) -> Result<Self, IpAddrError> {
-    let peer = peer_ip_from_extensions(extensions).ok_or(IpAddrError::NoIpFound)?;
+    let peer = peer_ip(extensions).ok_or(IpAddrError::NoIpFound)?;
     let forwarded = tako_rs_core::state::configured(extensions, |cfg: &IpAddrConfig| {
       (cfg.is_trusted(&peer))
         .then(|| Self::parse_forwarded_headers(headers, cfg))
@@ -244,16 +248,15 @@ impl IpAddr {
   }
 }
 
-fn peer_ip_from_extensions(ext: &http::Extensions) -> Option<StdIpAddr> {
-  if let Some(info) = ext.get::<ConnInfo>()
-    && let PeerAddr::Ip(sa) = &info.peer
-  {
-    return Some(sa.ip().to_canonical());
-  }
-  if let Some(sa) = ext.get::<SocketAddr>() {
-    return Some(sa.ip().to_canonical());
-  }
-  None
+/// The canonical address of the transport peer, if it has one.
+#[doc(hidden)]
+#[must_use]
+pub fn peer_ip(ext: &http::Extensions) -> Option<StdIpAddr> {
+  let peer = match ext.get::<ConnInfo>().map(|info| &info.peer) {
+    Some(PeerAddr::Ip(peer)) => peer,
+    _ => ext.get::<SocketAddr>()?,
+  };
+  Some(peer.ip().to_canonical())
 }
 
 impl std::fmt::Display for IpAddr {
@@ -274,26 +277,11 @@ impl From<IpAddr> for StdIpAddr {
   }
 }
 
-impl<'a> FromRequest<'a> for IpAddr {
-  type Error = IpAddrError;
-  const ENTRIES: Entries = Entries::CONN.union(Entries::STATE);
-  const READY: Ready = Ready::Always;
-
-  fn from_request(
-    req: &'a mut Request,
-  ) -> impl core::future::Future<Output = core::result::Result<Self, Self::Error>> + Send + 'a {
-    futures_util::future::ready(Self::resolve(req.extensions(), req.headers()))
-  }
-}
-
-impl<'a> FromRequestParts<'a> for IpAddr {
-  type Error = IpAddrError;
-  const ENTRIES: Entries = Entries::CONN.union(Entries::STATE);
-  const READY: Ready = Ready::Always;
-
-  fn from_request_parts(
-    parts: &'a mut Parts,
-  ) -> impl core::future::Future<Output = core::result::Result<Self, Self::Error>> + Send + 'a {
-    futures_util::future::ready(Self::resolve(&parts.extensions, &parts.headers))
+tako_rs_core::head_extractor! {
+  impl<'a> IpAddr {
+    type Error = IpAddrError;
+    const ENTRIES: Entries = Entries::CONN.union(Entries::STATE);
+    const READY: Ready = Ready::Always;
+    |head| Self::resolve(head.extensions, head.headers)
   }
 }

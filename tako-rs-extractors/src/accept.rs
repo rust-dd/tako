@@ -16,9 +16,7 @@
 //! }
 //! ```
 
-use http::request::Parts;
 use tako_rs_core::extractors::Entries;
-use tako_rs_core::extractors::FromRequestParts;
 use tako_rs_core::extractors::Ready;
 
 /// The parsed `Accept` header, best quality first; extraction never fails.
@@ -194,27 +192,12 @@ fn parse_accept<'a>(headers: impl IntoIterator<Item = &'a str>) -> Vec<MediaType
   types
 }
 
-impl<'a> FromRequestParts<'a> for Accept {
-  type Error = std::convert::Infallible;
-  const ENTRIES: Entries = Entries::NONE;
-  const READY: Ready = Ready::Always;
-
-  fn from_request_parts(
-    parts: &'a mut Parts,
-  ) -> impl core::future::Future<Output = core::result::Result<Self, Self::Error>> + Send + 'a {
-    futures_util::future::ready(Ok(Self::from_headers(&parts.headers)))
-  }
-}
-
-impl<'a> tako_rs_core::extractors::FromRequest<'a> for Accept {
-  type Error = std::convert::Infallible;
-  const ENTRIES: Entries = Entries::NONE;
-  const READY: Ready = Ready::Always;
-
-  fn from_request(
-    req: &'a mut tako_rs_core::types::Request,
-  ) -> impl Future<Output = Result<Self, Self::Error>> + Send + 'a {
-    std::future::ready(Ok(Self::from_headers(req.headers())))
+tako_rs_core::head_extractor! {
+  impl<'a> Accept {
+    type Error = std::convert::Infallible;
+    const ENTRIES: Entries = Entries::NONE;
+    const READY: Ready = Ready::Always;
+    |head| Ok(Self::from_headers(head.headers))
   }
 }
 

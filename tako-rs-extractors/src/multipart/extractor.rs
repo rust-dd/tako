@@ -7,6 +7,7 @@ use serde_json::Value;
 use tako_rs_core::extractors::FromRequest;
 use tako_rs_core::extractors::Ready;
 use tako_rs_core::extractors::body::BodyLimit;
+use tako_rs_core::extractors::body::BodyReadError;
 use tako_rs_core::extractors::body::Intake;
 use tako_rs_core::extractors::body::Terms;
 use tako_rs_core::extractors::body::declared_length;
@@ -161,7 +162,7 @@ async fn within<T, E: Into<anyhow::Error>>(
   let read = match limit {
     Some(limit) => timeout(limit, read)
       .await
-      .map_err(|()| TypedMultipartError::FieldError("multipart slow-read timeout".to_string()))?,
+      .map_err(|()| TypedMultipartError::Refused(BodyReadError::TooSlow))?,
     None => read.await,
   };
   read.map_err(TypedMultipartError::from_field)

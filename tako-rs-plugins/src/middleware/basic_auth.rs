@@ -29,9 +29,9 @@ use std::collections::HashMap;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use http::HeaderValue;
+use http::header::AUTHORIZATION;
 use subtle::Choice;
 use subtle::ConstantTimeEq;
-use tako_rs_core::body::TakoBody;
 use tako_rs_core::extractors::Entries;
 use tako_rs_core::middleware::After;
 use tako_rs_core::middleware::Hook;
@@ -154,13 +154,12 @@ impl<M: Mode> Hook<M> for BasicAuth {
   const ENTRIES: Entries = Entries::NONE;
 
   fn before(&self, req: &mut Request) -> Result<(), Response> {
-    let decoded = credentials(req, "Basic").and_then(|text| STANDARD.decode(text).ok());
-    let body = match decoded {
-      None => TakoBody::from("Missing credentials"),
-      Some(decoded) if self.accepts(&decoded) => return Ok(()),
-      Some(_) => TakoBody::empty(),
-    };
-    Err(unauthorized(self.challenge.clone(), body))
+    let sent = credentials(req.headers().get(AUTHORIZATION), "Basic");
+    match sent.and_then(|text| STANDARD.decode(text).ok()) {
+      Some(decoded) if self.accepts(&decoded) => Ok(()),
+      Some(_) => Err(unauthorized(self.challenge.clone(), ())),
+      None => Err(unauthorized(self.challenge.clone(), "Missing credentials")),
+    }
   }
 
   fn after(&self, (): (), response: Response) -> After<M> {

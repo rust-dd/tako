@@ -127,7 +127,7 @@ impl Headers {
 fn joined(all: &HeaderMap, name: &str) -> Option<String> {
   let mut values = all.get_all(name).iter();
   let first = text(values.next()?);
-  // HTTP/2 clients may send each cookie in a field of its own.
+  // tako joins the cookie fields of HTTP/2, but an HTTP/1.1 client may repeat the field too.
   let separator = if name.eq_ignore_ascii_case("cookie") {
     "; "
   } else {

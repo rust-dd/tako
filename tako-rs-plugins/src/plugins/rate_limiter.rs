@@ -7,8 +7,6 @@ mod key;
 mod plugin;
 
 pub use config::Algorithm;
-pub use config::Config;
-pub use config::KeyFn;
 pub use config::UnkeyedBehavior;
 pub use plugin::RateLimiterBuilder;
 pub use plugin::RateLimiterPlugin;

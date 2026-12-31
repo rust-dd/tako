@@ -30,13 +30,9 @@ use http::HeaderValue;
 use http::StatusCode;
 use http::header::COOKIE;
 use http::header::SET_COOKIE;
-use http::request::Parts;
 use tako_rs_core::extractors::Entries;
-use tako_rs_core::extractors::FromRequest;
-use tako_rs_core::extractors::FromRequestParts;
 use tako_rs_core::extractors::Ready;
 use tako_rs_core::responder::Responder;
-use tako_rs_core::types::Request;
 use tako_rs_core::types::Response;
 
 /// Adds well-formed cookies from every `Cookie` header to `jar` as originals.
@@ -176,26 +172,11 @@ impl Responder for CookieJar {
   }
 }
 
-impl<'a> FromRequest<'a> for CookieJar {
-  type Error = Infallible;
-  const ENTRIES: Entries = Entries::NONE;
-  const READY: Ready = Ready::Always;
-
-  fn from_request(
-    req: &'a mut Request,
-  ) -> impl core::future::Future<Output = core::result::Result<Self, Self::Error>> + Send + 'a {
-    futures_util::future::ready(Ok(CookieJar::from_headers(req.headers())))
-  }
-}
-
-impl<'a> FromRequestParts<'a> for CookieJar {
-  type Error = Infallible;
-  const ENTRIES: Entries = Entries::NONE;
-  const READY: Ready = Ready::Always;
-
-  fn from_request_parts(
-    parts: &'a mut Parts,
-  ) -> impl core::future::Future<Output = core::result::Result<Self, Self::Error>> + Send + 'a {
-    futures_util::future::ready(Ok(CookieJar::from_headers(&parts.headers)))
+tako_rs_core::head_extractor! {
+  impl<'a> CookieJar {
+    type Error = Infallible;
+    const ENTRIES: Entries = Entries::NONE;
+    const READY: Ready = Ready::Always;
+    |head| Ok(Self::from_headers(head.headers))
   }
 }

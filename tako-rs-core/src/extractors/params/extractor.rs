@@ -6,10 +6,7 @@ use smallvec::SmallVec;
 use super::deserializer::PathParamsDeserializer;
 use super::error::ParamsError;
 use crate::extractors::Entries;
-use crate::extractors::FromRequest;
-use crate::extractors::FromRequestParts;
 use crate::extractors::Ready;
-use crate::types::Request;
 
 /// The matched parameters as `(name, value)` pairs, in path order and percent-decoded.
 #[derive(Clone, Default)]
@@ -26,33 +23,12 @@ pub struct Params<T>(pub T);
 
 crate::validate_inner!(Params<T>, 0);
 
-impl<'a, T> FromRequest<'a> for Params<T>
-where
-  T: DeserializeOwned + Send + 'a,
-{
-  type Error = ParamsError;
-  const ENTRIES: Entries = Entries::PARAMS;
-  const READY: Ready = Ready::Always;
-
-  fn from_request(
-    req: &'a mut Request,
-  ) -> impl core::future::Future<Output = core::result::Result<Self, Self::Error>> + Send + 'a {
-    futures_util::future::ready(Self::extract_params(req.extensions()))
-  }
-}
-
-impl<'a, T> FromRequestParts<'a> for Params<T>
-where
-  T: DeserializeOwned + Send + 'a,
-{
-  type Error = ParamsError;
-  const ENTRIES: Entries = Entries::PARAMS;
-  const READY: Ready = Ready::Always;
-
-  fn from_request_parts(
-    parts: &'a mut http::request::Parts,
-  ) -> impl core::future::Future<Output = core::result::Result<Self, Self::Error>> + Send + 'a {
-    futures_util::future::ready(Self::extract_params(&parts.extensions))
+crate::head_extractor! {
+  impl<'a, T> Params<T> where [T: DeserializeOwned + Send + 'a] {
+    type Error = ParamsError;
+    const ENTRIES: Entries = Entries::PARAMS;
+    const READY: Ready = Ready::Always;
+    |head| Self::extract_params(head.extensions)
   }
 }
 

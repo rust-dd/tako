@@ -1,15 +1,4 @@
 //! Brotli for bodies that are compressed while they are sent.
-//!
-//! # Examples
-//!
-//! ```rust
-//! use tako::plugins::compression::brotli_stream::stream_brotli;
-//! use tako::body::TakoBody;
-//!
-//! // Compress a response body with Brotli level 6
-//! let body = TakoBody::from("Hello, World! This is test content.");
-//! let compressed = stream_brotli(body, 6);
-//! ```
 
 use std::io::Write;
 
@@ -32,7 +21,7 @@ const WINDOW: i32 = 20;
 const EVENT_WINDOW: i32 = 17;
 
 /// Sends what it has coded as soon as `body` has nothing more ready.
-pub fn stream_brotli<B>(body: B, lvl: u32) -> TakoBody
+pub(super) fn stream_brotli<B>(body: B, lvl: u32) -> TakoBody
 where
   B: Body<Data = Bytes, Error = BoxError> + Send + 'static,
 {

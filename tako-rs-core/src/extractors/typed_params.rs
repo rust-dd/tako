@@ -4,16 +4,12 @@
 use core::fmt;
 
 use http::StatusCode;
-use http::request::Parts;
 
 use crate::extractors::Entries;
-use crate::extractors::FromRequest;
-use crate::extractors::FromRequestParts;
 use crate::extractors::Ready;
 use crate::extractors::params::InvalidPathParam;
 use crate::extractors::params::PathParams;
 use crate::responder::Responder;
-use crate::types::Request;
 use crate::types::Response;
 
 /// Trait implemented (via `#[tako::route]`) by structs that mirror a route's
@@ -81,32 +77,11 @@ impl<T: TypedParamsStruct> TypedParams<T> {
   }
 }
 
-impl<'a, T> FromRequestParts<'a> for TypedParams<T>
-where
-  T: TypedParamsStruct + Send + 'a,
-{
-  type Error = TypedParamsError;
-  const ENTRIES: Entries = Entries::PARAMS;
-  const READY: Ready = Ready::Always;
-
-  fn from_request_parts(
-    parts: &'a mut Parts,
-  ) -> impl core::future::Future<Output = Result<Self, Self::Error>> + Send + 'a {
-    futures_util::future::ready(Self::extract(&parts.extensions))
-  }
-}
-
-impl<'a, T> FromRequest<'a> for TypedParams<T>
-where
-  T: TypedParamsStruct + Send + 'a,
-{
-  type Error = TypedParamsError;
-  const ENTRIES: Entries = Entries::PARAMS;
-  const READY: Ready = Ready::Always;
-
-  fn from_request(
-    req: &'a mut Request,
-  ) -> impl core::future::Future<Output = Result<Self, Self::Error>> + Send + 'a {
-    futures_util::future::ready(Self::extract(req.extensions()))
+crate::head_extractor! {
+  impl<'a, T> TypedParams<T> where [T: TypedParamsStruct + Send + 'a] {
+    type Error = TypedParamsError;
+    const ENTRIES: Entries = Entries::PARAMS;
+    const READY: Ready = Ready::Always;
+    |head| Self::extract(head.extensions)
   }
 }

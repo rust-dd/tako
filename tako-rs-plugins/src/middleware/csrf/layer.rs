@@ -1,4 +1,6 @@
+use http::HeaderValue;
 use http::StatusCode;
+use http::header::SET_COOKIE;
 use tako_rs_core::extractors::Entries;
 use tako_rs_core::middleware::After;
 use tako_rs_core::middleware::Hook;
@@ -12,62 +14,48 @@ use tako_rs_core::types::Request;
 use tako_rs_core::types::Response;
 
 use super::config::Csrf;
-use super::cookie::ensure_csrf_cookie;
-use super::cookie::req_session_token;
 use super::stored::StoredCsrf;
+use super::token::build_cookie;
+use super::token::generate_csrf_token;
 use super::token::is_unsafe_method;
 use super::token::origin_trusted;
 use super::token::path_is_exempt;
+use super::token::sets;
 use crate::middleware::session::Session;
 use crate::middleware::session::extract_cookie_value;
 
 /// The double-submit cookie scheme, which never waits.
-struct CookieCsrf {
-  config: Csrf,
-}
+struct CookieCsrf(Csrf);
 
 /// What a request leaves for its response's cookie.
-enum Passed {
-  /// A safe method or an exempt path: the handler may pin the token.
-  Unchecked(Option<Session>),
-  Verified(Box<(Option<Session>, Option<String>)>),
-}
-
-impl Csrf {
-  fn cookie_scheme(self) -> CookieCsrf {
-    self.check();
-    CookieCsrf { config: self }
-  }
+struct Passed {
+  session: Option<Session>,
+  has_cookie: bool,
 }
 
 impl CookieCsrf {
-  /// The token of the session, or else of the cookie, when the request may go on; else why not.
   fn verify(
     &self,
     req: &Request,
     session: Option<&Session>,
-  ) -> Result<Option<String>, &'static str> {
-    let config = &self.config;
+    cookie: Option<&str>,
+  ) -> Result<(), &'static str> {
+    let config = &self.0;
     // Without a session, a stolen cookie echoed into the header would pass. Fail closed.
     if config.bind_to_session && session.is_none() {
       return Err("CSRF: session required for token binding");
     }
-    let cookie = extract_cookie_value(req, &config.cookie_name);
     let header = (req.headers())
       .get(&config.header_name)
       .and_then(|value| value.to_str().ok());
-    let in_session = session.and_then(|session| session.get::<String>(&config.session_key));
-
-    let submitted_twice = cookie.is_some_and(|token| !token.is_empty()) && cookie == header;
-    // Bound mode accepts only a session token equal to the cookie; an unseeded session
-    // fails, otherwise a replayed stolen pair would pass.
-    let in_step = match (in_session.as_deref(), cookie) {
-      (Some(session), Some(cookie)) => session == cookie,
-      (None, _) => !config.bind_to_session,
-      _ => false,
-    };
+    let submitted_twice = cookie.is_some() && cookie == header;
+    // A session without a token fails, otherwise a replayed stolen pair would pass.
+    let in_step = !config.bind_to_session
+      || session
+        .and_then(|session| session.get::<String>(&config.session_key))
+        .is_some_and(|token| Some(&*token) == cookie);
     if (submitted_twice && in_step) || origin_trusted(req, &config.trusted_origins) {
-      Ok(in_session.or_else(|| cookie.map(str::to_owned)))
+      Ok(())
     } else {
       Err("CSRF token mismatch")
     }
@@ -80,32 +68,48 @@ impl<M: Mode> Hook<M> for CookieCsrf {
   const ENTRIES: Entries = Entries::NONE;
 
   fn before(&self, req: &mut Request) -> Result<Passed, Response> {
+    let config = &self.0;
     let session = req.extensions().get::<Session>();
-    if !is_unsafe_method(req.method())
-      || path_is_exempt(req.uri().path(), &self.config.exempt_paths)
-    {
-      return Ok(Passed::Unchecked(session.cloned()));
+    let cookie = extract_cookie_value(req, &config.cookie_name).filter(|token| !token.is_empty());
+    if is_unsafe_method(req.method()) && !path_is_exempt(req.uri().path(), &config.exempt_paths) {
+      (self.verify(req, session, cookie))
+        .map_err(|why| (StatusCode::FORBIDDEN, why).into_response())?;
     }
-    match self.verify(req, session) {
-      Ok(token) => Ok(Passed::Verified(Box::new((session.cloned(), token)))),
-      Err(why) => Err((StatusCode::FORBIDDEN, why).into_response()),
-    }
+    Ok(Passed {
+      session: session.cloned(),
+      has_cookie: cookie.is_some(),
+    })
   }
 
   fn after(&self, passed: Passed, mut response: Response) -> After<M> {
-    let (session, token) = match passed {
-      Passed::Unchecked(session) => (session, req_session_token(&response)),
-      Passed::Verified(verified) => *verified,
-    };
-    // After `Session::rotate()` mint a fresh token so a pair stolen before a privilege
-    // change cannot be used against the new session id.
-    let rotated = session.as_ref().is_some_and(Session::rotation_requested);
-    ensure_csrf_cookie(
-      &mut response,
-      &self.config,
-      token.filter(|_| !rotated),
-      session.as_ref(),
-    );
+    let config = &self.0;
+    // A pair stolen before a login must not work with the session's new id.
+    let rotated = (passed.session.as_ref()).is_some_and(Session::rotation_requested);
+    let session = passed.session.filter(|_| config.bind_to_session);
+    let keeps_cookie = session.is_none() && passed.has_cookie && !rotated;
+    let mut lines = response.headers().get_all(SET_COOKIE).iter();
+    if keeps_cookie || lines.any(|line| sets(line, &config.cookie_name)) {
+      return After::Ready(response);
+    }
+    let token = (session.as_ref())
+      .and_then(|session| session.get::<String>(&config.session_key))
+      .filter(|_| !rotated)
+      .unwrap_or_else(|| {
+        let token = generate_csrf_token();
+        if let Some(session) = &session {
+          session.set_relaxed(&config.session_key, &token);
+        }
+        token
+      });
+    let cookie = build_cookie(&config.cookie_name, &token, config.secure, config.same_site);
+    if let Ok(cookie) = HeaderValue::try_from(cookie) {
+      match session {
+        Some(session) => session.defer_cookie(&config.session_key, cookie),
+        None => {
+          response.headers_mut().append(SET_COOKIE, cookie);
+        }
+      }
+    }
     After::Ready(response)
   }
 }
@@ -124,10 +128,11 @@ impl<M: Mode> Storable<M> for Csrf
 where
   CsrfLayer: Storable<M>,
 {
-  fn into_step(self) -> Step<M> {
-    match StoredCsrf::from_config(&self) {
-      Some(stored) => CsrfLayer(stored).into_step(),
-      None => Step::hook(self.cookie_scheme()),
+  fn into_step(mut self) -> Step<M> {
+    self.check();
+    match self.store.take() {
+      Some(store) => CsrfLayer(StoredCsrf::new(self, store)).into_step(),
+      None => Step::hook(CookieCsrf(self)),
     }
   }
 }

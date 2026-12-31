@@ -58,6 +58,71 @@ macro_rules! validate_inner {
   };
 }
 
+/// What [`head_extractor`](crate::head_extractor) extracts from.
+#[doc(hidden)]
+#[derive(Clone, Copy)]
+pub struct Head<'a> {
+  pub headers: &'a http::HeaderMap,
+  pub uri: &'a http::Uri,
+  pub extensions: &'a http::Extensions,
+}
+
+/// Writes [`FromRequest`] and [`FromRequestParts`] for an extractor that only reads the [`Head`]
+/// and never waits. Each impl gets the constants as they are written.
+#[doc(hidden)]
+#[macro_export]
+macro_rules! head_extractor {
+  (
+    impl<$life:lifetime $(, $param:ident)*> $extractor:ty $(where [$($bounds:tt)*])? {
+      type Error = $error:ty;
+      $(const $name:ident: $kind:ty = $value:expr;)*
+      |$head:ident| $extract:expr
+    }
+  ) => {
+    impl<$life $(, $param)*> $crate::extractors::FromRequest<$life> for $extractor
+    $(where $($bounds)*)?
+    {
+      type Error = $error;
+      $(const $name: $kind = $value;)*
+
+      fn from_request(
+        req: &$life mut $crate::types::Request,
+      ) -> impl ::core::future::Future<Output = ::core::result::Result<Self, Self::Error>>
+      + Send
+      + $life {
+        let req = &*req;
+        let $head = $crate::extractors::Head {
+          headers: req.headers(),
+          uri: req.uri(),
+          extensions: req.extensions(),
+        };
+        ::core::future::ready($extract)
+      }
+    }
+
+    impl<$life $(, $param)*> $crate::extractors::FromRequestParts<$life> for $extractor
+    $(where $($bounds)*)?
+    {
+      type Error = $error;
+      $(const $name: $kind = $value;)*
+
+      fn from_request_parts(
+        parts: &$life mut ::http::request::Parts,
+      ) -> impl ::core::future::Future<Output = ::core::result::Result<Self, Self::Error>>
+      + Send
+      + $life {
+        let parts = &*parts;
+        let $head = $crate::extractors::Head {
+          headers: &parts.headers,
+          uri: &parts.uri,
+          extensions: &parts.extensions,
+        };
+        ::core::future::ready($extract)
+      }
+    }
+  };
+}
+
 /// Whether `Content-Type` is `application/json` or an `application/*+json` type.
 #[doc(hidden)]
 pub fn is_json_content_type(headers: &http::HeaderMap) -> bool {

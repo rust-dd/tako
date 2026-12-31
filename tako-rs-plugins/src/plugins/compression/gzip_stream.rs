@@ -1,15 +1,4 @@
 //! Gzip for bodies that are compressed while they are sent.
-//!
-//! # Examples
-//!
-//! ```rust
-//! use tako::plugins::compression::gzip_stream::stream_gzip;
-//! use tako::body::TakoBody;
-//!
-//! // Compress a response body with gzip level 6
-//! let body = TakoBody::from("Hello, World! This is test content.");
-//! let compressed = stream_gzip(body, 6);
-//! ```
 
 use bytes::Bytes;
 use flate2::Compress;
@@ -25,7 +14,7 @@ use super::stream::Encode;
 use super::stream::encode;
 
 /// Sends what it has coded as soon as `body` has nothing more ready.
-pub fn stream_gzip<B>(body: B, level: u32) -> TakoBody
+pub(super) fn stream_gzip<B>(body: B, level: u32) -> TakoBody
 where
   B: Body<Data = Bytes, Error = BoxError> + Send + 'static,
 {

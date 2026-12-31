@@ -22,12 +22,8 @@
 
 use std::convert::Infallible;
 
-use http::request::Parts;
 use tako_rs_core::extractors::Entries;
-use tako_rs_core::extractors::FromRequest;
-use tako_rs_core::extractors::FromRequestParts;
 use tako_rs_core::extractors::Ready;
-use tako_rs_core::types::Request;
 
 /// The request headers, cloned.
 ///
@@ -55,26 +51,11 @@ use tako_rs_core::types::Request;
 #[derive(Clone)]
 pub struct HeaderMap(pub http::HeaderMap);
 
-impl<'a> FromRequest<'a> for HeaderMap {
-  type Error = Infallible;
-  const ENTRIES: Entries = Entries::NONE;
-  const READY: Ready = Ready::Always;
-
-  fn from_request(
-    req: &'a mut Request,
-  ) -> impl core::future::Future<Output = core::result::Result<Self, Self::Error>> + Send + 'a {
-    futures_util::future::ready(Ok(HeaderMap(req.headers().clone())))
-  }
-}
-
-impl<'a> FromRequestParts<'a> for HeaderMap {
-  type Error = Infallible;
-  const ENTRIES: Entries = Entries::NONE;
-  const READY: Ready = Ready::Always;
-
-  fn from_request_parts(
-    parts: &'a mut Parts,
-  ) -> impl core::future::Future<Output = core::result::Result<Self, Self::Error>> + Send + 'a {
-    futures_util::future::ready(Ok(HeaderMap(parts.headers.clone())))
+tako_rs_core::head_extractor! {
+  impl<'a> HeaderMap {
+    type Error = Infallible;
+    const ENTRIES: Entries = Entries::NONE;
+    const READY: Ready = Ready::Always;
+    |head| Ok(Self(head.headers.clone()))
   }
 }

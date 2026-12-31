@@ -70,7 +70,7 @@ ahash = ["tako-rs/ahash", "tako-rs-core/ahash"]
 jwt-simple = ["tako-rs/jwt-simple", "dep:jwt-simple"]
 zstd = ["tako-rs/zstd", "dep:zstd", "plugins"]
 ip-filter = ["tako-rs/ip-filter", "dep:ipnet"]
-# Checks the signatures of signed requests, as Stripe and AWS send them.
+# HMAC signatures over the request, checked by a middleware.
 hmac-signature = ["tako-rs/hmac-signature", "dep:hmac"]
 json-schema = ["tako-rs/json-schema", "dep:jsonschema"]
 compio = ["tako-rs/compio", "tako-rs-core/compio"]

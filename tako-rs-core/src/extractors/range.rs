@@ -2,14 +2,10 @@
 
 use http::HeaderMap;
 use http::StatusCode;
-use http::request::Parts;
 
 use crate::extractors::Entries;
-use crate::extractors::FromRequest;
-use crate::extractors::FromRequestParts;
 use crate::extractors::Ready;
 use crate::responder::Responder;
-use crate::types::Request;
 
 /// A single, parsed byte-range specification.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -169,27 +165,12 @@ impl Range {
   }
 }
 
-impl<'a> FromRequest<'a> for Option<Range> {
-  type Error = RangeError;
-  const ENTRIES: Entries = Entries::NONE;
-  const READY: Ready = Ready::Always;
-
-  fn from_request(
-    req: &'a mut Request,
-  ) -> impl core::future::Future<Output = Result<Self, Self::Error>> + Send + 'a {
-    futures_util::future::ready(Range::from_headers(req.headers()))
-  }
-}
-
-impl<'a> FromRequestParts<'a> for Option<Range> {
-  type Error = RangeError;
-  const ENTRIES: Entries = Entries::NONE;
-  const READY: Ready = Ready::Always;
-
-  fn from_request_parts(
-    parts: &'a mut Parts,
-  ) -> impl core::future::Future<Output = Result<Self, Self::Error>> + Send + 'a {
-    futures_util::future::ready(Range::from_headers(&parts.headers))
+crate::head_extractor! {
+  impl<'a> Option<Range> {
+    type Error = RangeError;
+    const ENTRIES: Entries = Entries::NONE;
+    const READY: Ready = Ready::Always;
+    |head| Range::from_headers(head.headers)
   }
 }
 

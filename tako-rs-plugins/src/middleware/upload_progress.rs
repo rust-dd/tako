@@ -34,6 +34,7 @@ use http_body::SizeHint;
 use pin_project_lite::pin_project;
 use tako_rs_core::body::TakoBody;
 use tako_rs_core::extractors::Entries;
+use tako_rs_core::extractors::body::declared_length;
 use tako_rs_core::middleware::After;
 use tako_rs_core::middleware::Hook;
 use tako_rs_core::router::Mode;
@@ -226,9 +227,7 @@ impl<M: Mode> Hook<M> for UploadProgress {
   const ENTRIES: Entries = Entries::NONE;
 
   fn before(&self, req: &mut Request) -> Result<(), Response> {
-    let total_bytes = (req.headers().get(http::header::CONTENT_LENGTH))
-      .and_then(|value| value.to_str().ok())
-      .and_then(|value| value.parse::<u64>().ok());
+    let total_bytes = declared_length(req.headers());
     let bytes_read = Arc::new(AtomicU64::new(0));
     req.extensions_mut().insert(ProgressTracker {
       bytes_read: Arc::clone(&bytes_read),

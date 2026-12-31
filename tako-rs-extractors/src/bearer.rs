@@ -31,13 +31,9 @@
 //! ```
 
 use http::StatusCode;
-use http::request::Parts;
 use tako_rs_core::extractors::Entries;
-use tako_rs_core::extractors::FromRequest;
-use tako_rs_core::extractors::FromRequestParts;
 use tako_rs_core::extractors::Ready;
 use tako_rs_core::responder::Responder;
-use tako_rs_core::types::Request;
 
 /// A bearer token; `token` excludes the `Bearer ` prefix, `with_bearer` is the whole value.
 pub struct Bearer {
@@ -118,26 +114,11 @@ impl Bearer {
   }
 }
 
-impl<'a> FromRequest<'a> for Bearer {
-  type Error = BearerAuthError;
-  const ENTRIES: Entries = Entries::NONE;
-  const READY: Ready = Ready::Always;
-
-  fn from_request(
-    req: &'a mut Request,
-  ) -> impl core::future::Future<Output = core::result::Result<Self, Self::Error>> + Send + 'a {
-    futures_util::future::ready(Self::extract_from_headers(req.headers()))
-  }
-}
-
-impl<'a> FromRequestParts<'a> for Bearer {
-  type Error = BearerAuthError;
-  const ENTRIES: Entries = Entries::NONE;
-  const READY: Ready = Ready::Always;
-
-  fn from_request_parts(
-    parts: &'a mut Parts,
-  ) -> impl core::future::Future<Output = core::result::Result<Self, Self::Error>> + Send + 'a {
-    futures_util::future::ready(Self::extract_from_headers(&parts.headers))
+tako_rs_core::head_extractor! {
+  impl<'a> Bearer {
+    type Error = BearerAuthError;
+    const ENTRIES: Entries = Entries::NONE;
+    const READY: Ready = Ready::Always;
+    |head| Self::extract_from_headers(head.headers)
   }
 }

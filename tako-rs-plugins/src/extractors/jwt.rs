@@ -2,13 +2,9 @@
 //! 401 when that middleware did not run.
 
 use http::StatusCode;
-use http::request::Parts;
 use tako_rs_core::extractors::Entries;
-use tako_rs_core::extractors::FromRequest;
-use tako_rs_core::extractors::FromRequestParts;
 use tako_rs_core::extractors::Ready;
 use tako_rs_core::responder::Responder;
-use tako_rs_core::types::Request;
 
 /// `C` must be the verifier's `Claims` type, not the raw JWT payload.
 pub struct JwtClaimsVerified<C>(pub C);
@@ -33,46 +29,14 @@ impl Responder for UnverifiedClaims {
   }
 }
 
-impl<'a, C> FromRequest<'a> for JwtClaimsVerified<C>
-where
-  C: Clone + Send + Sync + 'static,
-{
-  type Error = UnverifiedClaims;
-  const ENTRIES: Entries = Entries::NONE;
-  const READY: Ready = Ready::Always;
-
-  fn from_request(
-    req: &'a mut Request,
-  ) -> impl core::future::Future<Output = core::result::Result<Self, Self::Error>> + Send + 'a {
-    futures_util::future::ready(
-      req
-        .extensions()
-        .get::<C>()
-        .cloned()
-        .map(JwtClaimsVerified)
-        .ok_or(UnverifiedClaims),
-    )
-  }
-}
-
-impl<'a, C> FromRequestParts<'a> for JwtClaimsVerified<C>
-where
-  C: Clone + Send + Sync + 'static,
-{
-  type Error = UnverifiedClaims;
-  const ENTRIES: Entries = Entries::NONE;
-  const READY: Ready = Ready::Always;
-
-  fn from_request_parts(
-    parts: &'a mut Parts,
-  ) -> impl core::future::Future<Output = core::result::Result<Self, Self::Error>> + Send + 'a {
-    futures_util::future::ready(
-      parts
-        .extensions
-        .get::<C>()
-        .cloned()
-        .map(JwtClaimsVerified)
-        .ok_or(UnverifiedClaims),
-    )
+tako_rs_core::head_extractor! {
+  impl<'a, C> JwtClaimsVerified<C> where [C: Clone + Send + Sync + 'static] {
+    type Error = UnverifiedClaims;
+    const ENTRIES: Entries = Entries::NONE;
+    const READY: Ready = Ready::Always;
+    |head| match head.extensions.get::<C>() {
+      Some(claims) => Ok(Self(claims.clone())),
+      None => Err(UnverifiedClaims),
+    }
   }
 }

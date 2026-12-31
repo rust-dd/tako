@@ -46,7 +46,7 @@ pub mod prometheus_backend {
       Err(prometheus::Error::AlreadyReg) => {
         tracing::warn!(
           metric = name,
-          "PrometheusMetricsPlugin: metric already registered in this Registry — \
+          "MetricsPlugin: metric already registered in this Registry — \
            ignoring second install (use a single shared plugin instance instead)"
         );
       }

@@ -1,11 +1,11 @@
-use bytes::Bytes;
 use serde::Serialize;
 use tako_rs_core::extractors::FromRequest;
-use tako_rs_core::extractors::body::collect_body;
 use tako_rs_core::extractors::is_json_content_type;
 use tako_rs_core::extractors::json::Json;
 use tako_rs_core::extractors::json::JsonError;
 use tako_rs_core::responder::Responder;
+
+use super::bytes::cached_body;
 
 /// A JSON body as a `T` that may borrow from the collected body.
 pub struct JsonBorrowed<'a, T>(pub T, std::marker::PhantomData<&'a ()>);
@@ -19,23 +19,12 @@ where
   fn from_request(
     req: &'a mut tako_rs_core::types::Request,
   ) -> impl core::future::Future<Output = core::result::Result<Self, Self::Error>> + Send + 'a {
-    use crate::zero_copy_extractors::bytes::CachedRequestBody;
     async move {
       if !is_json_content_type(req.headers()) {
         return Err(JsonError::InvalidContentType);
       }
-      if req.extensions().get::<CachedRequestBody>().is_none() {
-        let buf = collect_body(req).await.map_err(JsonError::BodyReadError)?;
-        req.extensions_mut().insert(CachedRequestBody(buf));
-      }
-
-      let body_bytes: &'a Bytes = &req
-        .extensions()
-        .get::<CachedRequestBody>()
-        .expect("body bytes must be present in request extensions")
-        .0;
-
-      let value = serde_json::from_slice::<T>(body_bytes.as_ref())
+      let body = cached_body(req).await.map_err(JsonError::BodyReadError)?;
+      let value = serde_json::from_slice::<T>(body)
         .map_err(|e| JsonError::DeserializationError(e.to_string()))?;
 
       Ok(JsonBorrowed(value, std::marker::PhantomData))
