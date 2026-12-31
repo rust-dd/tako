@@ -20,6 +20,7 @@ use std::sync::Arc;
 
 use tako_rs_core::router::AnyRouter;
 use tako_rs_core::router::Router;
+use tako_rs_core::server_support::DrainSignal;
 use tako_rs_core::server_support::UpgradeRegistry;
 
 use crate::ServerConfig;
@@ -28,7 +29,6 @@ mod affinity;
 pub(crate) mod backend;
 mod balance;
 mod bind;
-mod drain;
 mod error;
 mod handle;
 pub(crate) mod handler;
@@ -46,7 +46,6 @@ pub use backend::Compio;
 pub use backend::Runtime;
 pub use backend::Tokio;
 pub use backend::WorkStealing;
-pub use drain::DrainSignal;
 pub use error::WorkerError;
 pub use error::WorkerErrorKind;
 pub use handle::ServerError;
