@@ -75,9 +75,6 @@ async-graphql = ["tako-rs-core/async-graphql"]
 graphiql = ["tako-rs-core/graphiql"]
 grpc = ["tako-rs-core/grpc"]
 utoipa = ["tako-rs-core/utoipa"]
-# `utoipa-yaml` implies `utoipa` (here and in `tako-rs-core`) so the
-# `tako::openapi` re-export — gated on `any(utoipa, vespera)` — stays
-# visible whenever the YAML-only feature is enabled.
 utoipa-yaml = ["utoipa", "tako-rs-core/utoipa-yaml"]
 vespera = ["tako-rs-core/vespera"]
 tako-tracing = ["tako-rs-core/tako-tracing", "tako-rs-server/tako-tracing"]

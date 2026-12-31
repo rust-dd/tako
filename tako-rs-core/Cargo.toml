@@ -114,8 +114,8 @@ all-features = true
 rustdoc-args = ["--cfg", "docsrs"]
 
 [dev-dependencies]
+compio = { workspace = true, features = ["macros"] }
 criterion = { workspace = true }
-hyper-util = { workspace = true }
 tako-rs = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "test-util"] }
 
