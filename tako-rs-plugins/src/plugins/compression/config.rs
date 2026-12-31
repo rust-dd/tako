@@ -39,30 +39,22 @@ fn holds(mime: &str, needle: &[u8]) -> bool {
   mime.as_bytes().ends_with(needle) || mime.as_bytes().windows(needle.len()).any(|w| w == needle)
 }
 
+/// The setters of [`CompressionBuilder`](super::CompressionBuilder) say what each field does.
 #[derive(Clone)]
-#[non_exhaustive]
-pub struct Config {
+pub(crate) struct Config {
   /// Order is ignored: on equal q-values negotiation prefers gzip, then Brotli, DEFLATE and
   /// Zstandard.
-  pub enabled: Vec<Encoding>,
-  /// Bytes; smaller bodies are sent uncompressed.
-  pub min_size: usize,
-  /// Buffered bodies at least this large are compressed on a blocking worker.
-  pub blocking_threshold: usize,
-  /// Gzip compression level (1-9, where 9 is maximum compression).
-  pub gzip_level: u32,
-  /// Brotli compression level (1-11, where 11 is maximum compression).
-  pub brotli_level: u32,
-  /// DEFLATE compression level (1-9, where 9 is maximum compression).
-  pub deflate_level: u32,
-  /// Zstandard compression level (1-22, where 22 is maximum compression).
+  pub(crate) enabled: Vec<Encoding>,
+  pub(crate) min_size: usize,
+  pub(crate) blocking_threshold: usize,
+  pub(crate) gzip_level: u32,
+  pub(crate) brotli_level: u32,
+  pub(crate) deflate_level: u32,
   #[cfg(feature = "zstd")]
-  pub zstd_level: i32,
-  /// Compress a body while it is sent instead of buffering it, and event streams too.
-  pub stream: bool,
-  pub content_types: ContentTypePolicy,
-  /// Skip compression when the response sets cookies or the request carried credentials.
-  pub protect_sensitive: bool,
+  pub(crate) zstd_level: i32,
+  pub(crate) stream: bool,
+  pub(crate) content_types: ContentTypePolicy,
+  pub(crate) protect_sensitive: bool,
 }
 
 impl Default for Config {
