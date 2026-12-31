@@ -73,7 +73,7 @@ jwt-simple = ["tako-rs/jwt-simple", "dep:jwt-simple"]
 zstd = ["tako-rs/zstd", "dep:zstd", "plugins"]
 # CIDR-aware IP filter middleware.
 ip-filter = ["tako-rs/ip-filter", "dep:ipnet"]
-# HMAC signature verifier (Stripe / AWS-style request signing).
+# HMAC signatures over the request, checked by a middleware.
 hmac-signature = ["tako-rs/hmac-signature", "dep:hmac"]
 # JSON-schema body validator middleware.
 json-schema = ["tako-rs/json-schema", "dep:jsonschema"]

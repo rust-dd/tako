@@ -60,7 +60,7 @@ pub enum JwtError {
   MissingAuthHeader,
   /// The header value is not visible ASCII.
   InvalidAuthHeader,
-  /// The value does not start with `Bearer ` (case-sensitive).
+  /// The value does not start with `Bearer `, in any case.
   InvalidBearerFormat,
   EmptyToken,
   /// The token is not three non-empty dot-separated parts.
