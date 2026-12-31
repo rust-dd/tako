@@ -48,7 +48,7 @@ impl<M: Mode> Router<M> {
       self.prefixed(path),
       method,
       BoxHandler::from_handler::<H, T>(handler),
-      None,
+      false,
     ));
 
     self.add(route.clone());
@@ -181,7 +181,7 @@ impl<M: Mode> Router<M> {
       path,
       method,
       BoxHandler::from_handler::<H, T>(handler),
-      Some(true),
+      true,
     ));
 
     self.add(route.clone());

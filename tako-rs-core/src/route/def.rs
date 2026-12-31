@@ -68,12 +68,7 @@ pub struct Route<M: Mode = Shared> {
 }
 
 impl<M: Mode> Route<M> {
-  pub(crate) fn new(
-    path: String,
-    method: Method,
-    handler: BoxHandler<M>,
-    tsr: Option<bool>,
-  ) -> Self {
+  pub(crate) fn new(path: String, method: Method, handler: BoxHandler<M>, tsr: bool) -> Self {
     Self {
       path: path.into(),
       names: ThreadLocal::new(),
@@ -83,7 +78,7 @@ impl<M: Mode> Route<M> {
       has_middleware: AtomicBool::new(false),
       middleware_version: Version::default(),
       per_thread: PerThread::new(),
-      tsr: tsr.unwrap_or(false),
+      tsr,
       #[cfg(feature = "plugins")]
       plugins: RwLock::new(Vec::new()),
       #[cfg(feature = "plugins")]
@@ -142,32 +137,14 @@ impl<M: Mode> Route<M> {
       plugins: RwLock::new(self.plugins.read().clone()),
       #[cfg(feature = "plugins")]
       plugins_initialized: self.plugins_initialized.clone(),
-      http_protocol: {
-        let lock = OnceLock::new();
-        if let Some(v) = self.http_protocol.get() {
-          let _ = lock.set(*v);
-        }
-        lock
-      },
+      http_protocol: self.http_protocol.clone(),
       // Shared, so handlers registered on the original route still fire.
       #[cfg(feature = "signals")]
       signals: self.signals.clone(),
       #[cfg(any(feature = "utoipa", feature = "vespera"))]
       openapi: RwLock::new(self.openapi.read().clone()),
-      timeout: {
-        let lock = OnceLock::new();
-        if let Some(v) = self.timeout.get() {
-          let _ = lock.set(*v);
-        }
-        lock
-      },
-      simd_json_mode: {
-        let lock = OnceLock::new();
-        if let Some(v) = self.simd_json_mode.get() {
-          let _ = lock.set(*v);
-        }
-        lock
-      },
+      timeout: self.timeout.clone(),
+      simd_json_mode: self.simd_json_mode.clone(),
     };
     Arc::new(cloned)
   }
@@ -202,7 +179,7 @@ mod tests {
 
   fn route(path: &str) -> Route {
     let handler = BoxHandler::new::<_, (Request,)>(|_req: Request| async { "ok" });
-    Route::new(path.to_string(), Method::GET, handler, None)
+    Route::new(path.to_string(), Method::GET, handler, false)
   }
 
   #[test]
