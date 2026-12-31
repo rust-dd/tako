@@ -71,18 +71,7 @@ impl<M: Mode> Router<M> {
     self
   }
 
-  /// Adds middleware with a mutable receiver for chaining builder methods.
-  pub fn layer<F, R>(&mut self, f: F) -> &mut Self
-  where
-    F: AsyncFn(Request, Next<M>) -> R + ModeCall<M, (Request, Next<M>)> + Send + Sync + 'static,
-    R: Responder,
-  {
-    self.middleware(f);
-    self
-  }
-
   /// Adds middleware that runs, in registration order, before every route's own middleware.
-  /// Takes `&self` so plugins can register it during setup; [`Router::layer`] chains instead.
   ///
   /// # Examples
   ///
