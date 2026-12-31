@@ -34,7 +34,6 @@ impl ServerConfig {
       (spoken.http3 || spoken.raw_quic) => h3_max_concurrent_bidi_streams
         h3_max_concurrent_uni_streams h3_max_idle_timeout h3_send_window h3_receive_window
         h3_stream_receive_window h3_congestion h3_use_retry h3_goaway_grace h3_socket_buffer,
-      spoken.http3 => h3_enable_datagrams,
       spoken.tls => tls_handshake_timeout,
       spoken.proxy => proxy_read_timeout,
     };

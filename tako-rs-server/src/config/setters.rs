@@ -39,7 +39,6 @@ setters! {
   h3_receive_window: usize,
   h3_stream_receive_window: usize,
   h3_congestion: H3Congestion,
-  h3_enable_datagrams: bool,
   h3_use_retry: bool,
   h3_goaway_grace: Duration,
   h3_socket_buffer: impl Into<Option<usize>>,

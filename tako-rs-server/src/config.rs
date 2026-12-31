@@ -95,9 +95,6 @@ pub struct ServerConfig {
   pub h3_stream_receive_window: usize,
   /// HTTP/3 congestion controller, CUBIC by default.
   pub h3_congestion: H3Congestion,
-  /// QUIC datagrams (RFC 9221) on HTTP/3 connections; always on with `webtransport`, whose
-  /// sessions require them, and on raw `Quic` listeners.
-  pub h3_enable_datagrams: bool,
   /// Sends a QUIC Retry to every unvalidated client address, which stops spoofed-source
   /// amplification at the cost of one round-trip per new client.
   pub h3_use_retry: bool,
@@ -145,7 +142,6 @@ impl Default for ServerConfig {
       h3_receive_window: 8 << 20,
       h3_stream_receive_window: 1 << 20,
       h3_congestion: H3Congestion::default(),
-      h3_enable_datagrams: false,
       h3_use_retry: false,
       h3_goaway_grace: Duration::from_secs(10),
       h3_socket_buffer: Some(2 << 20),

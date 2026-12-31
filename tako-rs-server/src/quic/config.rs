@@ -36,8 +36,8 @@ impl ConnectionConfig {
     tls.max_early_data_size = 0;
     tls.alpn_protocols = vec![b"h3".to_vec()];
     // WebTransport advertises HTTP/3 datagrams, which RFC 9297 allows only on top of QUIC
-    // datagrams (RFC 9221).
-    let datagrams = config.h3_enable_datagrams || cfg!(feature = "webtransport");
+    // datagrams (RFC 9221). Nothing else reads them.
+    let datagrams = cfg!(feature = "webtransport");
     // RFC 9114 needs three peer uni streams: control, QPACK encoder and decoder.
     let mut config = config.clone();
     config.h3_max_concurrent_uni_streams = config.h3_max_concurrent_uni_streams.max(3);
