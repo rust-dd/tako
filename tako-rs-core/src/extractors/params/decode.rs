@@ -7,6 +7,17 @@ use serde::de::{self};
 
 use super::error::PathParamsDeError;
 
+macro_rules! numbers {
+  ($($deserialize:ident $visit:ident,)*) => {
+    $(
+      fn $deserialize<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
+        let number = self.0.parse().map_err(de::Error::custom)?;
+        visitor.$visit(number)
+      }
+    )*
+  };
+}
+
 pub(crate) struct ValueDeserializer<'de>(pub(crate) &'de str);
 
 impl<'de> Deserializer<'de> for ValueDeserializer<'de> {
@@ -27,84 +38,11 @@ impl<'de> Deserializer<'de> for ValueDeserializer<'de> {
     }
   }
 
-  fn deserialize_i8<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
-    self
-      .0
-      .parse::<i8>()
-      .map_err(de::Error::custom)
-      .and_then(|v| visitor.visit_i8(v))
-  }
-
-  fn deserialize_i16<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
-    self
-      .0
-      .parse::<i16>()
-      .map_err(de::Error::custom)
-      .and_then(|v| visitor.visit_i16(v))
-  }
-
-  fn deserialize_i32<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
-    self
-      .0
-      .parse::<i32>()
-      .map_err(de::Error::custom)
-      .and_then(|v| visitor.visit_i32(v))
-  }
-
-  fn deserialize_i64<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
-    self
-      .0
-      .parse::<i64>()
-      .map_err(de::Error::custom)
-      .and_then(|v| visitor.visit_i64(v))
-  }
-
-  fn deserialize_u8<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
-    self
-      .0
-      .parse::<u8>()
-      .map_err(de::Error::custom)
-      .and_then(|v| visitor.visit_u8(v))
-  }
-
-  fn deserialize_u16<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
-    self
-      .0
-      .parse::<u16>()
-      .map_err(de::Error::custom)
-      .and_then(|v| visitor.visit_u16(v))
-  }
-
-  fn deserialize_u32<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
-    self
-      .0
-      .parse::<u32>()
-      .map_err(de::Error::custom)
-      .and_then(|v| visitor.visit_u32(v))
-  }
-
-  fn deserialize_u64<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
-    self
-      .0
-      .parse::<u64>()
-      .map_err(de::Error::custom)
-      .and_then(|v| visitor.visit_u64(v))
-  }
-
-  fn deserialize_f32<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
-    self
-      .0
-      .parse::<f32>()
-      .map_err(de::Error::custom)
-      .and_then(|v| visitor.visit_f32(v))
-  }
-
-  fn deserialize_f64<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
-    self
-      .0
-      .parse::<f64>()
-      .map_err(de::Error::custom)
-      .and_then(|v| visitor.visit_f64(v))
+  numbers! {
+    deserialize_i8 visit_i8, deserialize_i16 visit_i16, deserialize_i32 visit_i32,
+    deserialize_i64 visit_i64, deserialize_i128 visit_i128, deserialize_u8 visit_u8,
+    deserialize_u16 visit_u16, deserialize_u32 visit_u32, deserialize_u64 visit_u64,
+    deserialize_u128 visit_u128, deserialize_f32 visit_f32, deserialize_f64 visit_f64,
   }
 
   fn deserialize_char<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
