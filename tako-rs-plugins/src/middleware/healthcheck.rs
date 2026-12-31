@@ -192,7 +192,7 @@ impl Healthcheck {
   fn reply(&self, req: &Request) -> Option<Reply> {
     let path = req.uri().path();
     let path = without_slash(path);
-    let get = req.method() == Method::GET;
+    let get = matches!(*req.method(), Method::GET | Method::HEAD);
     if get && path == self.live_path {
       let alive = r#"{"status":"alive"}"#;
       return Some(Reply::Now(json(StatusCode::OK, alive)));
@@ -236,10 +236,10 @@ impl Healthcheck {
         self.drained.store(false, Ordering::Release);
         (StatusCode::OK, r#"{"status":"undrained"}"#)
       }
-      Method::GET if self.drained.load(Ordering::Acquire) => {
+      Method::GET | Method::HEAD if self.drained.load(Ordering::Acquire) => {
         (StatusCode::OK, r#"{"draining":true}"#)
       }
-      Method::GET => (StatusCode::OK, r#"{"draining":false}"#),
+      Method::GET | Method::HEAD => (StatusCode::OK, r#"{"draining":false}"#),
       _ => {
         let error = r#"{"error":"use GET, POST or DELETE"}"#;
         (StatusCode::METHOD_NOT_ALLOWED, error)
