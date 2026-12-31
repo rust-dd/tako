@@ -249,6 +249,13 @@ pub(crate) fn new_response(body: TakoBody) -> Response {
 const TEXT_PLAIN: HeaderValue = HeaderValue::from_static("text/plain; charset=utf-8");
 const OCTET_STREAM: HeaderValue = HeaderValue::from_static("application/octet-stream");
 
+/// A page that tako itself makes.
+#[cfg(any(feature = "graphiql", feature = "utoipa", feature = "vespera"))]
+pub(crate) fn html(page: String) -> Response {
+  let content_type = HeaderValue::from_static("text/html; charset=utf-8");
+  content_response(TakoBody::from(page), content_type)
+}
+
 fn content_response(body: TakoBody, content_type: HeaderValue) -> Response {
   let mut response = new_response(body);
   response

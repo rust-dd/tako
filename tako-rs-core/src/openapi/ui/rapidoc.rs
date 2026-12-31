@@ -1,6 +1,6 @@
-use crate::body::TakoBody;
 use crate::openapi::ui::escape::html_escape;
 use crate::responder::Responder;
+use crate::responder::html;
 use crate::types::Response;
 
 /// Serves the `RapiDoc` viewer for the spec at `spec_url`.
@@ -90,7 +90,7 @@ impl RapiDoc {
 
 impl Responder for RapiDoc {
   fn into_response(self) -> Response {
-    let html = format!(
+    html(format!(
       r#"<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -113,13 +113,6 @@ impl Responder for RapiDoc {
       spec_url = html_escape(&self.spec_url),
       theme = self.theme.as_str(),
       render_style = self.render_style.as_str()
-    );
-
-    let mut res = Response::new(TakoBody::from(html));
-    res.headers_mut().insert(
-      http::header::CONTENT_TYPE,
-      http::HeaderValue::from_static("text/html; charset=utf-8"),
-    );
-    res
+    ))
   }
 }
