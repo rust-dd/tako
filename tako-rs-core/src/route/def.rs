@@ -2,11 +2,8 @@
 
 use std::sync::Arc;
 use std::sync::OnceLock;
-use std::sync::atomic::AtomicBool;
-use std::sync::atomic::Ordering;
 use std::time::Duration;
 
-use arc_swap::ArcSwap;
 use http::Method;
 #[cfg(any(feature = "plugins", feature = "utoipa", feature = "vespera"))]
 use parking_lot::RwLock;
@@ -14,7 +11,6 @@ use thread_local::ThreadLocal;
 
 use crate::extractors::json::SimdJsonMode;
 use crate::handler::BoxHandler;
-use crate::middleware::Step;
 #[cfg(any(feature = "utoipa", feature = "vespera"))]
 use crate::openapi::RouteOpenApi;
 #[cfg(feature = "plugins")]
@@ -22,7 +18,7 @@ use crate::plugins::TakoPlugin;
 use crate::router::Mode;
 use crate::router::Shared;
 use crate::router::chain::PerThread;
-use crate::router::chain::Version;
+use crate::router::chain::Steps;
 #[cfg(feature = "signals")]
 use crate::signals::SignalArbiter;
 
@@ -36,10 +32,7 @@ pub struct Route<M: Mode = Shared> {
   names: ThreadLocal<Names>,
   pub method: Method,
   pub(crate) handler: BoxHandler<M>,
-  /// Every change must also set `has_middleware`, which dispatch checks to skip the chain.
-  pub(crate) middlewares: ArcSwap<Vec<Step<M>>>,
-  pub(crate) has_middleware: AtomicBool,
-  pub(crate) middleware_version: Version,
+  pub(crate) middleware: Steps<M>,
   /// Per-thread copies of the middleware chain, ending in the handler, and of `scoped_state`.
   pub(crate) per_thread: PerThread<M, (usize, usize)>,
   /// Whether trailing slash redirection is enabled.
@@ -74,9 +67,7 @@ impl<M: Mode> Route<M> {
       names: ThreadLocal::new(),
       method,
       handler,
-      middlewares: ArcSwap::new(Arc::default()),
-      has_middleware: AtomicBool::new(false),
-      middleware_version: Version::default(),
+      middleware: Steps::default(),
       per_thread: PerThread::new(),
       tsr,
       #[cfg(feature = "plugins")]
@@ -128,9 +119,7 @@ impl<M: Mode> Route<M> {
       buffering: self.buffering.clone(),
       method: self.method.clone(),
       handler: self.handler.clone(),
-      middlewares: ArcSwap::new(self.middlewares.load_full()),
-      has_middleware: AtomicBool::new(self.has_middleware.load(Ordering::Acquire)),
-      middleware_version: Version::default(),
+      middleware: self.middleware.clone(),
       per_thread: PerThread::new(),
       tsr: self.tsr,
       #[cfg(feature = "plugins")]

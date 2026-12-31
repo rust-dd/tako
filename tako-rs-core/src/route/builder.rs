@@ -1,7 +1,7 @@
 //! The chainable configuration methods of a registered [`Route`], and the getters dispatch reads.
 
+#[cfg(feature = "plugins")]
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use super::Route;
@@ -44,16 +44,8 @@ impl<M: Mode> Route<M> {
     self.push_middleware(Step::hook(hook))
   }
 
-  fn push_middleware(&self, mw: Step<M>) -> &Self {
-    // `rcu` retries on a concurrent update, so no registration is lost.
-    self.middlewares.rcu(move |current| {
-      let mut next = Vec::with_capacity(current.len() + 1);
-      next.extend(current.iter().cloned());
-      next.push(mw.clone());
-      Arc::new(next)
-    });
-    self.middleware_version.bump();
-    self.has_middleware.store(true, Ordering::Release);
+  fn push_middleware(&self, step: Step<M>) -> &Self {
+    self.middleware.push(&step);
     self
   }
 
@@ -118,17 +110,7 @@ impl<M: Mode> Route<M> {
 
         #[cfg(feature = "signals")]
         self.signals.merge_from(&scratch.signals);
-        let plugin_middlewares = scratch.middlewares.load_full();
-        if !plugin_middlewares.is_empty() {
-          self.middlewares.rcu(|existing| {
-            let mut merged = Vec::with_capacity(plugin_middlewares.len() + existing.len());
-            merged.extend(plugin_middlewares.iter().cloned());
-            merged.extend(existing.iter().cloned());
-            Arc::new(merged)
-          });
-          self.middleware_version.bump();
-          self.has_middleware.store(true, Ordering::Release);
-        }
+        self.middleware.prepend(&scratch.middleware.load());
         Ok(())
       })
       .clone()

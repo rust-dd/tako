@@ -1,7 +1,6 @@
 //! Global middleware, fallbacks, timeouts, and error-handler wiring.
 
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use super::Mode;
@@ -116,16 +115,8 @@ impl<M: Mode> Router<M> {
     self.push_middleware(Step::hook(hook))
   }
 
-  fn push_middleware(&self, mw: Step<M>) -> &Self {
-    // `rcu` retries on a concurrent update, so no registration is lost.
-    self.middlewares.rcu(move |current| {
-      let mut next = Vec::with_capacity(current.len() + 1);
-      next.extend(current.iter().cloned());
-      next.push(mw.clone());
-      Arc::new(next)
-    });
-    self.middleware_version.bump();
-    self.has_global_middleware.store(true, Ordering::Release);
+  fn push_middleware(&self, step: Step<M>) -> &Self {
+    self.middleware.push(&step);
     self
   }
 

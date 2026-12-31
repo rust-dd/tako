@@ -4,7 +4,6 @@
 use std::borrow::Cow;
 use std::net::SocketAddr;
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
 
 use http::Extensions;
 use http::Method;
@@ -278,8 +277,7 @@ impl<M: Mode> Router<M> {
   }
 
   pub(super) fn runs_middleware(&self, route: &Route<M>) -> bool {
-    self.has_global_middleware.load(Ordering::Acquire)
-      || route.has_middleware.load(Ordering::Acquire)
+    self.middleware.any() || route.middleware.any()
   }
 
   fn lane(&self, route: &Route<M>) -> Lane {

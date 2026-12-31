@@ -4,19 +4,15 @@ use std::sync::Arc;
 #[cfg(feature = "plugins")]
 use std::sync::OnceLock;
 use std::sync::Weak;
-use std::sync::atomic::AtomicBool;
 use std::time::Duration;
-
-use arc_swap::ArcSwap;
 
 use super::ErrorHandler;
 use super::Mode;
 use super::Shared;
 use super::chain::PerThread;
-use super::chain::Version;
+use super::chain::Steps;
 use super::method_map::MethodMap;
 use crate::handler::BoxHandler;
-use crate::middleware::Step;
 #[cfg(feature = "plugins")]
 use crate::plugins::TakoPlugin;
 use crate::route::Route;
@@ -54,10 +50,7 @@ pub struct Router<M: Mode = Shared> {
   /// Prefix that [`Router::scope`] and [`Router::mount_all_into`] add while they run.
   pub(crate) pending_prefix: Option<String>,
   pub(crate) nested_routers: Vec<Arc<Router<M>>>,
-  pub(crate) middlewares: ArcSwap<Vec<Step<M>>>,
-  /// Lets dispatch skip the `ArcSwap` load while no global middleware is registered.
-  pub(crate) has_global_middleware: AtomicBool,
-  pub(crate) middleware_version: Version,
+  pub(crate) middleware: Steps<M>,
   /// Per-thread copies of the global middleware, ending in the fallback, and of the state;
   /// boxed, since a `ThreadLocal` is half a kilobyte.
   pub(crate) per_thread: Box<PerThread<M, usize>>,
@@ -127,9 +120,7 @@ impl<M: Mode> Router<M> {
       has_escapes: false,
       pending_prefix: None,
       nested_routers: Vec::new(),
-      middlewares: ArcSwap::new(Arc::default()),
-      has_global_middleware: AtomicBool::new(false),
-      middleware_version: Version::default(),
+      middleware: Steps::default(),
       per_thread: Box::new(PerThread::new()),
       fallback: None,
       #[cfg(feature = "plugins")]

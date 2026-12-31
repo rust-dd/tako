@@ -4,9 +4,11 @@
 use std::cell::OnceCell;
 use std::cell::RefCell;
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering;
 
+use arc_swap::ArcSwap;
 use thread_local::ThreadLocal;
 
 use super::Mode;
@@ -34,18 +36,71 @@ impl<M: Mode> Chain<M> {
   }
 }
 
-/// Counts changes to a middleware list, so per-thread copies know when they are stale.
-#[derive(Default)]
-pub(crate) struct Version(AtomicUsize);
+/// The middleware of a router or a route.
+pub(crate) struct Steps<M: Mode> {
+  list: ArcSwap<Vec<Step<M>>>,
+  /// Lets dispatch skip the list while it is empty.
+  any: AtomicBool,
+  /// Counts the changes, so per-thread chains know when they are stale.
+  version: AtomicUsize,
+}
 
-impl Version {
-  /// Call after the change is stored, so a reader that sees the new count sees the change.
-  pub(crate) fn bump(&self) {
-    self.0.fetch_add(1, Ordering::Release);
+impl<M: Mode> Steps<M> {
+  fn new(list: Arc<Vec<Step<M>>>) -> Self {
+    Self {
+      any: AtomicBool::new(!list.is_empty()),
+      list: ArcSwap::new(list),
+      version: AtomicUsize::new(0),
+    }
   }
 
-  pub(crate) fn get(&self) -> usize {
-    self.0.load(Ordering::Acquire)
+  #[inline]
+  pub(crate) fn any(&self) -> bool {
+    self.any.load(Ordering::Acquire)
+  }
+
+  #[inline]
+  pub(crate) fn version(&self) -> usize {
+    self.version.load(Ordering::Acquire)
+  }
+
+  pub(crate) fn load(&self) -> Arc<Vec<Step<M>>> {
+    self.list.load_full()
+  }
+
+  pub(crate) fn push(&self, step: &Step<M>) {
+    self.insert(usize::MAX, std::slice::from_ref(step));
+  }
+
+  pub(crate) fn prepend(&self, steps: &[Step<M>]) {
+    self.insert(0, steps);
+  }
+
+  /// Adds `steps` before the one at `at`, or at the end.
+  fn insert(&self, at: usize, steps: &[Step<M>]) {
+    if steps.is_empty() {
+      return;
+    }
+    // `rcu` retries on a concurrent update, so no registration is lost.
+    self.list.rcu(|current| {
+      let (before, after) = current.split_at(at.min(current.len()));
+      [before, steps, after].concat()
+    });
+    // After the list, so a reader that sees the new count sees the change.
+    self.version.fetch_add(1, Ordering::Release);
+    self.any.store(true, Ordering::Release);
+  }
+}
+
+impl<M: Mode> Default for Steps<M> {
+  fn default() -> Self {
+    Self::new(Arc::default())
+  }
+}
+
+impl<M: Mode> Clone for Steps<M> {
+  fn clone(&self) -> Self {
+    Self::new(self.load())
   }
 }
 

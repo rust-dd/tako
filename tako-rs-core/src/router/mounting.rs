@@ -1,7 +1,6 @@
 //! Router composition: macro mounting, prefix scoping, nesting, and merging.
 
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
 
 use super::Mode;
 use super::Router;
@@ -120,13 +119,8 @@ impl<M: Mode> Router<M> {
         }
         configured.buffering = configured.buffering.within(&child.buffering);
 
-        let existing = new_route.middlewares.load_full();
-        let mut merged = Vec::with_capacity(existing.len() + 1);
-        merged.push(Step::middleware(M::nest(child.clone())));
-        merged.extend(existing.iter().cloned());
-        new_route.middlewares.store(Arc::new(merged));
-        new_route.middleware_version.bump();
-        new_route.has_middleware.store(true, Ordering::Release);
+        let nested = Step::middleware(M::nest(child.clone()));
+        configured.middleware.prepend(&[nested]);
 
         self.add(new_route);
       }
