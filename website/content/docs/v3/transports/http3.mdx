@@ -281,9 +281,7 @@ limits and retention yourself.
 
 When no rustls `CryptoProvider` is installed yet, tako installs `aws-lc-rs` as the
 process-wide default the first time it builds a TLS config. To use another
-provider, such as `ring`, call
-`rustls::crypto::ring::default_provider().install_default()` before you start any
-server.
+provider, call its `install_default()` before you start any server.
 
 ## Related
 
