@@ -135,7 +135,7 @@ async fn serve_socket<M: ServeMode>(
   stop: impl Future<Output = Instant> + 'static,
   balance: Option<WorkerBalance>,
 ) -> Result<Drain, BoxError> {
-  use crate::serve::on_compio::HttpServing;
+  use crate::serve::HttpServing;
   use crate::serve::on_compio::RawTcp;
   #[cfg(unix)]
   use crate::serve::on_compio::RawUnix;
@@ -145,7 +145,7 @@ async fn serve_socket<M: ServeMode>(
   use crate::server::balance::on_compio::Balanced;
 
   let config = &ctx.config;
-  let http = |protocol| std::rc::Rc::new(HttpServing::new(ctx.service(protocol), config));
+  let http = |protocol| std::rc::Rc::new(HttpServing::new(ctx.service(protocol), config, true));
   match (serve, socket) {
     (Serve::Http(protocol), Socket::Tcp(listener)) => {
       let listener = for_http(listener);

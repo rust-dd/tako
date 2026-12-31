@@ -8,6 +8,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use tako_rs_core::router::Locality;
+use tako_rs_core::server_support::Leased;
 use tako_rs_core::server_support::Stage;
 #[cfg(feature = "signals")]
 use tako_rs_core::signals::transport as signal_tx;
@@ -16,7 +17,10 @@ use tokio::net::TcpListener;
 use tokio::net::TcpStream;
 use tokio::task::JoinSet;
 
+use super::Connection;
+use super::HttpServing;
 use super::Peer;
+use super::mode::ServeMode;
 use super::stop::Stop;
 use crate::ServerConfig;
 use crate::backoff::Backoff;
@@ -28,14 +32,11 @@ use crate::server::supervisor::Drain;
 #[cfg(unix)]
 use crate::unix_path::SocketFile;
 
-mod http;
 mod socket;
-pub(crate) use http::HttpServing;
-pub(crate) use socket::Socket;
 
 /// A Tokio listener the accept loop can drive.
 pub(crate) trait Listener: Send + 'static {
-  type Stream: Socket;
+  type Stream: Connection;
   /// Held for as long as the connection lives, such as a per-core balancer slot.
   type Guard: Send + 'static;
 
@@ -182,6 +183,37 @@ pub(crate) trait Serving<S>: Send + Sync + 'static {
 
   /// Cancels what [`Self::drained`] waits for.
   fn abort(&self) {}
+}
+
+impl<S: Connection, M: ServeMode> Serving<S> for Arc<HttpServing<M>> {
+  fn name(&self) -> &'static str {
+    self.protocol.name()
+  }
+
+  #[cfg(feature = "signals")]
+  fn is_tls(&self) -> bool {
+    self.protocol.is_tls()
+  }
+
+  fn start<Loc: Locality, G: Send + 'static>(
+    &self,
+    connections: &mut JoinSet<()>,
+    (stream, peer, lease): (S, Peer, G),
+  ) {
+    M::spawn_http::<Loc, _>(self, connections, Leased::new(stream, lease), peer);
+  }
+
+  fn stop(&self, stage: Stage) {
+    self.enter(stage);
+  }
+
+  fn drained(&self) -> impl Future<Output = ()> + Send {
+    self.upgrades.join()
+  }
+
+  fn abort(&self) {
+    self.upgrades.abort();
+  }
 }
 
 /// A `Tcp` listener's handler; its tasks are local exactly when the worker's are.
