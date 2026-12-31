@@ -3,12 +3,9 @@
 //! is matched by its IPv4 address.
 
 use std::net::IpAddr;
-use std::net::SocketAddr;
 
 use http::StatusCode;
 use ipnet::IpNet;
-use tako_rs_core::conn_info::ConnInfo;
-use tako_rs_core::conn_info::PeerAddr;
 use tako_rs_core::extractors::Entries;
 use tako_rs_core::middleware::After;
 use tako_rs_core::middleware::Hook;
@@ -16,6 +13,7 @@ use tako_rs_core::responder::Responder;
 use tako_rs_core::router::Mode;
 use tako_rs_core::types::Request;
 use tako_rs_core::types::Response;
+use tako_rs_extractors::ipaddr::peer_ip;
 use tako_rs_extractors::ipaddr::within;
 
 #[derive(Clone)]
@@ -81,18 +79,6 @@ fn parse_cidr(cidr: &str) -> Result<IpNet, ipnet::AddrParseError> {
   Ok(IpNet::from(ip))
 }
 
-fn peer_ip(req: &Request) -> Option<IpAddr> {
-  if let Some(info) = req.extensions().get::<ConnInfo>()
-    && let PeerAddr::Ip(sa) = &info.peer
-  {
-    return Some(sa.ip().to_canonical());
-  }
-  if let Some(sa) = req.extensions().get::<SocketAddr>() {
-    return Some(sa.ip().to_canonical());
-  }
-  None
-}
-
 impl IpFilter {
   fn rejects(&self, peer: Option<IpAddr>) -> bool {
     let Some(ip) = peer else {
@@ -109,7 +95,7 @@ impl<M: Mode> Hook<M> for IpFilter {
   const ENTRIES: Entries = Entries::CONN;
 
   fn before(&self, req: &mut Request) -> Result<(), Response> {
-    if self.rejects(peer_ip(req)) {
+    if self.rejects(peer_ip(req.extensions())) {
       return Err(self.status.into_response());
     }
     Ok(())
