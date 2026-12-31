@@ -14,7 +14,7 @@ use tako::router::Router;
 use tako::server::Http1;
 
 // Cleanup stays gated; the timeout only bounds hangs and allows for slow panic diagnostics.
-const FAILURE_TIMEOUT: Duration = Duration::from_secs(5);
+const FAILURE_TIMEOUT: Duration = Duration::from_secs(60);
 
 #[derive(Clone, Default)]
 struct BlockingCleanup(Arc<(Mutex<bool>, Condvar)>);

@@ -11,7 +11,8 @@ env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: 0
   CARGO_NET_RETRY: 10
-  RUST_BACKTRACE: short
+  # The trace of an expected panic can take longer than the time limit of its test.
+  RUST_BACKTRACE: 0
   RUSTFLAGS: -D warnings
   RUSTDOCFLAGS: -D rustdoc::broken-intra-doc-links
   RUSTUP_MAX_RETRIES: 10

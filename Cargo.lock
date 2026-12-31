@@ -4878,7 +4878,6 @@ dependencies = [
  "prost-types",
  "serde",
  "serde_json",
- "smallvec",
  "tako-rs-core",
  "tako-rs-extractors",
  "tako-rs-macros",

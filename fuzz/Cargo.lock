@@ -1255,7 +1255,6 @@ dependencies = [
  "http",
  "libfuzzer-sys",
  "serde",
- "smallvec",
  "tako-rs-core",
  "tako-rs-extractors",
  "tako-rs-plugins",

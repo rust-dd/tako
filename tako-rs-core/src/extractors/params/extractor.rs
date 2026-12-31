@@ -1,5 +1,7 @@
 //! The `Params<T>` extractor and the `PathParams` request-extension carrier.
 
+use std::sync::Arc;
+
 use serde::de::DeserializeOwned;
 use smallvec::SmallVec;
 
@@ -10,12 +12,32 @@ use crate::extractors::Ready;
 
 /// The matched parameters as `(name, value)` pairs, in path order and percent-decoded.
 #[derive(Clone, Default)]
-#[doc(hidden)]
-pub struct PathParams(pub SmallVec<[(std::sync::Arc<str>, String); 4]>);
+pub struct PathParams(pub(crate) SmallVec<[(Arc<str>, String); 4]>);
+
+impl PathParams {
+  /// The value of the parameter `name`.
+  #[inline]
+  #[must_use]
+  pub fn get(&self, name: &str) -> Option<&str> {
+    self.iter().find(|(key, _)| *key == name).map(|(_, v)| v)
+  }
+
+  #[inline]
+  pub fn iter(&self) -> impl Iterator<Item = (&str, &str)> {
+    self.0.iter().map(|(key, value)| (&**key, &**value))
+  }
+}
+
+impl<K: Into<Arc<str>>, V: Into<String>> FromIterator<(K, V)> for PathParams {
+  fn from_iter<I: IntoIterator<Item = (K, V)>>(pairs: I) -> Self {
+    let pairs = pairs.into_iter();
+    Self(pairs.map(|(k, v)| (k.into(), v.into())).collect())
+  }
+}
 
 /// Takes the place of [`PathParams`] when the named value does not decode to UTF-8.
 #[derive(Clone)]
-pub(crate) struct InvalidPathParam(pub(crate) std::sync::Arc<str>);
+pub(crate) struct InvalidPathParam(pub(crate) Arc<str>);
 
 /// Deserializes the matched path parameters into `T`: a struct, a tuple or a single value.
 #[doc(alias = "params")]
@@ -79,10 +101,7 @@ mod tests {
   #[test]
   fn extract_params_returns_value_when_extension_present() {
     let mut extensions = http::Extensions::new();
-    let mut params = SmallVec::<[(std::sync::Arc<str>, String); 4]>::new();
-    params.push(("id".into(), "5".to_string()));
-    params.push(("name".into(), "bob".to_string()));
-    extensions.insert(PathParams(params));
+    extensions.insert(PathParams::from_iter([("id", "5"), ("name", "bob")]));
 
     let extracted = Params::<UserParams>::extract_params(&extensions).expect("extract ok");
     assert_eq!(

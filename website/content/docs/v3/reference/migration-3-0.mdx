@@ -733,6 +733,7 @@ default: add `encoding: None`.
 | `graphql::limits::Limits` | `limit_depth` and `limit_complexity` of the schema builder |
 | `Route::h09` | nothing: tako does not serve HTTP/0.9 |
 | `ConnInfo::h1_tls`, `h2_tls`, `h2c` | `ConnInfo::new(peer, transport)` |
+| The field of `params::PathParams`, in a `TypedParamsStruct` of your own | `get(name)` and `iter()`; pairs `collect()` into one |
 | `openapi::vespera::http_method_to_vespera` and the other converters | `generate_openapi_from_routes` |
 | `SimdJsonError`, `FormBorrowedError`, `QueryBorrowedError` | `JsonError`, `FormError`, `QueryError` |
 | `HeaderRef`, `BorrowedHeader` | `HeaderMap::get` |

@@ -47,7 +47,6 @@ fn describe(req: &Request) -> String {
     "conn={conn:?} path={:?} params={:?} state={} limit={:?}",
     extensions.get::<MatchedPath>().map(MatchedPath::as_str),
     extensions.get::<PathParams>().map(|params| params
-      .0
       .iter()
       .map(|(k, v)| format!("{k}={v}"))
       .collect::<Vec<_>>()),
@@ -83,9 +82,7 @@ fn pool_stale_map() {
   used.insert(ConnInfo::tcp(peer(1)));
   used.insert(peer(1));
   used.insert(MatchedPath("/old/{id}".into()));
-  let mut params = PathParams::default();
-  params.0.push(("id".into(), "stale".to_owned()));
-  used.insert(params);
+  used.insert(PathParams::from_iter([("id", "stale")]));
   used.insert(Arc::new(RouterState::new()));
   used.insert(BodyLimit(Some(1)));
   recycle::recycle_extensions(used);

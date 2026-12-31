@@ -14,7 +14,6 @@ members = ["."]
 http = "1"
 libfuzzer-sys = "0.4"
 serde = { version = "1", features = ["derive"] }
-smallvec = "1"
 tako-rs-core = { path = "../tako-rs-core", features = ["grpc", "plugins", "sse", "ws"] }
 tako-rs-extractors = { path = "../tako-rs-extractors", features = ["multipart"] }
 tako-rs-plugins = { path = "../tako-rs-plugins", features = ["plugins"] }
@@ -25,7 +24,6 @@ tokio = { version = "1", features = ["rt", "io-util", "macros", "time"] }
 http = { workspace = true }
 libfuzzer-sys = { workspace = true }
 serde = { workspace = true }
-smallvec = { workspace = true }
 tako-rs-core = { workspace = true }
 tako-rs-extractors = { workspace = true }
 tako-rs-plugins = { workspace = true }
