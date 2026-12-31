@@ -23,7 +23,7 @@ brotli = { workspace = true, optional = true }
 bytes = { workspace = true }
 compio = { workspace = true, optional = true }
 compio-driver = { workspace = true, optional = true }
-core_affinity = { workspace = true, optional = true }
+core_affinity = { workspace = true }
 flate2 = { workspace = true, optional = true }
 futures-util = { workspace = true }
 http = { workspace = true }
@@ -50,8 +50,7 @@ libc = { workspace = true, optional = true }
 rustix = { workspace = true, features = ["net"], optional = true }
 
 [features]
-default = ["affinity"]
-affinity = ["dep:core_affinity"]
+default = []
 proxy-protocol = ["tako-rs/proxy-protocol", "dep:tako-rs-proto"]
 udp = ["tako-rs/udp"]
 signals = ["tako-rs/signals", "tako-rs-core/signals"]
@@ -59,8 +58,6 @@ tls = ["tako-rs/tls", "dep:tokio-rustls", "dep:rustls", "tako-rs-core/tls"]
 # Sends certificate chains compressed; HTTP/3 needs it to stay within its first flight.
 certificate-compression = ["tako-rs/certificate-compression", "tls", "dep:brotli", "dep:flate2"]
 http2 = ["tako-rs/http2", "tako-rs-core/http2"]
-# http3 requires the same rustls assembly as `tls` (cert resolver, mTLS,
-# ReloadableResolver) so it pulls the `tls` feature in to share the helpers.
 http3 = ["tako-rs/http3", "certificate-compression", "dep:libc", "dep:quinn-proto", "dep:quinn-udp", "dep:tako-rs-proto", "tako-rs-core/http3", "futures-util/io"]
 http3-qlog = ["tako-rs/http3-qlog", "http3", "quinn-proto/qlog"]
 # W3C WebTransport sessions on the HTTP/3 server, on either runtime.
@@ -68,14 +65,11 @@ webtransport = ["tako-rs/webtransport", "http3"]
 compio = ["tako-rs/compio", "dep:compio", "dep:compio-driver", "dep:rustix", "dep:send_wrapper", "tako-rs-core/compio"]
 # Thread-per-core workers run `Router<Local>`; nightly only.
 local-router = ["tako-rs/local-router", "tako-rs-core/local-router"]
-# Forwarded so cfg-gated PROXY-protocol code can compile when plugins is enabled.
-# Also activates `tako-core/plugins` so `Router::setup_plugins_once` is available
-# in the compio server bootstrap.
 plugins = ["tako-rs/plugins", "tako-rs-core/plugins"]
 tako-tracing = ["tako-rs/tako-tracing", "tako-rs-core/tako-tracing"]
-# Inherit systemd / s6 / catflap inherited file descriptors at startup.
+# Serves the sockets that systemd, s6 or catflap hand to the process.
 socket-activation = ["tako-rs/socket-activation", "dep:listenfd"]
-# Linux vsock transport for VM-host bridges.
+# Linux only: sockets between a virtual machine and its host.
 vsock = ["tako-rs/vsock", "dep:tokio-vsock"]
 
 [lints]
