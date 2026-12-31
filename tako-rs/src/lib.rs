@@ -49,6 +49,7 @@ pub use tako_rs_core::graphiql;
 #[cfg_attr(docsrs, doc(cfg(feature = "async-graphql")))]
 pub use tako_rs_core::graphql;
 #[cfg(feature = "grpc")]
+pub use tako_rs_core::handler;
 #[cfg_attr(docsrs, doc(cfg(feature = "grpc")))]
 pub use tako_rs_core::grpc;
 #[cfg(any(feature = "utoipa", feature = "vespera"))]
