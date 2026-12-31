@@ -18,7 +18,7 @@ TCP or a Unix socket.
 | Layer | Crate | Responsibility |
 |---|---|---|
 | Transports | `tako-rs-server` | Runs the workers, accepts connections on every listener, and drives HTTP/3 and QUIC |
-| Connection drivers | `tako-rs-core`, `tako-rs-server` for HTTP/3 | Move bytes between a connection and its protocol engine, and give each request to the router |
+| Connection drivers | `tako-rs-io`, `tako-rs-server` for HTTP/3 | Move bytes between a connection and its protocol engine, and give each request to the router |
 | Protocol engines | `tako-rs-proto` | Parse and frame HTTP/1.1, HTTP/2, HTTP/3 and the PROXY protocol without doing I/O |
 | Routing | `tako-rs-core` (`router`) | Finds the handler for a method and path, runs the middleware, and answers what no route matches |
 | Middleware | `tako-rs-core` (`middleware`), `tako-rs-plugins` | Wraps the handler: auth, CORS, compression, rate limiting, metrics |
@@ -112,8 +112,8 @@ listener's protocol decides which driver a connection gets:
 
 All of them give their requests to the same router. The raw `Tcp`, `Udp`, `RawUnix` and
 `Quic` listeners give connections or datagrams to a handler of their own, and share the
-server's configuration and shutdown. WebSocket and SSE are in `tako-rs-core`: a
-WebSocket starts as a request, and an event stream is a response body.
+server's configuration and shutdown. WebSocket and SSE need no listener: a WebSocket
+starts as a request, and an event stream is a response body.
 
 [Request lifecycle](/docs/v3/concepts/request-lifecycle) follows one request through
 these layers. [Design decisions](/docs/v3/concepts/design-philosophy) gives the reasons

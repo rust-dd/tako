@@ -23,7 +23,7 @@ async fn hold_upgrade(req: Request) -> Response {
     .get::<tako_rs_core::upgrade::OnUpgrade>()
     .cloned()
   {
-    tako_rs_core::rt::spawn(async move {
+    tako_rs_io::rt::spawn(async move {
       if let Ok(mut io) = on_upgrade.await {
         let mut buf = [0; 64];
         while matches!(io.read(&mut buf).await, Ok(read) if read > 0) {}

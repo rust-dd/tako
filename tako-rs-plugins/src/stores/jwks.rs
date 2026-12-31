@@ -14,8 +14,8 @@ use futures_util::future::BoxFuture;
 use futures_util::future::Shared;
 use parking_lot::Mutex;
 use parking_lot::RwLock;
-use tako_rs_core::rt;
 use tako_rs_core::types::BoxError;
+use tako_rs_io::rt;
 use tokio::sync::oneshot;
 
 use super::JwksProvider;

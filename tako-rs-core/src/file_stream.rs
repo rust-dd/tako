@@ -16,8 +16,8 @@
 mod stream;
 
 pub use stream::FileStream;
+pub use tako_rs_io::file::FileByteStream;
 
-pub use crate::file_io::FileByteStream;
 pub use crate::file_io::conditional::evaluate_conditional;
 pub use crate::file_io::conditional::evaluate_conditional_for_method;
 pub use crate::file_io::etag::weak_etag_from_metadata;

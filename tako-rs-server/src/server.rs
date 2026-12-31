@@ -20,8 +20,8 @@ use std::sync::Arc;
 
 use tako_rs_core::router::AnyRouter;
 use tako_rs_core::router::Router;
-use tako_rs_core::server_support::DrainSignal;
-use tako_rs_core::server_support::UpgradeRegistry;
+use tako_rs_io::conn::DrainSignal;
+use tako_rs_io::conn::UpgradeRegistry;
 
 use crate::ServerConfig;
 

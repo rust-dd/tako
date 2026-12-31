@@ -27,7 +27,7 @@ macro_rules! send_file {
         }
         let mut sent = Some(0);
         let _ = self.try_io(tokio::io::Interest::WRITABLE, || {
-          sent = tako_rs_core::server_support::send_cached(file, start, len, self.as_fd());
+          sent = tako_rs_io::file::page_cache::send(file, start, len, self.as_fd());
           // A partial send means a full socket, so the next one waits for the kernel's word.
           match sent {
             Some(sent) if sent < len => Err(ErrorKind::WouldBlock.into()),

@@ -15,7 +15,7 @@ use quinn_udp::BATCH_SIZE;
 use quinn_udp::RecvMeta;
 use quinn_udp::UdpSockRef;
 use quinn_udp::UdpSocketState;
-use tako_rs_core::rt;
+use tako_rs_io::rt;
 
 /// The most one GRO receive holds: the kernel coalesces into at most 64 KiB.
 const RECV_SLOT: usize = 1 << 16;

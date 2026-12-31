@@ -4880,9 +4880,13 @@ dependencies = [
  "serde_json",
  "tako-rs-core",
  "tako-rs-extractors",
+ "tako-rs-graphql",
+ "tako-rs-grpc",
+ "tako-rs-io",
  "tako-rs-macros",
  "tako-rs-plugins",
  "tako-rs-server",
+ "tako-rs-ws",
  "tikv-jemallocator",
  "tokio",
  "tonic",
@@ -4896,9 +4900,7 @@ dependencies = [
  "ahash",
  "anyhow",
  "arc-swap",
- "async-graphql",
  "async-trait",
- "base64 0.23.1",
  "bytes",
  "compio",
  "criterion",
@@ -4910,7 +4912,6 @@ dependencies = [
  "http-body-util",
  "httpdate",
  "jiff",
- "libc",
  "linkme",
  "matchit",
  "memchr",
@@ -4919,29 +4920,21 @@ dependencies = [
  "parking_lot 0.13.0",
  "percent-encoding",
  "pin-project-lite",
- "prost",
- "prost-types",
  "rmcp",
- "rustix",
  "rustls",
  "scc",
- "send_wrapper",
  "serde",
  "serde_json",
- "sha1 0.11.0",
- "sha2 0.11.3",
- "simdutf8",
  "smallvec",
  "sonic-rs",
  "tako-rs",
+ "tako-rs-io",
  "tako-rs-macros",
  "tako-rs-proto",
  "thread_local",
  "tokio",
- "tokio-util",
  "tracing",
  "tracing-subscriber",
- "url",
  "utoipa",
  "validator",
  "vespera_core",
@@ -4979,10 +4972,79 @@ dependencies = [
  "sonic-rs",
  "tako-rs",
  "tako-rs-core",
+ "tako-rs-io",
  "tokio",
  "tracing",
  "uuid",
  "validator",
+]
+
+[[package]]
+name = "tako-rs-graphql"
+version = "3.0.0"
+dependencies = [
+ "async-graphql",
+ "async-trait",
+ "bytes",
+ "futures-util",
+ "http",
+ "http-body-util",
+ "mime",
+ "parking_lot 0.13.0",
+ "percent-encoding",
+ "serde_json",
+ "sha2 0.11.3",
+ "tako-rs",
+ "tako-rs-core",
+ "tako-rs-ws",
+ "tokio",
+]
+
+[[package]]
+name = "tako-rs-grpc"
+version = "3.0.0"
+dependencies = [
+ "base64 0.23.1",
+ "bytes",
+ "compio",
+ "criterion",
+ "futures-util",
+ "http",
+ "http-body",
+ "http-body-util",
+ "mime",
+ "parking_lot 0.13.0",
+ "prost",
+ "prost-types",
+ "scc",
+ "tako-rs",
+ "tako-rs-core",
+ "tako-rs-io",
+ "tako-rs-proto",
+ "tokio",
+]
+
+[[package]]
+name = "tako-rs-io"
+version = "3.0.0"
+dependencies = [
+ "bytes",
+ "compio",
+ "futures-util",
+ "http",
+ "http-body",
+ "http-body-util",
+ "httpdate",
+ "libc",
+ "parking_lot 0.13.0",
+ "pin-project-lite",
+ "rustix",
+ "send_wrapper",
+ "tako-rs",
+ "tako-rs-proto",
+ "tokio",
+ "tokio-util",
+ "tracing",
 ]
 
 [[package]]
@@ -5029,6 +5091,7 @@ dependencies = [
  "tako-rs",
  "tako-rs-core",
  "tako-rs-extractors",
+ "tako-rs-io",
  "thread_local",
  "tokio",
  "tracing",
@@ -5081,6 +5144,7 @@ dependencies = [
  "socket2",
  "tako-rs",
  "tako-rs-core",
+ "tako-rs-io",
  "tako-rs-proto",
  "tokio",
  "tokio-rustls",
@@ -5088,6 +5152,26 @@ dependencies = [
  "tokio-vsock",
  "tracing",
  "wtransport",
+]
+
+[[package]]
+name = "tako-rs-ws"
+version = "3.0.0"
+dependencies = [
+ "base64 0.23.1",
+ "bytes",
+ "compio",
+ "futures-util",
+ "http",
+ "sha1 0.11.0",
+ "simdutf8",
+ "smallvec",
+ "tako-rs",
+ "tako-rs-core",
+ "tako-rs-io",
+ "tokio",
+ "tracing",
+ "url",
 ]
 
 [[package]]

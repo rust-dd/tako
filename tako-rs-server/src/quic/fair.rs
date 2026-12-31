@@ -3,7 +3,7 @@ use std::pin::Pin;
 use std::task::Context;
 use std::task::Poll;
 
-use tako_rs_core::rt;
+use tako_rs_io::rt;
 
 pin_project_lite::pin_project! {
   /// One of many futures in a task, which share its budget. After a poll in which it used that

@@ -1,0 +1,55 @@
+[package]
+name = "tako-rs-grpc"
+description = "Internal gRPC implementation for tako-rs. Use the `tako-rs` umbrella crate instead."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+documentation = "https://docs.rs/tako-rs-grpc"
+homepage.workspace = true
+readme = "../README.md"
+exclude = ["tests/"]
+
+[lib]
+name = "tako_rs_grpc"
+path = "src/lib.rs"
+
+[dependencies]
+base64 = { workspace = true }
+bytes = { workspace = true }
+futures-util = { workspace = true }
+http = { workspace = true }
+http-body = { workspace = true }
+mime = { workspace = true }
+parking_lot = { workspace = true }
+prost = { workspace = true }
+prost-types = { workspace = true }
+scc = { workspace = true }
+tako-rs-core = { workspace = true }
+tako-rs-io = { workspace = true }
+tako-rs-proto = { workspace = true }
+tokio = { workspace = true }
+
+[features]
+default = []
+compio = ["tako-rs/compio", "tako-rs-core/compio", "tako-rs-io/compio"]
+
+[package.metadata.docs.rs]
+all-features = true
+rustdoc-args = ["--cfg", "docsrs"]
+
+[dev-dependencies]
+compio = { workspace = true, features = ["macros"] }
+criterion = { workspace = true }
+http-body-util = { workspace = true }
+tako-rs = { workspace = true, features = ["grpc"] }
+tokio = { workspace = true, features = ["test-util"] }
+
+[[bench]]
+name = "grpc_decode"
+harness = false
+
+[lints]
+workspace = true

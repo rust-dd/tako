@@ -66,7 +66,7 @@ impl<M: Mode> Middleware<M> for Timeout {
 
     let fut = next.run(req);
     match deadline {
-      Some(d) => match tako_rs_core::rt::timeout(d, fut).await {
+      Some(d) => match tako_rs_io::rt::timeout(d, fut).await {
         Ok(resp) => resp,
         Err(_) => http::Response::builder()
           .status(self.status)

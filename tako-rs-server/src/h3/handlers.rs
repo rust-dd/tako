@@ -11,9 +11,9 @@ use futures_util::future::Aborted;
 use futures_util::stream::FuturesUnordered;
 use pin_project_lite::pin_project;
 use quinn_proto::StreamId;
-use tako_rs_core::server_support::guard;
-use tako_rs_core::server_support::guard::internal_error;
 use tako_rs_core::types::Response;
+use tako_rs_io::guard;
+use tako_rs_io::guard::internal_error;
 
 use crate::quic::Fair;
 

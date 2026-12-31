@@ -12,8 +12,8 @@ pub(crate) fn unavailable(error: tako_rs_core::types::BoxError) -> Response {
   http::StatusCode::SERVICE_UNAVAILABLE.into_response()
 }
 
-pub(crate) use tako_rs_core::rt::sleep;
-pub(crate) use tako_rs_core::rt::spawn;
+pub(crate) use tako_rs_io::rt::sleep;
+pub(crate) use tako_rs_io::rt::spawn;
 
 pub(crate) fn sweep<T, F>(store: &Arc<T>, interval: Duration, cleanup: F)
 where

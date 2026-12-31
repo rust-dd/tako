@@ -14,10 +14,12 @@ members = ["."]
 http = "1"
 libfuzzer-sys = "0.4"
 serde = { version = "1", features = ["derive"] }
-tako-rs-core = { path = "../tako-rs-core", features = ["grpc", "plugins", "sse", "ws"] }
+tako-rs-core = { path = "../tako-rs-core", features = ["plugins", "sse"] }
 tako-rs-extractors = { path = "../tako-rs-extractors", features = ["multipart"] }
+tako-rs-grpc = { path = "../tako-rs-grpc" }
 tako-rs-plugins = { path = "../tako-rs-plugins", features = ["plugins"] }
 tako-rs-server = { path = "../tako-rs-server", features = ["proxy-protocol"] }
+tako-rs-ws = { path = "../tako-rs-ws" }
 tokio = { version = "1", features = ["rt", "io-util", "macros", "time"] }
 
 [dependencies]
@@ -26,8 +28,10 @@ libfuzzer-sys = { workspace = true }
 serde = { workspace = true }
 tako-rs-core = { workspace = true }
 tako-rs-extractors = { workspace = true }
+tako-rs-grpc = { workspace = true }
 tako-rs-plugins = { workspace = true }
 tako-rs-server = { workspace = true }
+tako-rs-ws = { workspace = true }
 tokio = { workspace = true }
 
 [[bin]]

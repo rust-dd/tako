@@ -10,27 +10,16 @@
 
 use std::sync::Arc;
 
-use bytes::Bytes;
-use http_body_util::combinators::UnsyncBoxBody;
+#[doc(hidden)]
+pub use tako_rs_io::types::BoxBody;
+#[doc(hidden)]
+pub use tako_rs_io::types::BoxError;
+pub use tako_rs_io::types::Request;
+pub use tako_rs_io::types::Response;
 
-use crate::body::TakoBody;
 use crate::middleware::Next;
 use crate::router::Mode;
 use crate::router::Shared;
-
-/// A request and its body.
-pub type Request = http::Request<TakoBody>;
-
-/// A response and its body.
-pub type Response = http::Response<TakoBody>;
-
-/// The boxed form of `TakoBody`: `Send` but not `Sync`, so stream sources need not be `Sync`.
-#[doc(hidden)]
-pub type BoxBody = UnsyncBoxBody<Bytes, BoxError>;
-
-/// The error type of `TakoBody` frames.
-#[doc(hidden)]
-pub type BoxError = Box<dyn std::error::Error + Send + Sync>;
 
 #[doc(hidden)]
 pub type BoxMiddleware<M = Shared> =

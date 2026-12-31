@@ -25,6 +25,6 @@ impl Backoff {
 
   /// Sleeps for the pause that is due.
   pub(crate) async fn sleep(&mut self) {
-    tako_rs_core::rt::sleep(self.grow()).await;
+    tako_rs_io::rt::sleep(self.grow()).await;
   }
 }

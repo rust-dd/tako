@@ -5,7 +5,7 @@ use std::task::Poll;
 use std::task::ready;
 
 use futures_util::future::BoxFuture;
-use tako_rs_core::rt::spawn_from_drop;
+use tako_rs_io::rt::spawn_from_drop;
 
 /// A future that goes on in the background when it is dropped before its end.
 pub(super) struct Detached<T: Send + 'static>(Option<BoxFuture<'static, T>>);

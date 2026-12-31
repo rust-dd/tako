@@ -125,14 +125,18 @@ lists every flag.
 
 This crate re-exports the workspace crates:
 
-- `tako-rs-core`: routing, handlers, middleware and plugin traits, body and
-  request types, state, signals, queue, WebSocket, SSE, file streaming, static
-  file serving, plus GraphQL, gRPC, and `OpenAPI` helpers
+- `tako-rs-core`: routing, handlers, middleware and plugin traits, state,
+  signals, queue, SSE, file streaming, static file serving, and the `OpenAPI`
+  and MCP integrations
+- `tako-rs-ws`, `tako-rs-grpc` and `tako-rs-graphql`: the protocol of that name,
+  with its feature
 - `tako-rs-extractors`: concrete request extractors (cookies, form, query,
   path, JWT, multipart, SIMD JSON, …)
 - `tako-rs-server`: the server builder and its listeners for HTTP/1.1, HTTP/2,
   TLS, HTTP/3, WebTransport, raw TCP, UDP, QUIC and Unix sockets, and the PROXY
   protocol, on Tokio and Compio
+- `tako-rs-io`: bodies, timers and file reads on Tokio and Compio, and the
+  HTTP/1.1 and HTTP/2 connections
 - `tako-rs-proto`: the HTTP/1.1, HTTP/2, HTTP/3 and PROXY protocol engines,
   without I/O
 - `tako-rs-plugins`: built-in middleware (auth, CSRF, sessions, …) and plugins

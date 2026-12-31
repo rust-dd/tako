@@ -1,6 +1,6 @@
 ---
 title: Project layout
-description: The seven crates of the tako workspace, what each one contains, and what the tako-rs umbrella re-exports.
+description: The eleven crates of the tako workspace, what each one contains, and what the tako-rs umbrella re-exports.
 category: concept
 since: 2.0.0
 status: stable
@@ -8,16 +8,16 @@ status: stable
 
 # Project layout
 
-Tako is a Cargo workspace of seven crates. An application depends on one of them,
+Tako is a Cargo workspace of eleven crates. An application depends on one of them,
 `tako-rs`, and reaches the rest through the `tako::*` path.
 
 ## The umbrella crate
 
 `tako-rs` (imported as `tako`) re-exports the public types of the other crates. A
 handler imports `tako::router::Router` or `tako::extractors::json::Json` without
-naming the crate that defines them. The umbrella also has the Cargo features:
-`multipart`, for example, turns on the `multipart` feature of `tako-rs-extractors` and
-of `tako-rs-core` together. [Installation](/docs/v3/getting-started/installation)
+naming the crate that defines them. The umbrella also has the Cargo features: `ws`, for
+example, adds `tako-rs-ws` and turns on WebSockets over HTTP/2 and HTTP/3 in
+`tako-rs-server`. [Installation](/docs/v3/getting-started/installation)
 shows the dependency.
 
 `use tako::prelude::*;` brings in what most handlers need:
@@ -31,26 +31,41 @@ shows the dependency.
 The server types are in `tako::server` and at the root of the crate (`tako::Server`,
 `tako::Backend`).
 
-## The seven crates
+## The eleven crates
 
 | Crate | Contains |
 |---|---|
 | `tako-rs` | The re-exports, the Cargo features, the prelude, and `tako::Jemalloc` with the `jemalloc` feature |
-| `tako-rs-core` | Router, handlers, the middleware and plugin traits, body, request and response types, state, signals, queue, WebSocket, SSE, file streaming, static files, `TestClient`, the HTTP/1.1 and HTTP/2 connection drivers, and the GraphQL, gRPC and OpenAPI integrations |
+| `tako-rs-core` | Router, handlers, the middleware and plugin traits, state, signals, queue, SSE, file streaming, static files, `TestClient`, and the OpenAPI and MCP integrations |
 | `tako-rs-extractors` | Request extractors: cookies, form, query, path, headers, JWT, multipart, SIMD JSON and more |
 | `tako-rs-server` | The `Server` builder with its thread-per-core and multi-threaded workers on Tokio or Compio, and every listener: HTTP/1.1, h2c, TLS, HTTP/3, WebTransport, the PROXY protocol, and raw TCP, UDP, QUIC and Unix sockets |
+| `tako-rs-ws` | WebSocket, with the `ws` feature |
+| `tako-rs-grpc` | gRPC, with the `grpc` feature |
+| `tako-rs-graphql` | GraphQL and GraphiQL, with `async-graphql` and `graphiql` |
+| `tako-rs-io` | The body, request and response types, timers and file reads on Tokio and Compio, and the HTTP/1.1 and HTTP/2 connections. It knows of no router |
 | `tako-rs-proto` | The protocol engines for HTTP/1.1, HTTP/2, HTTP/3 and the PROXY protocol: parsing, framing, header compression and flow control, without I/O |
 | `tako-rs-plugins` | Middleware such as auth, CSRF and sessions, and the plugins for CORS, compression, rate limiting, idempotency and metrics |
 | `tako-rs-macros` | `#[tako::route]` and its shorthands such as `#[tako::get]`, which register a route with typed path parameters, and `#[tako::handler]`, which explains why a function is not a handler |
 
 ## How the pieces fit
 
-`tako-rs-core` defines the traits and types that the other crates build on. The
-extractor and plugin crates implement its `FromRequest` and `Middleware` traits. The
-macros generate routes for its `Router`.
+Each crate depends only on crates of the lines below it, and `tako-rs-macros` on none:
+
+```text
+tako-rs
+tako-rs-server       tako-rs-plugins   tako-rs-graphql
+tako-rs-extractors   tako-rs-ws        tako-rs-grpc
+tako-rs-core
+tako-rs-io
+tako-rs-proto
+```
+
+`tako-rs-core` defines the traits that the crates above it build on. The extractor and
+plugin crates implement its `FromRequest` and `Middleware` traits. The macros generate
+routes for its `Router`.
 
 `tako-rs-server` accepts connections. For HTTP/1.1 and HTTP/2 it runs the connection
-drivers of `tako-rs-core`, and for HTTP/3 its own driver on top of `quinn-proto`. All
+drivers of `tako-rs-io`, and for HTTP/3 its own driver on top of `quinn-proto`. All
 three use the engines of `tako-rs-proto` and send each request through the router.
 
 [Architecture](/docs/v3/concepts/architecture) shows these layers from the outside,

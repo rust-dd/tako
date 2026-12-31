@@ -44,12 +44,12 @@ pub use stream::BidiStream;
 pub use stream::RecvStream;
 pub use stream::SendStream;
 use tako_rs_core::router::Locality;
-use tako_rs_core::rt::NotLocal;
 #[cfg(feature = "signals")]
 use tako_rs_core::signals::app_signals;
 #[cfg(feature = "signals")]
 use tako_rs_core::signals::transport as signal_tx;
 use tako_rs_core::types::BoxError;
+use tako_rs_io::rt::NotLocal;
 #[cfg(feature = "compio")]
 pub(crate) use udp::CompioSocket;
 pub(crate) use udp::Socket;
@@ -155,7 +155,7 @@ pub(crate) async fn serve<A: App, S: Socket, L: Locality>(
   #[cfg(feature = "http3-qlog")]
   if let Some(deadline) = deadline {
     let left = deadline.saturating_duration_since(Instant::now());
-    let _ = tako_rs_core::rt::timeout(left, listener.finish()).await;
+    let _ = tako_rs_io::rt::timeout(left, listener.finish()).await;
   }
   #[cfg(not(feature = "http3-qlog"))]
   let _ = (deadline, listener);

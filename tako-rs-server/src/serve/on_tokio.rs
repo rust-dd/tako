@@ -8,11 +8,11 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use tako_rs_core::router::Locality;
-use tako_rs_core::server_support::Leased;
-use tako_rs_core::server_support::Stage;
 #[cfg(feature = "signals")]
 use tako_rs_core::signals::transport as signal_tx;
 use tako_rs_core::types::BoxError;
+use tako_rs_io::conn::Leased;
+use tako_rs_io::conn::Stage;
 use tokio::net::TcpListener;
 use tokio::net::TcpStream;
 use tokio::task::JoinSet;

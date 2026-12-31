@@ -15,24 +15,24 @@ use tako_rs_core::conn_info::TlsInfo;
 use tako_rs_core::conn_info::Transport;
 #[cfg(unix)]
 use tako_rs_core::conn_info::UnixPeerAddr;
+#[cfg(unix)]
+use tako_rs_core::connection::annotate;
+use tako_rs_core::connection::connection_router;
+use tako_rs_core::connection::respond;
 use tako_rs_core::router::Mode;
 use tako_rs_core::router::Router;
-use tako_rs_core::server_support::H1Options;
-#[cfg(feature = "http2")]
-use tako_rs_core::server_support::H2Options;
-use tako_rs_core::server_support::Http;
-use tako_rs_core::server_support::Leased;
-use tako_rs_core::server_support::SendFile;
-use tako_rs_core::server_support::ShutdownSignal;
-use tako_rs_core::server_support::SocketCalls;
-use tako_rs_core::server_support::UpgradeRegistry;
-use tako_rs_core::server_support::UpgradeSupervisor;
-#[cfg(unix)]
-use tako_rs_core::server_support::annotate;
-use tako_rs_core::server_support::connection_router;
-use tako_rs_core::server_support::respond;
-use tako_rs_core::server_support::serve_connection;
 use tako_rs_core::types::Request;
+use tako_rs_io::conn::H1Options;
+#[cfg(feature = "http2")]
+use tako_rs_io::conn::H2Options;
+use tako_rs_io::conn::Http;
+use tako_rs_io::conn::Leased;
+use tako_rs_io::conn::SendFile;
+use tako_rs_io::conn::ShutdownSignal;
+use tako_rs_io::conn::SocketCalls;
+use tako_rs_io::conn::UpgradeRegistry;
+use tako_rs_io::conn::UpgradeSupervisor;
+use tako_rs_io::conn::serve_connection;
 use tokio::io::AsyncRead;
 use tokio::io::AsyncWrite;
 
@@ -420,7 +420,7 @@ where
 {
   let sniffed = async {
     match settings.h1.idle_timeout {
-      Some(deadline) => tako_rs_core::rt::timeout(deadline, sniff::sniff(io))
+      Some(deadline) => tako_rs_io::rt::timeout(deadline, sniff::sniff(io))
         .await
         .ok()?,
       None => sniff::sniff(io).await,

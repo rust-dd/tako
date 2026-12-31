@@ -20,7 +20,7 @@ use quinn_proto::VarInt;
 pub use session::QuicError;
 pub use session::RawQuicSession;
 use session::Shared;
-use tako_rs_core::server_support::guard;
+use tako_rs_io::guard;
 
 use super::App;
 use super::Conn;

@@ -36,6 +36,7 @@ rustls = { workspace = true, optional = true }
 send_wrapper = { workspace = true, optional = true }
 socket2 = { workspace = true, features = ["all"] }
 tako-rs-core = { workspace = true }
+tako-rs-io = { workspace = true }
 tako-rs-proto = { workspace = true, optional = true }
 tokio = { workspace = true }
 tokio-rustls = { workspace = true, optional = true }
@@ -53,16 +54,18 @@ rustix = { workspace = true, features = ["net"], optional = true }
 default = []
 proxy-protocol = ["tako-rs/proxy-protocol", "dep:tako-rs-proto"]
 udp = ["tako-rs/udp"]
+# Lets HTTP/2 and HTTP/3 clients open a WebSocket on a stream.
+ws = ["tako-rs/ws"]
 signals = ["tako-rs/signals", "tako-rs-core/signals"]
 tls = ["tako-rs/tls", "dep:arc-swap", "dep:tokio-rustls", "dep:rustls", "tako-rs-core/tls"]
 # Sends certificate chains compressed; HTTP/3 needs it to stay within its first flight.
 certificate-compression = ["tako-rs/certificate-compression", "tls", "dep:brotli", "dep:flate2"]
-http2 = ["tako-rs/http2", "tako-rs-core/http2"]
+http2 = ["tako-rs/http2", "tako-rs-io/http2"]
 http3 = ["tako-rs/http3", "certificate-compression", "dep:libc", "dep:quinn-proto", "dep:quinn-udp", "dep:tako-rs-proto", "tako-rs-core/http3", "futures-util/io"]
 http3-qlog = ["tako-rs/http3-qlog", "http3", "quinn-proto/qlog"]
 # W3C WebTransport sessions on the HTTP/3 server, on either runtime.
 webtransport = ["tako-rs/webtransport", "http3"]
-compio = ["tako-rs/compio", "dep:compio", "dep:compio-driver", "dep:rustix", "dep:send_wrapper", "tako-rs-core/compio"]
+compio = ["tako-rs/compio", "dep:compio", "dep:compio-driver", "dep:rustix", "dep:send_wrapper", "tako-rs-core/compio", "tako-rs-io/compio"]
 # Thread-per-core workers run `Router<Local>`; nightly only.
 local-router = ["tako-rs/local-router", "tako-rs-core/local-router"]
 plugins = ["tako-rs/plugins", "tako-rs-core/plugins"]

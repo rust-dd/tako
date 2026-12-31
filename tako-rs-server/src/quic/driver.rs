@@ -13,8 +13,8 @@ use quinn_proto::DatagramEvent;
 use quinn_proto::EndpointEvent;
 use quinn_proto::Incoming;
 use tako_rs_core::router::Locality;
-use tako_rs_core::rt;
-use tako_rs_core::rt::Sleep;
+use tako_rs_io::rt;
+use tako_rs_io::rt::Sleep;
 use tokio::sync::OwnedSemaphorePermit;
 use tokio::sync::Semaphore;
 
@@ -564,7 +564,7 @@ impl<A: App, S: Socket, St: Future<Output = Instant>, L: Locality> Driver<A, S, 
     if self.armed.is_none_or(|armed| next < armed || armed <= now) {
       match &mut self.sleep {
         Some(sleep) => sleep.reset(next),
-        None => self.sleep = Some(tako_rs_core::rt::sleep_until(next)),
+        None => self.sleep = Some(tako_rs_io::rt::sleep_until(next)),
       }
       self.armed = Some(next);
     }

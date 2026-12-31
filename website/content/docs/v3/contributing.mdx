@@ -106,7 +106,7 @@ and the tests above, it has these jobs:
 | autobahn websocket suite | Tests WebSocket on both runtimes, for pushes to `main` and pull requests with the label `run-autobahn` |
 | fuzz harness compile check | Builds the fuzz targets |
 | fuzz smoke | Runs each fuzz target for 60 seconds, every Monday and for pull requests with the label `run-fuzz` |
-| miri | Runs tests of `tako-rs-core` and `tako-rs-extractors` under Miri, without those that need sockets |
+| miri | Runs tests of `tako-rs-core`, `tako-rs-extractors` and `tako-rs-io` under Miri, without those that need sockets |
 | python package | Checks the format and the lints of `tako-py`, and builds its wheel |
 | docs site build | Runs `bun run audit`, `lint`, `typecheck` and `build` in `website/` |
 | coverage | Measures the test coverage |
@@ -141,7 +141,7 @@ Commits start with `fix:`, `feat:`, `perf:`, `docs:`, `refactor:`, `test:`, `bui
 
 ## Workspace layout
 
-[Project layout](/docs/v3/getting-started/project-layout) lists the seven crates and
+[Project layout](/docs/v3/getting-started/project-layout) lists the eleven crates and
 says how they fit together.
 
 <Callout type="info">

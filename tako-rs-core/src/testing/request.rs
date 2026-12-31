@@ -16,8 +16,8 @@ use super::TestClient;
 use super::TestResponse;
 use crate::body::TakoBody;
 use crate::conn_info::Transport;
+use crate::connection::dispatch_with_info;
 use crate::router::Mode;
-use crate::server_support::dispatch_with_info;
 use crate::types::Request;
 
 /// What RFC 3986 leaves unreserved.

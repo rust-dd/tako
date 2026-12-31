@@ -48,7 +48,7 @@ use std::ops::ControlFlow;
 
 use http::HeaderValue;
 use http::header::FORWARDED;
-use tako_rs_core::server_support::annotate;
+use tako_rs_core::connection::annotate;
 use tako_rs_proto::proxy::Parsed;
 pub use tako_rs_proto::proxy::ProxyFields;
 pub use tako_rs_proto::proxy::ProxyHeader;

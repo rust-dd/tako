@@ -7,7 +7,7 @@ use async_trait::async_trait;
 use parking_lot::Mutex;
 use scc::HashMap as SccHashMap;
 use scc::hash_map::Entry;
-use tako_rs_core::rt::later;
+use tako_rs_io::rt::later;
 
 use crate::stores::IdempotencyBegin;
 use crate::stores::IdempotencyEntry;

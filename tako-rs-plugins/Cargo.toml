@@ -46,6 +46,7 @@ sha2 = { workspace = true }
 subtle = { workspace = true }
 tako-rs-core = { workspace = true }
 tako-rs-extractors = { workspace = true }
+tako-rs-io = { workspace = true }
 thread_local = { workspace = true }
 tokio = { workspace = true }
 tracing = { workspace = true }

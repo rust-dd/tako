@@ -22,14 +22,17 @@ path = "src/lib.rs"
 linkme = { workspace = true }
 tako-rs-core = { workspace = true }
 tako-rs-extractors = { workspace = true }
+tako-rs-graphql = { workspace = true, optional = true }
+tako-rs-grpc = { workspace = true, optional = true }
 tako-rs-macros = { workspace = true }
 tako-rs-plugins = { workspace = true }
 tako-rs-server = { workspace = true }
+tako-rs-ws = { workspace = true, optional = true }
 tikv-jemallocator = { workspace = true, optional = true }
 
 [features]
 default = []
-ws = ["tako-rs-core/ws"]
+ws = ["dep:tako-rs-ws", "tako-rs-server/ws", "tako-rs-graphql?/ws"]
 sse = ["tako-rs-core/sse"]
 proxy-protocol = ["tako-rs-server/proxy-protocol"]
 udp = ["tako-rs-server/udp"]
@@ -44,20 +47,20 @@ signals = ["tako-rs-core/signals", "tako-rs-server/signals", "tako-rs-plugins/si
 # Server transports
 tls = ["tako-rs-server/tls", "tako-rs-core/tls"]
 certificate-compression = ["tls", "tako-rs-server/certificate-compression"]
-http2 = ["tako-rs-server/http2", "tako-rs-core/http2"]
+http2 = ["tako-rs-server/http2"]
 http3 = ["tls", "tako-rs-server/http3", "tako-rs-core/http3"]
 http3-qlog = ["http3", "tako-rs-server/http3-qlog"]
 webtransport = ["http3", "tako-rs-server/webtransport"]
 
 # Compio runtime
-compio = ["tako-rs-core/compio", "tako-rs-extractors/compio", "tako-rs-server/compio", "tako-rs-plugins/compio"]
+compio = ["tako-rs-core/compio", "tako-rs-extractors/compio", "tako-rs-server/compio", "tako-rs-plugins/compio", "tako-rs-graphql?/compio", "tako-rs-grpc?/compio", "tako-rs-ws?/compio"]
 
 # Body/streaming features
 file-stream = ["tako-rs-core/file-stream"]
 
 # Extractors
 multipart = ["tako-rs-extractors/multipart"]
-protobuf = ["tako-rs-extractors/protobuf", "tako-rs-core/protobuf"]
+protobuf = ["tako-rs-extractors/protobuf"]
 simd = ["simd-sonic", "simd-json-impl"]
 simd-sonic = ["tako-rs-extractors/simd-sonic", "tako-rs-core/simd-sonic"]
 simd-json-impl = ["tako-rs-extractors/simd-json-impl"]
@@ -71,9 +74,9 @@ jwt-simple = ["tako-rs-plugins/jwt-simple"]
 # Metrics / OpenAPI / docs / GraphQL / gRPC / MCP
 metrics-prometheus = ["tako-rs-plugins/metrics-prometheus", "plugins", "signals"]
 metrics-opentelemetry = ["tako-rs-plugins/metrics-opentelemetry", "plugins", "signals"]
-async-graphql = ["tako-rs-core/async-graphql"]
-graphiql = ["tako-rs-core/graphiql"]
-grpc = ["tako-rs-core/grpc"]
+async-graphql = ["dep:tako-rs-graphql"]
+graphiql = ["async-graphql", "tako-rs-graphql/graphiql"]
+grpc = ["dep:tako-rs-grpc"]
 mcp = ["tako-rs-core/mcp"]
 utoipa = ["tako-rs-core/utoipa"]
 utoipa-yaml = ["utoipa", "tako-rs-core/utoipa-yaml"]
@@ -101,6 +104,7 @@ prost-types = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 tako-rs-core = { workspace = true }
+tako-rs-io = { workspace = true }
 tokio = { workspace = true, features = ["test-util"] }
 tonic = { workspace = true }
 tonic-prost = { workspace = true }

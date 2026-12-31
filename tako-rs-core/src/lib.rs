@@ -7,9 +7,10 @@
 //!
 //! Depend on the `tako-rs` umbrella crate instead; it re-exports these under `tako::*`.
 
-pub mod body;
 pub mod budget;
 pub mod conn_info;
+#[doc(hidden)]
+pub mod connection;
 pub mod extractors;
 pub mod handler;
 pub mod middleware;
@@ -23,21 +24,15 @@ pub mod router_state;
 pub mod state;
 pub mod r#static;
 pub mod testing;
-pub mod time;
 pub mod types;
-pub mod upgrade;
 
 #[doc(hidden)]
 pub mod accept_encoding;
-mod cache;
+#[doc(hidden)]
+pub mod cache;
 mod file_io;
 mod local_arc;
 mod recycle;
-#[doc(hidden)]
-pub mod rt;
-
-#[doc(hidden)]
-pub mod server_support;
 
 #[cfg(feature = "plugins")]
 #[cfg_attr(docsrs, doc(cfg(feature = "plugins")))]
@@ -62,31 +57,19 @@ pub mod file_stream;
 #[cfg_attr(docsrs, doc(cfg(feature = "tako-tracing")))]
 pub mod tracing;
 
-#[cfg(feature = "async-graphql")]
-#[cfg_attr(docsrs, doc(cfg(feature = "async-graphql")))]
-pub mod graphql;
-
-#[cfg(feature = "graphiql")]
-#[cfg_attr(docsrs, doc(cfg(feature = "graphiql")))]
-pub mod graphiql;
-
 #[cfg(any(feature = "utoipa", feature = "vespera"))]
 #[cfg_attr(docsrs, doc(cfg(any(feature = "utoipa", feature = "vespera"))))]
 pub mod openapi;
-
-#[cfg(feature = "grpc")]
-#[cfg_attr(docsrs, doc(cfg(feature = "grpc")))]
-pub mod grpc;
 
 #[cfg(feature = "mcp")]
 #[cfg_attr(docsrs, doc(cfg(feature = "mcp")))]
 pub mod mcp;
 
-#[cfg(feature = "ws")]
-#[cfg_attr(docsrs, doc(cfg(feature = "ws")))]
-pub mod ws;
-
 pub use bytes::Bytes;
 pub use http::Method;
 pub use http::StatusCode;
 pub use http::header;
+pub use tako_rs_io::body;
+use tako_rs_io::rt;
+pub use tako_rs_io::time;
+pub use tako_rs_io::upgrade;

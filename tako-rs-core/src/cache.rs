@@ -10,7 +10,7 @@ use parking_lot::Mutex;
 
 use crate::types::BuildHasher;
 
-pub(crate) struct Kept<V> {
+pub struct Kept<V> {
   key: Box<str>,
   value: V,
   /// What it takes of each limit.
@@ -22,7 +22,7 @@ pub(crate) struct Kept<V> {
 }
 
 impl<V> Kept<V> {
-  pub(crate) fn new(key: &str, value: V, cost: [u64; 2]) -> Self {
+  pub fn new(key: &str, value: V, cost: [u64; 2]) -> Self {
     Self {
       key: key.into(),
       value,
@@ -32,22 +32,22 @@ impl<V> Kept<V> {
     }
   }
 
-  pub(crate) fn key(&self) -> &str {
+  pub fn key(&self) -> &str {
     &self.key
   }
 
-  pub(crate) fn value(&self) -> &V {
+  pub fn value(&self) -> &V {
     &self.value
   }
 
-  pub(crate) fn touch(&self) {
+  pub fn touch(&self) {
     if !self.hit.load(Ordering::Relaxed) {
       self.hit.store(true, Ordering::Relaxed);
     }
   }
 }
 
-pub(crate) struct Cache<V> {
+pub struct Cache<V> {
   entries: scc::HashMap<Box<str>, Arc<Kept<V>>, BuildHasher>,
   /// Locked for every change of `entries`, never for a hit.
   ring: Mutex<Ring<V>>,
@@ -55,7 +55,7 @@ pub(crate) struct Cache<V> {
 }
 
 impl<V> Cache<V> {
-  pub(crate) fn new(limits: [u64; 2]) -> Self {
+  pub fn new(limits: [u64; 2]) -> Self {
     Self {
       entries: scc::HashMap::default(),
       ring: Mutex::default(),
@@ -63,15 +63,15 @@ impl<V> Cache<V> {
     }
   }
 
-  pub(crate) fn limits(&self) -> [u64; 2] {
+  pub fn limits(&self) -> [u64; 2] {
     self.limits
   }
 
-  pub(crate) fn contains(&self, key: &str) -> bool {
+  pub fn contains(&self, key: &str) -> bool {
     self.entries.contains_sync(key)
   }
 
-  pub(crate) fn get(&self, key: &str) -> Option<Arc<Kept<V>>> {
+  pub fn get(&self, key: &str) -> Option<Arc<Kept<V>>> {
     let kept = self.entries.read_sync(key, |_, kept| Arc::clone(kept))?;
     kept.touch();
     Some(kept)
@@ -79,7 +79,7 @@ impl<V> Cache<V> {
 
   /// Keeps `entry` if there can be room for it, in place of another one with its key, and
   /// returns the entries that had to go.
-  pub(crate) fn insert(&self, entry: Arc<Kept<V>>) -> Vec<Arc<Kept<V>>> {
+  pub fn insert(&self, entry: Arc<Kept<V>>) -> Vec<Arc<Kept<V>>> {
     let mut gone = Vec::new();
     if (entry.cost.iter().zip(self.limits)).any(|(cost, limit)| *cost > limit) {
       return gone;
@@ -98,7 +98,7 @@ impl<V> Cache<V> {
   }
 
   /// Drops `entry`, unless another one has replaced it.
-  pub(crate) fn remove(&self, entry: &Arc<Kept<V>>) -> bool {
+  pub fn remove(&self, entry: &Arc<Kept<V>>) -> bool {
     let mut ring = self.ring.lock();
     let same = |kept: &mut Arc<Kept<V>>| Arc::ptr_eq(kept, entry);
     let removed = self.entries.remove_if_sync(&entry.key, same).is_some();
