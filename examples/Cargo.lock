@@ -3791,7 +3791,7 @@ dependencies = [
 
 [[package]]
 name = "tako-rs"
-version = "3.0.0"
+version = "3.0.0-rc.1"
 dependencies = [
  "linkme",
  "tako-rs-core",
@@ -3803,7 +3803,7 @@ dependencies = [
 
 [[package]]
 name = "tako-rs-core"
-version = "3.0.0"
+version = "3.0.0-rc.1"
 dependencies = [
  "anyhow",
  "arc-swap",
@@ -3853,7 +3853,7 @@ dependencies = [
 
 [[package]]
 name = "tako-rs-extractors"
-version = "3.0.0"
+version = "3.0.0-rc.1"
 dependencies = [
  "aes-gcm",
  "anyhow",
@@ -3883,7 +3883,7 @@ dependencies = [
 
 [[package]]
 name = "tako-rs-macros"
-version = "3.0.0"
+version = "3.0.0-rc.1"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -3892,7 +3892,7 @@ dependencies = [
 
 [[package]]
 name = "tako-rs-plugins"
-version = "3.0.0"
+version = "3.0.0-rc.1"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -3926,7 +3926,7 @@ dependencies = [
 
 [[package]]
 name = "tako-rs-proto"
-version = "3.0.0"
+version = "3.0.0-rc.1"
 dependencies = [
  "bytes",
  "http",
@@ -3935,7 +3935,7 @@ dependencies = [
 
 [[package]]
 name = "tako-rs-server"
-version = "3.0.0"
+version = "3.0.0-rc.1"
 dependencies = [
  "anyhow",
  "arc-swap",
