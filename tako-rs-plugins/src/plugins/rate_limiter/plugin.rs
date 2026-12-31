@@ -127,17 +127,13 @@ impl RateLimiterBuilder {
     self
   }
 
-  /// Panics on a zero `refill_rate`, `refill_interval_ms` or `max_requests`: a zero rate
-  /// breaks GCRA's arithmetic and a zero cap silently denies every request.
+  /// Panics on a zero `refill_rate` or `max_requests`: a zero rate breaks GCRA's arithmetic and
+  /// a zero cap silently denies every request.
   #[track_caller]
   pub fn build(self) -> RateLimiterPlugin {
     assert!(
       self.cfg.refill_rate > 0,
       "RateLimiter::refill_rate must be > 0 (zero rate produces INFINITY in GCRA)"
-    );
-    assert!(
-      self.cfg.refill_interval_ms > 0,
-      "RateLimiter::refill_interval_ms must be > 0 (zero interval is divide-by-zero)"
     );
     assert!(
       self.cfg.max_requests > 0,
