@@ -51,7 +51,6 @@
 pub mod health;
 pub mod metadata;
 pub mod reflection;
-pub mod web;
 
 mod framing;
 mod message;
