@@ -55,11 +55,13 @@ impl RateLimiterBuilder {
     self
   }
 
+  /// Burst capacity.
   pub fn max_requests(mut self, n: u32) -> Self {
     self.cfg.max_requests = n;
     self
   }
 
+  /// Requests that come back each interval, up to the burst: the sustained rate.
   pub fn refill_rate(mut self, n: u32) -> Self {
     self.cfg.refill_rate = n;
     self
@@ -70,6 +72,7 @@ impl RateLimiterBuilder {
     self
   }
 
+  /// Of a refused request; 429 by default.
   pub fn status(mut self, st: StatusCode) -> Self {
     self.cfg.status_on_limit = st;
     self
