@@ -760,7 +760,7 @@ dependencies = [
  "pastey",
  "polling",
  "rustix",
- "smallvec",
+ "smallvec 1.16.7",
  "socket2",
  "synchrony",
  "thin-cell",
@@ -1800,7 +1800,7 @@ checksum = "5d7f479d28d1daedf23970890723b8774d120aa627abcb33c1d7c93d0965e6c3"
 dependencies = [
  "compact_str",
  "garde_derive",
- "smallvec",
+ "smallvec 1.16.7",
 ]
 
 [[package]]
@@ -2183,7 +2183,7 @@ dependencies = [
  "httparse",
  "itoa",
  "pin-project-lite",
- "smallvec",
+ "smallvec 1.16.7",
  "tokio",
  "want",
 ]
@@ -2263,7 +2263,7 @@ dependencies = [
  "icu_normalizer_data",
  "icu_properties",
  "icu_provider",
- "smallvec",
+ "smallvec 1.16.7",
  "zerovec",
 ]
 
@@ -2322,7 +2322,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3b0875f23caa03898994f6ddc501886a45c7d3d62d04d2d90788d47be1b1e4de"
 dependencies = [
  "idna_adapter",
- "smallvec",
+ "smallvec 1.16.7",
  "utf8_iter",
 ]
 
@@ -2910,7 +2910,7 @@ dependencies = [
  "num-iter",
  "num-traits",
  "rand 0.8.8",
- "smallvec",
+ "smallvec 1.16.7",
  "zeroize",
 ]
 
@@ -3193,7 +3193,7 @@ dependencies = [
  "cfg-if",
  "libc",
  "redox_syscall 0.5.18",
- "smallvec",
+ "smallvec 1.16.7",
  "windows-link 0.2.1",
 ]
 
@@ -3205,7 +3205,7 @@ checksum = "9cfff060068cc18aa7815010fcaf80c68c7fb9e85fc7f5c0f9bf142c21d19826"
 dependencies = [
  "libc",
  "redox_syscall 0.9.5",
- "smallvec",
+ "smallvec 1.16.7",
  "windows-link 0.2.1",
 ]
 
@@ -3609,7 +3609,7 @@ dependencies = [
  "serde",
  "serde_json",
  "serde_with",
- "smallvec",
+ "smallvec 1.16.7",
 ]
 
 [[package]]
@@ -4486,6 +4486,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "smallvec"
+version = "2.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "67e30a71d94fb456138fe66a47afec4a944113e0ae911e6f58237c089ed39915"
+
+[[package]]
 name = "socket2"
 version = "0.6.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4741,7 +4747,7 @@ dependencies = [
  "prost-types",
  "serde",
  "serde_json",
- "smallvec",
+ "smallvec 2.0.0",
  "tako-rs-core",
  "tako-rs-extractors",
  "tako-rs-macros",
@@ -4794,7 +4800,7 @@ dependencies = [
  "sha1 0.11.0",
  "sha2 0.11.3",
  "simdutf8",
- "smallvec",
+ "smallvec 2.0.0",
  "sonic-rs",
  "tako-rs",
  "tako-rs-macros",
@@ -5346,7 +5352,7 @@ dependencies = [
  "once_cell",
  "regex-automata",
  "sharded-slab",
- "smallvec",
+ "smallvec 1.16.7",
  "thread_local",
  "tracing",
  "tracing-core",

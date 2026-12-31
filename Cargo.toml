@@ -96,7 +96,7 @@ sha1 = "0.11.0"
 sha2 = "0.11.0"
 simd-json = "0.18.1"
 simdutf8 = "0.1.5"
-smallvec = "1.15.1"
+smallvec = "2.0.0"
 socket2 = { version = "0.6.5" }
 sonic-rs = "0.5.6"
 subtle = "2.6.1"
