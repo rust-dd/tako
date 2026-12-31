@@ -134,7 +134,10 @@ impl Head {
         return Err(connection(Reason::FRAME_SIZE_ERROR));
       }
       let priority = read_priority(&mut payload);
-      self.check_dependency(&priority)?;
+      // A stream error would skip the field block, and the dynamic tables would no longer match.
+      if priority.dependency == stream_id {
+        return Err(connection(Reason::PROTOCOL_ERROR));
+      }
       Some(priority)
     } else {
       None
@@ -157,7 +160,12 @@ impl Head {
       });
     }
     let priority = read_priority(&mut &payload[..]);
-    self.check_dependency(&priority)?;
+    if priority.dependency == stream_id {
+      return Err(FrameError::Stream {
+        stream_id,
+        reason: Reason::PROTOCOL_ERROR,
+      });
+    }
     Ok(Frame::Priority {
       stream_id,
       priority,
@@ -240,16 +248,6 @@ impl Head {
       return Err(connection(Reason::PROTOCOL_ERROR));
     }
     payload.truncate(payload.len() - pad);
-    Ok(())
-  }
-
-  fn check_dependency(&self, priority: &Priority) -> Result<(), FrameError> {
-    if priority.dependency == self.stream_id {
-      return Err(FrameError::Stream {
-        stream_id: self.stream_id,
-        reason: Reason::PROTOCOL_ERROR,
-      });
-    }
     Ok(())
   }
 }

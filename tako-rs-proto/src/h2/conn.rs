@@ -291,6 +291,10 @@ impl Connection {
         }
         Err(frame::FrameError::Connection(reason)) => return Err(self.fail(reason)),
         Err(frame::FrameError::Stream { stream_id, reason }) => {
+          // No frame may take the place of the first SETTINGS or of a CONTINUATION.
+          if self.phase == Phase::Settings || self.block.is_some() {
+            return Err(self.fail(Reason::PROTOCOL_ERROR));
+          }
           if let Err(reason) = self.reset_stream(stream_id, reason, events) {
             return Err(self.fail(reason));
           }
