@@ -18,7 +18,7 @@ path = "src/lib.rs"
 
 [dependencies]
 anyhow = { workspace = true }
-arc-swap = { workspace = true }
+arc-swap = { workspace = true, optional = true }
 brotli = { workspace = true, optional = true }
 bytes = { workspace = true }
 compio = { workspace = true, optional = true }
@@ -55,7 +55,7 @@ affinity = ["dep:core_affinity"]
 proxy-protocol = ["tako-rs/proxy-protocol", "dep:tako-rs-proto"]
 udp = ["tako-rs/udp"]
 signals = ["tako-rs/signals", "tako-rs-core/signals"]
-tls = ["tako-rs/tls", "dep:tokio-rustls", "dep:rustls", "tako-rs-core/tls"]
+tls = ["tako-rs/tls", "dep:arc-swap", "dep:tokio-rustls", "dep:rustls", "tako-rs-core/tls"]
 # Sends certificate chains compressed; HTTP/3 needs it to stay within its first flight.
 certificate-compression = ["tako-rs/certificate-compression", "tls", "dep:brotli", "dep:flate2"]
 http2 = ["tako-rs/http2", "tako-rs-core/http2"]

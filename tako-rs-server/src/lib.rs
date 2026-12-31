@@ -17,11 +17,13 @@ mod serve;
 mod server;
 pub use server::*;
 
+#[cfg(feature = "tls")]
 mod tls_cert;
 #[cfg(feature = "tls")]
 pub use tls_cert::ClientAuth;
 #[cfg(feature = "tls")]
 pub use tls_cert::ReloadableResolver;
+#[cfg(feature = "tls")]
 pub use tls_cert::TlsCert;
 #[cfg(feature = "tls")]
 pub use tls_cert::build_rustls_server_config;

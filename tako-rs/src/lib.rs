@@ -90,6 +90,7 @@ pub use tako_rs_server::ServerConfig;
 pub use tako_rs_server::ServerConfigError;
 pub use tako_rs_server::ServerError;
 pub use tako_rs_server::ServerHandle;
+#[cfg(feature = "tls")]
 pub use tako_rs_server::TlsCert;
 pub use tako_rs_server::bind_with_port_fallback;
 #[cfg(feature = "tls")]
@@ -148,6 +149,7 @@ pub mod server {
   pub use tako_rs_server::ThreadPerCore;
   #[cfg(feature = "tls")]
   pub use tako_rs_server::Tls;
+  #[cfg(feature = "tls")]
   pub use tako_rs_server::TlsCert;
   pub use tako_rs_server::Tokio;
   #[cfg(feature = "udp")]

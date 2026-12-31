@@ -1,16 +1,12 @@
 #[cfg(feature = "certificate-compression")]
 mod compress;
 
-#[cfg(feature = "tls")]
 use std::sync::Arc;
 
-#[cfg(feature = "tls")]
 use anyhow::Context;
-#[cfg(feature = "tls")]
 use rustls::crypto::CryptoProvider;
 
 /// mTLS policy: client certificates are verified against the [`rustls::RootCertStore`].
-#[cfg(feature = "tls")]
 #[derive(Clone)]
 #[non_exhaustive]
 pub enum ClientAuth {
@@ -20,7 +16,6 @@ pub enum ClientAuth {
   Required(Arc<rustls::RootCertStore>),
 }
 
-#[cfg(feature = "tls")]
 impl std::fmt::Debug for ClientAuth {
   fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
     match self {
@@ -30,8 +25,7 @@ impl std::fmt::Debug for ClientAuth {
   }
 }
 
-/// Certificate source of a `Tls` or `H3` listener; every variant but `PemPaths` needs the `tls`
-/// feature.
+/// Certificate source of a `Tls`, `H3` or `Quic` listener.
 #[derive(Clone)]
 #[non_exhaustive]
 pub enum TlsCert {
@@ -42,11 +36,9 @@ pub enum TlsCert {
     /// Path to the PEM-encoded private key.
     key_path: String,
     /// Optional mTLS policy.
-    #[cfg(feature = "tls")]
     client_auth: Option<ClientAuth>,
   },
   /// In-memory DER chain and key, e.g. from a secret store.
-  #[cfg(feature = "tls")]
   Der {
     /// DER-encoded certificate chain (leaf first).
     certs: Arc<Vec<rustls::pki_types::CertificateDer<'static>>>,
@@ -57,7 +49,6 @@ pub enum TlsCert {
   },
   /// Picks a certificate per handshake: SNI multi-cert serving or hot reload through
   /// [`ReloadableResolver`].
-  #[cfg(feature = "tls")]
   Resolver {
     /// The resolver used by rustls to pick a cert per handshake.
     resolver: Arc<dyn rustls::server::ResolvesServerCert>,
@@ -65,7 +56,6 @@ pub enum TlsCert {
     client_auth: Option<ClientAuth>,
   },
   /// A rustls config used as it is, ALPN and client authentication included.
-  #[cfg(feature = "tls")]
   Rustls(Arc<rustls::ServerConfig>),
 }
 
@@ -81,17 +71,14 @@ impl std::fmt::Debug for TlsCert {
         .field("cert_path", cert_path)
         .field("key_path", key_path)
         .finish_non_exhaustive(),
-      #[cfg(feature = "tls")]
       TlsCert::Der { client_auth, .. } => f
         .debug_struct("Der")
         .field("client_auth", client_auth)
         .finish_non_exhaustive(),
-      #[cfg(feature = "tls")]
       TlsCert::Resolver { client_auth, .. } => f
         .debug_struct("Resolver")
         .field("client_auth", client_auth)
         .finish_non_exhaustive(),
-      #[cfg(feature = "tls")]
       TlsCert::Rustls(config) => f
         .debug_struct("Rustls")
         .field("alpn_protocols", &config.alpn_protocols)
@@ -106,27 +93,11 @@ impl TlsCert {
     Self::PemPaths {
       cert_path: cert.into(),
       key_path: key.into(),
-      #[cfg(feature = "tls")]
       client_auth: None,
     }
   }
 
-  /// Like [`TlsCert::pem_paths`] with an attached mTLS policy.
-  #[cfg(feature = "tls")]
-  pub fn pem_paths_with_client_auth(
-    cert: impl Into<String>,
-    key: impl Into<String>,
-    client_auth: ClientAuth,
-  ) -> Self {
-    Self::PemPaths {
-      cert_path: cert.into(),
-      key_path: key.into(),
-      client_auth: Some(client_auth),
-    }
-  }
-
   /// In-memory DER chain (leaf first) and key.
-  #[cfg(feature = "tls")]
   pub fn der(
     certs: Vec<rustls::pki_types::CertificateDer<'static>>,
     key: rustls::pki_types::PrivateKeyDer<'static>,
@@ -139,7 +110,6 @@ impl TlsCert {
   }
 
   /// Certificate resolver for SNI multi-cert servers or hot reload (see [`ReloadableResolver`]).
-  #[cfg(feature = "tls")]
   pub fn resolver(resolver: Arc<dyn rustls::server::ResolvesServerCert>) -> Self {
     Self::Resolver {
       resolver,
@@ -149,13 +119,11 @@ impl TlsCert {
 
   /// A prebuilt rustls config; the server uses it unchanged, so its ALPN list decides which
   /// HTTP versions a TLS listener offers.
-  #[cfg(feature = "tls")]
   pub fn rustls(config: Arc<rustls::ServerConfig>) -> Self {
     Self::Rustls(config)
   }
 
   /// Replaces the mTLS policy; a [`TlsCert::Rustls`] config keeps its own.
-  #[cfg(feature = "tls")]
   pub fn with_client_auth(mut self, auth: ClientAuth) -> Self {
     match &mut self {
       TlsCert::PemPaths { client_auth, .. }
@@ -173,7 +141,6 @@ impl TlsCert {
 /// # Example
 ///
 /// ```rust,no_run
-/// # #[cfg(feature = "tls")]
 /// # fn _example() -> anyhow::Result<()> {
 /// use std::sync::Arc;
 /// use tako_rs_core::router::Router;
@@ -190,19 +157,16 @@ impl TlsCert {
 /// # Ok(())
 /// # }
 /// ```
-#[cfg(feature = "tls")]
 pub struct ReloadableResolver {
   current: arc_swap::ArcSwap<rustls::sign::CertifiedKey>,
 }
 
-#[cfg(feature = "tls")]
 impl std::fmt::Debug for ReloadableResolver {
   fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
     f.debug_struct("ReloadableResolver").finish_non_exhaustive()
   }
 }
 
-#[cfg(feature = "tls")]
 impl ReloadableResolver {
   /// Loads a certificate chain and key from PEM files.
   pub fn from_pem(cert_path: &str, key_path: &str) -> anyhow::Result<Self> {
@@ -226,7 +190,6 @@ impl ReloadableResolver {
   }
 }
 
-#[cfg(feature = "tls")]
 impl rustls::server::ResolvesServerCert for ReloadableResolver {
   fn resolve(
     &self,
@@ -236,7 +199,6 @@ impl rustls::server::ResolvesServerCert for ReloadableResolver {
   }
 }
 
-#[cfg(feature = "tls")]
 fn build_certified_key(
   cert_path: &str,
   key_path: &str,
@@ -249,7 +211,6 @@ fn build_certified_key(
 }
 
 /// The provider that the application installed, or else aws-lc-rs, which becomes the process default.
-#[cfg(feature = "tls")]
 fn provider() -> anyhow::Result<Arc<CryptoProvider>> {
   if CryptoProvider::get_default().is_none() {
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
@@ -260,9 +221,8 @@ fn provider() -> anyhow::Result<Arc<CryptoProvider>> {
     .context("no rustls CryptoProvider installed")
 }
 
-/// Builds the rustls config a `Tls` or `H3` listener serves with; a [`TlsCert::Rustls`] config
+/// Builds the rustls config a `Tls`, `H3` or `Quic` listener serves with; a [`TlsCert::Rustls`] config
 /// comes back unchanged. With `h3` in `alpn`, 0-RTT early data is disabled.
-#[cfg(feature = "tls")]
 pub fn build_rustls_server_config(
   cert: &TlsCert,
   alpn: Vec<Vec<u8>>,
