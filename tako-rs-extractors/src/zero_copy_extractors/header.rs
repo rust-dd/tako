@@ -1,6 +1,5 @@
 //! Zero-copy single-header extractor.
 
-use http::HeaderName;
 use http::HeaderValue;
 use http::StatusCode;
 use http::request::Parts;
@@ -8,30 +7,6 @@ use tako_rs_core::extractors::FromRequest;
 use tako_rs_core::extractors::FromRequestParts;
 use tako_rs_core::extractors::Ready;
 use tako_rs_core::responder::Responder;
-
-/// A header name and its borrowed value, if present.
-pub struct HeaderRef<'a> {
-  pub name: &'static str,
-  pub value: Option<&'a HeaderValue>,
-}
-
-/// A header name parsed once for lookups in custom extractors; `new` panics on a name that is
-/// not lowercase and valid.
-pub struct BorrowedHeader {
-  name: HeaderName,
-}
-
-impl BorrowedHeader {
-  pub fn new(name: &'static str) -> Self {
-    Self {
-      name: HeaderName::from_static(name),
-    }
-  }
-
-  pub fn lookup<'a>(&self, headers: &'a http::HeaderMap) -> Option<&'a HeaderValue> {
-    headers.get(&self.name)
-  }
-}
 
 /// A required header is absent; responds 400.
 #[derive(Debug)]
@@ -115,12 +90,5 @@ impl<'a> FromRequestParts<'a> for AuthorizationOptBorrowed<'a> {
     futures_util::future::ready(Ok(AuthorizationOptBorrowed(
       parts.headers.get(http::header::AUTHORIZATION),
     )))
-  }
-}
-
-impl HeaderRef<'_> {
-  /// The value, when present and visible ASCII.
-  pub fn as_str(&self) -> Option<&str> {
-    self.value.and_then(|v| v.to_str().ok())
   }
 }
