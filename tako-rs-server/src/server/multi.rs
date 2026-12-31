@@ -179,14 +179,16 @@ impl ServerBuilder<CurrentRuntime<Tokio>> {
     let supervisor = Supervisor::new(1, notices, ctx.config.drain_timeout);
     let config = Arc::clone(&ctx.config);
     super::listener::announce(&listeners, format_args!("on the current Tokio runtime"));
-    let reporter = Arc::clone(&supervisor);
+    let mut report = Report {
+      supervisor: Arc::clone(&supervisor),
+      outcome: None,
+    };
     runtime.spawn(async move {
-      let served = std::panic::AssertUnwindSafe(run(bound, ctx, Arc::clone(&reporter)));
-      let outcome = served
-        .catch_unwind()
-        .await
-        .unwrap_or_else(|payload| Err(WorkerError::panic(0, payload.as_ref())));
-      reporter.finished(0, outcome);
+      let supervisor = Arc::clone(&report.supervisor);
+      let served = std::panic::AssertUnwindSafe(run(bound, ctx, supervisor));
+      let outcome = served.catch_unwind().await;
+      report.outcome =
+        Some(outcome.unwrap_or_else(|payload| Err(WorkerError::panic(0, payload.as_ref()))));
     });
     Ok(ServerHandle::new(
       supervisor,
@@ -203,6 +205,26 @@ impl ServerBuilder<CurrentRuntime<Tokio>> {
   /// A startup error, a signal handler that could not install, or the first listener failure.
   pub async fn serve(self, router: Router) -> Result<(), ServerError> {
     self.start(router)?.shutdown_on_signal().await
+  }
+}
+
+/// Reports on drop how a server on the caller's runtime ended, as that may drop its task.
+struct Report {
+  supervisor: Arc<Supervisor>,
+  outcome: Option<Result<(), WorkerError>>,
+}
+
+impl Drop for Report {
+  fn drop(&mut self) {
+    let outcome = self.outcome.take().unwrap_or_else(|| {
+      let dropped = io::Error::other("the runtime of the server was dropped");
+      Err(WorkerError::new(
+        0,
+        WorkerErrorKind::UnexpectedExit,
+        dropped,
+      ))
+    });
+    self.supervisor.finished(0, outcome);
   }
 }
 
