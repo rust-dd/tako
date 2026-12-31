@@ -20,19 +20,9 @@ impl Drop for Dropped {
 }
 
 async fn bounded<T>(future: impl Future<Output = T>) -> T {
-  let work = std::pin::pin!(future);
-  let deadline = std::pin::pin!(sleep(Duration::from_secs(1)));
-  match futures_util::future::select(work, deadline).await {
-    futures_util::future::Either::Left((value, _)) => value,
-    futures_util::future::Either::Right(_) => panic!("request escaped its configured timeout"),
-  }
-}
-
-async fn sleep(duration: Duration) {
-  #[cfg(not(feature = "compio"))]
-  tokio::time::sleep(duration).await;
-  #[cfg(feature = "compio")]
-  send_wrapper::SendWrapper::new(compio::time::sleep(duration)).await;
+  tako_rs_core::time::timeout(Duration::from_secs(1), future)
+    .await
+    .expect("request escaped its configured timeout")
 }
 
 async fn pending_hook_times_out(id: &'static str) {
@@ -110,11 +100,11 @@ async fn hooks_share_the_remaining_request_budget() {
   router.timeout(Duration::from_millis(75));
   for id in [ids::REQUEST_STARTED, ids::REQUEST_COMPLETED] {
     router.on_signal(id, |_| async {
-      sleep(Duration::from_millis(30)).await;
+      tako_rs_core::time::sleep(Duration::from_millis(30)).await;
     });
   }
   router.get("/", || async {
-    sleep(Duration::from_millis(30)).await;
+    tako_rs_core::time::sleep(Duration::from_millis(30)).await;
     "ok"
   });
   let response = bounded(router.dispatch(Request::default())).await;

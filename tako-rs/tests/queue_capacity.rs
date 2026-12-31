@@ -1,7 +1,7 @@
 use std::sync::Arc;
 use std::time::Duration;
-use std::time::Instant;
 
+use support::wait_until;
 use tako::queue::CapacityExceeded;
 use tako::queue::EnqueueError;
 use tako::queue::PushOptions;
@@ -10,16 +10,8 @@ use tako::queue::QueueError;
 use tako::queue::QueueLimits;
 use tako::queue::RetryPolicy;
 
-async fn wait_until(mut ready: impl FnMut() -> bool) {
-  let deadline = Instant::now() + Duration::from_secs(2);
-  while !ready() {
-    assert!(Instant::now() < deadline, "queue did not settle");
-    #[cfg(not(feature = "compio"))]
-    tokio::time::sleep(Duration::from_millis(1)).await;
-    #[cfg(feature = "compio")]
-    compio::time::sleep(Duration::from_millis(1)).await;
-  }
-}
+#[path = "support/queue.rs"]
+mod support;
 
 #[cfg_attr(feature = "compio", compio::test)]
 #[cfg_attr(not(feature = "compio"), tokio::test)]

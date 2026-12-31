@@ -24,20 +24,10 @@ use tako_rs_core::queue::cron::CronScheduler;
 use tracing::instrument::WithSubscriber;
 use tracing_recorder::LogRecorder;
 
-async fn sleep(duration: Duration) {
-  #[cfg(not(feature = "compio"))]
-  tokio::time::sleep(duration).await;
-  #[cfg(feature = "compio")]
-  compio::time::sleep(duration).await;
-}
-
 async fn bounded<T>(future: impl std::future::Future<Output = T>) -> T {
-  let work = std::pin::pin!(future);
-  let deadline = std::pin::pin!(sleep(Duration::from_secs(2)));
-  match futures_util::future::select(work, deadline).await {
-    futures_util::future::Either::Left((result, _)) => result,
-    futures_util::future::Either::Right(_) => panic!("scheduled occurrence was not observed"),
-  }
+  tako_rs_core::time::timeout(Duration::from_secs(2), future)
+    .await
+    .expect("scheduled occurrence was not observed")
 }
 
 struct Backend {
@@ -132,7 +122,7 @@ async fn failed_occurrence_is_observable_and_not_retried(full: bool) {
 
   tokio::select! {
     () = &mut run => panic!("scheduler unexpectedly stopped"),
-    () = sleep(Duration::from_millis(50)) => {}
+    () = tako_rs_core::time::sleep(Duration::from_millis(50)) => {}
   }
   assert_eq!(backend.attempts.load(Ordering::SeqCst), 1);
   assert!(logs.try_recv().is_err());
@@ -147,7 +137,7 @@ async fn failed_occurrence_is_observable_and_not_retried(full: bool) {
       () = &mut run => panic!("scheduler unexpectedly stopped"),
       () = async {
         while backend.memory.pending_count() == 0 {
-          sleep(Duration::from_millis(5)).await;
+          tako_rs_core::time::sleep(Duration::from_millis(5)).await;
         }
       } => {}
     }

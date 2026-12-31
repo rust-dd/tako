@@ -4,23 +4,13 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 use std::time::Instant;
 
+use support::wait_until;
 use tako::queue::PushOptions;
 use tako::queue::Queue;
 use tako::queue::RetryPolicy;
 
-async fn wait_until(mut condition: impl FnMut() -> bool) {
-  let deadline = Instant::now() + Duration::from_secs(1);
-  while !condition() {
-    assert!(
-      Instant::now() < deadline,
-      "queue did not finish within one second"
-    );
-    #[cfg(not(feature = "compio"))]
-    tokio::time::sleep(Duration::from_millis(1)).await;
-    #[cfg(feature = "compio")]
-    compio::time::sleep(Duration::from_millis(1)).await;
-  }
-}
+#[path = "support/queue.rs"]
+mod support;
 
 #[cfg_attr(feature = "compio", compio::test)]
 #[cfg_attr(not(feature = "compio"), tokio::test)]
@@ -166,10 +156,7 @@ async fn earlier_delayed_jobs_wake_workers_waiting_on_a_later_deadline() {
     .await
     .unwrap();
   queue.start();
-  #[cfg(not(feature = "compio"))]
-  tokio::time::sleep(Duration::from_millis(5)).await;
-  #[cfg(feature = "compio")]
-  compio::time::sleep(Duration::from_millis(5)).await;
+  tako::time::sleep(Duration::from_millis(5)).await;
   let enqueued = Instant::now();
   queue
     .push_with(

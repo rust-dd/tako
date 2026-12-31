@@ -8,7 +8,8 @@ async fn csrf_safe_method_sets_cookie() {
   router.route(Method::GET, "/", |_req: Request| async { "ok" });
   router.wrap(Csrf::new());
 
-  let resp = router.dispatch(make_req(Method::GET, "/")).await;
+  let client = TestClient::new(router);
+  let resp = client.get("/").send().await;
   assert_eq!(resp.status(), StatusCode::OK);
 
   let set_cookie = resp
@@ -29,9 +30,10 @@ async fn csrf_post_without_token_rejected() {
   router.route(Method::POST, "/submit", |_req: Request| async { "ok" });
   router.wrap(Csrf::new().bind_to_session(false));
 
-  let resp = router.dispatch(make_req(Method::POST, "/submit")).await;
+  let client = TestClient::new(router);
+  let resp = client.post("/submit").send().await;
   assert_eq!(resp.status(), StatusCode::FORBIDDEN);
-  assert_eq!(body_str(resp).await, "CSRF token mismatch");
+  assert_eq!(resp.text().await, "CSRF token mismatch");
 }
 
 #[tokio::test]
@@ -43,15 +45,13 @@ async fn csrf_post_with_matching_token() {
   router.wrap(Csrf::new().bind_to_session(false));
 
   let token = "test-csrf-token-12345";
-  let mut req = make_req(Method::POST, "/submit");
-  req
-    .headers_mut()
-    .insert("cookie", format!("csrf_token={token}").parse().unwrap());
-  req
-    .headers_mut()
-    .insert("x-csrf-token", token.parse().unwrap());
-
-  let resp = router.dispatch(req).await;
+  let client = TestClient::new(router);
+  let resp = client
+    .post("/submit")
+    .header("cookie", format!("csrf_token={token}"))
+    .header("x-csrf-token", token)
+    .send()
+    .await;
   assert_eq!(resp.status(), StatusCode::OK);
 }
 
@@ -63,15 +63,13 @@ async fn csrf_post_mismatched_tokens() {
   router.route(Method::POST, "/submit", |_req: Request| async { "ok" });
   router.wrap(Csrf::new().bind_to_session(false));
 
-  let mut req = make_req(Method::POST, "/submit");
-  req
-    .headers_mut()
-    .insert("cookie", "csrf_token=token_a".parse().unwrap());
-  req
-    .headers_mut()
-    .insert("x-csrf-token", "token_b".parse().unwrap());
-
-  let resp = router.dispatch(req).await;
+  let client = TestClient::new(router);
+  let resp = client
+    .post("/submit")
+    .header("cookie", "csrf_token=token_a")
+    .header("x-csrf-token", "token_b")
+    .send()
+    .await;
   assert_eq!(resp.status(), StatusCode::FORBIDDEN);
 }
 
@@ -84,18 +82,16 @@ async fn csrf_bind_to_session_without_session_rejects_post() {
   router.wrap(Csrf::new());
 
   let token = "test-csrf-token-12345";
-  let mut req = make_req(Method::POST, "/submit");
-  req
-    .headers_mut()
-    .insert("cookie", format!("csrf_token={token}").parse().unwrap());
-  req
-    .headers_mut()
-    .insert("x-csrf-token", token.parse().unwrap());
-
-  let resp = router.dispatch(req).await;
+  let client = TestClient::new(router);
+  let resp = client
+    .post("/submit")
+    .header("cookie", format!("csrf_token={token}"))
+    .header("x-csrf-token", token)
+    .send()
+    .await;
   assert_eq!(resp.status(), StatusCode::FORBIDDEN);
   assert_eq!(
-    body_str(resp).await,
+    resp.text().await,
     "CSRF: session required for token binding"
   );
 }
@@ -108,8 +104,7 @@ async fn csrf_exempt_path() {
   router.route(Method::POST, "/api/webhook", |_req: Request| async { "ok" });
   router.wrap(Csrf::new().exempt("/api/webhook"));
 
-  let resp = router
-    .dispatch(make_req(Method::POST, "/api/webhook"))
-    .await;
+  let client = TestClient::new(router);
+  let resp = client.post("/api/webhook").send().await;
   assert_eq!(resp.status(), StatusCode::OK);
 }

@@ -151,7 +151,6 @@ async fn upload_progress_percent_via_tracker() {
   assert_eq!(body_str, "100");
 }
 
-#[cfg(not(feature = "compio"))]
 fn start(
   protocol: impl tako::server::Listen<tako::server::CurrentRuntime<tako::server::Tokio>>,
 ) -> tako::ServerHandle {
@@ -163,7 +162,6 @@ fn start(
     .unwrap()
 }
 
-#[cfg(not(feature = "compio"))]
 #[tokio::test]
 async fn tcp_server_multiple_connections() {
   use tokio::io::AsyncReadExt;
@@ -200,7 +198,6 @@ async fn tcp_server_multiple_connections() {
   server.result().await.unwrap();
 }
 
-#[cfg(not(feature = "compio"))]
 #[cfg(feature = "udp")]
 #[tokio::test]
 async fn udp_multiple_datagrams() {

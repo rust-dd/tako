@@ -1,4 +1,4 @@
-#![cfg(all(feature = "ws", not(feature = "compio")))]
+#![cfg(feature = "ws")]
 
 use std::net::SocketAddr;
 use std::time::Duration;

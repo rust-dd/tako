@@ -1,4 +1,4 @@
-#![cfg(all(feature = "ws", feature = "async-graphql", not(feature = "compio")))]
+#![cfg(all(feature = "ws", feature = "async-graphql"))]
 
 use std::net::SocketAddr;
 use std::time::Duration;

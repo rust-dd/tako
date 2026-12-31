@@ -1,24 +1,13 @@
-use std::future::Future;
 use std::time::Duration;
 
+use support::bounded;
 use tako::queue::Queue;
 use tako::queue::QueueError;
 use tako::queue::RetryPolicy;
 use tokio::sync::mpsc;
 
-async fn bounded<T>(future: impl Future<Output = T>) -> T {
-  let future = std::pin::pin!(future);
-  let deadline = std::pin::pin!(async {
-    #[cfg(not(feature = "compio"))]
-    tokio::time::sleep(Duration::from_secs(1)).await;
-    #[cfg(feature = "compio")]
-    compio::time::sleep(Duration::from_secs(1)).await;
-  });
-  match futures_util::future::select(future, deadline).await {
-    futures_util::future::Either::Left((result, _)) => result,
-    futures_util::future::Either::Right(_) => panic!("queue outcome was not recorded"),
-  }
-}
+#[path = "support/time.rs"]
+mod support;
 
 #[cfg_attr(feature = "compio", compio::test)]
 #[cfg_attr(not(feature = "compio"), tokio::test)]

@@ -7,23 +7,30 @@ use tako::Server;
 use tako::ServerConfig;
 use tako::router::Router;
 use tako::server::Http1;
+use tako::server::Runtime;
 use tako::types::Request;
 use tako::ws::WebSocketUpgrade;
 use tokio::io::AsyncReadExt;
 use tokio::io::AsyncWriteExt;
 
 #[tokio::test]
-async fn worker_shutdown_sends_websocket_going_away_before_closing() {
+async fn worker_shutdown_sends_websocket_going_away_on_tokio() {
+  check(Backend::Tokio).await;
+}
+
+#[cfg(feature = "compio")]
+#[tokio::test]
+async fn worker_shutdown_sends_websocket_going_away_on_compio() {
+  check(Backend::Compio).await;
+}
+
+async fn check(backend: impl Runtime) {
   let mut router = Router::new();
   router.get("/ws", |request: Request| async move {
     WebSocketUpgrade::new(request, |mut websocket| async move {
       while let Some(Ok(_)) = websocket.recv().await {}
     })
   });
-  #[cfg(not(feature = "compio"))]
-  let backend = Backend::Tokio;
-  #[cfg(feature = "compio")]
-  let backend = Backend::Compio;
   let handle = Server::builder()
     .thread_per_core(backend)
     .workers(1)

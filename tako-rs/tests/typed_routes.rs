@@ -1,7 +1,5 @@
 use http::Method;
 use http::StatusCode;
-use http_body_util::BodyExt;
-use tako::body::TakoBody;
 use tako::delete;
 use tako::extractors::typed_params::TypedParams;
 use tako::get;
@@ -11,7 +9,7 @@ use tako::put;
 use tako::responder::Responder;
 use tako::route;
 use tako::router::Router;
-use tako::types::Request;
+use tako::testing::TestClient;
 
 #[route(GET, "/users/{id: u64}", name = "SinglePath")]
 async fn one(TypedParams(p): TypedParams<SinglePath>) -> impl Responder {
@@ -32,27 +30,15 @@ async fn mixed(TypedParams(p): TypedParams<MixedPath>) -> impl Responder {
   format!("{} {} {}", p.id, p.name, p.ratio)
 }
 
-fn make_req(method: Method, uri: &str) -> Request {
-  http::Request::builder()
-    .method(method)
-    .uri(uri)
-    .body(TakoBody::empty())
-    .unwrap()
-}
-
-async fn body_str(resp: tako::types::Response) -> String {
-  let bytes = resp.into_body().collect().await.unwrap().to_bytes();
-  String::from_utf8(bytes.to_vec()).unwrap()
-}
-
 #[tokio::test]
 async fn typed_route_single_param_ok() {
   let mut router = Router::new();
   router.route(SinglePath::METHOD, SinglePath::PATH, one);
 
-  let resp = router.dispatch(make_req(Method::GET, "/users/42")).await;
+  let client = TestClient::new(router);
+  let resp = client.get("/users/42").send().await;
   assert_eq!(resp.status(), StatusCode::OK);
-  assert_eq!(body_str(resp).await, "id=42");
+  assert_eq!(resp.text().await, "id=42");
 }
 
 #[tokio::test]
@@ -60,11 +46,10 @@ async fn typed_route_multi_param_ok() {
   let mut router = Router::new();
   router.route(MultiPath::METHOD, MultiPath::PATH, two);
 
-  let resp = router
-    .dispatch(make_req(Method::GET, "/users/7/posts/3"))
-    .await;
+  let client = TestClient::new(router);
+  let resp = client.get("/users/7/posts/3").send().await;
   assert_eq!(resp.status(), StatusCode::OK);
-  assert_eq!(body_str(resp).await, "7 3");
+  assert_eq!(resp.text().await, "7 3");
 }
 
 #[tokio::test]
@@ -72,11 +57,10 @@ async fn typed_route_mixed_types_ok() {
   let mut router = Router::new();
   router.route(MixedPath::METHOD, MixedPath::PATH, mixed);
 
-  let resp = router
-    .dispatch(make_req(Method::GET, "/items/9/widget/0.25"))
-    .await;
+  let client = TestClient::new(router);
+  let resp = client.get("/items/9/widget/0.25").send().await;
   assert_eq!(resp.status(), StatusCode::OK);
-  assert_eq!(body_str(resp).await, "9 widget 0.25");
+  assert_eq!(resp.text().await, "9 widget 0.25");
 }
 
 #[tokio::test]
@@ -84,9 +68,10 @@ async fn typed_route_invalid_type_returns_400() {
   let mut router = Router::new();
   router.route(SinglePath::METHOD, SinglePath::PATH, one);
 
-  let resp = router.dispatch(make_req(Method::GET, "/users/abc")).await;
+  let client = TestClient::new(router);
+  let resp = client.get("/users/abc").send().await;
   assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
-  let body = body_str(resp).await;
+  let body = resp.text().await;
   assert!(body.contains("invalid path param 'id'"), "body was: {body}");
 }
 
@@ -95,7 +80,8 @@ async fn typed_route_unknown_path_falls_through_to_404() {
   let mut router = Router::new();
   router.route(SinglePath::METHOD, SinglePath::PATH, one);
 
-  let resp = router.dispatch(make_req(Method::GET, "/elsewhere")).await;
+  let client = TestClient::new(router);
+  let resp = client.get("/elsewhere").send().await;
   assert_eq!(resp.status(), StatusCode::NOT_FOUND);
 }
 
@@ -109,9 +95,10 @@ async fn typed_route_auto_struct_name_from_fn() {
   let mut router = Router::new();
   router.route(AutoNamedParams::METHOD, AutoNamedParams::PATH, auto_named);
 
-  let resp = router.dispatch(make_req(Method::GET, "/auto/5")).await;
+  let client = TestClient::new(router);
+  let resp = client.get("/auto/5").send().await;
   assert_eq!(resp.status(), StatusCode::OK);
-  assert_eq!(body_str(resp).await, "auto=5");
+  assert_eq!(resp.text().await, "auto=5");
   assert_eq!(AutoNamedParams::PATH, "/auto/{id}");
 }
 
@@ -121,7 +108,8 @@ async fn typed_route_router_route_chains_middleware() {
   let route = router.route(SinglePath::METHOD, SinglePath::PATH, one);
   route.middleware(async |req, next| next.run(req).await);
 
-  let resp = router.dispatch(make_req(Method::GET, "/users/1")).await;
+  let client = TestClient::new(router);
+  let resp = client.get("/users/1").send().await;
   assert_eq!(resp.status(), StatusCode::OK);
 }
 
@@ -159,6 +147,7 @@ async fn shortcut_macros_dispatch_each_method() {
   router.route(ScDeleteParams::METHOD, ScDeleteParams::PATH, sc_delete);
   router.route(ScPatchParams::METHOD, ScPatchParams::PATH, sc_patch);
 
+  let client = TestClient::new(router);
   for (method, uri, want_body) in [
     (Method::GET, "/sc/get/1", "get=1"),
     (Method::POST, "/sc/post/2", "post=2"),
@@ -166,9 +155,9 @@ async fn shortcut_macros_dispatch_each_method() {
     (Method::DELETE, "/sc/delete/4", "delete=4"),
     (Method::PATCH, "/sc/patch/5", "patch=5"),
   ] {
-    let resp = router.dispatch(make_req(method.clone(), uri)).await;
+    let resp = client.request(method.clone(), uri).send().await;
     assert_eq!(resp.status(), StatusCode::OK, "method {method} on {uri}");
-    assert_eq!(body_str(resp).await, want_body);
+    assert_eq!(resp.text().await, want_body);
   }
 }
 
@@ -184,7 +173,8 @@ async fn shortcut_macros_accept_name_override() {
 
   let mut router = Router::new();
   router.route(HealthOk::METHOD, HealthOk::PATH, sc_named);
-  let resp = router.dispatch(make_req(Method::GET, "/sc/named")).await;
+  let client = TestClient::new(router);
+  let resp = client.get("/sc/named").send().await;
   assert_eq!(resp.status(), StatusCode::OK);
-  assert_eq!(body_str(resp).await, "ok");
+  assert_eq!(resp.text().await, "ok");
 }

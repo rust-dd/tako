@@ -1,52 +1,9 @@
-#![cfg(not(feature = "compio"))]
-
-use std::sync::Arc;
-use std::sync::atomic::AtomicU32;
-use std::sync::atomic::Ordering;
 use std::time::Duration;
 
-use tako::queue::Queue;
 use tako_rs_core::queue::backend::MemoryBackend;
 use tako_rs_core::queue::backend::PushOptions;
 use tako_rs_core::queue::backend::QueueBackend;
 use tako_rs_core::queue::backend::ReservedJob;
-
-#[tokio::test]
-async fn dedup_key_collapses_in_pending() {
-  let counter = Arc::new(AtomicU32::new(0));
-  let c = counter.clone();
-
-  let queue = Queue::new();
-  queue.register("noop", move |_job| {
-    let c = c.clone();
-    async move {
-      c.fetch_add(1, Ordering::SeqCst);
-      Ok(())
-    }
-  });
-
-  // Pushed before the workers start, so all three are pending when dedup runs.
-  let id_a = queue
-    .push_with("noop", &(), PushOptions::default().dedup_key("key-1"))
-    .await
-    .unwrap();
-  let id_b = queue
-    .push_with("noop", &(), PushOptions::default().dedup_key("key-1"))
-    .await
-    .unwrap();
-  let id_c = queue
-    .push_with("noop", &(), PushOptions::default().dedup_key("key-1"))
-    .await
-    .unwrap();
-  assert_eq!(id_a, id_b);
-  assert_eq!(id_a, id_c);
-
-  queue.start();
-  tokio::time::sleep(Duration::from_millis(200)).await;
-  assert_eq!(counter.load(Ordering::SeqCst), 1);
-
-  queue.shutdown(Duration::from_secs(1)).await;
-}
 
 async fn reserve(backend: &MemoryBackend) -> Option<ReservedJob> {
   let queues = ["emails".to_owned()];

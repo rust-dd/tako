@@ -2,6 +2,7 @@ use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
 
+use support::bounded;
 use tako::queue::PushOptions;
 use tako::queue::Queue;
 use tako::queue::QueueRunError;
@@ -9,19 +10,8 @@ use tokio::sync::Notify;
 use tokio::sync::mpsc;
 use tokio::sync::oneshot;
 
-async fn bounded<T>(future: impl Future<Output = T>) -> T {
-  let future = std::pin::pin!(future);
-  let deadline = std::pin::pin!(async {
-    #[cfg(not(feature = "compio"))]
-    tokio::time::sleep(Duration::from_secs(1)).await;
-    #[cfg(feature = "compio")]
-    compio::time::sleep(Duration::from_secs(1)).await;
-  });
-  match futures_util::future::select(future, deadline).await {
-    futures_util::future::Either::Left((result, _)) => result,
-    futures_util::future::Either::Right(_) => panic!("queue lifecycle operation did not finish"),
-  }
-}
+#[path = "support/time.rs"]
+mod support;
 
 struct Released(Option<oneshot::Sender<()>>);
 

@@ -1,18 +1,21 @@
+use std::sync::Arc;
+use std::sync::Mutex;
+
+use tako::plugins::TakoPlugin;
+
 use super::*;
 
-#[cfg(feature = "plugins")]
 #[derive(Clone)]
 struct TestPlugin {
   events: Arc<Mutex<Vec<&'static str>>>,
 }
 
-#[cfg(feature = "plugins")]
 impl TakoPlugin for TestPlugin {
   fn name(&self) -> &'static str {
     "test-plugin"
   }
 
-  fn setup(&self, router: &TakoPluginRouter) -> anyhow::Result<()> {
+  fn setup(&self, router: &Router) -> anyhow::Result<()> {
     let events = Arc::clone(&self.events);
     router.middleware(async move |req: Request, next: tako::middleware::Next| {
       events.lock().unwrap().push("plugin-before");
@@ -27,7 +30,6 @@ impl TakoPlugin for TestPlugin {
   }
 }
 
-#[cfg(feature = "plugins")]
 #[tokio::test]
 async fn route_plugin_runs_once_and_precedes_route_middleware() {
   let mut router = Router::new();
@@ -60,17 +62,18 @@ async fn route_plugin_runs_once_and_precedes_route_middleware() {
     }
   });
 
-  let resp1 = router.dispatch(make_req(Method::GET, "/plugin")).await;
+  let client = TestClient::new(router);
+  let resp1 = client.get("/plugin").send().await;
   assert_eq!(resp1.status(), StatusCode::OK);
   assert_eq!(resp1.headers().get("x-plugin").unwrap(), "applied");
   assert_eq!(resp1.headers().get("x-route").unwrap(), "applied");
-  assert_eq!(body_str(resp1).await, "ok");
+  assert_eq!(resp1.text().await, "ok");
 
-  let resp2 = router.dispatch(make_req(Method::GET, "/plugin")).await;
+  let resp2 = client.get("/plugin").send().await;
   assert_eq!(resp2.status(), StatusCode::OK);
   assert_eq!(resp2.headers().get("x-plugin").unwrap(), "applied");
   assert_eq!(resp2.headers().get("x-route").unwrap(), "applied");
-  assert_eq!(body_str(resp2).await, "ok");
+  assert_eq!(resp2.text().await, "ok");
 
   assert_eq!(
     events.lock().unwrap().as_slice(),

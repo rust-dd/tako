@@ -233,7 +233,6 @@ async fn exercise(address: SocketAddr, dropped: Arc<AtomicUsize>) {
   assert_eq!(status.code(), Code::ResourceExhausted);
 }
 
-#[cfg(not(feature = "compio"))]
 #[tokio::test]
 async fn tonic_client_calls_every_rpc_shape_on_tokio() {
   let dropped = Arc::new(AtomicUsize::new(0));

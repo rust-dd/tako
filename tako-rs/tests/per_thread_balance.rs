@@ -5,6 +5,7 @@ use tako::Backend;
 use tako::Server;
 use tako::router::Router;
 use tako::server::Http1;
+use tako::server::Runtime;
 use tokio::io::AsyncReadExt;
 use tokio::io::AsyncWriteExt;
 use tokio::net::TcpStream;
@@ -38,7 +39,17 @@ async fn served_by(stream: &mut TcpStream) -> String {
 }
 
 #[tokio::test]
-async fn keep_alive_connections_are_spread_evenly_across_workers() {
+async fn keep_alive_connections_are_spread_evenly_on_tokio() {
+  check(Backend::Tokio).await;
+}
+
+#[cfg(feature = "compio")]
+#[tokio::test]
+async fn keep_alive_connections_are_spread_evenly_on_compio() {
+  check(Backend::Compio).await;
+}
+
+async fn check(backend: impl Runtime) {
   let mut router = Router::new();
   router.get("/", || async {
     std::thread::current()
@@ -46,10 +57,6 @@ async fn keep_alive_connections_are_spread_evenly_across_workers() {
       .unwrap_or_default()
       .to_string()
   });
-  #[cfg(not(feature = "compio"))]
-  let backend = Backend::Tokio;
-  #[cfg(feature = "compio")]
-  let backend = Backend::Compio;
   let handle = Server::builder()
     .thread_per_core(backend)
     .workers(4)

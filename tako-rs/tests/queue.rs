@@ -1,40 +1,17 @@
-#![cfg(not(feature = "compio"))]
-
 use std::sync::Arc;
 use std::sync::atomic::AtomicU32;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
+use support::wait_until;
 use tako::queue::EnqueueError;
 use tako::queue::Job;
 use tako::queue::Queue;
 use tako::queue::QueueError;
 use tako::queue::RetryPolicy;
 
-#[tokio::test]
-async fn push_and_process_job() {
-  let counter = Arc::new(AtomicU32::new(0));
-  let c = counter.clone();
-
-  let queue = Queue::new();
-  queue.register("inc", move |_job: Job| {
-    let c = c.clone();
-    async move {
-      c.fetch_add(1, Ordering::SeqCst);
-      Ok(())
-    }
-  });
-  queue.start();
-
-  queue.push("inc", &()).await.unwrap();
-  queue.push("inc", &()).await.unwrap();
-  queue.push("inc", &()).await.unwrap();
-
-  tokio::time::sleep(Duration::from_millis(300)).await;
-  assert_eq!(counter.load(Ordering::SeqCst), 3);
-
-  queue.shutdown(Duration::from_secs(1)).await;
-}
+#[path = "support/queue.rs"]
+mod support;
 
 #[tokio::test]
 async fn job_deserializes_payload() {
@@ -53,7 +30,7 @@ async fn job_deserializes_payload() {
   queue.start();
 
   queue.push("greet", &"hello world").await.unwrap();
-  tokio::time::sleep(Duration::from_millis(300)).await;
+  wait_until(|| queue.outstanding_count() == 0).await;
 
   assert_eq!(*received.lock().await, "hello world");
   queue.shutdown(Duration::from_secs(1)).await;
@@ -83,7 +60,7 @@ async fn unknown_job_goes_to_dlq() {
   queue.start();
 
   queue.push("nonexistent", &42).await.unwrap();
-  tokio::time::sleep(Duration::from_millis(300)).await;
+  wait_until(|| queue.dead_letter_count() == 1).await;
 
   let dlq = queue.dead_letters();
   assert_eq!(dlq.len(), 1);
@@ -103,7 +80,7 @@ async fn failed_job_no_retry_goes_to_dlq() {
   queue.start();
 
   queue.push("fail", &"data").await.unwrap();
-  tokio::time::sleep(Duration::from_millis(300)).await;
+  wait_until(|| queue.dead_letter_count() == 1).await;
 
   let dlq = queue.dead_letters();
   assert_eq!(dlq.len(), 1);
@@ -138,7 +115,7 @@ async fn retry_policy_fixed() {
   queue.start();
 
   queue.push("flaky", &()).await.unwrap();
-  tokio::time::sleep(Duration::from_millis(500)).await;
+  wait_until(|| queue.outstanding_count() == 0).await;
 
   assert_eq!(attempts.load(Ordering::SeqCst), 3);
   assert!(queue.dead_letters().is_empty());
@@ -147,33 +124,32 @@ async fn retry_policy_fixed() {
 }
 
 #[tokio::test]
-async fn retry_policy_exhausted_goes_to_dlq() {
-  let attempts = Arc::new(AtomicU32::new(0));
-  let a = attempts.clone();
+async fn exhausted_retries_go_to_the_dead_letters() {
+  let delay = Duration::from_millis(10);
+  for retry in [
+    RetryPolicy::fixed(2, delay),
+    RetryPolicy::exponential(2, delay),
+  ] {
+    let attempts = Arc::new(AtomicU32::new(0));
+    let counter = attempts.clone();
+    let queue = Queue::builder().workers(1).retry(retry).build();
+    queue.register("always_fail", move |_: Job| {
+      let counter = counter.clone();
+      async move {
+        counter.fetch_add(1, Ordering::SeqCst);
+        Err(QueueError::HandlerError("permanent failure".into()))
+      }
+    });
+    queue.start();
 
-  let queue = Queue::builder()
-    .workers(1)
-    .retry(RetryPolicy::fixed(2, Duration::from_millis(50)))
-    .build();
+    queue.push("always_fail", &()).await.unwrap();
+    wait_until(|| queue.dead_letter_count() == 1).await;
 
-  queue.register("always_fail", move |_: Job| {
-    let a = a.clone();
-    async move {
-      a.fetch_add(1, Ordering::SeqCst);
-      Err(QueueError::HandlerError("permanent failure".into()))
-    }
-  });
-  queue.start();
+    assert_eq!(attempts.load(Ordering::SeqCst), 3);
+    assert_eq!(queue.dead_letters()[0].attempts, 3);
 
-  queue.push("always_fail", &()).await.unwrap();
-  tokio::time::sleep(Duration::from_millis(500)).await;
-
-  assert_eq!(attempts.load(Ordering::SeqCst), 3);
-  let dlq = queue.dead_letters();
-  assert_eq!(dlq.len(), 1);
-  assert_eq!(dlq[0].attempts, 3);
-
-  queue.shutdown(Duration::from_secs(1)).await;
+    queue.shutdown(Duration::from_secs(1)).await;
+  }
 }
 
 #[tokio::test]
@@ -192,14 +168,10 @@ async fn pending_and_inflight_count() {
   queue.start();
 
   queue.push("slow", &()).await.unwrap();
-  tokio::time::sleep(Duration::from_millis(50)).await;
-
-  assert_eq!(queue.inflight_count(), 1);
+  wait_until(|| queue.inflight_count() == 1).await;
 
   barrier.wait().await;
-  tokio::time::sleep(Duration::from_millis(50)).await;
-
-  assert_eq!(queue.inflight_count(), 0);
+  wait_until(|| queue.inflight_count() == 0).await;
   queue.shutdown(Duration::from_secs(1)).await;
 }
 
@@ -212,9 +184,7 @@ async fn clear_dead_letters() {
   queue.start();
 
   queue.push("fail", &()).await.unwrap();
-  tokio::time::sleep(Duration::from_millis(200)).await;
-
-  assert_eq!(queue.dead_letters().len(), 1);
+  wait_until(|| queue.dead_letters().len() == 1).await;
   queue.clear_dead_letters();
   assert!(queue.dead_letters().is_empty());
 
@@ -251,7 +221,7 @@ async fn multiple_workers_process_concurrently() {
     async move {
       let current = c.fetch_add(1, Ordering::SeqCst) + 1;
       m.fetch_max(current, Ordering::SeqCst);
-      tokio::time::sleep(Duration::from_millis(100)).await;
+      tako::time::sleep(Duration::from_millis(100)).await;
       c.fetch_sub(1, Ordering::SeqCst);
       Ok(())
     }
@@ -262,38 +232,9 @@ async fn multiple_workers_process_concurrently() {
     queue.push("concurrent", &()).await.unwrap();
   }
 
-  tokio::time::sleep(Duration::from_millis(500)).await;
+  wait_until(|| queue.outstanding_count() == 0).await;
 
   assert!(max_concurrent.load(Ordering::SeqCst) > 1);
-
-  queue.shutdown(Duration::from_secs(1)).await;
-}
-
-#[tokio::test]
-async fn exponential_backoff_retry() {
-  let attempts = Arc::new(AtomicU32::new(0));
-  let a = attempts.clone();
-
-  let queue = Queue::builder()
-    .workers(1)
-    .retry(RetryPolicy::exponential(2, Duration::from_millis(50)))
-    .build();
-
-  queue.register("exp_fail", move |_: Job| {
-    let a = a.clone();
-    async move {
-      a.fetch_add(1, Ordering::SeqCst);
-      Err(QueueError::HandlerError("fail".into()))
-    }
-  });
-  queue.start();
-
-  queue.push("exp_fail", &()).await.unwrap();
-  // Wait enough for initial + 50ms retry + 100ms retry
-  tokio::time::sleep(Duration::from_millis(600)).await;
-
-  assert_eq!(attempts.load(Ordering::SeqCst), 3); // initial + 2 retries
-  assert_eq!(queue.dead_letters().len(), 1);
 
   queue.shutdown(Duration::from_secs(1)).await;
 }
