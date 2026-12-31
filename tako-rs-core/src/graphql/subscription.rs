@@ -8,11 +8,9 @@ use async_graphql::http::DefaultOnConnInitType;
 use async_graphql::http::DefaultOnPingType;
 use async_graphql::http::default_on_connection_init;
 use async_graphql::http::default_on_ping;
-use http::StatusCode;
 
 use super::GraphQLWebSocket;
 use super::websocket::OperationLimits;
-use crate::extractors::body::Terms;
 use crate::responder::Responder;
 use crate::types::Request;
 use crate::types::Response;
@@ -143,20 +141,12 @@ where
       keepalive_timeout,
       limits,
     } = self;
-    if let Some(on_upgrade) = crate::upgrade::on(&mut request) {
-      let lease = match request
-        .extensions()
-        .get::<crate::server_support::UpgradeRegistry>()
-      {
-        Some(registry) => match registry.register() {
-          Some(lease) => Some(lease),
-          None => return ws::rejection(StatusCode::SERVICE_UNAVAILABLE),
-        },
-        None => None,
-      };
-
-      let terms = Terms::of(request.extensions());
-      ws::spawn_session(on_upgrade, lease, terms, move |socket| {
+    let handover = match ws::Handover::take(&mut request) {
+      Ok(handover) => handover,
+      Err(status) => return ws::rejection(status),
+    };
+    if let Some(handover) = handover {
+      ws::spawn_session(handover, move |socket| {
         GraphQLWebSocket::new(socket, executor, protocol)
           .with_data(data)
           .on_connection_init(on_connection_init)
