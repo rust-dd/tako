@@ -204,7 +204,7 @@ async fn serve_socket<M: ServeMode>(
     #[cfg(feature = "udp")]
     (Serve::Udp(handler), Socket::Udp(socket)) => {
       let socket = compio::net::UdpSocket::from_std(socket)?;
-      Ok(crate::server_udp::run_socket_compio(socket, handler, stop, (**config).clone()).await?)
+      Ok(crate::server_udp::run_socket_compio(socket, handler, stop, config).await?)
     }
     #[allow(
       unreachable_patterns,

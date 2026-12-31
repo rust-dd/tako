@@ -5,6 +5,10 @@ use std::sync::Arc;
 
 use anyhow::Context;
 use rustls::crypto::CryptoProvider;
+use rustls::server::ResolvesServerCert;
+use rustls::server::WebPkiClientVerifier;
+use rustls::sign::CertifiedKey;
+use rustls::sign::SingleCertAndKey;
 
 /// mTLS policy: client certificates are verified against the [`rustls::RootCertStore`].
 #[derive(Clone)]
@@ -51,7 +55,7 @@ pub enum TlsCert {
   /// [`ReloadableResolver`].
   Resolver {
     /// The resolver used by rustls to pick a cert per handshake.
-    resolver: Arc<dyn rustls::server::ResolvesServerCert>,
+    resolver: Arc<dyn ResolvesServerCert>,
     /// Optional mTLS policy.
     client_auth: Option<ClientAuth>,
   },
@@ -110,7 +114,7 @@ impl TlsCert {
   }
 
   /// Certificate resolver for SNI multi-cert servers or hot reload (see [`ReloadableResolver`]).
-  pub fn resolver(resolver: Arc<dyn rustls::server::ResolvesServerCert>) -> Self {
+  pub fn resolver(resolver: Arc<dyn ResolvesServerCert>) -> Self {
     Self::Resolver {
       resolver,
       client_auth: None,
@@ -158,7 +162,7 @@ impl TlsCert {
 /// # }
 /// ```
 pub struct ReloadableResolver {
-  current: arc_swap::ArcSwap<rustls::sign::CertifiedKey>,
+  current: arc_swap::ArcSwap<CertifiedKey>,
 }
 
 impl std::fmt::Debug for ReloadableResolver {
@@ -170,7 +174,7 @@ impl std::fmt::Debug for ReloadableResolver {
 impl ReloadableResolver {
   /// Loads a certificate chain and key from PEM files.
   pub fn from_pem(cert_path: &str, key_path: &str) -> anyhow::Result<Self> {
-    let ck = build_certified_key(cert_path, key_path)?;
+    let ck = load_pair(cert_path, key_path)?;
     Ok(Self {
       current: arc_swap::ArcSwap::from_pointee(ck),
     })
@@ -179,34 +183,28 @@ impl ReloadableResolver {
   /// Atomically swaps in a key loaded from PEM files; established sessions are unaffected and
   /// new handshakes use it.
   pub fn reload_from_pem(&self, cert_path: &str, key_path: &str) -> anyhow::Result<()> {
-    let ck = build_certified_key(cert_path, key_path)?;
+    let ck = load_pair(cert_path, key_path)?;
     self.current.store(Arc::new(ck));
     Ok(())
   }
 
-  /// Atomically swaps in a prebuilt [`rustls::sign::CertifiedKey`].
-  pub fn reload(&self, ck: rustls::sign::CertifiedKey) {
+  /// Atomically swaps in a prebuilt [`CertifiedKey`].
+  pub fn reload(&self, ck: CertifiedKey) {
     self.current.store(Arc::new(ck));
   }
 }
 
-impl rustls::server::ResolvesServerCert for ReloadableResolver {
-  fn resolve(
-    &self,
-    _client_hello: rustls::server::ClientHello<'_>,
-  ) -> Option<Arc<rustls::sign::CertifiedKey>> {
+impl ResolvesServerCert for ReloadableResolver {
+  fn resolve(&self, _client_hello: rustls::server::ClientHello<'_>) -> Option<Arc<CertifiedKey>> {
     Some(self.current.load_full())
   }
 }
 
-fn build_certified_key(
-  cert_path: &str,
-  key_path: &str,
-) -> anyhow::Result<rustls::sign::CertifiedKey> {
+/// Unlike [`CertifiedKey::new`], this checks that the key belongs to the certificate.
+fn load_pair(cert_path: &str, key_path: &str) -> anyhow::Result<CertifiedKey> {
   let certs = tako_rs_core::tls::load_certs(cert_path)?;
   let key = tako_rs_core::tls::load_key(key_path)?;
-  // Unlike `CertifiedKey::new`, this checks that the key belongs to the certificate.
-  rustls::sign::CertifiedKey::from_der(certs, key, &*provider()?)
+  CertifiedKey::from_der(certs, key, &*provider()?)
     .map_err(|e| anyhow::anyhow!("cannot use {cert_path} with the key {key_path}: {e}"))
 }
 
@@ -221,72 +219,53 @@ fn provider() -> anyhow::Result<Arc<CryptoProvider>> {
     .context("no rustls CryptoProvider installed")
 }
 
-/// Builds the rustls config a `Tls`, `H3` or `Quic` listener serves with; a [`TlsCert::Rustls`] config
-/// comes back unchanged. With `h3` in `alpn`, 0-RTT early data is disabled.
+/// Builds the rustls config a `Tls`, `H3` or `Quic` listener serves with; a [`TlsCert::Rustls`]
+/// config comes back unchanged.
 pub fn build_rustls_server_config(
   cert: &TlsCert,
   alpn: Vec<Vec<u8>>,
 ) -> anyhow::Result<Arc<rustls::ServerConfig>> {
-  use rustls::ServerConfig as RustlsServerConfig;
-
-  if let TlsCert::Rustls(config) = cert {
-    return Ok(Arc::clone(config));
-  }
-
   let provider = provider()?;
-  let builder = RustlsServerConfig::builder_with_provider(provider.clone())
-    .with_safe_default_protocol_versions()
-    .map_err(|e| anyhow::anyhow!("rustls protocol versions: {e}"))?;
-
-  let client_auth = match cert {
-    TlsCert::PemPaths { client_auth, .. }
-    | TlsCert::Der { client_auth, .. }
-    | TlsCert::Resolver { client_auth, .. } => client_auth.clone(),
-    TlsCert::Rustls(_) => None,
-  };
-
-  let builder_with_auth = match client_auth {
-    Some(ClientAuth::Optional(roots)) => {
-      let verifier =
-        rustls::server::WebPkiClientVerifier::builder_with_provider(roots, provider.clone())
-          .allow_unauthenticated()
-          .build()
-          .map_err(|e| anyhow::anyhow!("WebPkiClientVerifier build failed: {e}"))?;
-      builder.with_client_cert_verifier(verifier)
-    }
-    Some(ClientAuth::Required(roots)) => {
-      let verifier =
-        rustls::server::WebPkiClientVerifier::builder_with_provider(roots, provider.clone())
-          .build()
-          .map_err(|e| anyhow::anyhow!("WebPkiClientVerifier build failed: {e}"))?;
-      builder.with_client_cert_verifier(verifier)
-    }
-    None => builder.with_no_client_auth(),
-  };
-
-  let mut config = match cert {
+  let (client_auth, resolver) = match cert {
+    TlsCert::Rustls(config) => return Ok(Arc::clone(config)),
     TlsCert::PemPaths {
       cert_path,
       key_path,
-      ..
+      client_auth,
+    } => (client_auth, always(load_pair(cert_path, key_path)?)),
+    TlsCert::Der {
+      certs,
+      key,
+      client_auth,
     } => {
-      let certs = tako_rs_core::tls::load_certs(cert_path)?;
-      let key = tako_rs_core::tls::load_key(key_path)?;
-      builder_with_auth
-        .with_single_cert(certs, key)
-        .map_err(|e| anyhow::anyhow!("rustls config build failed: {e}"))?
+      let pair = CertifiedKey::from_der(certs.to_vec(), key.clone_key(), &provider)
+        .map_err(|e| anyhow::anyhow!("cannot use the DER certificate and key: {e}"))?;
+      (client_auth, always(pair))
     }
-    TlsCert::Der { certs, key, .. } => {
-      let certs = certs.as_ref().clone();
-      let key = key.as_ref().clone_key();
-      builder_with_auth
-        .with_single_cert(certs, key)
-        .map_err(|e| anyhow::anyhow!("rustls config build failed: {e}"))?
-    }
-    TlsCert::Resolver { resolver, .. } => builder_with_auth.with_cert_resolver(resolver.clone()),
-    TlsCert::Rustls(config) => return Ok(Arc::clone(config)),
+    TlsCert::Resolver {
+      resolver,
+      client_auth,
+    } => (client_auth, Arc::clone(resolver)),
   };
-
+  let builder = rustls::ServerConfig::builder_with_provider(Arc::clone(&provider))
+    .with_safe_default_protocol_versions()
+    .map_err(|e| anyhow::anyhow!("rustls protocol versions: {e}"))?;
+  let builder = match client_auth {
+    None => builder.with_no_client_auth(),
+    Some(auth) => {
+      let (ClientAuth::Optional(roots) | ClientAuth::Required(roots)) = auth;
+      let verifier = WebPkiClientVerifier::builder_with_provider(Arc::clone(roots), provider);
+      let verifier = match auth {
+        ClientAuth::Optional(_) => verifier.allow_unauthenticated(),
+        ClientAuth::Required(_) => verifier,
+      };
+      let verifier = verifier
+        .build()
+        .map_err(|e| anyhow::anyhow!("cannot verify client certificates: {e}"))?;
+      builder.with_client_cert_verifier(verifier)
+    }
+  };
+  let mut config = builder.with_cert_resolver(resolver);
   config.alpn_protocols = alpn;
   #[cfg(feature = "certificate-compression")]
   {
@@ -297,9 +276,10 @@ pub fn build_rustls_server_config(
   // 256 that every full handshake on every worker writes two of.
   config.ticketer = rustls::crypto::aws_lc_rs::Ticketer::new()
     .map_err(|e| anyhow::anyhow!("rustls ticketer: {e}"))?;
-  // Nothing protects requests from 0-RTT replay, so an h3 config never accepts early data.
-  if config.alpn_protocols.iter().any(|p| p.as_slice() == b"h3") {
-    config.max_early_data_size = 0;
-  }
   Ok(Arc::new(config))
+}
+
+/// Presents `pair` in every handshake.
+fn always(pair: CertifiedKey) -> Arc<dyn ResolvesServerCert> {
+  Arc::new(SingleCertAndKey::from(pair))
 }

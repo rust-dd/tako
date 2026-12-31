@@ -13,13 +13,11 @@ pub(crate) async fn run_socket<S>(
   socket: tokio::net::UdpSocket,
   handler: UdpHandler<crate::Tokio>,
   signal: S,
-  config: ServerConfig,
+  config: &ServerConfig,
 ) -> std::io::Result<Drain>
 where
   S: Future + Send + 'static,
 {
-  config.validate()?;
-
   let socket = Arc::new(socket);
   let mut tasks = tokio::task::JoinSet::new();
   let local = socket.local_addr()?;
@@ -106,15 +104,13 @@ pub(crate) async fn run_socket_compio<S>(
   socket: compio::net::UdpSocket,
   handler: UdpHandler<crate::Compio>,
   signal: S,
-  config: ServerConfig,
+  config: &ServerConfig,
 ) -> std::io::Result<Drain>
 where
   S: Future + 'static,
 {
   use futures_util::FutureExt;
   use futures_util::StreamExt;
-
-  config.validate()?;
 
   // compio is thread-per-core; the Arc<UdpSocket> never crosses threads.
   #[allow(clippy::arc_with_non_send_sync)]

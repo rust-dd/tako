@@ -199,7 +199,7 @@ pub(crate) async fn serve_socket<M: ServeMode, L: Locality>(
     #[cfg(feature = "udp")]
     (Serve::Udp(handler), Socket::Udp(socket)) => {
       let socket = tokio::net::UdpSocket::from_std(socket)?;
-      Ok(crate::server_udp::run_socket(socket, handler, stop, (**config).clone()).await?)
+      Ok(crate::server_udp::run_socket(socket, handler, stop, config).await?)
     }
     #[allow(
       unreachable_patterns,
