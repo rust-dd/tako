@@ -10,6 +10,9 @@ use futures_util::TryStreamExt;
 use http::StatusCode;
 use http::header;
 use http_body::Frame;
+use percent_encoding::AsciiSet;
+use percent_encoding::NON_ALPHANUMERIC;
+use percent_encoding::utf8_percent_encode;
 
 use crate::body::TakoBody;
 use crate::file_io::FileByteStream;
@@ -21,12 +24,19 @@ use crate::responder::Responder;
 use crate::types::BoxError;
 use crate::types::Response;
 
+/// Encodes all that RFC 8187 does not allow in an extended value, and a little more.
+const EXTENDED: &AsciiSet = &NON_ALPHANUMERIC
+  .remove(b'-')
+  .remove(b'.')
+  .remove(b'_')
+  .remove(b'~');
+
 /// A byte stream response with optional download metadata. With `compio`, poll and drop a
 /// disk-backed stream on the thread that opened the file.
 #[doc(alias = "file_stream")]
 pub struct FileStream<S = FileByteStream> {
   pub stream: S,
-  /// Sent as `Content-Disposition: attachment`.
+  /// Sent as `Content-Disposition: attachment`, with control characters replaced.
   pub file_name: Option<String>,
   /// Sent as `Content-Length`.
   pub content_size: Option<u64>,
@@ -101,11 +111,7 @@ where
       builder = builder.header(header::CONTENT_LENGTH, size);
     }
     if let Some(name) = self.file_name {
-      let escaped = name.replace('\\', "\\\\").replace('"', "\\\"");
-      builder = builder.header(
-        header::CONTENT_DISPOSITION,
-        format!("attachment; filename=\"{escaped}\""),
-      );
+      builder = builder.header(header::CONTENT_DISPOSITION, attachment(&name));
     }
     if let Some(etag) = self.etag {
       builder = builder.header(header::ETAG, etag);
@@ -185,6 +191,19 @@ impl FileStream<FileByteStream> {
     };
     Ok(stream.into_range_response(start, end, size))
   }
+}
+
+/// RFC 6266: `filename` in plain ASCII, then the whole name in `filename*` where they differ.
+fn attachment(name: &str) -> String {
+  let name = name.replace(char::is_control, "_");
+  // Quoted pairs and `%` are read in different ways, so the plain form has none.
+  let plain = |c: char| matches!(c, ' '..='~') && !matches!(c, '"' | '%' | '\\');
+  let ascii = name.replace(|c| !plain(c), "_");
+  if ascii == name {
+    return format!("attachment; filename=\"{ascii}\"");
+  }
+  let name = utf8_percent_encode(&name, EXTENDED);
+  format!("attachment; filename=\"{ascii}\"; filename*=UTF-8''{name}")
 }
 
 impl<S> Responder for FileStream<S>
