@@ -136,9 +136,13 @@ operations run on one connection at a time, and their messages take up to 1 MiB
 together; one more gets an `error` message, and the others go on.
 `operation_limits(max_operations, max_bytes)` changes both.
 
+`keepalive_timeout(duration)` closes a connection whose client sent nothing for that
+long, pings of the protocol included. It is off by default, and tako sends no such
+pings itself, so set it only for clients that ping.
+
 A running subscription keeps its parsed query, which takes over a hundred times
-the memory of its text. `tako::graphql::limits::Limits` caps the depth and the
-complexity of a query, so a large one is refused before it runs.
+the memory of its text. `limit_depth` and `limit_complexity` of async-graphql's schema
+builder cap a query, so a large one is refused before it runs.
 
 `with_data` gives every operation of the connection the same context data, and
 `on_connection_init` makes that data from the payload of the client's first message,

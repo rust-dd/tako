@@ -156,9 +156,11 @@ feature. The highest `Accept-Encoding` q-value wins; equal ones prefer
 gzip, then Brotli, DEFLATE and zstd, since gzip is the cheapest to produce per
 request.
 
-A response is compressed if its status is `2xx` other than `204`, `205` and `206`, and its
-`Content-Type` is `text/*` or contains `json`, `javascript` or `xml`. `content_types(policy)`
-changes the types. These stay as they are:
+A response is compressed if its status is `2xx` other than `204`, `205` and `206`, and
+its `Content-Type` is `text/*` or contains `json`, `javascript` or `xml`.
+`content_types(policy)` changes the types; the policy is
+`ContentTypePolicy::Exact(list)`, `Prefix(list)` or `Custom(Arc::new(closure))`. These
+stay as they are:
 
 - responses with `Set-Cookie`, and those to requests with `Authorization`,
   `Proxy-Authorization` or `Cookie`. Attackers can guess secrets from the size of a

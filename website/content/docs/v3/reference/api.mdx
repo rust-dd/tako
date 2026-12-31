@@ -1,6 +1,6 @@
 ---
 title: API reference
-description: Where to find the rustdoc of Tako 3.0, how to build it, and which crate holds what.
+description: Where to find the rustdoc of Tako 3.0 and how to build it with the features you use.
 category: reference
 since: 2.0.0
 status: stable
@@ -32,12 +32,5 @@ for the full flag list.
 Applications depend on `tako-rs` alone and import from `tako::*`, for example
 `tako::router::Router`. The other crates are published because it needs them.
 
-| Crate | Owns |
-|---|---|
-| `tako-rs` | Umbrella re-export (`tako::*`), cargo features, prelude |
-| `tako-rs-core` | Router and router modes, handlers, middleware and plugin traits, body/request/response, state, signals, queue, `tako::time`, WebSocket, SSE, file streaming, static files |
-| `tako-rs-extractors` | Concrete request extractors |
-| `tako-rs-server` | The server builder and every listener: HTTP/1.1, HTTP/2, TLS, HTTP/3, WebTransport, raw TCP/UDP/QUIC/Unix, PROXY protocol, on Tokio and Compio |
-| `tako-rs-proto` | Runtime-independent protocol engines, with no I/O |
-| `tako-rs-plugins` | Bundled middleware and plugins |
-| `tako-rs-macros` | The `#[tako::route]` / `#[tako::get]` attribute family |
+[Project layout](/docs/v3/getting-started/project-layout#the-seven-crates) says what
+each one holds.

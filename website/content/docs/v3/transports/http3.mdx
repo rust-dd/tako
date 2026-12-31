@@ -37,7 +37,7 @@ use tako::server::H3;
 use tako::{Backend, Server, ServerError, TlsCert};
 
 async fn hello() -> impl Responder {
-  "Hello, HTTP/3 World!".into_response()
+  "Hello, HTTP/3 World!"
 }
 
 fn main() -> Result<(), ServerError> {
@@ -121,21 +121,8 @@ with them.
 
 ## Tuning QUIC
 
-These fields of `ServerConfig` apply to HTTP/3 on both runtimes:
-
-| Field | Purpose |
-|---|---|
-| `h3_max_concurrent_bidi_streams` | Cap on client-initiated bidirectional streams (default 100). |
-| `h3_max_concurrent_uni_streams` | Cap on client-initiated unidirectional streams (default 8, at least 3, which RFC 9114 needs). |
-| `h3_max_idle_timeout` | Closes a connection without QUIC packets in either direction (default 30 s, for `None` too; zero turns it off). |
-| `h3_send_window` | Most bytes a connection sends before the client acknowledges them (default 4 MiB). |
-| `h3_receive_window` | Most bytes a connection receives before they are read (default 8 MiB). |
-| `h3_stream_receive_window` | The part of `h3_receive_window` one stream may use (default 1 MiB). |
-| `h3_congestion` | Congestion controller: `Cubic` (default), `NewReno`, or `Bbr`. |
-| `h3_enable_datagrams` | Negotiates QUIC datagrams (RFC 9221), off by default and always on with `webtransport`. Only [WebTransport sessions](/docs/v3/transports/webtransport#streams-and-datagrams) read them; others are dropped. |
-| `h3_use_retry` | Answers a new client address with a QUIC Retry packet before the handshake, against amplification with spoofed addresses; off by default, and it costs a new client one round trip. |
-| `h3_goaway_grace` | How long the requests of a connection may finish after its GOAWAY, and the streams of a WebTransport or raw QUIC session after its handler returned (default 10 s). |
-| `h3_socket_buffer` | `SO_RCVBUF` and `SO_SNDBUF` of each UDP socket (default 2 MiB; `None` keeps the kernel's). |
+The `h3_*` fields of [`ServerConfig`](/docs/v3/server#configuration) tune QUIC on both
+runtimes:
 
 ```rust
 use std::time::Duration;

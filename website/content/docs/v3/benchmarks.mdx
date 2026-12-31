@@ -120,7 +120,5 @@ docker run --rm tako-bench pt-tokio 4 100,1000
   over the workers' sockets.
 - Give the server and the client cores of their own. Otherwise they take CPU
   time from each other, and the result shows the client as much as the server.
-- `bench-pt` counts its requests to report how they spread over the workers,
-  which costs a little on each one.
 - `Backend::Compio` needs io_uring, which container runtimes often block. See
   [Compio in a container](/docs/v3/deployment#compio-in-a-container).

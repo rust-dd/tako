@@ -1,4 +1,5 @@
-//! The `#[route]` attribute and its method shortcuts, re-exported by `tako`.
+//! The route attributes, `#[handler]` and the macro behind `openapi::utoipa::routes!`,
+//! re-exported by `tako`.
 
 mod check;
 mod expand;

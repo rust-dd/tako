@@ -5,7 +5,7 @@ category: guide
 crate: tako-rs-server
 module_path: tako::server
 since: 3.0.0
-status: experimental
+status: stable
 runtime: both
 ---
 
@@ -478,19 +478,17 @@ takes the value itself, a `Some` or `None`. New settings can come in a minor rel
 | `h2_max_stalled_bytes` | 64 MiB | HTTP/2 response bytes that wait for a flow-control window or for the client's socket, process-wide. Over it, a connection that holds some and whose client let none out in the last second gets new streams refused with `REFUSED_STREAM`; `None` turns it off. See [Peers that stop reading](/docs/v3/transports/http#peers-that-stop-reading) |
 | `h3_max_concurrent_bidi_streams` | 100 | Concurrent client bidirectional QUIC streams |
 | `h3_max_concurrent_uni_streams` | 8 | Concurrent client unidirectional QUIC streams. An `H3` listener allows at least 3, which HTTP/3 itself needs |
-| `h3_max_idle_timeout` | 30 s | QUIC idle timeout. Zero turns it off; `None` also means 30 s |
+| `h3_max_idle_timeout` | 30 s | Closes a connection without QUIC packets in either direction. `None` or zero turns it off |
 | `h3_send_window` | 4 MiB | Most bytes one QUIC connection sends before the client acknowledges them. It starts with 64 KiB, and more counts in the [memory budget](/docs/v3/deployment#memory-budget) |
 | `h3_receive_window` | 8 MiB | Most bytes one QUIC connection receives before they are read. It grows as `h3_send_window` does |
 | `h3_stream_receive_window` | 1 MiB | The part of `h3_receive_window` one stream may use. See [Flow-control windows](/docs/v3/transports/http3#flow-control-windows) |
 | `h3_congestion` | `H3Congestion::Cubic` | QUIC congestion controller: `Cubic`, `NewReno` or `Bbr` |
-| `h3_enable_datagrams` | `false` | QUIC datagrams on HTTP/3; always on with `webtransport` and on raw `Quic` listeners |
-| `h3_use_retry` | `false` | Sends a QUIC Retry to every new client address, against spoofed-source amplification |
+| `h3_use_retry` | `false` | Answers a new client address with a QUIC Retry before the handshake, against amplification with spoofed addresses. It costs a new client one round trip |
 | `h3_goaway_grace` | 10 s | How long HTTP/3 streams may finish after GOAWAY, and a WebTransport or raw QUIC session's streams after its handler returns; capped at `drain_timeout` |
 | `h3_socket_buffer` | 2 MiB | `SO_RCVBUF` and `SO_SNDBUF` of every HTTP/3 and raw QUIC socket; `None` keeps the kernel's. Linux caps it at `net.core.rmem_max` and `wmem_max`, and `start` logs a warning when it does |
 | `max_connections` | `None` | Concurrent connections. An upgraded one, such as a WebSocket, counts until its socket closes. On a `Udp` listener it limits the datagram handlers that run at once, and datagrams beyond that are dropped |
 | `proxy_read_timeout` | 10 s | Deadline for the PROXY protocol header |
 | `tls_handshake_timeout` | 10 s | Deadline for a client's TLS handshake |
-| `accept_backoff` | 5 ms doubling to 1 s | Pause after `accept` errors such as `EMFILE` and UDP receive errors such as `ENOBUFS`; the listener keeps serving. `AcceptBackoff::new()` is the only schedule |
 
 A setting for a protocol that no listener of the server speaks has no effect, such as
 `h3_use_retry` without an `H3` or `Quic` listener. `start` logs one warning that names

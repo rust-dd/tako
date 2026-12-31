@@ -103,8 +103,8 @@ accepts streams. Each QUIC connection carries one session: the extractor rejects
 second CONNECT on it with `400`. Other HTTP/3 requests on the same connection are
 still served by the router.
 
-QUIC datagrams are always on with the `webtransport` feature, whatever
-`ServerConfig::h3_enable_datagrams` says, because WebTransport requires them.
+QUIC datagrams are always on with the `webtransport` feature, because WebTransport
+requires them.
 
 ## Closing a session
 

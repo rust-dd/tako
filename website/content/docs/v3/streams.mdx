@@ -176,7 +176,7 @@ fn export(rows: impl Stream<Item = Result<Bytes, io::Error>> + Send + 'static) -
   Response::new(TakoBody::from_stream(rows).on_end(|end| match end.outcome {
     BodyOutcome::Complete => tracing::info!(end.bytes, "export sent"),
     BodyOutcome::Failed => tracing::error!(end.bytes, "the source failed"),
-    BodyOutcome::Dropped => tracing::info!(end.bytes, "the client left"),
+    _ => tracing::info!(end.bytes, "the client left"),
   }))
 }
 ```

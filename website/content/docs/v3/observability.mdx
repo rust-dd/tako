@@ -135,11 +135,11 @@ shutdown that a load balancer sees.
 
 ## QUIC diagnostics
 
-With the `http3-qlog` feature, `.h3_qlog_dir(...)` on the server builder writes a trace of the
-packets and the loss recovery of each HTTP/3 connection, WebTransport included, on either
-runtime. See
-[HTTP/3 qlog configuration](/docs/v3/transports/http3#quic-diagnostics-with-qlog)
-for the directory, the limits of its buffers and how long files are kept.
+With the `http3-qlog` feature, `.h3_qlog_dir(...)` on the server builder writes a trace
+of the packets and the loss recovery of each HTTP/3 connection, WebTransport included,
+on either runtime. See [HTTP/3 qlog
+configuration](/docs/v3/transports/http3#quic-diagnostics-with-qlog) for the directory,
+what the files hold and when a trace is incomplete.
 
 ## What it costs
 

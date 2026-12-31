@@ -20,9 +20,9 @@ Sections with a single page live as a flat
 as `website/content/docs/<v>/<section>/<name>.mdx` plus a `meta.json`
 sidebar manifest. Folder-form sections today: `getting-started/`,
 `concepts/`, `transports/`, `extractors/`, `middleware/`, `tutorials/`,
-`reference/`. All of them carry an `index.mdx` overview **except
-`reference/`**: in v3 its `meta.json` lists `migration-3-0, features, api`,
-while the 2.x migration guides stay in v2.
+`reference/`. In v3, `transports/`, `extractors/`, `middleware/` and
+`tutorials/` have an `index.mdx` overview; `getting-started/`, `concepts/`
+and `reference/` do not. The 2.x migration guides stay in v2.
 
 This SKILL is the **per-page authoring contract**. The audit script
 (`website/scripts/docs-audit.ts`) and the linter
@@ -61,7 +61,7 @@ Crate ownership in 3.0 (drives the `crate:` key and "which page" calls;
 | `tako-rs-server`     | the server builder and every listener: HTTP/1.1, HTTP/2, HTTP/3, WebTransport, TLS, raw TCP/UDP/QUIC/Unix, PROXY, on Tokio and Compio |
 | `tako-rs-proto`      | runtime-independent protocol engines, no I/O (internal)    |
 | `tako-rs-plugins`    | bundled middleware + plugins                               |
-| `tako-rs-macros`     | `#[tako::route]` / `#[tako::get]` family                   |
+| `tako-rs-macros`     | `#[tako::route]` / `#[tako::get]` family, `#[tako::handler]` |
 
 If a new type does not fit an existing section, **stop and ask** — adding
 a new top-level section is a sidebar decision, not a per-page one.
@@ -150,8 +150,8 @@ real type names against `tako-rs-plugins` (`Csrf`, not `CsrfMiddleware`).
 ### 3.4 Plugin — base: `plugins.mdx`
 
 Explain the `TakoPlugin` trait, the `plugins` feature, and the
-plugin-vs-middleware split (a plugin can `install()` its own routes;
-middleware only wraps the chain). Link to the four middleware group pages.
+plugin-vs-middleware split (a plugin's `setup` changes the router once, at
+the start, and may fail; it cannot add routes). Link to the four middleware group pages.
 
 ### 3.5 Concept — base: `concepts/architecture.mdx`
 
@@ -203,7 +203,7 @@ Registered globally in `website/mdx-components.tsx` — no import in MDX.
   constraints.
 - **`RustExample`** — `<RustExample path="examples/auth/src/main.rs" />`
   inlines a real workspace file verbatim. The path is relative to the
-  **repo root** (`/Users/danixx/Desktop/tako`), not `website/`. A version
+  **repo root**, not `website/`. A version
   with `snapshot: true` in `lib/versions.ts` (v2) reads the same path under
   `website/snapshots/<slug>/` instead, since the workspace examples follow
   the newest API. The file must exist or the audit fails.

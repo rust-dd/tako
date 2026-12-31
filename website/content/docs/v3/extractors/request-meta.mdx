@@ -175,8 +175,9 @@ HTTP/2 and HTTP/3. It rejects missing or malformed authorities, user information
 multiple Host values, and contradictory Host/authority pairs. Host names compare
 case-insensitively; the URI scheme supplies the default HTTP or HTTPS port.
 
-Forwarding headers take precedence only when the direct peer's IP appears in
-`UriPartsConfig::trusted_proxies`. The first `Forwarded` entry's `host` value,
+Forwarding headers take precedence only when `UriPartsConfig` trusts the direct peer,
+by its address or its network. It is not the `IpAddrConfig` of [`IpAddr`](#ipaddr):
+set both if you need the address and the host. The first `Forwarded` entry's `host` value,
 then the first `X-Forwarded-Host` value, can override a valid direct authority;
 forwarding does not bypass conflicting direct Host/authority checks. The
 configuration comes from the request extensions or the router's state:

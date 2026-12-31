@@ -16,9 +16,6 @@ answers at once, does the work in the background and tells everyone who asks how
 is. The code is the crate
 [`examples/report-service`](https://github.com/rust-dd/tako/tree/main/examples/report-service).
 
-If you have not served a handler before, read the
-[Quickstart](/docs/v3/getting-started/quickstart) first.
-
 ## 1. The service
 
 ```proto
@@ -164,8 +161,8 @@ async fn a_report_gets_written() {
 - Keep the reports in a database and the jobs in a [store](/docs/v3/queue#a-store-of-your-own),
   or a restart forgets both.
 - Reports that are done stay in the map. Remove them after a while.
-- Serve `Http2` with [TLS](/docs/v3/transports/http), or keep the port inside a private
-  network: `H2c` is not encrypted.
+- Listen with [`Tls`](/docs/v3/transports/http) instead of `H2c`, which is not encrypted, or
+  keep the port inside a private network.
 - Export the [metrics of the queue](/docs/v3/middleware/metrics#queues). A growing lag says
   that more workers are needed.
 

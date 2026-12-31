@@ -305,15 +305,14 @@ be sent between threads safely*.
 Raw listeners follow the server's `ServerConfig` and `ServerHandle` like every
 other listener; with `thread_per_core`, limits hold per worker.
 
-- `max_connections: Some(n)` caps active TCP and Unix handlers; a slot is free when
+- `max_connections(n)` caps active TCP and Unix handlers; a slot is free when
   its handler returns. At the limit, the listener accepts one more connection and
   holds it until a slot frees, so handlers never exceed the limit. For UDP, the
   same setting caps active datagram handlers, and excess datagrams are dropped
   without a queue.
-- An `accept` error such as `EMFILE` backs off along `accept_backoff` (5 ms
-  doubling to 1 s by default) and the listener keeps serving. A UDP receive
-  error such as `ENOBUFS` or a queued ICMP `ECONNREFUSED` backs off the same
-  way; the listener ends only when its socket is gone.
+- After an `accept` error such as `EMFILE`, or a UDP receive error such as `ENOBUFS`,
+  the listener pauses for 5 ms, and up to 1 s if the errors go on. It ends only when
+  its socket is gone.
 - On shutdown the listener stops accepting and gives running handlers
   `drain_timeout` to finish, then drops them with a warning.
 - A handler that waits for its client's next message does not notice the shutdown.

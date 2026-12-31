@@ -98,7 +98,7 @@ and the tests above, it has these jobs:
 
 | Job | Does |
 | --- | --- |
-| rustdoc | Builds the API documentation, and runs the doctests of each library crate on its own with all features |
+| rustdoc | Builds the API documentation, and runs the doctests of the five crates below `tako-rs` on their own, with all features |
 | package verification | Runs `cargo package --workspace --all-features --locked` |
 | cargo-deny | Checks advisories, licenses, sources and banned crates against `deny.toml` |
 | examples build, bench compile check | Builds the examples, and the benchmarks without running them |
@@ -106,6 +106,7 @@ and the tests above, it has these jobs:
 | fuzz harness compile check | Builds the fuzz targets |
 | fuzz smoke | Runs each fuzz target for 60 seconds, every Monday and for pull requests with the label `run-fuzz` |
 | miri | Runs tests of `tako-rs-core` and `tako-rs-extractors` under Miri, without those that need sockets |
+| python package | Checks the format and the lints of `tako-py`, and builds its wheel |
 | docs site build | Runs `bun run audit`, `lint`, `typecheck` and `build` in `website/` |
 | coverage | Measures the test coverage |
 | release gate smoke | Tests the [release script](#publishing) |
@@ -134,24 +135,13 @@ bun run audit
 
 ## Commit messages
 
-Commits start with `fix:`, `feat:`, `perf:`, `docs:`, `refactor:` or `chore:`, without a scope
-as in `fix(scope):`.
+Commits start with `fix:`, `feat:`, `perf:`, `docs:`, `refactor:`, `test:`, `build:`,
+`ci:` or `chore:`, without a scope as in `fix(scope):`.
 
 ## Workspace layout
 
-Applications depend on `tako-rs` and import it as `tako`. It exports the other six crates:
-
-| Crate | Owns |
-|---|---|
-| `tako-rs` | The exports of the other crates, the Cargo features, the prelude, the jemalloc allocator |
-| `tako-rs-core` | Router, handlers, middleware and plugin traits, body, request and response types, state, signals, queue, WebSocket, SSE, file streaming, static files, the runtime-neutral timers, HTTP/1.1 and HTTP/2 connection drivers, GraphQL, gRPC and OpenAPI helpers |
-| `tako-rs-extractors` | The request extractors |
-| `tako-rs-server` | The `Server` builder, its thread-per-core and multi-threaded workers on Tokio and Compio, and every listener: HTTP/1.1, h2c, TLS, HTTP/3, WebTransport, raw TCP, UDP, QUIC and Unix sockets, PROXY protocol |
-| `tako-rs-proto` | HTTP/1.1, HTTP/2, HTTP/3 and PROXY protocol engines, without I/O |
-| `tako-rs-plugins` | The middleware and plugins |
-| `tako-rs-macros` | `#[tako::route]`, `#[tako::get]` and the other route attributes, `#[tako::handler]`, and the macro behind `tako::openapi::utoipa::routes!` |
-
-[Project layout](/docs/v3/getting-started/project-layout) says how they fit together.
+[Project layout](/docs/v3/getting-started/project-layout) lists the seven crates and
+says how they fit together.
 
 <Callout type="info">
 The unprefixed `tako-*` names on crates.io are owned by an unrelated party, so the crates here

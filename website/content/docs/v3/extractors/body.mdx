@@ -158,8 +158,9 @@ Failed to deserialize JSON: missing field `email` at line 1 column 14
 With the `simd-sonic` feature, `Json<T>` parses bodies of 2 MiB and more with
 `sonic-rs`. That is as large as the default body limit allows, so on most routes it
 changes nothing until you set another threshold with
-`route.simd_json(SimdJsonMode::Threshold(bytes))`. `Always` and `Never` are the other
-modes; prefer `Never` for bodies from clients that you do not trust.
+`route.simd_json(SimdJsonMode::Threshold(bytes))`, whose type is in
+`tako::extractors::json`. `Always` and `Never` are the other modes; prefer `Never` for
+bodies from clients that you do not trust.
 
 Every parser reads a fraction as the exact double it names. For `serde_json`,
 tako enables its `float_roundtrip` feature, which Cargo applies to the whole
@@ -433,8 +434,14 @@ With Apollo Persisted Queries a client sends the hash of a query in its place.
 `tako::graphql::apq::process(request, &store)` looks such a query up, and keeps
 the ones that clients send in full. `MemoryPersistedQueryStore` holds up to 1,024
 queries and 16 MiB, or what `with_limits(max_entries, max_bytes)` allows. When it
-is full, queries that were not used lately make room; a client whose query is gone
-is told to send it again.
+is full, queries that were not used lately make room. For a hash that the store does
+not have, `process` returns `ApqError::PersistedQueryNotFound`. Answer it with a
+GraphQL error whose `extensions.code` is `error.extensions_code()`, and the client
+sends the query in full.
+
+With the `graphiql` feature, `tako::graphql::graphiql("/graphql", None)` returns the
+GraphiQL page for a handler to send. The second argument is the WebSocket URL for
+subscriptions, as in `examples/graphql`.
 
 ## `GraphQLBatchRequest`
 
