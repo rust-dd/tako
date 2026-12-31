@@ -1,7 +1,9 @@
 //! The chainable configuration methods of a registered [`Route`], and the getters dispatch reads.
 
+use std::ops::BitOr;
 #[cfg(feature = "plugins")]
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use super::Route;
@@ -116,43 +118,48 @@ impl<M: Mode> Route<M> {
       .clone()
   }
 
-  /// Answers requests of any other HTTP version with 505; only the first call takes effect.
+  /// Limits the route to `version`: a request of another HTTP version gets a 505. Further calls
+  /// add versions, so `.h11().h2()` allows both.
   pub fn version(&self, version: http::Version) -> &Self {
-    if let Err(_existing) = self.http_protocol.set(version) {
-      tracing::warn!(
-        path = %self.path,
-        method = ?self.method,
-        existing = ?self.http_protocol.get().copied(),
-        requested = ?version,
-        "Route::version was called before; this call is ignored",
-      );
-    }
+    self.versions([version])
+  }
+
+  /// [`Route::version`] for each of `versions`; an empty list sets no limit.
+  pub fn versions(&self, versions: impl IntoIterator<Item = http::Version>) -> &Self {
+    let added = versions.into_iter().map(version_bit).fold(0, BitOr::bitor);
+    self.versions.fetch_or(added, Ordering::Relaxed);
     self
   }
 
-  /// HTTP/1.0 guard. Shorthand for [`Route::version`] with [`http::Version::HTTP_10`].
+  /// Shorthand for [`Route::version`] with [`http::Version::HTTP_10`].
   pub fn h10(&self) -> &Self {
     self.version(http::Version::HTTP_10)
   }
 
-  /// HTTP/1.1 guard. Shorthand for [`Route::version`] with [`http::Version::HTTP_11`].
+  /// Shorthand for [`Route::version`] with [`http::Version::HTTP_11`].
   pub fn h11(&self) -> &Self {
     self.version(http::Version::HTTP_11)
   }
 
-  /// HTTP/2 guard. Shorthand for [`Route::version`] with [`http::Version::HTTP_2`].
+  /// Shorthand for [`Route::version`] with [`http::Version::HTTP_2`].
   pub fn h2(&self) -> &Self {
     self.version(http::Version::HTTP_2)
   }
 
-  /// HTTP/3 guard. Shorthand for [`Route::version`] with [`http::Version::HTTP_3`].
+  /// Shorthand for [`Route::version`] with [`http::Version::HTTP_3`].
   pub fn h3(&self) -> &Self {
     self.version(http::Version::HTTP_3)
   }
 
   #[inline]
-  pub(crate) fn protocol_guard(&self) -> Option<http::Version> {
-    self.http_protocol.get().copied()
+  pub(crate) fn limits_versions(&self) -> bool {
+    self.versions.load(Ordering::Relaxed) != 0
+  }
+
+  #[inline]
+  pub(crate) fn allows(&self, version: http::Version) -> bool {
+    let allowed = self.versions.load(Ordering::Relaxed);
+    allowed == 0 || allowed & version_bit(version) != 0
   }
 
   /// This route's arbiter; its request start and completion signals are emitted on it.
@@ -220,5 +227,17 @@ impl<M: Mode> Route<M> {
   #[inline]
   pub(crate) fn get_simd_json_mode(&self) -> Option<SimdJsonMode> {
     self.simd_json_mode.get().copied()
+  }
+}
+
+/// The bit of `version` in a route's set of versions.
+fn version_bit(version: http::Version) -> u8 {
+  match version {
+    http::Version::HTTP_09 => 1,
+    http::Version::HTTP_10 => 1 << 1,
+    http::Version::HTTP_11 => 1 << 2,
+    http::Version::HTTP_2 => 1 << 3,
+    http::Version::HTTP_3 => 1 << 4,
+    other => unreachable!("the `http` crate has no {other:?}"),
   }
 }
