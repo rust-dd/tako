@@ -99,7 +99,7 @@ fn route_openapi_to_operation(route: &super::RouteOpenApi) -> Operation {
       required: Some(p.required || matches!(p.location, super::ParameterLocation::Path)),
       // Without a schema, the document would not be valid; an empty one allows any value.
       schema: Some(SchemaRef::Inline(Box::default())),
-      example: None,
+      ..Default::default()
     })
     .collect();
 
@@ -111,8 +111,7 @@ fn route_openapi_to_operation(route: &super::RouteOpenApi) -> Operation {
         status.to_string(),
         VesperaResponse {
           description: desc.clone(),
-          headers: None,
-          content: None,
+          ..Default::default()
         },
       )
     })
@@ -153,6 +152,7 @@ fn route_openapi_to_operation(route: &super::RouteOpenApi) -> Operation {
         schema,
         example: None,
         examples: None,
+        encoding: None,
       },
     );
     RequestBody {
@@ -196,9 +196,7 @@ fn route_openapi_to_operation(route: &super::RouteOpenApi) -> Operation {
     responses,
     security,
     deprecated: route.deprecated.then_some(true),
-    external_docs: None,
-    callbacks: None,
-    servers: None,
+    ..Default::default()
   }
 }
 
@@ -244,14 +242,9 @@ pub fn generate_openapi_from_routes<M: Mode>(router: &Router<M>, info: Info) -> 
   }
 
   OpenApi {
-    openapi: OpenApiVersion::default(),
     info,
-    servers: None,
     paths,
-    components: None,
-    security: None,
-    tags: None,
-    external_docs: None,
+    ..Default::default()
   }
 }
 
@@ -263,13 +256,12 @@ fn complete(operation: &mut Operation, path: &str) {
     .map(|name| Parameter {
       name: name.to_owned(),
       r#in: ParameterLocation::Path,
-      description: None,
       required: Some(true),
       schema: Some(SchemaRef::Inline(Box::new(Schema {
         schema_type: Some(SchemaType::String),
         ..Default::default()
       }))),
-      example: None,
+      ..Default::default()
     })
     .collect::<Vec<_>>();
   if !missing.is_empty() {
@@ -279,8 +271,7 @@ fn complete(operation: &mut Operation, path: &str) {
   if operation.responses.is_empty() {
     let any = VesperaResponse {
       description: "Any response".to_owned(),
-      headers: None,
-      content: None,
+      ..Default::default()
     };
     operation.responses.insert("default".to_owned(), any);
   }
