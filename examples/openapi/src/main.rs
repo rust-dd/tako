@@ -221,10 +221,7 @@ fn main() -> Result<()> {
     title: "Tako Example API".to_string(),
     version: "1.0.0".to_string(),
     description: Some("A sample API demonstrating Tako's OpenAPI integration".to_string()),
-    terms_of_service: None,
-    contact: None,
-    license: None,
-    summary: None,
+    ..Default::default()
   };
 
   // Generate OpenAPI spec from routes
