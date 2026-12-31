@@ -332,21 +332,22 @@ router.post("/events", receive).wrap(signed);
 The sender signs these bytes and sends the digest as hex, or as base64 with `.hex(false)`:
 
 ```text
-POST /events\n
+POST /events?source=shop\n
 1767225600\n
 <body>
 ```
 
-The second line is the value of the timestamp header, in Unix seconds. Without
-`timestamp_header` there is no such line.
+The first line has the path and the query string as the request line has them. The second is
+the value of the timestamp header, in Unix seconds. Without `timestamp_header` there is no such
+line.
 
 - Without `timestamp_header`, the age of a request is not checked, so somebody who captured
   one can send it again at any time. With it, a request whose time is more than
   `max_clock_skew` away (default 5 minutes) gets `401`. Within that time it can still be
   repeated.
-- The query string is not signed. If the handler reads it, sign it too with
-  `.canonical(|parts, body| ..)`, which returns the bytes to sign. Such a closure replaces the
-  default, so it has to include the timestamp as well.
+- A sender that signs other bytes needs `.canonical(|parts, body| ..)`, which returns them. Such
+  a closure replaces the default, so it has to include the timestamp as well. What it leaves out,
+  such as the query string, can be changed on the way.
 - The header holds the digest and nothing else. GitHub sends `sha256=<digest>` and Stripe
   sends `t=..,v1=..`, which get `400`. Check those in a middleware of your own.
 - The body is read whole, up to `max_body_bytes` (default 1 MiB), and handed on. A larger one

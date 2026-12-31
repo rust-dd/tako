@@ -46,7 +46,7 @@ router.plugin(limiter);
 | `requests_per_second(n)`, `requests_per_minute(n)` | | Set all three: a burst of `n`, and `n` back in that time |
 | `key_fn` | the address of the peer | Names the bucket of a request |
 | `client_ip` | `false` | Uses the client's address behind trusted proxies |
-| `ipv6_prefix` | 128 | Puts IPv6 clients of one prefix into one bucket, for example 64 |
+| `ipv6_prefix` | 64 | How many bits of an IPv6 address name a client. One client usually has a whole /64; 128 counts every address alone |
 | `on_unkeyed` | `Allow` | What happens to a request without a key |
 | `status` | `429` | The status of a refusal |
 
@@ -352,9 +352,21 @@ Entries are in memory by default, or in an `IdempotencyStore` passed to `store(.
 request holds its key with a lease of 5 minutes in the memory store. A handler that can take
 longer needs `MemoryIdempotencyStore::new().with_inflight_ttl(..)`, or a retry runs beside it.
 
+The responses in memory take up to 64 MiB. Beyond that the oldest go before their lifetime
+ends, the log warns, and a retry of such a request runs the handler again. Some 40,000 responses
+of 1 KB fit. If you serve more within the time in which clients retry, raise the limit:
+
+```rust
+use tako::plugins::idempotency::IdempotencyBuilder;
+use tako::stores::memory::MemoryIdempotencyStore;
+
+let store = MemoryIdempotencyStore::new().with_max_bytes(256 * 1024 * 1024);
+let idempotency = IdempotencyBuilder::new().store(store).build();
+```
+
 ## Timeout
 
-`timeout::Timeout` answers `503` without a body when the rest of the chain takes too long, and
+`timeout::Timeout` answers `504` without a body when the rest of the chain takes too long, and
 drops the handler:
 
 ```rust
@@ -364,7 +376,7 @@ use tako::middleware::timeout::Timeout;
 
 router.wrap(
   Timeout::new(Duration::from_secs(30))
-    .status(StatusCode::GATEWAY_TIMEOUT)
+    .status(StatusCode::SERVICE_UNAVAILABLE)
     .dynamic(|req| {
       let export = req.uri().path().starts_with("/export");
       (!export).then_some(Duration::from_secs(10))

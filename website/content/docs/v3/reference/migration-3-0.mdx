@@ -47,6 +47,8 @@ starts every server from one builder. Every application changes the code that
 | PROXY v2 TLV past the end of the header | skipped | header rejected |
 | `ProxyHeader` | a struct with public fields | derefs to `ProxyFields`; clones share it |
 | IPv4 client of a `[::]` listener | `::ffff:203.0.113.9`, which no IPv4 network of `IpFilter` and no trusted proxy matched | `203.0.113.9`; IPv6 networks such as `::/0` no longer match it |
+| Where `IpAddr` finds the client behind a trusted proxy | the first of six headers that is present, `Forwarded` before `X-Forwarded-For` | `X-Forwarded-For`, or the one named with `IpAddrConfig::header`; see [Trusted proxies](#trusted-proxies) |
+| Where `Host` and `Scheme` look behind a trusted proxy | `Forwarded: host=` before `X-Forwarded-Host`; `X-Forwarded-Proto` | `X-Forwarded-Host` and `X-Forwarded-Proto`, or `Forwarded` for both with `UriPartsConfig::forwarded` |
 | `X-Forwarded-*` headers behind the PROXY protocol | `-For`, `-Host` and `-Proto` removed | all removed |
 | Thread-per-core on Compio | HTTP/1.1 | every listener kind but vsock |
 | The `compio` feature | replaces the Tokio server | adds Compio; `Backend::Tokio` and `multi_threaded` stay |
@@ -102,12 +104,16 @@ starts every server from one builder. Every application changes the code that
 | `ServeDir` and a directory without its last slash, such as `/docs` | its index file, whose relative links then miss | a `308` to `/docs/` |
 | Download names outside ASCII | raw UTF-8 in `filename` | ASCII in `filename`, the whole name in `filename*` |
 | `JsonSchema::for_response` and a response that does not match | the `500` lists the violations | a `500` without a body; the log has them |
+| What `HmacSignature` signs of a URL | the path | the path and the query string; see [Signed requests](#signed-requests) |
 | What `HmacSignature` signs without `timestamp_header` | the value of `X-Timestamp`, `X-Signature-Timestamp` or `Date` too, if there is one | none of them; a sender that signs one needs `timestamp_header` on the server |
 | The methods that `Csrf` checks | `POST`, `PUT`, `PATCH` and `DELETE` | all but `GET`, `HEAD`, `OPTIONS` and `TRACE` |
 | `Csrf` and a second tab | takes the token away from the first | both have the same token |
 | `Retry-After` of an open `CircuitBreaker` | 30 seconds | `cool_down` |
 | `MultiKeyVerifier::new` | a `HashMap` with tako's hasher | any pairs, such as `[("HS256", key)]` |
 | `Range` with another unit than bytes | `416` | `None` |
+| Status of the `Timeout` middleware | `503` | `504`, as for `Router::timeout`; `status(..)` sets another |
+| `RateLimiterBuilder::ipv6_prefix` | 128: every IPv6 address has a bucket | 64: the addresses of one /64 share one |
+| `MemoryIdempotencyStore` | keeps every response for its whole lifetime | up to 64 MiB of them, then the oldest go first; `with_max_bytes` sets it |
 | `timeout_status` and `timeout_fallback` of a nested router | count only if it sets `timeout` too | count always |
 | `http_to_https_router` over HTTP/2 | `400` | redirects |
 | Violations a `JsonSchema` answer lists | all | up to 32, or the first one for a body over 64 KiB |
@@ -1218,6 +1224,50 @@ Finish or drain the jobs that a 2.8 store holds before its tables change. See
 [A store of your own](/docs/v3/queue#a-store-of-your-own), which has a complete one on
 Postgres and [a check](/docs/v3/queue#checking-a-store) for yours.
 
+## Trusted proxies
+
+2.8 looked for the client's address in six headers, and `Forwarded` came before
+`X-Forwarded-For`. Most proxies set only the latter and pass `Forwarded` on, so a client
+could send one and choose its address, also for a rate limiter with `client_ip(true)`. In
+the same way it could choose the host that `Host` and `TenantMiddleware` see. 3.0 reads one
+header, and by default it is the one that most proxies set:
+
+```rust
+use tako::extractors::ipaddr::IpAddrConfig;
+use tako::extractors::uri_parts::UriPartsConfig;
+use tako::header::{FORWARDED, HeaderName};
+
+let x_forwarded = IpAddrConfig::new().trust(proxy);
+let forwarded = IpAddrConfig::new().trust(proxy).header(FORWARDED);
+let real_ip = IpAddrConfig::new()
+  .trust(proxy)
+  .header(HeaderName::from_static("x-real-ip"));
+
+let host = UriPartsConfig::default().with_trusted_proxy(proxy).forwarded();
+```
+
+Check which header your proxy sets. If tako reads another one, all clients have the address
+of the proxy, and a rate limiter counts them as one.
+
+## Signed requests
+
+The signature that `HmacSignature` checks now covers the query string, which could be changed
+on the way before. The senders sign `POST /pay?to=7` instead of `POST /pay` as the first line.
+Nothing changes for requests without a query string. For senders that you cannot change, sign
+what 2.8 did:
+
+```rust
+let signed = HmacSignature::new(HeaderName::from_static("x-signature"), secret)
+  .canonical(|parts, body| {
+    let mut signed = format!("{} {}\n", parts.method, parts.uri.path()).into_bytes();
+    signed.extend_from_slice(body);
+    signed
+  });
+```
+
+With a timestamp header, its value and a line break go between the two. Use the same closure
+while replicas on 2.8 and 3.0 serve side by side.
+
 ## Settings that can never work
 
 2.8 took any setting of the bundled middleware and plugins, so a mistake showed on
@@ -1263,7 +1313,7 @@ both versions:
 | Sessions in a `SessionStore` of your own | each version reads, changes and rotates the other's; [a slow request on 2.8](#sessions) can still undo a change |
 | CSRF tokens, with or without a store | each version accepts the other's |
 | Idempotency keys in a shared store | a retry gets the stored response, whichever version ran the handler |
-| Rate limits in a shared store | both versions take from one budget |
+| Rate limits in a shared store | both versions take from one budget; for IPv6 clients only if both set the same `ipv6_prefix` |
 | Jobs in a `QueueBackend` | not shared: the trait and its tables change. Finish the jobs before, also when you go back |
 
 What a replica keeps in memory ends with its process, as with every restart.

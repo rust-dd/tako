@@ -329,7 +329,7 @@ See [Traffic](/docs/v3/middleware/traffic).
 | Compression | `plugins::compression::CompressionBuilder` | gzip, Brotli, DEFLATE and zstd by `Accept-Encoding` |
 | Idempotency | `plugins::idempotency::IdempotencyBuilder` | Runs a request with an `Idempotency-Key` once and replays its response |
 | ETag | `etag::ETag` | Weak `ETag`s and `304` answers |
-| Timeout | `timeout::Timeout` | A deadline for the rest of the chain, `503` by default |
+| Timeout | `timeout::Timeout` | A deadline for the rest of the chain, `504` by default |
 | Circuit Breaker | `circuit_breaker::CircuitBreaker` | Refuses requests of a route that keeps failing |
 | Tenant | `tenant::TenantMiddleware` | Reads a tenant id from a header, the host or the path |
 | Alt-Svc | `alt_svc::AltSvc` | Advertises an HTTP/3 endpoint on HTTP/1 and HTTP/2 responses |
