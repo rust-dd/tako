@@ -68,6 +68,14 @@ impl CorsBuilder {
     self
   }
 
+  /// Response headers that scripts of an allowed origin may read, such as `RateLimit-Remaining`;
+  /// browsers show them only a few, such as `Content-Type`, by themselves.
+  #[inline]
+  pub fn expose_headers(mut self, h: &[HeaderName]) -> Self {
+    self.0.exposed = h.to_vec();
+    self
+  }
+
   /// Requires at least one allowed origin or matcher.
   #[inline]
   pub fn allow_credentials(mut self, allow: bool) -> Self {

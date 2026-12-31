@@ -32,6 +32,8 @@ pub struct Config {
   pub methods: Vec<Method>,
   /// Empty sends `*`, or with credentials reflects the requested headers.
   pub headers: Vec<HeaderName>,
+  /// Response headers that scripts may read.
+  pub exposed: Vec<HeaderName>,
   /// Requires an explicit origin; see [`Self::validate`].
   pub allow_credentials: bool,
   /// Preflight cache lifetime.
@@ -55,6 +57,7 @@ impl Default for Config {
         Method::OPTIONS,
       ],
       headers: Vec::new(),
+      exposed: Vec::new(),
       allow_credentials: false,
       max_age_secs: Some(3600),
       allow_private_network: false,
