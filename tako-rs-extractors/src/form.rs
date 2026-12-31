@@ -27,6 +27,7 @@ use tako_rs_core::extractors::body::collect_body;
 use tako_rs_core::responder::Responder;
 use tako_rs_core::types::Request;
 
+use crate::media_type;
 use crate::urlencoded;
 
 /// A form body as `T`; the route's body limit applies.
@@ -58,7 +59,7 @@ tako_rs_core::validate_inner!(Form<T>, 0);
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum FormError {
-  /// The `Content-Type` does not start with `application/x-www-form-urlencoded`.
+  /// The `Content-Type` is not `application/x-www-form-urlencoded`.
   InvalidContentType,
   BodyReadError(tako_rs_core::extractors::body::BodyReadError),
   InvalidUtf8,
@@ -140,14 +141,7 @@ where
     req: &'a mut Request,
   ) -> impl core::future::Future<Output = core::result::Result<Self, Self::Error>> + Send + 'a {
     async move {
-      // A prefix match admits `; charset=utf-8`, the same check `FormBorrowed` uses.
-      let content_type = req
-        .headers()
-        .get(http::header::CONTENT_TYPE)
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("");
-
-      if !content_type.starts_with("application/x-www-form-urlencoded") {
+      if !media_type::declared(req.headers(), &["application/x-www-form-urlencoded"]) {
         return Err(FormError::InvalidContentType);
       }
 

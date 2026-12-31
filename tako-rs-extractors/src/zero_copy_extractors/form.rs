@@ -6,6 +6,7 @@ use tako_rs_core::extractors::FromRequest;
 use tako_rs_core::extractors::body::collect_body;
 use tako_rs_core::responder::Responder;
 
+use crate::media_type;
 use crate::urlencoded;
 
 /// An `application/x-www-form-urlencoded` body as a `T` that may borrow from the collected body.
@@ -65,12 +66,7 @@ where
     async move {
       use crate::zero_copy_extractors::bytes::CachedRequestBody;
 
-      let ct = req
-        .headers()
-        .get(http::header::CONTENT_TYPE)
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("");
-      if !ct.starts_with("application/x-www-form-urlencoded") {
+      if !media_type::declared(req.headers(), &["application/x-www-form-urlencoded"]) {
         return Err(FormBorrowedError::InvalidContentType);
       }
 

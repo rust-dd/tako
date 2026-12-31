@@ -22,6 +22,7 @@ pub mod header_map;
 pub mod ipaddr;
 pub mod jwt;
 pub mod matched_path;
+mod media_type;
 #[cfg(feature = "multipart")]
 #[cfg_attr(docsrs, doc(cfg(feature = "multipart")))]
 pub mod multipart;
