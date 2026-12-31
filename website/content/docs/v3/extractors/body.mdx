@@ -378,7 +378,7 @@ router's state. `Field::config()` returns the one in force.
 | `per_part_size_limit` | 1 MiB | The largest part, files included. Past it, `413` |
 | `total_size_limit` | none | The largest form. Past it, `413` |
 | `max_parts` | 1,000 | The most parts. Past it, `413` |
-| `allowed_content_types` | any | The types that a file may have, without wildcards. Other files, and files without a `Content-Type`, are a `415`. Text fields are not checked |
+| `allowed_content_types` | any | The types that a part may name, without wildcards. Another type is a `415`, and so is a file without one. A text field needs none; browsers send it without |
 | `disk_spill_threshold` | none | Where `BufferedUploadedFile` goes to disk |
 | `field_timeout` | none | The longest that one whole field may take, not one chunk of it. Past it, `408`. `TakoTypedMultipart` only |
 

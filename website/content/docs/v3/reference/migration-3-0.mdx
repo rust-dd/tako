@@ -538,7 +538,8 @@ Forms are read by tako's own reader instead of `multer`:
 - A field borrows the form until it is dropped, so read one at a time.
 - A form has at most 1,000 parts by default, a field over `field_timeout` gets a `408`, and
   a form that the server cannot store a `500` (`TypedMultipartError::Io`).
-- `allowed_content_types` checks files only. In 2.8 it refused every form with a text field.
+- `allowed_content_types` lets text fields without a `Content-Type` pass, as browsers send
+  them. In 2.8 they got a `415`.
   `Field::index()` replaces `next_field_with_idx()`.
 - `FromMultipartField::from_field_with` is gone. `from_field` finds the limits in
   `Field::config()`.
@@ -689,7 +690,7 @@ Enums and structs that later releases may extend are `#[non_exhaustive]`, so tha
 error or setting does not break your build. That needs two changes:
 
 - A `match` on an error enum such as `JsonError`, `JwtError`, `QueueError` or
-  `ws::Error`, or on `Transport`, `PeerAddr` or `Encoding`, needs a `_` arm.
+  `ws::Error`, or on `Transport` or `PeerAddr`, needs a `_` arm.
 - Code outside tako cannot build these structs with a literal, also not with
   `..Default::default()`. Use the constructor or the setters, or change the fields of a
   default value:
@@ -701,7 +702,6 @@ error or setting does not break your build. That needs two changes:
 | `SessionTtl` | `SessionTtl::new(idle_secs, absolute_secs)` |
 | `GraphQLOptions` | `GraphQLOptions::default().multipart(..)` |
 | `OpenApiParameter`, `OpenApiRequestBody`, `RequestBodyProperty` | `new(..)`, where the type of a property is now a `PropertyType`, then `description(..)`, `required(..)` and `property(..)` |
-| `Config` of the idempotency plugin | the plugin's builder, or `let mut config = Config::default();` and its fields |
 | `StoredSession`, `RateLimitSnapshot`, `IdempotencyEntry`, in a store of your own | `StoredSession::new(..)`, `RateLimitSnapshot::new(..)`, and `IdempotencyEntry::pending(..)` or `completed(..)` |
 | `MultipartConfig`, `IpAddrConfig`, `UriPartsConfig`, `KeyExpansionConfig`, `OtelMetricsConfig`, `PrometheusMetricsConfig`, `PrecompressedPolicy` | their constructors and setters of 2.8; `PrometheusMetricsConfig::with_endpoint_path` is new |
 | `FileStream` | `FileStream::new(..)`, `from_path(..)` and the `with_` methods |
@@ -722,9 +722,9 @@ error or setting does not break your build. That needs two changes:
 | `openapi::vespera::http_method_to_vespera` and the other converters | `generate_openapi_from_routes` |
 | `SimdJsonError`, `FormBorrowedError`, `QueryBorrowedError` | `JsonError`, `FormError`, `QueryError` |
 | `HeaderRef`, `BorrowedHeader` | `HeaderMap::get` |
-| `Config` of the CORS, compression and rate-limiter plugins, `cors::OriginMatcher`, `rate_limiter::KeyFn` | the builder of the plugin |
+| `Config` of the CORS, compression, idempotency and rate-limiter plugins, `cors::OriginMatcher`, `rate_limiter::KeyFn` | the builder of the plugin |
 | `compression::gzip_stream` and the other stream modules | the compression plugin |
-| `ApiKeyVerifyFn` and the other aliases for closures | closures |
+| `ApiKeyVerifyFn`, `router::ErrorHandler` and the other aliases for closures | closures |
 | The features of `tako-rs-core` that did nothing, such as `multipart` and `zstd`, and `affinity` of `tako-rs-server` | the features of `tako-rs`, which stay |
 | `ServerConfig::accept_backoff`, `AcceptBackoff` | nothing: every listener pauses for 5 ms, and up to 1 s if the errors go on |
 | `ServerConfig::h3_enable_datagrams` | nothing: datagrams are on for WebTransport and raw QUIC, the only ones to read them |
