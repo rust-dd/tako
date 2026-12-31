@@ -107,6 +107,7 @@ core extractors and middleware. Everything else is opt-in:
 | `signals`, `queue-cron` | In-process signals and cron-scheduled queue jobs |
 | `metrics-prometheus`, `metrics-opentelemetry` | Metrics export |
 | `async-graphql`, `utoipa`, `vespera` | GraphQL and `OpenAPI` integrations |
+| `mcp` | Model Context Protocol servers with the `rmcp` SDK (experimental) |
 | `compio` | The Compio runtime next to Tokio: `io_uring` on Linux, IOCP on Windows, kqueue elsewhere |
 | `local-router` | `Router::local()`, whose `!Send` futures thread-per-core servers run; nightly only |
 

@@ -27,6 +27,7 @@ holds the timeouts and limits of every protocol. They also share its router, unl
 | WebTransport | `WebTransport` in a handler on `H3` | yes | yes | `webtransport` |
 | SSE | `Sse` responder | yes | yes | `sse` |
 | gRPC (unary and streaming) | handlers on `H2c`, `Http` or `Tls` | yes | yes | `grpc` + `http2` |
+| MCP (experimental) | `Mcp` as a handler | yes | yes | `mcp` |
 | Raw TCP | `Tcp(handler)` | yes | yes | *default* |
 | Raw UDP | `Udp(handler)` | yes | yes | `udp` |
 | Raw QUIC | `Quic(cert, handler)` | yes | yes | `http3` |
@@ -86,6 +87,8 @@ and every `ServerConfig` field.
   HTTP/3 server, and raw QUIC listeners.
 - [SSE](/docs/v3/transports/sse): Server-Sent Events from any HTTP handler.
 - [gRPC](/docs/v3/transports/grpc): unary and streaming RPCs with protobuf.
+- [MCP](/docs/v3/transports/mcp): tools, prompts and resources for AI clients
+  (experimental).
 - [TCP, UDP and Unix sockets](/docs/v3/transports/tcp-udp-unix): raw listeners, and
   HTTP over a Unix socket.
 - [PROXY protocol](/docs/v3/transports/proxy-protocol): v1 and v2 headers from an L4
