@@ -1,6 +1,8 @@
 //! Session close signalling on the CONNECT stream
 //! (draft-ietf-webtrans-http3, section 5).
 
+use std::fmt;
+
 use bytes::Buf;
 use bytes::BufMut;
 use bytes::Bytes;
@@ -23,6 +25,18 @@ pub struct WebTransportClose {
   /// Human-readable reason, at most 1024 bytes.
   pub reason: String,
 }
+
+impl fmt::Display for WebTransportClose {
+  fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+    write!(formatter, "session closed with code {}", self.code)?;
+    if !self.reason.is_empty() {
+      write!(formatter, ": {}", self.reason)?;
+    }
+    Ok(())
+  }
+}
+
+impl std::error::Error for WebTransportClose {}
 
 /// Encodes a `CLOSE_WEBTRANSPORT_SESSION` capsule, trimming the reason to
 /// 1024 bytes on a character boundary.

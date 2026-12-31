@@ -42,14 +42,14 @@ async fn serve_session(session: WebTransportSession) {
   greeting.write_all(b"welcome").await.unwrap();
   greeting.shutdown().await.unwrap();
 
-  let (mut send, mut recv) = session.accept_bi().await.unwrap().unwrap().split();
+  let (mut send, mut recv) = session.accept_bi().await.unwrap().split();
   let mut data = Vec::new();
   recv.read_to_end(&mut data).await.unwrap();
   send.write_all(&data).await.unwrap();
   send.shutdown().await.unwrap();
 
   let mut note = String::new();
-  let mut uni = session.accept_uni().await.unwrap().unwrap();
+  let mut uni = session.accept_uni().await.unwrap();
   uni.read_to_string(&mut note).await.unwrap();
   let mut reply = session.open_bi().await.unwrap();
   reply
@@ -62,11 +62,11 @@ async fn serve_session(session: WebTransportSession) {
     let datagram = std::pin::pin!(session.read_datagram());
     let stream = std::pin::pin!(session.accept_bi());
     match futures_util::future::select(datagram, stream).await {
-      futures_util::future::Either::Left((Ok(Some(datagram)), _)) => {
+      futures_util::future::Either::Left((Ok(datagram), _)) => {
         let _ = session.send_datagram(datagram);
       }
-      futures_util::future::Either::Right((Ok(Some(_)), _)) => {
-        session.close(7, "done").await.unwrap();
+      futures_util::future::Either::Right((Ok(_), _)) => {
+        session.close(7, "done");
         break;
       }
       _ => break,

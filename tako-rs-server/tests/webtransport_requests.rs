@@ -46,7 +46,7 @@ async fn exercise(peer_close: bool) {
     http::Method::CONNECT,
     "/session",
     |wt: WebTransport| async {
-      wt.on_session(|session| async move { while let Ok(Some(_)) = session.accept_bi().await {} })
+      wt.on_session(|session| async move { while session.accept_bi().await.is_ok() {} })
     },
   );
   router.get("/pending", move || {

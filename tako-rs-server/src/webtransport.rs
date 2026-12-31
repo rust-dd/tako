@@ -8,7 +8,7 @@
 //!
 //! async fn echo(wt: WebTransport) -> tako::types::Response {
 //!   wt.on_session(|session: WebTransportSession| async move {
-//!     while let Ok(Some(stream)) = session.accept_bi().await {
+//!     while let Ok(stream) = session.accept_bi().await {
 //!       tokio::spawn(async move {
 //!         let (mut recv, mut send) = tokio::io::split(stream);
 //!         let _ = tokio::io::copy(&mut recv, &mut send).await;
