@@ -15,7 +15,7 @@ Every server starts from `Server::builder()`. Pick a worker model and a runtime,
 add one `listen` call per protocol and address, then pass the router to `serve`
 or `start`. All listeners of a server share its router, its `ServerConfig` and
 its shutdown, so one process can serve HTTP/1.1, TLS and HTTP/3 on three
-addresses.
+addresses. A listener can also have [a router of its own](#a-router-for-one-listener).
 
 ```rust
 use tako::router::Router;
@@ -163,6 +163,41 @@ for an example. The transport pages cover each protocol:
 [WebTransport and raw QUIC](/docs/v3/transports/webtransport),
 [TCP, UDP and Unix sockets](/docs/v3/transports/tcp-udp-unix) and the
 [PROXY protocol](/docs/v3/transports/proxy-protocol).
+
+### A router for one listener
+
+`.listen_with(protocol, address, router)` adds a listener that serves its own router
+instead of the one that `serve` gets. This server keeps its internal routes off the
+public port:
+
+```rust
+use tako::router::Router;
+use tako::server::Http;
+use tako::{Backend, Server, ServerError};
+
+fn main() -> Result<(), ServerError> {
+    let mut public = Router::new();
+    public.get("/", || async { "hello" });
+
+    let mut internal = Router::new();
+    internal.get("/healthz", || async { "ok" });
+
+    Server::builder()
+        .thread_per_core(Backend::Tokio)
+        .listen(Http, "0.0.0.0:8080")
+        .listen_with(Http, "127.0.0.1:8081", internal)
+        .serve(public)
+}
+```
+
+Port 8080 answers `/healthz` with a `404`. Each router has its own middleware, plugins,
+state and fallback. The `ServerConfig`, the worker threads and the shutdown are the
+server's, so a listener that needs other limits still needs a second server.
+
+To serve one such router on several listeners, such as `Tls` and `H3`, pass each a clone
+of an `Arc<Router>`. The raw listeners have a handler instead of a router, so
+`listen_with` does not take them. A [local router](/docs/v3/local-router) works on a
+thread-per-core server, next to shared ones.
 
 ## Addresses
 
@@ -577,10 +612,10 @@ fn main() -> Result<(), ServerError> {
 
 When a server has an `H3` listener, the responses of its `Tls` listeners carry
 `Alt-Svc: h3=":<port>"; ma=86400`, with the bound UDP port of the first `H3`
-listener. Browsers then move to HTTP/3 on the next request. A response that
-already carries `Alt-Svc`, set by a handler or middleware, keeps its own value.
-Cleartext listeners send no `Alt-Svc`. To advertise an HTTP/3 endpoint that
-another process serves, use the
+listener that serves the same router. Browsers then move to HTTP/3 on the next
+request. A response that already carries `Alt-Svc`, set by a handler or middleware,
+keeps its own value. Cleartext listeners send no `Alt-Svc`. To advertise an HTTP/3
+endpoint that another process serves, use the
 [`AltSvc` middleware](/docs/v3/middleware/traffic#alt-svc).
 
 ## Related

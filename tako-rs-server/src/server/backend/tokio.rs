@@ -8,6 +8,8 @@ use std::time::Instant;
 
 use tako_rs_core::router::Local;
 use tako_rs_core::router::Locality;
+use tako_rs_core::server_support::UpgradeRegistry;
+use tako_rs_core::server_support::UpgradeSupervisor;
 use tako_rs_core::types::BoxError;
 
 use crate::serve::mode::ServeMode;
@@ -17,6 +19,7 @@ use crate::server::bind::Socket;
 use crate::server::error::WorkerError;
 use crate::server::error::WorkerErrorKind;
 use crate::server::per_core::WorkerListener;
+use crate::server::run::AnyContext;
 use crate::server::run::Context;
 use crate::server::socket::for_http;
 use crate::server::socket::without_nagle;
@@ -47,10 +50,10 @@ impl super::sealed::Sealed for Tokio {
   #[cfg(all(target_os = "linux", feature = "vsock"))]
   const VSOCK: bool = true;
 
-  fn run_worker<M: ServeMode>(
+  fn run_worker(
     id: usize,
-    listeners: Vec<WorkerListener<Self, WorkerBalance>>,
-    ctx: Context<M>,
+    listeners: Vec<WorkerListener<Self>>,
+    upgrades: UpgradeRegistry,
     supervisor: &Arc<Supervisor>,
   ) -> Result<(), WorkerError> {
     let runtime = tokio::runtime::Builder::new_current_thread()
@@ -62,12 +65,20 @@ impl super::sealed::Sealed for Tokio {
     local.block_on(&runtime, async move {
       tako_rs_core::rt::enter_worker();
       supervisor.running(id);
-      let upgrades = tako_rs_core::server_support::UpgradeSupervisor::new(ctx.upgrades.clone());
+      let upgrades = UpgradeSupervisor::new(upgrades);
       let mut tasks = tokio::task::JoinSet::new();
-      for (serve, socket, balance) in listeners {
-        let stop = supervisor.stopping();
-        let listener = serve_socket::<_, Local>(serve, socket, ctx.clone(), stop, balance);
-        tasks.spawn_local(listener);
+      for listener in listeners {
+        let (serve, socket, stop) = (listener.serve, listener.socket, supervisor.stopping());
+        let balance = listener.balance;
+        match listener.ctx {
+          AnyContext::Shared(ctx) => {
+            tasks.spawn_local(serve_socket::<_, Local>(serve, socket, ctx, stop, balance))
+          }
+          #[cfg(local_router)]
+          AnyContext::Local(ctx) => {
+            tasks.spawn_local(serve_socket::<_, Local>(serve, socket, ctx, stop, balance))
+          }
+        };
       }
       let outcome = drive(id, &mut tasks, supervisor).await;
       upgrades.abort();

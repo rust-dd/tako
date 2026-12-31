@@ -8,6 +8,8 @@ use std::path::PathBuf;
 #[cfg(feature = "http3")]
 use std::sync::Arc;
 
+use tako_rs_core::router::AnyRouter;
+
 use super::backend::Runtime;
 use super::handle::ServerError;
 #[cfg(feature = "http3")]
@@ -18,8 +20,8 @@ use super::handler::UdpHandler;
 #[cfg(unix)]
 use super::handler::UnixHandler;
 use super::listen::Address;
+use super::listen::Entry;
 use super::listen::Kind;
-use super::listen::Spec;
 use super::listen::Where;
 use super::socket;
 use crate::config::Spoken;
@@ -102,12 +104,14 @@ pub(crate) enum Socket {
 /// A listener with one socket per worker.
 pub(crate) struct Bound<B: Runtime> {
   pub(crate) serve: Serve<B>,
+  pub(crate) router: AnyRouter,
   pub(crate) sockets: Vec<Socket>,
 }
 
-/// Binds every listener for `workers` workers.
+/// Binds every listener for `workers` workers; one without a router of its own gets `router`.
 pub(crate) fn bind<B: Runtime>(
-  listeners: Vec<(Spec<B>, Address)>,
+  listeners: Vec<Entry<B>>,
+  router: &AnyRouter,
   workers: usize,
   #[cfg_attr(not(feature = "http3"), allow(unused_variables))] quic_drivers: usize,
   backlog: i32,
@@ -118,9 +122,10 @@ pub(crate) fn bind<B: Runtime>(
     return Err("a server needs at least one `listen` call".into());
   }
   let mut bound = Vec::with_capacity(listeners.len());
-  for (spec, Address(place)) in listeners {
+  for listener in listeners {
+    let Address(place) = listener.address;
     let serve = serve(
-      spec.0,
+      listener.spec.0,
       config,
       #[cfg(feature = "http3-qlog")]
       qlog_dir,
@@ -138,7 +143,11 @@ pub(crate) fn bind<B: Runtime>(
       }
       _ => stream_sockets(&serve, place, workers, backlog)?,
     };
-    bound.push(Bound { serve, sockets });
+    bound.push(Bound {
+      serve,
+      router: listener.router.unwrap_or_else(|| router.clone()),
+      sockets,
+    });
   }
   Ok(bound)
 }
