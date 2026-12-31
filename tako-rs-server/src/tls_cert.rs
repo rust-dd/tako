@@ -4,6 +4,11 @@ mod compress;
 #[cfg(feature = "tls")]
 use std::sync::Arc;
 
+#[cfg(feature = "tls")]
+use anyhow::Context;
+#[cfg(feature = "tls")]
+use rustls::crypto::CryptoProvider;
+
 /// mTLS policy: client certificates are verified against the [`rustls::RootCertStore`].
 #[cfg(feature = "tls")]
 #[derive(Clone)]
@@ -238,37 +243,21 @@ fn build_certified_key(
 ) -> anyhow::Result<rustls::sign::CertifiedKey> {
   let certs = tako_rs_core::tls::load_certs(cert_path)?;
   let key = tako_rs_core::tls::load_key(key_path)?;
+  // Unlike `CertifiedKey::new`, this checks that the key belongs to the certificate.
+  rustls::sign::CertifiedKey::from_der(certs, key, &*provider()?)
+    .map_err(|e| anyhow::anyhow!("cannot use {cert_path} with the key {key_path}: {e}"))
+}
 
-  // Installs aws-lc-rs only when no provider exists yet; otherwise the earlier one, e.g. ring,
-  // loads and signs with the key, which the one-time warning below reports.
-  let we_installed = rustls::crypto::CryptoProvider::get_default().is_none()
-    && rustls::crypto::aws_lc_rs::default_provider()
-      .install_default()
-      .is_ok();
-  if !we_installed {
-    static WARNED: std::sync::Once = std::sync::Once::new();
-    WARNED.call_once(|| {
-      tracing::warn!(
-        "tako-server: a rustls CryptoProvider was already installed before \
-         `build_certified_key` ran — Tako will use that provider for key \
-         loading instead of installing aws-lc-rs. If signing behavior is \
-         not what you expect (e.g. h3 installed `ring` first), pin the \
-         provider at process startup with `rustls::crypto::aws_lc_rs::\
-         default_provider().install_default()` BEFORE constructing the \
-         server."
-      );
-    });
+/// The provider that the application installed, or else aws-lc-rs, which becomes the process default.
+#[cfg(feature = "tls")]
+fn provider() -> anyhow::Result<Arc<CryptoProvider>> {
+  if CryptoProvider::get_default().is_none() {
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
   }
-  let provider = rustls::crypto::CryptoProvider::get_default().ok_or_else(|| {
-    anyhow::anyhow!(
-      "no rustls CryptoProvider installed — enable rustls's `aws_lc_rs` or `ring` feature"
-    )
-  })?;
-  let signer = provider
-    .key_provider
-    .load_private_key(key)
-    .map_err(|e| anyhow::anyhow!("failed to load signing key from '{key_path}': {e}"))?;
-  Ok(rustls::sign::CertifiedKey::new(certs, signer))
+  let provider = CryptoProvider::get_default();
+  provider
+    .cloned()
+    .context("no rustls CryptoProvider installed")
 }
 
 /// Builds the rustls config a `Tls` or `H3` listener serves with; a [`TlsCert::Rustls`] config
@@ -284,13 +273,7 @@ pub fn build_rustls_server_config(
     return Ok(Arc::clone(config));
   }
 
-  // A provider the application installed wins; otherwise aws-lc-rs becomes the process default.
-  if rustls::crypto::CryptoProvider::get_default().is_none() {
-    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
-  }
-  let provider = rustls::crypto::CryptoProvider::get_default()
-    .cloned()
-    .ok_or_else(|| anyhow::anyhow!("no rustls CryptoProvider installed"))?;
+  let provider = provider()?;
   let builder = RustlsServerConfig::builder_with_provider(provider.clone())
     .with_safe_default_protocol_versions()
     .map_err(|e| anyhow::anyhow!("rustls protocol versions: {e}"))?;
