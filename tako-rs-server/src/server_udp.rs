@@ -51,6 +51,8 @@ where
             backoff.reset();
             received
           }
+          // Windows reports with it that an earlier reply found no socket.
+          Err(err) if err.kind() == std::io::ErrorKind::ConnectionReset => continue,
           // ENOBUFS and EBADF share an `ErrorKind`; only a socket that is gone loses its address.
           Err(err) if socket.local_addr().is_err() => return Err(err),
           Err(err) => {
@@ -148,6 +150,8 @@ where
             backoff.reset();
             received
           }
+          // Windows reports with it that an earlier reply found no socket.
+          Err(err) if err.kind() == std::io::ErrorKind::ConnectionReset => continue,
           // ENOBUFS and EBADF share an `ErrorKind`; only a socket that is gone loses its address.
           Err(err) if socket.local_addr().is_err() => return Err(err),
           Err(err) => {
