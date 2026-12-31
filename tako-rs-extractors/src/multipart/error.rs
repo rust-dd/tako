@@ -115,14 +115,16 @@ pub enum TypedMultipartError {
   InvalidUtf8,
   /// The `Content-Type` is not `multipart/form-data` or lacks a boundary.
   BoundaryParseError(String),
-  /// A field failed to parse or timed out.
+  /// A field failed to parse.
   FieldError(String),
   /// A field exceeded the configured `per_part_size_limit`.
   FieldTooLarge(String),
   /// The body exceeds the shared buffering cap or the multipart whole-request cap.
   BodyTooLarge,
-  /// The body was over the memory budget or arrived too slowly.
+  /// The body was over the memory budget, or it or a field arrived too slowly.
   Refused(BodyReadError),
+  /// The server could not store a field, as on a full disk. The error is logged, not sent.
+  Io(anyhow::Error),
   /// The collected fields do not deserialize into the target type.
   DeserializationError(String),
   /// A part's content type is not in the configured allow-list.
@@ -172,8 +174,22 @@ impl TypedMultipartError {
         None => {}
       }
     }
+    if error.chain().any(is_server_error) {
+      return Self::Io(error);
+    }
     Self::FieldError(error.to_string())
   }
+}
+
+/// Whether `error` is an I/O error that says nothing about the client's data.
+fn is_server_error(error: &(dyn std::error::Error + 'static)) -> bool {
+  use std::io::ErrorKind::InvalidData;
+  use std::io::ErrorKind::UnexpectedEof;
+  error.downcast_ref::<std::io::Error>().is_some_and(|error| {
+    let wrapped = error.get_ref();
+    !matches!(error.kind(), InvalidData | UnexpectedEof)
+      && !wrapped.is_some_and(|error| error.is::<MultipartError>())
+  })
 }
 
 impl std::fmt::Display for TypedMultipartError {
@@ -188,6 +204,7 @@ impl std::fmt::Display for TypedMultipartError {
       Self::FieldTooLarge(error) => f.write_str(error),
       Self::BodyTooLarge => f.write_str("multipart body exceeds the configured limit"),
       Self::Refused(error) => error.fmt(f),
+      Self::Io(error) => write!(f, "a multipart field could not be stored: {error:#}"),
       Self::DeserializationError(error) => write!(f, "Deserialization error: {error}"),
       Self::DisallowedContentType(content_type) => {
         write!(f, "part content-type not allowed: {content_type}")
@@ -201,6 +218,7 @@ impl std::error::Error for TypedMultipartError {
   fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
     match self {
       Self::Refused(error) => Some(error),
+      Self::Io(error) => Some(error.as_ref()),
       _ => None,
     }
   }
@@ -208,9 +226,14 @@ impl std::error::Error for TypedMultipartError {
 
 impl Responder for TypedMultipartError {
   fn into_response(self) -> tako_rs_core::types::Response {
-    let message = self.to_string();
+    let mut message = self.to_string();
     let status = match self {
       Self::Refused(error) => return error.into_response(),
+      Self::Io(_) => {
+        tracing::error!("{message}");
+        "the form could not be stored".clone_into(&mut message);
+        StatusCode::INTERNAL_SERVER_ERROR
+      }
       Self::MissingContentType
       | Self::InvalidUtf8
       | Self::BoundaryParseError(_)

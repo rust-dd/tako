@@ -7,6 +7,7 @@ use futures_util::StreamExt;
 use serde::Deserialize;
 use tako::body::TakoBody;
 use tako::extractors::FromRequest;
+use tako::extractors::body::BodyReadError;
 use tako::extractors::multipart::BufferedUploadedFile;
 use tako::extractors::multipart::InMemoryFile;
 use tako::extractors::multipart::MultipartConfig;
@@ -115,9 +116,10 @@ async fn stalled_fields_time_out() {
       .await
       .err()
       .expect("a stalled multipart read must time out");
-    assert!(
-      matches!(error, TypedMultipartError::FieldError(message) if message.contains("timeout"))
-    );
+    assert!(matches!(
+      error,
+      TypedMultipartError::Refused(BodyReadError::TooSlow)
+    ));
   }
 }
 
