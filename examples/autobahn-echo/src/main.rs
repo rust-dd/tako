@@ -1,6 +1,7 @@
 //! Echo server for the Autobahn `fuzzingclient` suite.
 //!
-//! Listens on `127.0.0.1:9001` and echoes every text and binary message.
+//! Echoes every text and binary message on `127.0.0.1:9001`. The argument is the runtime,
+//! `tokio` or `compio`.
 
 use tako::Backend;
 use tako::Method;
@@ -9,6 +10,8 @@ use tako::responder::Responder;
 use tako::server::Http1;
 use tako::types::Request;
 use tako::ws::WebSocketUpgrade;
+
+const ADDRESS: &str = "127.0.0.1:9001";
 
 async fn echo(req: Request) -> impl Responder {
   WebSocketUpgrade::new(req, |mut ws| async move {
@@ -24,10 +27,17 @@ fn main() {
   let mut router = tako::router::Router::new();
   router.route(Method::GET, "/", echo);
 
-  println!("autobahn-echo listening on ws://127.0.0.1:9001");
-  Server::builder()
-    .thread_per_core(Backend::Tokio)
-    .listen(Http1, "127.0.0.1:9001")
-    .serve(router)
-    .expect("HTTP server failed");
+  let server = Server::builder();
+  let served = match std::env::args().nth(1).as_deref() {
+    None | Some("tokio") => server
+      .thread_per_core(Backend::Tokio)
+      .listen(Http1, ADDRESS)
+      .serve(router),
+    Some("compio") => server
+      .thread_per_core(Backend::Compio)
+      .listen(Http1, ADDRESS)
+      .serve(router),
+    Some(other) => panic!("unknown runtime {other}: tokio | compio"),
+  };
+  served.expect("HTTP server failed");
 }

@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# Runs the Autobahn fuzzingclient suite against the bundled echo server.
-# See ci/autobahn/README.md for prerequisites, case selection, and exit codes.
+# Runs the Autobahn fuzzingclient suite against `examples/autobahn-echo` on a runtime:
+# run.sh [tokio|compio]. See ci/autobahn/README.md.
 
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "$0")/../.." && pwd)"
-EXAMPLE="${1:-autobahn-echo}"
+RUNTIME="${1:-tokio}"
 CONF_DIR="${ROOT_DIR}/ci/autobahn"
 REPORT_DIR="${ROOT_DIR}/ci/autobahn/reports"
 
@@ -13,16 +13,14 @@ TARGET_DIR="${CARGO_TARGET_DIR:-${ROOT_DIR}/examples/target}"
 
 cd "${ROOT_DIR}"
 
-echo "==> Building ${EXAMPLE} example (release)"
-cargo build --release --manifest-path examples/Cargo.toml -p "${EXAMPLE}"
+echo "==> Building the echo server (release)"
+cargo build --release --manifest-path examples/Cargo.toml -p autobahn-echo
 
-echo "==> Starting ${EXAMPLE} on 127.0.0.1:9001"
-"${TARGET_DIR}/release/${EXAMPLE}" &
+echo "==> Starting it with ${RUNTIME} on 127.0.0.1:9001"
+"${TARGET_DIR}/release/autobahn-echo" "${RUNTIME}" &
 SERVER_PID=$!
 trap 'kill $SERVER_PID 2>/dev/null || true' EXIT
 
-# Give the server a moment to bind. Avoid a hard sleep loop — poll for the
-# port to actually accept a TCP connection.
 for _ in $(seq 1 50); do
   if (echo > /dev/tcp/127.0.0.1/9001) 2>/dev/null; then
     break
@@ -30,7 +28,7 @@ for _ in $(seq 1 50); do
   sleep 0.1
 done
 if ! (echo > /dev/tcp/127.0.0.1/9001) 2>/dev/null; then
-  echo "${EXAMPLE} failed to bind 127.0.0.1:9001" >&2
+  echo "the echo server did not bind 127.0.0.1:9001" >&2
   exit 1
 fi
 echo "==> server up, running fuzzingclient"
@@ -54,8 +52,7 @@ else
   CONF_FILE="${CONF_DIR}/fuzzingclient.json"
 fi
 
-# `--network host` lets the container talk to the server bound on the
-# host loopback. Linux-only — that's fine for CI (ubuntu-latest).
+# Only on Linux does `--network host` let the container reach the host's loopback.
 docker run --rm --network host \
   -v "${CONF_DIR}:/config:ro" \
   -v "${REPORT_DIR}:/reports" \

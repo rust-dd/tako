@@ -265,12 +265,12 @@ jobs:
       - run: maturin build --release --locked
 
   autobahn:
-    name: autobahn websocket suite (${{ matrix.example }})
+    name: autobahn websocket suite (${{ matrix.runtime }})
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        example: [autobahn-echo, autobahn-echo-compio]
+        runtime: [tokio, compio]
     # Heavy (4-7 minutes) and needs Docker: runs on pushes to main and on PRs
     # labeled run-autobahn.
     if: |
@@ -284,14 +284,14 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
-          key: autobahn-${{ matrix.example }}
+          key: autobahn
           workspaces: examples
       - name: Run Autobahn fuzzingclient
-        run: ci/autobahn/run.sh ${{ matrix.example }}
+        run: ci/autobahn/run.sh ${{ matrix.runtime }}
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: autobahn-report-${{ matrix.example }}
+          name: autobahn-report-${{ matrix.runtime }}
           path: ci/autobahn/reports/
 
   fuzz-build:
