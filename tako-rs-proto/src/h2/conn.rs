@@ -76,10 +76,6 @@ pub enum Event {
     stream_id: u32,
     reason: Reason,
   },
-  GoAway {
-    last_stream_id: u32,
-    reason: Reason,
-  },
 }
 
 /// The connection is over; any GOAWAY owed to the peer is already in the output.

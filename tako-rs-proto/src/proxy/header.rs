@@ -56,7 +56,6 @@ pub(crate) const MAX_PROXY_ADDR_LEN: usize = 536;
 const PP2_TYPE_ALPN: u8 = 0x01;
 const PP2_TYPE_AUTHORITY: u8 = 0x02;
 pub(crate) const PP2_TYPE_CRC32C: u8 = 0x03;
-const PP2_TYPE_NOOP: u8 = 0x04;
 const PP2_TYPE_UNIQUE_ID: u8 = 0x05;
 const PP2_TYPE_SSL: u8 = 0x20;
 const PP2_SUBTYPE_SSL_VERSION: u8 = 0x21;
@@ -64,7 +63,6 @@ const PP2_SUBTYPE_SSL_CN: u8 = 0x22;
 const PP2_SUBTYPE_SSL_CIPHER: u8 = 0x23;
 const PP2_SUBTYPE_SSL_SIG_ALG: u8 = 0x24;
 const PP2_SUBTYPE_SSL_KEY_ALG: u8 = 0x25;
-const PP2_TYPE_NETNS: u8 = 0x30;
 const PP2_TYPE_AWS_VPC_ENDPOINT_ID: u8 = 0xEA;
 
 /// Parsed PROXY protocol header, whose fields are those of [`ProxyFields`]. Every request of a
@@ -203,8 +201,6 @@ pub(crate) fn apply_tlvs(header: &mut ProxyFields, mut buf: &[u8]) -> Result<(),
           header.tls = Some(tls);
         }
       }
-      // `verify_v2_crc32c` already checked the CRC; NOOP and NETNS carry nothing to surface.
-      PP2_TYPE_CRC32C | PP2_TYPE_NOOP | PP2_TYPE_NETNS => {}
       _ => {}
     }
     header.tlvs.push(ProxyTlv {

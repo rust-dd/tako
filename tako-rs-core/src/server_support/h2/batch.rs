@@ -63,7 +63,7 @@ impl Batch {
         Event::Trailers { stream_id, .. } | Event::Reset { stream_id, .. } => {
           self.open.remove(stream_id);
         }
-        Event::Request { .. } | Event::GoAway { .. } => {}
+        Event::Request { .. } => {}
       }
     }
     self.open.clear();

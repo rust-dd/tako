@@ -25,22 +25,13 @@ pub enum UniKind {
   Control,
   QpackEncoder,
   QpackDecoder,
+  /// What is left of the input and all that follows is the session's.
   WebTransport {
     session_id: u64,
   },
-  /// An unknown or reserved type (RFC 9114, section 6.2.3).
-  Unknown(u64),
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum UniEvent {
-  /// The stream's type is known. Stop reading an `Unknown` one with `H3_STREAM_CREATION_ERROR`;
-  /// the rest of a `WebTransport` one, from what is left of the input on, is the session's.
-  Opened(UniKind),
-  /// The peer's SETTINGS arrived; see [`Connection::peer_settings`].
-  Settings,
-  /// The peer started a graceful shutdown.
-  GoAway { push_id: u64 },
+  /// An unknown or reserved type (RFC 9114, section 6.2.3): stop reading the stream with
+  /// `H3_STREAM_CREATION_ERROR`.
+  Unknown,
 }
 
 #[derive(Debug)]
@@ -79,13 +70,13 @@ impl UniStream {
     }
   }
 
-  /// Reads the next event off `input`; `None` once `input` is used up. Feed it every chunk of
-  /// the stream in order, calling it until `None` each time.
+  /// Reads `input`, and returns what the stream is once its type is known; `None` when `input` is
+  /// used up. Feed it every chunk of the stream in order, calling it until `None` each time.
   pub fn recv(
     &mut self,
     conn: &mut Connection,
     input: &mut Bytes,
-  ) -> Result<Option<UniEvent>, Error> {
+  ) -> Result<Option<UniKind>, Error> {
     conn.check_open()?;
     self.read(conn, input).map_err(|error| {
       input.clear();
@@ -104,7 +95,7 @@ impl UniStream {
     }
   }
 
-  fn read(&mut self, conn: &mut Connection, input: &mut Bytes) -> Result<Option<UniEvent>, Error> {
+  fn read(&mut self, conn: &mut Connection, input: &mut Bytes) -> Result<Option<UniKind>, Error> {
     loop {
       match &mut self.state {
         State::Type(partial) => {
@@ -129,7 +120,7 @@ impl UniStream {
               self.state = State::SessionId(varint::Partial::default());
               continue;
             }
-            _ => (State::Discard, UniKind::Unknown(ty)),
+            _ => (State::Discard, UniKind::Unknown),
           };
           if let Some(slot) = critical(&kind) {
             if conn.critical[slot] {
@@ -138,16 +129,19 @@ impl UniStream {
             conn.critical[slot] = true;
           }
           self.state = state;
-          return Ok(Some(UniEvent::Opened(kind)));
+          return Ok(Some(kind));
         }
         State::SessionId(partial) => {
           let Some(session_id) = partial.read(input) else {
             return Ok(None);
           };
           self.state = State::Session;
-          return Ok(Some(UniEvent::Opened(UniKind::WebTransport { session_id })));
+          return Ok(Some(UniKind::WebTransport { session_id }));
         }
-        State::Control { frames, settings } => return control(conn, frames, settings, input),
+        State::Control { frames, settings } => {
+          control(conn, frames, settings, input)?;
+          return Ok(None);
+        }
         State::QpackEncoder => {
           qpack::check_encoder_stream(input).map_err(Error::Connection)?;
           input.clear();
@@ -184,7 +178,7 @@ fn control(
   frames: &mut FrameReader,
   settings_seen: &mut bool,
   input: &mut Bytes,
-) -> Result<Option<UniEvent>, Error> {
+) -> Result<(), Error> {
   let unexpected = Error::Connection(Code::H3_FRAME_UNEXPECTED);
   while let Some(piece) = frames.poll(input) {
     let (ty, payload) = match piece {
@@ -216,7 +210,6 @@ fn control(
     match ty {
       frame::SETTINGS => {
         conn.peer = Some(Settings::decode(&payload).map_err(Error::Connection)?);
-        return Ok(Some(UniEvent::Settings));
       }
       frame::GOAWAY => {
         let push_id = one_varint(&payload)?;
@@ -224,7 +217,6 @@ fn control(
           return Err(Error::Connection(Code::H3_ID_ERROR));
         }
         conn.peer_goaway = Some(push_id);
-        return Ok(Some(UniEvent::GoAway { push_id }));
       }
       frame::MAX_PUSH_ID => {
         let push_id = one_varint(&payload)?;
@@ -240,7 +232,7 @@ fn control(
       }
     }
   }
-  Ok(None)
+  Ok(())
 }
 
 /// A payload of exactly one varint; anything else is `H3_FRAME_ERROR` (section 7.1).
