@@ -55,12 +55,7 @@ impl Responder for SwaggerUi {
         window.onload = () => {{
             SwaggerUIBundle({{
                 url: {spec_url},
-                dom_id: '#swagger-ui',
-                presets: [
-                    SwaggerUIBundle.presets.apis,
-                    SwaggerUIBundle.SwaggerUIStandalonePreset
-                ],
-                layout: "StandaloneLayout"
+                dom_id: '#swagger-ui'
             }});
         }};
     </script>
