@@ -16,10 +16,12 @@
 //! ```
 
 use http::StatusCode;
+use http::header::HOST;
 use http::header::LOCATION;
 
 use crate::body::TakoBody;
 use crate::responder::Responder;
+use crate::types::Request;
 use crate::types::Response;
 
 /// A redirect response; a location that is not a valid header value answers 500 instead.
@@ -114,42 +116,26 @@ pub fn permanent(location: impl Into<String>) -> Redirect {
   Redirect::permanent(location)
 }
 
-/// The host of a `Host` header without its port, or `None` unless it is a valid authority.
-fn validate_host(header_value: &str) -> Option<String> {
-  let trimmed = header_value.trim();
-  if trimmed.is_empty() {
-    return None;
-  }
-  // Reject CR / LF / NUL / whitespace within the value — these would enable
-  // header / response-splitting attacks via the Location header.
-  if trimmed
-    .bytes()
-    .any(|b| b == b'\r' || b == b'\n' || b == 0 || b == b' ' || b == b'\t')
-  {
-    return None;
-  }
-  // Use `http::uri::Authority` to enforce RFC 3986 authority syntax. This
-  // rejects scheme prefixes, paths, and other smuggled values.
-  let _authority: http::uri::Authority = trimmed.parse().ok()?;
-
-  // Strip port if present. IPv6 literals come bracketed (`[::1]:8080`).
-  let host = if let Some(after_bracket) = trimmed.strip_prefix('[') {
-    let end = after_bracket.find(']')?;
-    let bracketed = &trimmed[..=end + 1];
-    bracketed.to_string()
-  } else {
-    trimmed
-      .split(':')
-      .next()
-      .filter(|s| !s.is_empty())?
-      .to_string()
+/// The host that `req` names, without its port: that of its URI, where HTTP/2 puts it, else that
+/// of its `Host` header. An authority with credentials names none.
+fn requested_host(req: &Request) -> Option<String> {
+  let authority = match req.uri().authority() {
+    Some(authority) => authority.clone(),
+    None => req
+      .headers()
+      .get(HOST)?
+      .to_str()
+      .ok()?
+      .trim()
+      .parse()
+      .ok()?,
   };
-
-  Some(host)
+  let host = authority.host();
+  (!host.is_empty() && !authority.as_str().contains('@')).then(|| host.to_owned())
 }
 
-/// A router that 308-redirects every request to the same host on `https_port`; an invalid
-/// `Host` gets 400. On a public listener prefer [`http_to_https_router_with_allowed_hosts`].
+/// A router that 308-redirects every request to the same host on `https_port`; a missing or
+/// invalid host gets 400. On a public listener prefer [`http_to_https_router_with_allowed_hosts`].
 ///
 /// # Examples
 ///
@@ -181,13 +167,8 @@ fn http_to_https_router_inner(
 ) -> crate::router::Router {
   let allowed = std::sync::Arc::new(allowed_hosts);
   let mut router = crate::router::Router::new();
-  router.fallback(async move |req: crate::types::Request| {
-    let host_header = req
-      .headers()
-      .get(http::header::HOST)
-      .and_then(|v| v.to_str().ok())
-      .unwrap_or("");
-    let Some(host) = validate_host(host_header) else {
+  router.fallback(async move |req: Request| {
+    let Some(host) = requested_host(&req) else {
       return http::Response::builder()
         .status(StatusCode::BAD_REQUEST)
         .body(TakoBody::from("invalid Host header"))
