@@ -148,11 +148,6 @@ impl<M: Mode> Route<M> {
     self
   }
 
-  /// HTTP/0.9 guard. Shorthand for [`Route::version`] with [`http::Version::HTTP_09`].
-  pub fn h09(&self) -> &Self {
-    self.version(http::Version::HTTP_09)
-  }
-
   /// HTTP/1.0 guard. Shorthand for [`Route::version`] with [`http::Version::HTTP_10`].
   pub fn h10(&self) -> &Self {
     self.version(http::Version::HTTP_10)
@@ -166,6 +161,11 @@ impl<M: Mode> Route<M> {
   /// HTTP/2 guard. Shorthand for [`Route::version`] with [`http::Version::HTTP_2`].
   pub fn h2(&self) -> &Self {
     self.version(http::Version::HTTP_2)
+  }
+
+  /// HTTP/3 guard. Shorthand for [`Route::version`] with [`http::Version::HTTP_3`].
+  pub fn h3(&self) -> &Self {
+    self.version(http::Version::HTTP_3)
   }
 
   #[inline]
