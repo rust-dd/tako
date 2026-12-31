@@ -12,9 +12,9 @@ pub(crate) fn generate_csrf_token() -> String {
 }
 
 pub(crate) fn is_unsafe_method(method: &Method) -> bool {
-  matches!(
+  !matches!(
     *method,
-    Method::POST | Method::PUT | Method::DELETE | Method::PATCH
+    Method::GET | Method::HEAD | Method::OPTIONS | Method::TRACE
   )
 }
 
