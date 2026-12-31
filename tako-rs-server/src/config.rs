@@ -115,9 +115,6 @@ pub struct ServerConfig {
   /// Deadline for the client's TLS handshake, 10 s by default, so a stalled one (TLS slowloris)
   /// cannot hold a `max_connections` slot.
   pub tls_handshake_timeout: Duration,
-  /// Backoff schedule for `accept()` errors such as EMFILE, and for UDP receive errors such as
-  /// ENOBUFS that leave the socket open.
-  pub accept_backoff: AcceptBackoff,
 }
 
 impl Default for ServerConfig {
@@ -148,7 +145,6 @@ impl Default for ServerConfig {
       max_connections: None,
       proxy_read_timeout: Duration::from_secs(10),
       tls_handshake_timeout: Duration::from_secs(10),
-      accept_backoff: AcceptBackoff::new(),
     }
   }
 }
@@ -158,50 +154,5 @@ impl ServerConfig {
   /// Where a WebSocket on a stream registers, if clients are offered that.
   pub(crate) fn websockets(&self, upgrades: UpgradeRegistry) -> Option<UpgradeRegistry> {
     (self.websocket_streams && WEBSOCKETS).then_some(upgrades)
-  }
-}
-
-/// Exponential backoff for accept and UDP receive loops, whose errors (e.g. `EMFILE`) are transient
-/// rather than fatal to the listener.
-#[derive(Debug, Clone, Copy)]
-pub struct AcceptBackoff {
-  current: Duration,
-  max: Duration,
-}
-
-impl Default for AcceptBackoff {
-  fn default() -> Self {
-    Self::new()
-  }
-}
-
-impl AcceptBackoff {
-  /// Starts at 5 ms and doubles up to 1 s.
-  #[must_use]
-  pub const fn new() -> Self {
-    Self {
-      current: Duration::from_millis(5),
-      max: Duration::from_secs(1),
-    }
-  }
-
-  /// Resets the schedule after a successful accept.
-  #[inline]
-  pub fn reset(&mut self) {
-    self.current = Duration::from_millis(5);
-  }
-
-  /// Sleeps for the current backoff on the caller's runtime and doubles it up to the cap.
-  pub async fn sleep_and_grow(&mut self) {
-    let d = self.current_and_grow();
-    tako_rs_core::rt::sleep(d).await;
-  }
-
-  /// Returns the current backoff and doubles it up to the cap, for loops that sleep on a timer
-  /// of their own.
-  pub fn current_and_grow(&mut self) -> Duration {
-    let d = self.current;
-    self.current = (self.current * 2).min(self.max);
-    d
   }
 }

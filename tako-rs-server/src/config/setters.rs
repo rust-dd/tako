@@ -1,6 +1,5 @@
 use std::time::Duration;
 
-use super::AcceptBackoff;
 use super::H3Congestion;
 use super::ServerConfig;
 
@@ -45,5 +44,4 @@ setters! {
   max_connections: impl Into<Option<usize>>,
   proxy_read_timeout: Duration,
   tls_handshake_timeout: Duration,
-  accept_backoff: AcceptBackoff,
 }

@@ -4,6 +4,7 @@ use std::future::Future;
 use std::sync::Arc;
 
 use crate::ServerConfig;
+use crate::backoff::Backoff;
 use crate::server::handler::UdpHandler;
 use crate::server::supervisor::Drain;
 
@@ -33,7 +34,7 @@ where
   .await;
 
   let mut buf = vec![0u8; 65535];
-  let mut backoff = config.accept_backoff;
+  let mut backoff = Backoff::new();
 
   tokio::pin!(signal);
 
@@ -60,7 +61,7 @@ where
             tokio::select! {
               biased;
               _ = &mut signal => break,
-              () = backoff.sleep_and_grow() => continue,
+              () = backoff.sleep() => continue,
             }
           }
         };
@@ -133,7 +134,7 @@ where
 
   let signal = std::pin::pin!(signal);
   let mut signal = signal;
-  let mut backoff = config.accept_backoff;
+  let mut backoff = Backoff::new();
   let mut buf = Vec::with_capacity(65535);
 
   loop {
@@ -156,7 +157,7 @@ where
           Err(err) if socket.local_addr().is_err() => return Err(err),
           Err(err) => {
             tracing::warn!("UDP receive on {local} failed: {err}; backing off");
-            let sleep = std::pin::pin!(backoff.sleep_and_grow());
+            let sleep = std::pin::pin!(backoff.sleep());
             match futures_util::future::select(sleep, &mut signal).await {
               futures_util::future::Either::Left(_) => continue,
               futures_util::future::Either::Right(_) => break,

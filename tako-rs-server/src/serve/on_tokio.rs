@@ -19,6 +19,7 @@ use tokio::task::JoinSet;
 use super::Peer;
 use super::stop::Stop;
 use crate::ServerConfig;
+use crate::backoff::Backoff;
 use crate::server::backend::Tokio;
 use crate::server::handler::TcpHandler;
 #[cfg(unix)]
@@ -253,7 +254,7 @@ where
   let semaphore = config
     .max_connections
     .map(|n| Arc::new(tokio::sync::Semaphore::new(n)));
-  let mut backoff = config.accept_backoff;
+  let mut backoff = Backoff::new();
   let mut connections = JoinSet::new();
   let stop = std::pin::pin!(stop);
   let mut stop = Stop::new(stop);
@@ -266,7 +267,7 @@ where
       }
       Err(err) => {
         tracing::warn!("accept on {label} failed: {err}; backing off");
-        match stop.or(backoff.sleep_and_grow()).await {
+        match stop.or(backoff.sleep()).await {
           Some(()) => continue,
           None => break,
         }

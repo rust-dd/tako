@@ -32,7 +32,7 @@ use super::udp::Socket;
 use super::udp::Udp;
 use super::wake::Key;
 use super::wake::Ready;
-use crate::AcceptBackoff;
+use crate::backoff::Backoff;
 use crate::server::supervisor::Drain;
 
 mod shutdown;
@@ -85,7 +85,7 @@ pub(super) struct Driver<A: App, S, St, L: Locality> {
   udp: Udp,
   /// After a receive error, the time before which the driver does not try again.
   paused: Option<Instant>,
-  backoff: AcceptBackoff,
+  backoff: Backoff,
   endpoint: quinn_proto::Endpoint,
   listener: Arc<ConnectionConfig>,
   settings: Settings,
@@ -132,7 +132,7 @@ impl<A: App, S: Socket, St: Future<Output = Instant>, L: Locality> Driver<A, S, 
       socket,
       udp,
       paused: None,
-      backoff: AcceptBackoff::new(),
+      backoff: Backoff::new(),
       endpoint,
       listener,
       settings,
@@ -241,7 +241,7 @@ impl<A: App, S: Socket, St: Future<Output = Instant>, L: Locality> Driver<A, S, 
       Poll::Ready(Err(error)) if self.socket.local_addr().is_err() => return Err(error),
       Poll::Ready(Err(error)) => {
         tracing::warn!("{} receive failed: {error}; backing off", A::NAME);
-        self.paused = Some(now + self.backoff.current_and_grow());
+        self.paused = Some(now + self.backoff.grow());
         return Ok(Poll::Pending);
       }
     }

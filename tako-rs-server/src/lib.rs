@@ -5,8 +5,9 @@
 
 pub use tako_rs_core::server_support::shutdown_signal;
 
+mod backoff;
+
 mod config;
-pub use config::AcceptBackoff;
 pub use config::H3Congestion;
 pub use config::ServerConfig;
 pub use config::ServerConfigError;

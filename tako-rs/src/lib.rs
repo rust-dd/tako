@@ -79,7 +79,6 @@ pub use tako_rs_core::upgrade;
 #[cfg(feature = "ws")]
 #[cfg_attr(docsrs, doc(cfg(feature = "ws")))]
 pub use tako_rs_core::ws;
-pub use tako_rs_server::AcceptBackoff;
 pub use tako_rs_server::Backend;
 #[cfg(feature = "tls")]
 pub use tako_rs_server::ClientAuth;
@@ -103,7 +102,6 @@ pub use tako_rs_server::socket_activation;
 
 /// The server builder: worker models, runtimes, listener protocols and addresses.
 pub mod server {
-  pub use tako_rs_server::AcceptBackoff;
   pub use tako_rs_server::Address;
   pub use tako_rs_server::Backend;
   #[cfg(feature = "http3")]
